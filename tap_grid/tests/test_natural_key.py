@@ -113,13 +113,16 @@ class TestEveryCoreTypeHasDeclared:
         ]
         assert pathed == [], f"Core types declaring a JSON path: {pathed}. Add a migration test for them deliberately."
 
-    def test_keyed_types_are_the_expected_two(self) -> None:
+    def test_keyed_types_are_the_expected_three(self) -> None:
         """Core is almost entirely keyless, and that is the finding, not an accident:
         core is furniture. It authors its own objects, so their identity arrives in a
         GRIFT declaration rather than needing to be recognised. The declaration's real
         consumers are the collectors in the plugins."""
         keyed = {t for t, m in self._core_models() if not isinstance(m.NATURAL_KEY, Keyless)}
-        assert keyed == {"page", "panel"}, (
+        # collector: keyed on collector_registry by owner ruling 2026-11-25
+        # (req-tap-cares-collector-model-13), so a plugin's not-configurable run-configuration seed
+        # can name its collector through GRIFT's natural-key endpoint. Authored, but addressed by key.
+        assert keyed == {"page", "panel", "collector"}, (
             f"Expected only page and panel to be keyed in core; got {sorted(keyed)}. "
             "If a new core type is genuinely observed rather than authored, update "
             "this test deliberately and say why in the commit."
@@ -284,6 +287,6 @@ class TestGriftImportRefusesASuppliedKey:
 
         result = grift_import(doc)
         assert not result.success, "the envelope must refuse a supplied natural_key"
-        assert any(
-            "natural_key" in e.message for e in result.errors
-        ), f"refused, but not for the right reason: {[e.message for e in result.errors]}"
+        assert any("natural_key" in e.message for e in result.errors), (
+            f"refused, but not for the right reason: {[e.message for e in result.errors]}"
+        )

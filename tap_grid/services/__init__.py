@@ -39,6 +39,7 @@ from tap_auth.enforcement import (
     gates_per_operation,
     requires_capability,
 )
+from tap_grid.batch_consistency import batch_operations_scope
 from tap_grid.caller_context import (
     CallerContext,
     get_caller_context,
@@ -84,6 +85,7 @@ from tap_grid.services._impl import (
     _execute_write_pipeline,
     _load_entity_or_raise,
     _refuse_internal_edge_type,
+    _run_registered_batch_checks_into_results,
 )
 from tap_grid.write_guard import below_pipeline_write, service_write_scope
 
@@ -380,23 +382,28 @@ def write_batch(
             if batch_name is not None or batch_description is not None:
                 _refuse_renaming_an_existing_batch(effective_batch_id, batch_name, batch_description)
 
-            for op in operations:
-                result = _execute_write_pipeline(
-                    op,
-                    batch_id=effective_batch_id,
-                    user=user,
-                    result_mode=result_mode,
-                    internal_only_bypass=_internal_only_bypass,
-                )
-                results.append(result)
-                if not result.success:
-                    raise _BailOut()
+            with batch_operations_scope(operations):
+                for op in operations:
+                    result = _execute_write_pipeline(
+                        op,
+                        batch_id=effective_batch_id,
+                        user=user,
+                        result_mode=result_mode,
+                        internal_only_bypass=_internal_only_bypass,
+                    )
+                    results.append(result)
+                    if not result.success:
+                        raise _BailOut()
 
             # Pre-commit consistency phase (req-grid-service-batch-precommit-
             # consistency). Drain the deferred hotlink queue; any failure flips
             # the matching per-op result and short-circuits via _BailOut so the
             # surrounding transaction.atomic() rolls back.
             if _drain_hotlink_checks_into_results(results):
+                raise _BailOut()
+            # Registered cross-row checks (tap_grid.batch_consistency), the phase's second
+            # consumer: same timing, attribution and rollback as hotlinks.
+            if _run_registered_batch_checks_into_results(list(operations), results):
                 raise _BailOut()
 
             if dry_run:

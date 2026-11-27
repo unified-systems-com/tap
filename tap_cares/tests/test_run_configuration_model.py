@@ -1,0 +1,220 @@
+"""RunConfiguration on the grid: stamping, settings validation and the batch-close edge rules.
+
+Spec: tap_cares/specs/spec-tap-cares-run-configuration.md (req-tap-cares-runconfig-model,
+-edge, -validation, -not-configurable-3, -concurrency-4).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, ClassVar
+
+import pytest
+
+from tap_cares import NOT_CONFIGURABLE
+from tap_cares.models import Collector, RunConfiguration
+from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.tests.fakes import HappyCollector
+from tap_grid.caller_context import CallerContext
+from tap_grid.models import Edge
+from tap_grid.service_types import WriteOperation
+from tap_grid.services import write_batch
+
+SCHEMA: dict[str, Any] = {
+    "$id": "https://example.test/regions/v1",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["regions"],
+    "properties": {"regions": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+}
+
+
+class ConfigurableCollector(HappyCollector):
+    CONFIG_SCHEMA: ClassVar[dict] = SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+
+class FixedCollector(HappyCollector):
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+
+
+SCOPE = "tap_cares.tests.runconfig"
+
+
+@pytest.fixture
+def collectors(isolate_collector_registry) -> dict[str, Collector]:
+    for key, cls in (("conf", ConfigurableCollector), ("other", ConfigurableCollector), ("fixed", FixedCollector)):
+        register_collector(key=key, cls=cls, scope=SCOPE, name=f"rc {key}", description="run-configuration test")
+    reconcile_collector_nodes()
+    return {
+        c.collector_registry.split(":")[1]: c for c in Collector.objects.filter(collector_registry__startswith=SCOPE)
+    }
+
+
+def _write(ops: list[WriteOperation]):
+    return write_batch(
+        ops, caller_context=CallerContext(), batch_name="rc test", batch_description="run-configuration test write"
+    )
+
+
+def _create(component: Collector, **fields: Any) -> tuple[uuid.UUID, Any]:
+    config_id = uuid.uuid7()
+    payload = {"name": "cfg", "configurability": "configurable", "settings": {"regions": ["us-east-1"]}, **fields}
+    result = _write(
+        [
+            WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
+            WriteOperation(
+                verb="create_edge", from_target=config_id, to_target=component.entity_id, edge_type="CONFIGURES"
+            ),
+        ]
+    )
+    return config_id, result
+
+
+def _errors(result) -> str:
+    return " | ".join(f"{e.field}: {e.message}" for r in result.results for e in r.errors) + " ".join(
+        e.message for e in getattr(result, "errors", []) or []
+    )
+
+
+@pytest.mark.django_db
+class TestCreateAndStamp:
+    def test_valid_create_stamps_schema_from_the_component(self, collectors):
+        config_id, result = _create(collectors["conf"])
+        assert result.success, _errors(result)
+        cfg = RunConfiguration.objects.get(entity_id=config_id)
+        assert (cfg.schema_id, cfg.schema_version) == (SCHEMA["$id"], 1)
+
+    def test_caller_supplied_stamp_refused(self, collectors):
+        config_id, result = _create(collectors["conf"], schema_id="caller-lie", schema_version=99)
+        assert not result.success
+        assert "schema_id" in _errors(result)
+        assert not RunConfiguration.objects.filter(entity_id=config_id).exists()
+
+    def test_invalid_settings_refused_naming_the_field(self, collectors):
+        config_id, result = _create(collectors["conf"], settings={"regions": []})
+        assert not result.success
+        assert "settings.regions" in _errors(result)
+        assert not RunConfiguration.objects.filter(entity_id=config_id).exists()
+
+    def test_unknown_field_refused_never_stripped(self, collectors):
+        _, result = _create(collectors["conf"], settings={"regions": ["a"], "extra": 1})
+        assert not result.success
+
+    def test_wrong_configurability_refused(self, collectors):
+        _, result = _create(collectors["fixed"])
+        assert not result.success
+        assert "configurability" in _errors(result)
+
+    def test_not_configurable_seed_accepted_with_empty_settings(self, collectors):
+        config_id, result = _create(collectors["fixed"], configurability="not_configurable", settings={})
+        assert result.success, _errors(result)
+        cfg = RunConfiguration.objects.get(entity_id=config_id)
+        assert (cfg.schema_id, cfg.schema_version) == ("", None)
+
+    def test_cap_refused_where_overlap_is_forbidden(self, collectors):
+        _, result = _create(collectors["fixed"], configurability="not_configurable", settings={}, max_concurrent_runs=2)
+        assert not result.success
+        assert "max_concurrent_runs" in _errors(result)
+
+    def test_arming_fields_closed_to_ordinary_writes(self, collectors):
+        config_id, result = _create(collectors["conf"])
+        assert result.success, _errors(result)
+        patch = _write([WriteOperation(verb="patch_node", target=config_id, payload={"name": "x"})])
+        assert patch.success, _errors(patch)
+        RunConfiguration.objects.get(entity_id=config_id)  # still readable
+
+    def test_two_configurations_of_one_configurable_collector(self, collectors):
+        _, a = _create(collectors["conf"])
+        _, b = _create(collectors["conf"], settings={"regions": ["eu-west-1"]})
+        assert a.success and b.success, _errors(a) + _errors(b)
+
+
+@pytest.mark.django_db
+class TestBatchCloseRules:
+    def test_configuration_without_an_edge_refused(self, collectors):
+        result = _write(
+            [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="run_configuration",
+                    entity_id=uuid.uuid7(),
+                    payload={"name": "orphan", "configurability": "configurable", "settings": {"regions": ["a"]}},
+                )
+            ]
+        )
+        assert not result.success
+        assert "0 live CONFIGURES edges" in _errors(result)
+
+    def test_two_targets_refused(self, collectors):
+        config_id = uuid.uuid7()
+        result = _write(
+            [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="run_configuration",
+                    entity_id=config_id,
+                    payload={"name": "two", "configurability": "configurable", "settings": {"regions": ["a"]}},
+                ),
+                WriteOperation(
+                    verb="create_edge",
+                    from_target=config_id,
+                    to_target=collectors["conf"].entity_id,
+                    edge_type="CONFIGURES",
+                ),
+                WriteOperation(
+                    verb="create_edge",
+                    from_target=config_id,
+                    to_target=collectors["other"].entity_id,
+                    edge_type="CONFIGURES",
+                ),
+            ]
+        )
+        assert not result.success
+
+    def test_retarget_refused_even_after_ending_the_old_edge(self, collectors):
+        config_id, created = _create(collectors["conf"])
+        assert created.success, _errors(created)
+        old = Edge.objects.get(from_entity_id=config_id, edge_type="CONFIGURES")
+        result = _write(
+            [
+                WriteOperation(verb="delete_edge", target=old.entity_id),
+                WriteOperation(
+                    verb="create_edge",
+                    from_target=config_id,
+                    to_target=collectors["other"].entity_id,
+                    edge_type="CONFIGURES",
+                ),
+            ]
+        )
+        assert not result.success
+        assert "fixed at creation" in _errors(result)
+        assert Edge.objects.filter(entity_id=old.entity_id, entity__deleted_at__isnull=True).exists()
+
+    def test_ending_the_only_edge_refused(self, collectors):
+        config_id, created = _create(collectors["conf"])
+        assert created.success, _errors(created)
+        old = Edge.objects.get(from_entity_id=config_id, edge_type="CONFIGURES")
+        result = _write([WriteOperation(verb="delete_edge", target=old.entity_id)])
+        assert not result.success
+
+    def test_second_configuration_of_not_configurable_refused(self, collectors):
+        _, first = _create(collectors["fixed"], configurability="not_configurable", settings={})
+        assert first.success, _errors(first)
+        _, second = _create(collectors["fixed"], configurability="not_configurable", settings={})
+        assert not second.success
+        assert "not configurable" in _errors(second)
+
+    def test_unrelated_batches_unaffected(self, collectors):
+        result = _write(
+            [
+                WriteOperation(
+                    verb="create_node", type_slug="schedule", payload={"name": "s", "cron_expression": "0 0 * * *"}
+                )
+            ]
+        )
+        assert result.success, _errors(result)

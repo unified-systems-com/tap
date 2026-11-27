@@ -215,6 +215,8 @@ A write that would leave a configuration's settings invalid against its componen
 
 The arming fields are not writable through this service (`req-tap-cares-runconfig-emitter-arming`).
 
+**Where it runs.** Every path writes through `write_batch`, so the rules live there, not only in a service: the row's write hook stamps the schema from the component it finds through its live `CONFIGURES` edge or the one the same batch is about to write, and `validate()` checks the settings, configurability, cap and arming fields, refusing per field; the edge rules run in the batch's pre-commit consistency phase (`req-grid-service-batch-precommit-consistency-8`). Settings are validated when a write sets them; a write that leaves them alone keeps the stored stamp, so a rename of a configuration at an older schema version is not refused (the run migrates it). A caller-supplied `schema_id` or `schema_version` is refused by the CRUD schema.
+
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |

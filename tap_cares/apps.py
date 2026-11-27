@@ -35,6 +35,17 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
+            # req-tap-cares-runconfig-edge: every RunConfiguration has exactly one, to the component
+            # it configures, written at creation and never retargeted (checked at batch close by
+            # tap_cares.run_configuration_consistency). Public: a plugin's not-configurable seed writes
+            # it in GRIFT through the component's natural key. The Emitter target joins with the
+            # emitter primitive (tap#1357).
+            "slug": "CONFIGURES",
+            "sources": [{"type": "run_configuration"}],
+            "targets": [{"type": "collector"}],
+            "identity": {"discriminators": []},
+        },
+        {
             # Scheduler edges — req-tap-cares-scheduler-edges.
             "slug": "SCHEDULED_TARGET",
             "sources": [{"type": "schedule"}],
@@ -108,6 +119,14 @@ class TapCaresConfig(AppConfig):
         from tap_plugins.base import register_edge_types_from_list
 
         register_edge_types_from_list(self.edge_types)
+
+        # Cross-row rules of run configurations (req-tap-cares-runconfig-edge, -validation,
+        # -not-configurable), checked in write_batch's pre-commit consistency phase so every
+        # write path is held to them: the CRUD API, the editor, GRIFT and boot.
+        from tap_cares.run_configuration_consistency import check_run_configurations
+        from tap_grid.batch_consistency import register_batch_check
+
+        register_batch_check("tap_cares.run_configuration", check_run_configurations)
 
         # Import the Steady Queue task module so its @recurring scheduler
         # tick is registered with steady_queue at startup. Steady Queue's
