@@ -270,14 +270,12 @@ RID: `req-dev-multisession-host-readiness`
 
 Status: `Implemented`
 
-Trace: `non-python` — scripts/spawn-session.sh
-
 Spawn's Step 0.1 verifies, on **every** run, that the host can actually carry a spawn — the first-run gate for a fresh machine and the every-run seatbelt against drift. Absorbed from the retired `scripts/stand-up.sh` so there is exactly one entry point and one implementation of the checks (the copy-drift between the two scripts — stand-up had silently lost the health gate — is the motivating scar).
 
 #### Implementation
 
 - **Toolchain (fail with the fix):** `git`, `python3`, and `docker` or `podman` on PATH (with no Docker CLI, a `docker`→`podman` forwarder is put on PATH and `podman compose` needs a compose provider — see [Container Engine Selection](#container-engine-selection)); Compose v2 present (the retired v1 binary is named as unsupported); `lsof` (the port-band probe reads nothing without it and would silently allocate a busy band — fail-loud belongs up front); daemon responsiveness within a bounded probe, with **distinct** messages for not-installed, not-running, the Linux permission/docker-group case, and a Podman socket that was chosen but is not answering.
-- **Layout seatbelt:** the primary clone must live at `~/tap-sessions/main`. Derived from git itself (`git worktree list --porcelain`, first entry — correct no matter which session worktree invoked spawn), compared physically (`pwd -P`) so symlinked homes don't false-positive. The failure message carries both repair paths: fresh re-clone into place, or `mv` an existing clone (git is location-independent). **Skipped when `WORKTREE_BASE` is overridden** — throwaway consumers (`scripts/gate-lean`) are not part of the durable layout.
+- **Layout seatbelt:** the primary clone must live at `~/tap-sessions/main`. Derived from git itself (`git worktree list --porcelain`, first entry — correct no matter which session worktree invoked spawn — read with a filter that consumes the whole list, because a reader that stops early makes git exit on SIGPIPE once the list passes one 4 KB write, and `pipefail` turns that into a failed spawn), compared physically (`pwd -P`) so symlinked homes don't false-positive. The failure message carries both repair paths: fresh re-clone into place, or `mv` an existing clone (git is location-independent). **Skipped when `WORKTREE_BASE` is overridden** — throwaway consumers (`scripts/gate-lean`) are not part of the durable layout.
 - **First-spawn detection:** no `~/tap-sessions/.registry` yet ⇒ first run on this host; used only for honest messaging (the one-time published-image download, and the 10–20-minute from-source FIPS build that only the offline/unpublished fallback takes — `spec-cicd-hardening.md` build-once artifact).
 - **Soft checks (warn, never block):** unset git identity (commits would carry an auto-derived name/email).
 - Nothing in the battery mutates the host; it is read-only and idempotent by construction.
@@ -290,6 +288,7 @@ Spawn's Step 0.1 verifies, on **every** run, that the host can actually carry a 
 | req-dev-multisession-host-readiness-2 | Layout Seatbelt | Implemented | A primary clone not at `~/tap-sessions/main` fails with both repair paths (re-clone vs `mv`); derived via git, compared physically; correct when invoked from a session worktree. | |
 | req-dev-multisession-host-readiness-3 | Throwaway Exemption | Implemented | The layout check is skipped when `WORKTREE_BASE` is overridden; toolchain checks still run. | gate-lean |
 | req-dev-multisession-host-readiness-4 | Read-Only Battery | Implemented | The battery mutates nothing; soft checks warn without blocking. | |
+| req-dev-multisession-host-readiness-5 | Seatbelt Survives A Long Worktree List | Implemented | The seatbelt reads the whole `git worktree list --porcelain` output, so a list longer than one 4 KB write cannot end the spawn on SIGPIPE under `pipefail`. | unified-systems-com/tap#1403: 29 worktrees (4,391 bytes) failed 3 spawns in a row with exit 141. |
 
 ### Container Engine Selection
 ----
