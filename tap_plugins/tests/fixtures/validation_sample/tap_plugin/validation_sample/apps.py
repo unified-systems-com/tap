@@ -18,8 +18,9 @@ class ValidationSampleConfig(TapPluginConfig):
         # this registration is purely to make the fixture a faithful, complete
         # plugin (one model + one edge + one collector).
         from tap_plugin.validation_sample.collectors.sample import SampleCollector
+        from tap_plugin.validation_sample.emitters.sample import SampleEmitter
 
-        from tap_cares.registry import register_collector
+        from tap_cares.registry import register_collector, register_emitter
 
         register_collector(
             key="sample",
@@ -30,4 +31,13 @@ class ValidationSampleConfig(TapPluginConfig):
                 "No-op collector for the validate_plugin fixture. Emits nothing and touches no "
                 "grid state; exists only so the fixture declares one collector like a real plugin."
             ),
+        )
+        # One no-op emitter, configurable, which the populated upgrade fixture configures, arms and
+        # runs (tap_boot.upgrade_fixture v2). Writes no grid node here (req-tap-plugin-load-v0-ready-readonly).
+        register_emitter(
+            key="sample_emitter",
+            scope="validation_sample",
+            cls=SampleEmitter,
+            name="Validation sample emitter",
+            description="No-op emitter for the validate_plugin fixture and the upgrade fixture. Sends nothing.",
         )

@@ -14,7 +14,13 @@ Written only through the service and GRIFT surface, never raw SQL or a direct OR
   as the bootloader, the way boot writes them;
 * the fixture's GRIFT documents (``upgrade_fixtures/v<N>/``: fixed ids; the second re-observes a
   node with a changed field and a changed dimension value), then service-layer patches and
-  tombstones, as the collector actor, which holds ``grid.delete``.
+  tombstones, as the collector actor, which holds ``grid.delete``;
+* from v2, the run records (:func:`_write_runs`): a configuration of the fixture plugin's emitter,
+  edited, armed (a revision pin) and edited again; a schedule targeting it and one targeting the
+  collector's seeded configuration; a collection run and an emission run, each pinning the
+  configuration revision it ran with. Through the configuration, schedule, arming and run
+  services, as a ``tap_admin`` operator made the way boot's auth phase makes the first admin
+  (``tap_auth.sync.ensure_initial_admin``), with the runs executed in-process.
 
 Versioned. :data:`FIXTURE_VERSION` names the document and the expectations below, and its
 batches' ``source`` records it in the database, so a fixture minted at one release (a dump of
@@ -31,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-FIXTURE_VERSION = 1
+FIXTURE_VERSION = 2
 FIXTURE_SOURCE = "tap_boot.upgrade_fixture.v{version}"
 #: The fixture's GRIFT documents, imported in name order (``01-create``, ``02-revise``, ...).
 DOCUMENTS = Path(__file__).resolve().parent / "upgrade_fixtures"
@@ -52,6 +58,21 @@ SEED_BETA = "01a0da4f-6389-73cf-998f-51db4f1b5b67"
 SEED_LINK = "01a0da4f-6389-73cf-998f-51dc1b9053fb"
 
 GAMMA_REVISIONS = ("Patched once through the service layer.", "Patched twice through the service layer.")
+
+#: v2's run records. The emitter configuration has a fixed id; the schedules are found by name and
+#: the runs by the configuration they pin, since their services mint the ids.
+EMITTER_KEY = "validation_sample:sample_emitter"
+COLLECTOR_KEY = "validation_sample:sample"
+EMITTER_CONFIGURATION = "01a223f8-6509-7742-b7ce-66f4d009da5b"
+#: The collector's not-configurable configuration, shipped by the plugin's seed.
+SEEDED_CONFIGURATION = "01a21f8c-7505-70b1-b312-97c1b020e214"
+EMITTER_SCHEDULE = "Upgrade fixture: emitter schedule"
+COLLECTOR_SCHEDULE = "Upgrade fixture: collector schedule"
+#: The emitter configuration's settings, revision by revision; it is armed between the second and third.
+LABELS = ("first", "second", "third")
+OPERATOR = "upgrade-fixture-operator"
+#: From which version the fixture writes the run records.
+RUNS_FROM = 2
 
 
 @dataclass(frozen=True)
@@ -100,6 +121,9 @@ EXPECTED: dict[int, tuple[Expected, ...]] = {
 }
 
 
+EXPECTED[2] = EXPECTED[1]
+
+
 class FixtureError(RuntimeError):
     """The fixture could not be written, or a database does not hold what it wrote."""
 
@@ -137,9 +161,10 @@ def write(version: int = FIXTURE_VERSION) -> None:
     """Populate this (freshly built, otherwise empty) database with fixture ``version``."""
     from django.core.management import call_command
 
-    from tap_auth.actors import BOOTLOADER, COLLECTOR, get_builtin_actor
+    from tap_auth.actors import BOOTLOADER, COLLECTOR, acting_as, get_builtin_actor
     from tap_auth.capabilities import IMPORT_GRIFT_CAPABILITY
     from tap_auth.enforcement import authorized
+    from tap_cares.registry import reconcile_collector_nodes, reconcile_emitter_nodes
     from tap_grid.caller_context import CallerContext
     from tap_grid.grift import grift_import
     from tap_grid.services import delete_edge_by_entity, delete_node, patch_node
@@ -150,6 +175,11 @@ def write(version: int = FIXTURE_VERSION) -> None:
     call_command("sync_auth", verbosity=0)
     bootloader = get_builtin_actor(BOOTLOADER)
     import_dimension_vocabulary(actor=bootloader)
+    # As boot does before any seed (tap_boot.orchestrator._reconcile_collectors): the plugin's run
+    # configuration seed names its collector's node, which only the reconcile writes.
+    with acting_as(bootloader):
+        reconcile_collector_nodes()
+        reconcile_emitter_nodes()
     try:
         plugin = resolve_tap_plugin(FIXTURE_PLUGIN)
     except PluginNotFound as exc:
@@ -172,9 +202,172 @@ def write(version: int = FIXTURE_VERSION) -> None:
         _check(delete_node(DELTA, reason="dropped_from_observation"), "tombstone node")
     with _step(collector, "tombstone edge", version):
         _check(delete_edge_by_entity(BETA_GAMMA, reason="dropped_from_observation"), "tombstone edge")
+    if version >= RUNS_FROM:
+        _write_runs()
     problems = verify(version)
     if problems:
         raise FixtureError("the fixture does not read back as written:\n" + "\n".join(problems))
+
+
+def _operator() -> Any:
+    """A ``tap_admin`` human, made by the op boot's auth phase uses for the first admin."""
+    import os
+    import secrets
+    from unittest import mock
+
+    from tap_auth.sync import ensure_initial_admin
+
+    env = {
+        "DJANGO_SUPERUSER_USERNAME": OPERATOR,
+        "DJANGO_SUPERUSER_EMAIL": f"{OPERATOR}@example.invalid",
+        "DJANGO_SUPERUSER_PASSWORD": secrets.token_urlsafe(24),
+    }
+    with mock.patch.dict(os.environ, env):
+        operator = ensure_initial_admin()
+    if operator is None:
+        raise FixtureError("could not make the fixture's operator")
+    return operator
+
+
+def _write_runs() -> None:
+    """v2: configurations with history and a revision pin, schedules, and one run of each kind."""
+    import uuid
+
+    from django.test import override_settings
+
+    from tap_auth.actors import acting_as
+    from tap_cares.models import Collector, Emitter, RunConfiguration
+    from tap_cares.services import (
+        arm_emitter,
+        create_run_configuration,
+        create_schedule,
+        run_collection,
+        run_emission,
+        update_run_configuration,
+    )
+    from tap_grid.caller_context import CallerContext
+
+    operator = _operator()
+    ctx = CallerContext(user=operator)
+    with acting_as(operator):
+        create_run_configuration(
+            component=EMITTER_KEY,
+            name="Upgrade fixture emitter configuration",
+            settings={"label": LABELS[0]},
+            entity_id=uuid.UUID(EMITTER_CONFIGURATION),
+            caller_context=ctx,
+        )
+        update_run_configuration(uuid.UUID(EMITTER_CONFIGURATION), settings={"label": LABELS[1]}, caller_context=ctx)
+        arm_emitter(EMITTER_CONFIGURATION, on=True, caller_context=ctx)
+        update_run_configuration(uuid.UUID(EMITTER_CONFIGURATION), settings={"label": LABELS[2]}, caller_context=ctx)
+        emitter_config = RunConfiguration.objects.get(entity_id=EMITTER_CONFIGURATION)
+        seeded = RunConfiguration.objects.get(entity_id=SEEDED_CONFIGURATION)
+        for name, configuration in ((EMITTER_SCHEDULE, emitter_config), (COLLECTOR_SCHEDULE, seeded)):
+            create_schedule(
+                name=name,
+                cron_expression="0 3 * * *",
+                run_configuration=configuration,
+                enabled=False,
+                caller_context=ctx,
+            )
+        # Run in this process: the fixture records finished runs, not tasks queued for a worker.
+        with override_settings(TASKS={"default": {"BACKEND": "django.tasks.backends.immediate.ImmediateBackend"}}):
+            run_collection(
+                Collector.objects.get(collector_registry=COLLECTOR_KEY), run_configuration=seeded, caller_context=ctx
+            )
+            run_emission(
+                Emitter.objects.get(emitter_registry=EMITTER_KEY),
+                dry_run=True,
+                run_configuration=emitter_config,
+                caller_context=ctx,
+            )
+
+
+def _history_settings(history_id: Any, configuration: str) -> Any:
+    """The settings of one history row of a configuration, or a marker when the row is not there."""
+    from tap_cares.models import RunConfiguration
+
+    row = RunConfiguration.history.filter(history_id=history_id, entity_id=configuration).first()
+    return row.settings if row is not None else "<no such history row>"
+
+
+def verify_runs() -> list[str]:
+    """Every way the v2 run records no longer mean what was written; empty when they do."""
+    from tap_cares.models import CollectionJob, EmissionJob, Emitter, RunConfiguration, Schedule
+    from tap_grid.models import Edge, Entity
+
+    problems: list[str] = []
+    config = RunConfiguration.objects.filter(entity_id=EMITTER_CONFIGURATION).first()
+    if config is None:
+        return [f"{EMITTER_CONFIGURATION}: the emitter configuration is missing"]
+    version = Entity.objects.get(id=EMITTER_CONFIGURATION).version
+    history = list(RunConfiguration.history.filter(entity_id=EMITTER_CONFIGURATION).order_by("history_id"))
+    if len(history) != version:
+        problems.append(f"emitter configuration: {len(history)} history row(s) for version {version}")
+    labels = [row.settings.get("label") for row in history]
+    if [label for i, label in enumerate(labels) if i == 0 or label != labels[i - 1]] != list(LABELS):
+        problems.append(f"emitter configuration: its history reads {labels}, expected the revisions {list(LABELS)}")
+    if config.settings != {"label": LABELS[-1]}:
+        problems.append(f"emitter configuration: settings {config.settings!r}")
+    if config.armed_history_id is None:
+        problems.append("emitter configuration: not armed (no armed_history_id)")
+    elif _history_settings(config.armed_history_id, EMITTER_CONFIGURATION) != {"label": LABELS[1]}:
+        problems.append(
+            f"emitter configuration: the arming pin {config.armed_history_id} resolves to "
+            f"{_history_settings(config.armed_history_id, EMITTER_CONFIGURATION)!r}, expected the {LABELS[1]!r} revision"
+        )
+    for name, target in ((EMITTER_SCHEDULE, EMITTER_CONFIGURATION), (COLLECTOR_SCHEDULE, SEEDED_CONFIGURATION)):
+        schedule = Schedule.objects.filter(name=name).first()
+        if schedule is None:
+            problems.append(f"schedule {name!r}: missing")
+            continue
+        targets = {
+            str(t)
+            for t in Edge.objects.filter(
+                from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET", entity__deleted_at__isnull=True
+            ).values_list("to_entity_id", flat=True)
+        }
+        if targets != {target}:
+            problems.append(f"schedule {name!r}: targets {sorted(targets)}, expected {target}")
+    # (label, the runs, the configuration they ran with, whether the run must pin a revision)
+    runs: list[tuple[str, Any, str, bool]] = [
+        (
+            "collection run",
+            CollectionJob.objects.filter(run_configuration_id=SEEDED_CONFIGURATION),
+            SEEDED_CONFIGURATION,
+            True,
+        ),
+        (
+            "emission run",
+            EmissionJob.objects.filter(run_configuration_id=EMITTER_CONFIGURATION),
+            EMITTER_CONFIGURATION,
+            False,
+        ),
+    ]
+    for label, jobs, configuration, pins in runs:
+        found = list(jobs)
+        if len(found) != 1:
+            problems.append(f"{label}: {len(found)} run(s) of configuration {configuration}, expected 1")
+            continue
+        job = found[0]
+        where = f"{label} {job.entity_id} (status {job.status!r})"
+        if job.finished_at is None:
+            problems.append(f"{where}: not finished")
+        if job.run_configuration_history_id is None:
+            if pins:
+                problems.append(f"{where}: pins no revision of {configuration}")
+        elif _history_settings(job.run_configuration_history_id, configuration) == "<no such history row>":
+            problems.append(
+                f"{where}: pins history row {job.run_configuration_history_id} of {configuration}, which is gone"
+            )
+    emitter = Emitter.objects.filter(emitter_registry=EMITTER_KEY).first()
+    if emitter is None:
+        problems.append(f"emitter {EMITTER_KEY}: missing")
+    else:
+        owned = Edge.objects.filter(from_entity_id=emitter.entity_id, edge_type="HAS_EMISSION_JOB").count()
+        if owned != 1:
+            problems.append(f"emitter {EMITTER_KEY}: {owned} HAS_EMISSION_JOB edge(s), expected 1")
+    return problems
 
 
 def recorded_version() -> int | None:
@@ -200,7 +393,9 @@ def verify(version: int | None = None, exempt: Mapping[str, Iterable[str]] | Non
     liveness and version; that its history holds exactly ``version`` rows (``req-grid-history-version``)
     and its latest row is the current one; a node's fields and that FLIP names, for each, a batch
     that exists; an edge's endpoints; a dimension value, resolved through the Dimension node its
-    key references.
+    key references. From v2, the run records too (:func:`verify_runs`): the configuration's
+    revisions and its arming pin, each schedule's target, and that each run is finished and its
+    pinned revision still resolves.
     """
     from tap_grid.models import Batch, Edge, Entity
     from tap_grid.registry import get_model_class
@@ -263,6 +458,8 @@ def verify(version: int | None = None, exempt: Mapping[str, Iterable[str]] | Non
                 problems.append(
                     f"{label}: dimension {DIMENSION} is {values.get(DIMENSION)!r}, expected {want.dimension!r} ({values})"
                 )
+    if version >= RUNS_FROM:
+        problems.extend(verify_runs())
     return problems
 
 
