@@ -127,9 +127,11 @@ class TapCaresConfig(AppConfig):
         # -not-configurable), checked in write_batch's pre-commit consistency phase so every
         # write path is held to them: the CRUD API, the editor, GRIFT and boot.
         from tap_cares.run_configuration_consistency import check_run_configurations
+        from tap_cares.schedule_consistency import check_schedule_writes
         from tap_grid.batch_consistency import register_batch_check
 
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
+        register_batch_check("tap_cares.schedules", check_schedule_writes)
 
         # Import the Steady Queue task module so its @recurring scheduler
         # tick is registered with steady_queue at startup. Steady Queue's

@@ -12,6 +12,7 @@ terminal state by the time `evaluate_tick(...)` returns.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -871,3 +872,49 @@ class TestTheLifecycleEdgesAreInternalOnly:
         assert result.success, result.errors
         has_fired.entity.refresh_from_db()
         assert has_fired.entity.deleted_at is not None
+
+
+def _schedule_operator(*capability_names: str) -> Any:
+    from tap_cares.tests.test_run_configuration_model import _operator
+
+    return _operator("grid.read", "grid.write", *capability_names)
+
+
+@pytest.mark.django_db
+class TestScheduleWritesAreGated:
+    """req-tap-cares-runconfig-capabilities-3, on the generic write path."""
+
+    def _write_as(self, user: Any, ops: list[Any]) -> Any:
+        from tap_grid.caller_context import CallerContext
+        from tap_grid.services import write_batch
+
+        return write_batch(ops, caller_context=CallerContext(user=user), batch_name="s", batch_description="s")
+
+    def _schedule(self, collector: Collector) -> Schedule:
+        return create_schedule(name="gated", cron_expression="0 6 * * *", run_configuration=_only_configuration(collector))
+
+    def test_changing_the_cron_needs_manage(self, collector):
+        from tap_grid.service_types import WriteOperation
+
+        schedule = self._schedule(collector)
+        op = WriteOperation(verb="patch_node", target=schedule.entity_id, payload={"cron_expression": "0 7 * * *"})
+        refused = self._write_as(_schedule_operator("cares.toggle_schedules"), [op])
+        assert not refused.success and "cares.manage_schedules" in str(refused.results[0].errors)
+        allowed = self._write_as(_schedule_operator("cares.manage_schedules"), [op])
+        assert allowed.success
+
+    def test_toggling_needs_toggle_not_manage(self, collector):
+        from tap_grid.service_types import WriteOperation
+
+        schedule = self._schedule(collector)
+        op = WriteOperation(verb="patch_node", target=schedule.entity_id, payload={"enabled": False})
+        refused = self._write_as(_schedule_operator("cares.manage_schedules"), [op])
+        assert not refused.success and "cares.toggle_schedules" in str(refused.results[0].errors)
+        assert self._write_as(_schedule_operator("cares.toggle_schedules"), [op]).success
+
+    def test_a_rename_needs_neither(self, collector):
+        from tap_grid.service_types import WriteOperation
+
+        schedule = self._schedule(collector)
+        op = WriteOperation(verb="patch_node", target=schedule.entity_id, payload={"name": "renamed"})
+        assert self._write_as(_schedule_operator(), [op]).success

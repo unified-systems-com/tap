@@ -486,8 +486,8 @@ All are grid-wide in v0. Because a configuration names its secret, `cares.config
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-runconfig-capabilities-1 | Configure Is Gated | In Development | An actor without `cares.configure` is refused every write to a `configurable` `RunConfiguration` or its `CONFIGURES` edge; with it, the write proceeds to validation; with or without it, a write to a `not_configurable` one is refused. | |
-| req-tap-cares-runconfig-capabilities-2 | Run A Chosen Configuration | Proposed | An actor with `cares.run_collectors` can run any configuration of any collector, and one with `cares.run_emitters` any configuration of any emitter; one without the capability cannot run any of that kind. | |
-| req-tap-cares-runconfig-capabilities-3 | Scheduling A Collector Configuration | Proposed | A `SCHEDULED_TARGET` write to a collector's configuration, or a change to `cron_expression` or `max_active_runs` on such a schedule, is refused for an actor without `cares.manage_schedules`; enabling or disabling it is refused for an actor without `cares.toggle_schedules`. No new capability gates collector schedules. | |
+| req-tap-cares-runconfig-capabilities-2 | Run A Chosen Configuration | In Development | An actor with `cares.run_collectors` can run any configuration of any collector, and one with `cares.run_emitters` any configuration of any emitter; one without the capability cannot run any of that kind. | |
+| req-tap-cares-runconfig-capabilities-3 | Scheduling A Collector Configuration | In Development | A `SCHEDULED_TARGET` write to a collector's configuration, or a change to `cron_expression` or `max_active_runs` on such a schedule, is refused for an actor without `cares.manage_schedules`; enabling or disabling it is refused for an actor without `cares.toggle_schedules`. No new capability gates collector schedules. | |
 | req-tap-cares-runconfig-capabilities-4 | Edits Are Ordinary Writes | Proposed | A configuration edit is recorded in history with its actor and batch like any other write; no separate audit batch is opened. | Emitter arming keeps its own audit batch. |
 | req-tap-cares-runconfig-capabilities-5 | Configure Carries Credential Choice | Proposed | The capability's description in `tap_auth.capabilities.json` states that `cares.configure` lets its holder bind a component to any loaded envelope of a declared kind; an actor with `cares.configure` can set a configuration's `secret_ref` to any such envelope and no narrower grant exists in v0. | Scoped per-credential grant: Issue# 1204 - tap. |
 
@@ -507,8 +507,8 @@ Whether a run may start beside others is `req-tap-cares-runconfig-concurrency`.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-self-test-1 | Hook Takes The Config | Proposed | Every collector's `self_test(config)` is called with the run's `CollectorConfig`, configurable or not; no no-argument form remains on `CollectorBase`. | |
-| req-tap-cares-runconfig-self-test-2 | Core Checks The Configuration First | Proposed | An invalid, unmigratable, contradictory or wrongly-targeted configuration, or one whose envelope does not resolve to a declared kind, ends a collection `misconfigured` with `RUN_CONFIGURATION_INVALID` without calling the hook; the job ends `FAILED` with no batch written. | |
+| req-tap-cares-runconfig-self-test-1 | Hook Takes The Config | In Development | Every collector's `self_test(config)` is called with the run's `CollectorConfig`, configurable or not; no no-argument form remains on `CollectorBase`. | |
+| req-tap-cares-runconfig-self-test-2 | Core Checks The Configuration First | In Development | An invalid, unmigratable, contradictory or wrongly-targeted configuration, or one whose envelope does not resolve to a declared kind, ends a collection `misconfigured` with `RUN_CONFIGURATION_INVALID` without calling the hook; the job ends `FAILED` with no batch written. | |
 | req-tap-cares-runconfig-self-test-3 | Emitter Twin | Proposed | An emission whose configuration fails the same checks closes `failed` with `failure_kind = misconfigured` and no attempt record. | |
 
 ## Emitter Arming Binds The Configuration

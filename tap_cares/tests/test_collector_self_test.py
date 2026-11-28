@@ -26,7 +26,7 @@ class BasicCollector(CollectorBase):
 
 
 def test_default_self_test_is_ready():
-    result = BasicCollector.self_test()
+    result = BasicCollector.self_test(fake_config())
 
     assert result.status.value == "ready"
     assert result.runnable is True
@@ -127,7 +127,7 @@ def test_service_self_test_reports_missing_runner():
         collector_registry="missing.scope:nope",
     )
 
-    result = self_test_collector(collector)
+    result = self_test_collector(collector, config=None)
 
     assert result.status.value == "error"
     assert result.runnable is False

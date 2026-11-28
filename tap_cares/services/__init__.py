@@ -24,6 +24,7 @@ from django.db import transaction
 
 from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
+from tap_cares.collectors.config import CollectorConfig
 from tap_cares.collectors.readiness import (
     CollectorReadinessStatus,
     CollectorSelfTestResult,
@@ -114,6 +115,7 @@ _RUNNER_UNAVAILABLE_SUMMARY = (
 def self_test_collector(
     collector: Collector,
     *,
+    config: CollectorConfig | None,
     caller_context: CallerContext | None = None,
 ) -> CollectorSelfTestResult:
     """Run a collector's readiness self-test and return a normalized result.
@@ -147,7 +149,12 @@ def self_test_collector(
         )
     else:
         try:
-            result = cls.self_test().with_collector_registry(collector.collector_registry)
+            if config is None:
+                raise RuntimeError(
+                    "a self-test needs the run's CollectorConfig: the hook receives the configuration the run "
+                    "will get (req-tap-cares-runconfig-self-test-1)"
+                )
+            result = cls.self_test(config).with_collector_registry(collector.collector_registry)
         except Exception as exc:  # noqa: BLE001
             logger.exception(
                 "[8797] collector_self_test_failed collector=%s registry=%s",

@@ -152,12 +152,14 @@ class CollectorBase(ABC):
         ...
 
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
-        """Return collector readiness diagnostics.
+    def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
+        """Return collector readiness diagnostics for the configuration the run will use.
 
-        Subclasses override this when they can validate configuration,
-        credentials, local tools, or read-only upstream reachability. The base
-        implementation only proves that a registered runner class exists.
+        Receives the same `CollectorConfig` the run gets: its settings and secret_ref
+        (req-tap-cares-runconfig-self-test-1); core has already checked the configuration itself.
+        Subclasses override this when they can validate configuration, credentials, local tools,
+        or read-only upstream reachability. The base implementation only proves that a registered
+        runner class exists.
         """
         return CollectorSelfTestResult.from_checks(
             [

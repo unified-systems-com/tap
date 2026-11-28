@@ -1,0 +1,84 @@
+"""Who may change when a collector runs, on every write path (req-tap-cares-runconfig-capabilities-3).
+
+`create_schedule` and `set_schedule_enabled` already authorize their capability. This batch-close
+check holds the same rule for the generic paths (the CRUD API, GRIFT): creating a schedule, writing
+its `SCHEDULED_TARGET` edge (a retarget included), or changing its `cron_expression` or
+`max_active_runs` needs `cares.manage_schedules`; changing `enabled` needs `cares.toggle_schedules`.
+No new capability gates collector schedules (owner ruling 2026-11-25). A plugin's own seed
+(`tap_grid.seed_scope`) is exempt, as its configuration seeds are: the bundle is reviewed code. So is
+the scheduler program actor, which the two gated services write as after authorizing the caller.
+What changed is read from the schedule's last two history rows, so the scheduler's own
+bookkeeping fields (`last_schedule_fired`, `enabled_at`) gate nothing.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from tap_grid.batch_consistency import ConsistencyFailure, TouchedEntities
+
+MANAGE = "cares.manage_schedules"
+TOGGLE = "cares.toggle_schedules"
+CODE = "schedule_write_refused"
+_MANAGED_FIELDS = ("cron_expression", "max_active_runs")
+
+
+def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
+    from tap_auth import policy
+    from tap_cares.models import Schedule
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.seed_scope import seeding_plugin
+
+    schedule_ids = set(
+        Schedule.all_objects.filter(entity_id__in=touched.node_ids).values_list("entity_id", flat=True)
+    )
+    if not schedule_ids or seeding_plugin() is not None:
+        return []
+    needs: dict[uuid.UUID, set[str]] = {}
+    for edge_id, (edge_type, from_id, _to) in touched.edges.items():
+        if edge_type == "SCHEDULED_TARGET" and edge_id in touched.written_ids and from_id in schedule_ids:
+            needs.setdefault(from_id, set()).add(MANAGE)
+    history = Schedule.history.model.objects
+    for schedule_id in schedule_ids & set(touched.written_ids):
+        rows: list[dict[str, Any]] = list(
+            history.filter(entity_id=schedule_id)
+            .order_by("-history_id")
+            .values("enabled", *_MANAGED_FIELDS, "history_type")[:2]
+        )
+        if not rows:
+            continue
+        latest = rows[0]
+        if latest["history_type"] == "+" or len(rows) == 1:
+            needs.setdefault(schedule_id, set()).add(MANAGE)
+            continue
+        before = rows[1]
+        if any(latest[f] != before[f] for f in _MANAGED_FIELDS):
+            needs.setdefault(schedule_id, set()).add(MANAGE)
+        if latest["enabled"] != before["enabled"]:
+            needs.setdefault(schedule_id, set()).add(TOGGLE)
+    ctx = get_caller_context()
+    if _is_scheduler_actor(ctx):
+        # create_schedule / set_schedule_enabled authorize the requesting actor, then write as the
+        # scheduler program actor; it is reachable only through those gates and the tick.
+        return []
+    failures: list[ConsistencyFailure] = []
+    for schedule_id in sorted(needs):
+        for capability in sorted(needs[schedule_id]):
+            if not policy.can(ctx, capability):
+                failures.append(
+                    ConsistencyFailure(
+                        schedule_id,
+                        CODE,
+                        f"this change to schedule {schedule_id} needs {capability}, which the actor does not hold "
+                        "(req-tap-cares-runconfig-capabilities-3)",
+                    )
+                )
+    return failures
+
+
+def _is_scheduler_actor(ctx: Any) -> bool:
+    from tap_auth.actors import SCHEDULER, get_builtin_actor
+
+    user = getattr(ctx, "user", None)
+    return user is not None and getattr(user, "pk", None) == getattr(get_builtin_actor(SCHEDULER), "pk", object())

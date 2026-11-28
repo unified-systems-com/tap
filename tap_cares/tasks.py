@@ -612,6 +612,40 @@ def _report_edge_authority(instance: Any, scoped_batch_id: str, record: Any) -> 
         )
 
 
+class _MISCONFIGURED(Exception):
+    """A run refused at start because of its configuration; already recorded on the job."""
+
+
+def _fail_misconfigured(job_entity_id: str, collector_registry: str, exc: Exception) -> None:
+    """Close a run misconfigured: a phase-1 failure carrying RUN_CONFIGURATION_INVALID (-self-test-2)."""
+    from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
+
+    summary = f"misconfigured: {_safe_summary(exc)}"[:_SUMMARY_CAP]
+    readiness = CollectorSelfTestResult.from_checks(
+        [
+            check_fail(
+                "RUN_CONFIGURATION_INVALID",
+                summary,
+                readiness_status=CollectorReadinessStatus.ERROR,
+                context={"collector_registry": collector_registry},
+            )
+        ],
+        summary=summary,
+        collector_registry=collector_registry,
+    ).with_checked_at(datetime.now(UTC))
+    _patch_job(
+        job_entity_id,
+        {
+            "status": CollectionJobStatus.FAILED.value,
+            "finished_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "results": dict(_EMPTY_RESULTS),
+            "self_test": readiness.to_dict(),
+        },
+    )
+    raise _MISCONFIGURED(summary) from exc
+
+
 def _run_collection_job(
     collector_entity_id: str,
     collection_job_entity_id: str,
@@ -651,11 +685,17 @@ def _run_collection_job(
                     f"collection job {collection_job_entity_id} names no run configuration; every run has one "
                     "(req-tap-cares-runconfig-selection-2)"
                 )
-            snapshot = take_snapshot(job.run_configuration_id, collector)
+            try:
+                snapshot = take_snapshot(job.run_configuration_id, collector)
+            except Exception as refused:
+                # Core checks the configuration before any component code: a refusal ends the run
+                # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
+                _fail_misconfigured(collection_job_entity_id, collector.collector_registry, refused)
             identity = code_identity(cls, collector.collector_registry)
     except Exception as exc:
-        # A missing Collector node or a configuration refused at start fails the job before
-        # phase 1; self_test never ran, so it is not written.
+        if isinstance(exc, _MISCONFIGURED):
+            raise
+        # A missing Collector node fails the job before phase 1; self_test never ran, so it is not written.
         _patch_job(
             collection_job_entity_id,
             {
@@ -685,13 +725,10 @@ def _run_collection_job(
         },
     )
     job.refresh_from_db()
-    if snapshot is not None and scoped_batch_id:
-        # The lifecycle batch was opened at enqueue, before any class was loaded; stamp it now, in
-        # place, from the class this worker loaded (req-tap-cares-collector-version-13). Only a
-        # verified batch: an unverified payload runs unscoped and stamps nothing.
-        from tap_cares.run_record import batch_stamp, stamp_lifecycle_batch
-
-        stamp_config = CollectorConfig(
+    # The one config this run's code receives: the self-test hook and the run both get it
+    # (req-tap-cares-runconfig-delivery-1, -self-test-1). None only when the class is not loaded.
+    config = (
+        CollectorConfig(
             collector_entity_id=collector.entity_id,
             collection_job_entity_id=uuid.UUID(str(collection_job_entity_id)),
             run_configuration_entity_id=snapshot.entity_id,
@@ -700,9 +737,18 @@ def _run_collection_job(
             settings=snapshot.settings,
             secret_ref=snapshot.secret_ref,
         )
+        if snapshot is not None
+        else None
+    )
+    if config is not None and scoped_batch_id:
+        # The lifecycle batch was opened at enqueue, before any class was loaded; stamp it now, in
+        # place, from the class this worker loaded (req-tap-cares-collector-version-13). Only a
+        # verified batch: an unverified payload runs unscoped and stamps nothing.
+        from tap_cares.run_record import batch_stamp, stamp_lifecycle_batch
+
         with _bookkeeping_scope("tap_cares.collector.stamp_lifecycle_batch"):
             assert cls is not None  # a snapshot is taken only for a loaded class
-            stamp_lifecycle_batch(scoped_batch_id, batch_stamp(stamp_config, cls, collector.collector_registry))
+            stamp_lifecycle_batch(scoped_batch_id, batch_stamp(config, cls, collector.collector_registry))
 
     # ------------------------------------------------------------------
     # Phase 1 — self-test. Default-on gate for every CollectionJob
@@ -714,7 +760,7 @@ def _run_collection_job(
     # ------------------------------------------------------------------
     from tap_cares.services import self_test_collector
 
-    readiness = self_test_collector(collector)
+    readiness = self_test_collector(collector, config=config)
     self_test_payload = readiness.to_dict()
 
     if not readiness.runnable:
@@ -764,17 +810,8 @@ def _run_collection_job(
         # Resolve the collector class and instantiate. The instance owns its
         # own accumulator state (self.results, self._produced_batches, self.summary).
         cls = get_collector(collector.collector_registry)
-        if snapshot is None:  # unreachable: phase 1 fails a run whose class is not loaded
+        if config is None:  # unreachable: phase 1 fails a run whose class is not loaded
             raise RuntimeError("no run-configuration snapshot was taken for this run")
-        config = CollectorConfig(
-            collector_entity_id=collector.entity_id,
-            collection_job_entity_id=uuid.UUID(str(collection_job_entity_id)),
-            run_configuration_entity_id=snapshot.entity_id,
-            run_configuration_history_id=snapshot.history_id,
-            run_configuration_version=snapshot.version,
-            settings=snapshot.settings,
-            secret_ref=snapshot.secret_ref,
-        )
         instance = cls(config)
         instance._loaded_registry_key = collector.collector_registry  # the batch stamp's registry key
         # Run the collector. It accumulates results/_produced_batches/summary on

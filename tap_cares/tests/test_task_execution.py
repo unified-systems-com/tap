@@ -241,7 +241,7 @@ class NotReadyCollector(_RunCountingCollector):
     """A collector whose self-test reports a non-runnable status."""
 
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
+    def self_test(cls, config: Any) -> CollectorSelfTestResult:
         return CollectorSelfTestResult.from_checks(
             [
                 check_fail(

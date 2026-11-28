@@ -475,3 +475,40 @@ class TestMigrationAtStart:
         ):
             _migrate_at_start(stale, check_declaration(Regional), {"regions": ["us-east-1"]}, 1, stale_version)
         assert RunConfiguration.objects.get(entity_id=cfg.entity_id).settings == {"regions": ["edited"]}
+
+
+SEEN_SELF_TEST: list[Any] = []
+
+
+class ChecksItsSettings(Regional):
+    """Its readiness hook sees the run's configuration (req-tap-cares-runconfig-self-test-1)."""
+
+    @classmethod
+    def self_test(cls, config: Any) -> Any:
+        SEEN_SELF_TEST.append(config)
+        return super().self_test(config)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestReadinessTakesTheConfiguration:
+    def test_the_hook_receives_the_runs_config(self, collectors):
+        register_collector(key="checks", cls=ChecksItsSettings, scope=SCOPE, name="rr checks", description="hook")
+        reconcile_collector_nodes()
+        create_run_configuration(component=f"{SCOPE}:checks", name="c", settings={"regions": ["ap-south-1"]})
+        SEEN_SELF_TEST.clear()
+        job = run_collection(cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:checks")))
+        assert job.status == CollectionJobStatus.SUCCESSFUL, job.summary
+        [hooked] = SEEN_SELF_TEST
+        assert hooked == SEEN[-1] and hooked.settings == {"regions": ["ap-south-1"]}
+
+    @pytest.mark.spec("req-tap-cares-runconfig-self-test-2")
+    def test_a_bad_configuration_ends_misconfigured_without_calling_the_hook(self, collectors):
+        register_collector(key="checks2", cls=ChecksItsSettings, scope=SCOPE, name="rr checks2", description="hook")
+        reconcile_collector_nodes()
+        cfg = create_run_configuration(component=f"{SCOPE}:checks2", name="c", settings={"regions": ["a"]})
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={"regions": []})  # type: ignore[misc]
+        SEEN_SELF_TEST.clear()
+        job = run_collection(cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:checks2")))
+        assert job.status == CollectionJobStatus.FAILED and job.summary.startswith("misconfigured")
+        assert job.self_test["checks"][0]["code"] == "RUN_CONFIGURATION_INVALID"
+        assert SEEN_SELF_TEST == []
