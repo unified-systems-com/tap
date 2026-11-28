@@ -14,13 +14,8 @@ import shlex
 import textwrap
 from pathlib import Path
 
-import pytest
-
 from tap.compat_floor import COMPAT_FLOOR
 from tap_plugins.validate.service import CheckResult, ValidationResult, validate_plugin
-
-#: The fixture plugin and the synthetic plugins below declare the floor; resolve the harness core at it.
-pytestmark = pytest.mark.usefixtures("core_at_floor")
 
 _MIN_TOML = (
     'manifest_version = "0"\nplugin_version = "0.1.0"\nslug = "test_plugin"\nname = "T"\n'

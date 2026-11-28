@@ -20,9 +20,6 @@ from tap_plugins.validate.service import (
     validate_plugin,
 )
 
-#: The fixture plugin and the synthetic plugins below declare the floor; resolve the harness core at it.
-pytestmark = pytest.mark.usefixtures("core_at_floor")
-
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "validation_sample"
 
 

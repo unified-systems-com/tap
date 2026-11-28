@@ -5,12 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from tap_plugins.validate_plugin.__main__ import main
-
-#: The fixture plugin and the synthetic plugins below declare the floor; resolve the harness core at it.
-pytestmark = pytest.mark.usefixtures("core_at_floor")
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "validation_sample"
 
