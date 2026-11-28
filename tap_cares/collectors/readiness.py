@@ -317,11 +317,12 @@ def _default_summary(
     status: CollectorReadinessStatus,
     checks: tuple[CollectorSelfTestCheck, ...],
 ) -> str:
+    # Neutral wording: an emitter's self-test returns this result type too (req-tap-cares-v0-emitter-27).
     if status == CollectorReadinessStatus.READY:
-        return "Collector self-test passed."
+        return "Self-test passed."
     if status == CollectorReadinessStatus.WARNING:
-        return "Collector self-test passed with warnings."
+        return "Self-test passed with warnings."
     failures = [check for check in checks if check.is_failure]
     if failures:
         return failures[0].message
-    return "Collector self-test did not pass."
+    return "Self-test did not pass."
