@@ -415,7 +415,7 @@ class TestCredentialEchoedInAnError:
         col = _register_and_fetch("echo", _EchoingCollector, scope="tap_cares.tests.fakes")
         job, (worker, failed) = self._run_on_a_worker(col)
         self._assert_nowhere(job, worker, failed)
-        assert "401 Client Error" in job.summary and "***REDACTED***" in job.summary
+        assert "401 Client Error" in job.summary and "***REDACTED(runtime)***" in job.summary
         from tap_cares.tasks import CollectionFailed
 
         assert [type(e) for e in worker.errors] == [CollectionFailed]

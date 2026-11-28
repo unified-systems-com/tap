@@ -246,6 +246,22 @@ def _parse_env_overrides(env: Mapping[str, str]) -> tuple[dict[str, str], str | 
     return per_logger, root_level
 
 
+def configure_script_logging(fmt: str = "%(asctime)s %(levelname)s %(name)s %(message)s") -> None:
+    """Logging for a settings-free entry point (preboot, initialize, product_image): stderr, scrubbed.
+
+    `logging.basicConfig` with a plain formatter would print a registered secret as is; every root
+    handler gets the scrubbing formatter, and an uncaught exception's traceback is scrubbed too
+    (req-tap-cares-secrets-masker-2).
+    """
+    import logging as std_logging
+
+    from tap.secret_masker import install_excepthooks, scrub_handlers
+
+    std_logging.basicConfig(level=std_logging.INFO, stream=sys.stderr, format=fmt)
+    scrub_handlers()
+    install_excepthooks()
+
+
 def build_logging_config(
     installed_apps: list[str],
     env: Mapping[str, str] | None = None,

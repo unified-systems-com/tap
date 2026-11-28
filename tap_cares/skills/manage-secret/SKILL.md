@@ -158,7 +158,12 @@ Never mark the credential itself. A field you are unsure about stays unmarked.
 The masker catches a registered value printed as itself, URL-encoded (`quote` / `quote_plus`),
 JSON- or `repr`-escaped, base64 (standard or URL-safe, padded or not), and a `user:secret` pair
 (the user half under a user-like key: `username`, `client_id`, `access_key_id`, ...) in the same
-forms, which covers HTTP Basic. Walk through how the consumer will **use** the credential, call by
+forms, which covers HTTP Basic. A value of 8 characters or more is also caught inside a longer
+base64 string (a password in `base64(user:password)` for a user under any key), with at most a few
+characters at each end left readable, and each line of a multi-line value of 8 characters or more
+is caught on its own. Unregistered, it catches the issuer-prefixed shapes in
+`tap.credential_patterns` (`github_pat_`, `ghp_`, `AKIA`/`ASIA`, `xox?-`, `AIza`, `sk-proj-`,
+`xai-`) and a whole PEM private-key block. Walk through how the consumer will **use** the credential, call by
 call, and ask whether what reaches a log, an exception or a record is one of those forms.
 
 **It does not cover these. Stop and escalate to the user if the plan involves any of them:**
@@ -166,14 +171,18 @@ call, and ask whether what reaches a log, an exception or a record is one of tho
 - **A credential minted at run time** from the stored one: an STS session token, an OAuth
   access or refresh token, a signed URL, a JWT built from a private key, a cookie. These never sit
   in an envelope. The consumer must call `tap.secret_masker.mask_value(token)` the moment it holds
-  one; say where in the plan that happens.
+  one; say where in the plan that happens. The shape patterns catch an `ASIA` key id, but not its
+  secret or session token, and most minted tokens carry no prefix: don't count on them.
 - **A transformed value**: an HMAC or other signature over the secret, a hash, a derived key, a
   value split across fields or truncated. A signature is safe to log only if it can't be replayed;
   ask.
 - **A non-string secret**: a numeric PIN, a key held as bytes, a nested structure the consumer
   reassembles. Only strings are registered.
-- **A pair the masker won't recognize**: a username stored under an unusual key, or a password in
-  another envelope. Rename the key to a user-like one, or call `mask_value` on the joined pair.
+- **A short secret inside an encoding**: a password under 8 characters inside
+  `base64(user:password)` for a user under an unusual key, or in another envelope, is not caught.
+  Rename the user key to a user-like one, or call `mask_value` on the joined pair.
+- **A short secret at all**: a value under 8 characters is masked wherever its text appears, even
+  inside other words (`admin` in `administrator`), and where the masks fall shows what it is. Ask.
 - **Output that bypasses logging**: `print`, writing to `sys.stdout`, a subprocess that echoes its
   arguments, a third-party library that writes to its own file or sends to its own service.
 - **A store the scrub doesn't reach**: any record, file or table the consumer writes exception text

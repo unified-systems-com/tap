@@ -496,6 +496,11 @@ from tap.logging import build_logging_config  # noqa: E402
 
 LOGGING = build_logging_config(INSTALLED_APPS)
 
+# An uncaught exception's traceback is scrubbed like a log line (req-tap-cares-secrets-masker-2).
+from tap.secret_masker import install_excepthooks  # noqa: E402
+
+install_excepthooks()
+
 MIDDLEWARE = [
     # Development-only: no-store on page responses so reloads pick up edits.
     # Outermost so it has the final say on Cache-Control; inert in the production

@@ -74,3 +74,26 @@ def check_secret_load_failures(app_configs: Any, **kwargs: Any) -> list[Any]:
             )
         )
     return messages
+
+
+@register()
+def check_log_handlers_scrub(app_configs: Any, **kwargs: Any) -> list[Any]:
+    """A live log handler whose formatter does not scrub secrets (req-tap-cares-secrets-masker-7).
+
+    A warning, not an error: a library that adds its own handler must not stop the boot, but its
+    lines are not masked, so it is named here. `TapCaresConfig.ready` logs the same list.
+    """
+    from tap.secret_masker import unscrubbed_handlers
+
+    return [
+        Warning(
+            f"Log handler without the scrubbing formatter: {handler}",
+            hint=(
+                "Its lines are written without masking secret values. Give it the "
+                "tap.secret_masker.ScrubbingFormatter (tap.secret_masker.scrub_handlers does it), "
+                "or route its logger to TAP's console handler."
+            ),
+            id="tap_cares.W002",
+        )
+        for handler in unscrubbed_handlers()
+    ]

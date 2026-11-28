@@ -181,6 +181,25 @@ jobs:
           '
           docker compose --env-file .env exec -T web cat /app/lane-summary.md >> "$GITHUB_STEP_SUMMARY"
 
+      # What the booted instance wrote, scanned for credential shapes (req-tap-cares-secrets-masker-8):
+      # the web container's log (boot, server, tasks) and its database (run records, task
+      # failures, every node). The masker should have scrubbed every registered value; this
+      # catches a credential nobody registered, in the same gate profile as the tree scan.
+      # After a red test lane too: a leak is worth knowing about either way.
+      - uses: ./.github/actions/install-gitleaks
+        if: ${{ !cancelled() }}
+      - name: Scan the instance's log and database for credentials
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/runtime-output"
+          mkdir -p "$out"
+          docker compose --env-file .env logs --no-color web > "$out/web.log" 2>&1
+          docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py dumpdata \
+            --natural-foreign -e contenttypes -e auth.permission -e sessions' > "$out/database.json"
+          # --redact so a true positive is not re-disclosed in a public CI log.
+          gitleaks dir "$out" --config .gitleaks.toml --no-banner --redact --exit-code 1
+
       - name: Dump web logs on failure
         if: failure()
         run: docker compose --env-file .env logs web | tail -200

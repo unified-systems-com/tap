@@ -16,7 +16,15 @@ import pytest
 import tap.secret_masker as masker
 from tap.logging import build_logging_config
 from tap.runtime_secrets import SecretEnvelope
-from tap.secret_masker import MASK, ScrubbingFormatter, declare_kind_schema, mask, mask_value, safe_exception_text
+from tap.secret_masker import (
+    MASK,
+    ScrubbingFormatter,
+    declare_kind_schema,
+    mask,
+    mask_value,
+    masked,
+    safe_exception_text,
+)
 
 TOKEN = "s3cr3t/t0k+en=&x"
 
@@ -35,18 +43,18 @@ def _envelope(data: dict[str, Any], kind: str = "test_kind") -> SecretEnvelope:
 class TestRegistration:
     def test_building_an_envelope_registers_its_values(self):
         _envelope({"token": TOKEN})
-        assert mask(f"auth {TOKEN} ok") == f"auth {MASK} ok"
+        assert mask(f"auth {TOKEN} ok") == f"auth {masked('test_kind.token')} ok"
 
     def test_a_tap_cares_secret_registers_its_values(self):
         from tap_cares.secrets.models import Secret, SecretRef
 
         Secret(SecretRef(scope="s", key="k"), "kind", "", {"nested": {"pat": TOKEN}}, {}, Path("/dev/null"))
-        assert MASK in mask(TOKEN)
+        assert mask(TOKEN) == masked("kind.nested.pat")
 
     def test_any_key_name_is_masked_not_only_sensitive_looking_ones(self):
         _envelope({"value": TOKEN, "list": ["other-secret-value"]})
-        assert mask(TOKEN) == MASK
-        assert mask("other-secret-value") == MASK
+        assert mask(TOKEN) == masked("test_kind.value")
+        assert mask("other-secret-value") == masked("test_kind.list.[]")
 
     def test_non_string_leaves_are_not_registered(self):
         _envelope({"port": 443, "verify": True})
@@ -57,11 +65,11 @@ class TestRegistration:
 
     def test_a_runtime_credential_is_masked_once_passed_to_mask_value(self):
         mask_value("minted-session-token")
-        assert mask("x-amz-security-token: minted-session-token") == f"x-amz-security-token: {MASK}"
+        assert mask("x-amz-security-token: minted-session-token") == f"x-amz-security-token: {masked('runtime')}"
 
     def test_a_longer_value_is_masked_whole_before_a_shorter_one_inside_it(self):
         _envelope({"a": "abc", "b": "xxabcxx"})
-        assert mask("xxabcxx") == MASK
+        assert mask("xxabcxx") == masked("test_kind.b")
 
 
 class TestVariants:
@@ -89,7 +97,7 @@ class TestVariants:
     def test_a_basic_auth_header_of_a_user_and_password_pair_is_masked(self):
         _envelope({"username": "svc", "password": "pw-123"})
         header = "Basic " + base64.b64encode(b"svc:pw-123").decode()
-        assert mask(f"Authorization: {header}") == f"Authorization: Basic {MASK}"
+        assert mask(f"Authorization: {header}") == f"Authorization: Basic {masked('test_kind.user:password')}"
 
 
 class TestNotSecretFields:
@@ -100,26 +108,26 @@ class TestNotSecretFields:
 
     def test_a_field_its_kind_marks_not_secret_stays_readable(self):
         _envelope({"token": TOKEN, "base_url": "https://api.example"})
-        assert mask("https://api.example") == MASK  # masked until the kind says otherwise
+        assert mask("https://api.example") == masked("test_kind.base_url")  # masked until the kind says otherwise
         declare_kind_schema("test_kind", self.SCHEMA)
-        assert mask(f"GET https://api.example {TOKEN}") == f"GET https://api.example {MASK}"
+        assert mask(f"GET https://api.example {TOKEN}") == f"GET https://api.example {masked('test_kind.token')}"
 
     def test_the_mark_belongs_to_its_kind_only(self):
         _envelope({"base_url": "https://api.example"}, kind="other_kind")
         declare_kind_schema("test_kind", self.SCHEMA)
-        assert mask("https://api.example") == MASK
+        assert mask("https://api.example") == masked("other_kind.base_url")
 
     def test_a_value_secret_in_any_envelope_stays_masked(self):
         _envelope({"base_url": "shared-value"})
         _envelope({"token": "shared-value"}, kind="other_kind")
         declare_kind_schema("test_kind", self.SCHEMA)
-        assert mask("shared-value") == MASK
+        assert mask("shared-value") == masked("other_kind.token")
 
     def test_nested_marks_are_followed(self):
         schema = {"properties": {"tls": {"properties": {"ca": {"x-tap-secret": False}, "key": {}}}}}
         _envelope({"tls": {"ca": "CA-PEM", "key": "KEY-PEM"}})
         declare_kind_schema("test_kind", schema)
-        assert mask("CA-PEM KEY-PEM") == f"CA-PEM {MASK}"
+        assert mask("CA-PEM KEY-PEM") == f"CA-PEM {masked('test_kind.tls.key')}"
 
 
 class TestLogging:
@@ -137,7 +145,7 @@ class TestLogging:
         _envelope({"token": TOKEN})
         logger, stream = self._logger()
         logger.info("[0000] token %s in %r", TOKEN, {"t": TOKEN})
-        assert TOKEN not in stream.getvalue() and MASK in stream.getvalue()
+        assert TOKEN not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
 
     def test_a_traceback_and_its_whole_chain_are_scrubbed(self):
         _envelope({"token": TOKEN})
@@ -173,7 +181,7 @@ class TestLogging:
 class TestSafeExceptionText:
     def test_type_and_message_scrubbed(self):
         _envelope({"token": TOKEN})
-        assert safe_exception_text(RuntimeError(f"bad {TOKEN}")) == f"RuntimeError: bad {MASK}"
+        assert safe_exception_text(RuntimeError(f"bad {TOKEN}")) == f"RuntimeError: bad {masked('test_kind.token')}"
 
     def test_extra_values_are_masked_too(self):
         assert safe_exception_text(RuntimeError("bad unregistered"), [{"t": "unregistered"}]) == (
@@ -206,7 +214,7 @@ class TestShortValueWarning:
     def test_a_short_unmarked_value_is_masked_and_warned_once(self, caplog):
         _envelope({"region": "us", "token": TOKEN})
         with caplog.at_level(logging.WARNING, logger="tap.secret_masker"):
-            assert mask("in us") == f"in {MASK}"
+            assert mask("in us") == f"in {masked('test_kind.region')}"
             mask("again us")
         warnings = [r for r in caplog.records if "shorter than 8" in r.getMessage()]
         assert len(warnings) == 1
@@ -226,3 +234,142 @@ class TestShortValueWarning:
         with caplog.at_level(logging.WARNING, logger="tap.secret_masker"):
             mask(TOKEN)
         assert not [r for r in caplog.records if "shorter than 8" in r.getMessage()]
+
+
+class TestQ15Fixes:
+    """The second prior-art sweep's findings (owner ruling 2026-11-28, cares-config Q15)."""
+
+    API_TOKEN = "ATATT3xFfGF0-jira-api-token-value"
+
+    # The password starts 0, 1 and 2 bytes into a base64 block for these three users.
+    @pytest.mark.parametrize("user", ["svc@x.io", "user@x.io", "admin@x.io"])
+    def test_basic_auth_for_a_user_under_any_key_hides_the_password(self, user):
+        _envelope({"email": user, "api_token": self.API_TOKEN})
+        header = base64.b64encode(f"{user}:{self.API_TOKEN}".encode()).decode()
+        text = mask(f"Authorization: Basic {header}")
+        assert header not in text and "REDACTED" in text
+        # What is left readable is at most the blocks the password shares with the user and the end.
+        readable = text.replace("Authorization: Basic ", "").split("***REDACTED")
+        leftover = "".join(part.split(")***")[-1] for part in readable)
+        assert len(leftover) <= 8
+
+    def test_a_short_value_gets_no_shifted_fragment(self):
+        _envelope({"pin": "1234567"})
+        from tap.secret_masker import variants
+
+        assert all(len(form) >= 7 for form in variants("1234567"))
+        assert mask(base64.b64encode(b"\x00\x001234567").decode()[4:]) == base64.b64encode(b"\x00\x001234567").decode()[4:]
+
+    def test_each_line_of_a_multiline_key_is_masked_alone(self):
+        body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+        pem = f"-----BEGIN PRIVATE KEY-----\n{body}\nshort\n-----END PRIVATE KEY-----"  # TAP-CREDENTIAL-OK: a test vector
+        _envelope({"private_key": pem})
+        assert mask(f"parse error at line 2: {body}") == f"parse error at line 2: {masked('test_kind.private_key')}"
+        assert mask("-----BEGIN CERTIFICATE-----") == "-----BEGIN CERTIFICATE-----"
+
+    def test_overlapping_secrets_leave_no_tail(self):
+        _envelope({"a": "alpha-bravo-charlie", "b": "charlie-delta-echo"})
+        assert mask("x alpha-bravo-charlie-delta-echo y") == f"x {masked('test_kind.a+test_kind.b')} y"
+
+    @pytest.mark.parametrize(
+        ("shape", "label"),
+        [
+            ("ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "github-token"),
+            ("AKIA" + "ABCDEFGHIJKLMNOP", "aws-access-key-id"),
+            ("xoxb-" + "1234567890-abcdefghij", "slack-token"),
+        ],
+    )
+    def test_an_unregistered_credential_shape_is_masked_by_pattern(self, shape, label):
+        assert mask(f"token={shape} next") == f"token={masked(label)} next"
+
+    def test_a_whole_private_key_block_is_masked_by_pattern(self):
+        block = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"  # TAP-CREDENTIAL-OK: a test vector
+        assert mask(f"key: {block} done") == f"key: {masked('private-key-block')} done"
+        assert mask(f"key: {block!r}") == f"key: '{masked('private-key-block')}'"
+
+    def test_a_mask_names_the_kind_and_field_never_the_value(self):
+        _envelope({"token": TOKEN}, kind="jira_token")
+        text = mask(f"sent {TOKEN}")
+        assert text == "sent ***REDACTED(jira_token.token)***" and TOKEN not in text
+
+    def test_an_unformattable_record_is_written_scrubbed(self, capsys):
+        _envelope({"token": TOKEN})
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(ScrubbingFormatter("%(message)s"))
+        logger = logging.getLogger("tap.tests.secret_masker.unformattable")
+        logger.handlers = [handler]
+        logger.propagate = False
+        logger.warning("[0000] two args %s %s", TOKEN)  # one argument short
+        written = stream.getvalue() + capsys.readouterr().err
+        assert TOKEN not in written and "unformattable log record" in written
+
+    def test_an_uncaught_exception_traceback_is_scrubbed(self, capsys):
+        from tap.secret_masker import _excepthook
+
+        _envelope({"token": TOKEN})
+        try:
+            raise RuntimeError(f"401 for {TOKEN}")
+        except RuntimeError as exc:
+            _excepthook(type(exc), exc, exc.__traceback__)
+        err = capsys.readouterr().err
+        assert "RuntimeError" in err and TOKEN not in err
+
+    def test_an_uncaught_thread_exception_is_scrubbed(self, capsys):
+        import threading
+
+        from tap.secret_masker import install_excepthooks
+
+        _envelope({"token": TOKEN})
+        previous = threading.excepthook
+        install_excepthooks()
+        try:
+            thread = threading.Thread(target=lambda: (_ for _ in ()).throw(RuntimeError(f"bad {TOKEN}")))
+            thread.start()
+            thread.join()
+        finally:
+            threading.excepthook = previous
+        err = capsys.readouterr().err
+        assert "RuntimeError" in err and TOKEN not in err
+
+    def test_a_script_handler_is_given_the_scrubbing_formatter(self):
+        from tap.secret_masker import scrub_handlers, unscrubbed_handlers
+
+        logger = logging.getLogger("tap.tests.secret_masker.script")
+        handler = logging.StreamHandler(io.StringIO())
+        handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        logger.handlers = [handler]
+        assert "tap.tests.secret_masker.script: StreamHandler" in unscrubbed_handlers()
+        scrub_handlers(logger)
+        assert isinstance(handler.formatter, ScrubbingFormatter)
+        assert handler.formatter._fmt == "%(levelname)s %(message)s"
+        assert "tap.tests.secret_masker.script: StreamHandler" not in unscrubbed_handlers()
+        logger.handlers = []
+
+    def test_a_registration_during_a_compile_is_never_lost(self):
+        """The compile race: a value registered before `mask` is called is always in its pattern."""
+        import threading
+
+        values = [f"race-value-{i:04d}-padding" for i in range(200)]
+        errors: list[str] = []
+
+        def register_then_mask(value: str) -> None:
+            mask_value(value)
+            if value in mask(f"[{value}]"):
+                errors.append(value)
+
+        threads = [threading.Thread(target=register_then_mask, args=(v,)) for v in values]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+
+    def test_the_source_credential_kind_leaves_host_and_username_readable(self):
+        from tap.plugin_source_auth import _DATA_SCHEMA_PATH, GITHUB_PAT_KIND
+
+        declare_kind_schema(GITHUB_PAT_KIND, json.loads(_DATA_SCHEMA_PATH.read_text()))
+        _envelope({"token": TOKEN, "host": "github.com", "username": "x-access-token"}, kind=GITHUB_PAT_KIND)
+        assert mask(f"github.com x-access-token {TOKEN}") == (
+            f"github.com x-access-token {masked(GITHUB_PAT_KIND + '.token')}"
+        )
