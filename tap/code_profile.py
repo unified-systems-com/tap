@@ -32,7 +32,7 @@ import argparse
 import io
 import json
 import re
-import subprocess
+import subprocess  # nosec B404 — read-only git plumbing as an argv list, never a shell
 import sys
 import tokenize
 from collections.abc import Iterable
@@ -603,7 +603,11 @@ class TrackedFile:
 
 
 def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True, check=True).stdout
+    # `git` from PATH, as tap's other git readers run it. Args are this module's fixed plumbing verbs plus either a
+    # sha `resolve_commit` verified or, in `resolve_commit` itself, the caller's rev after `--end-of-options`.
+    return subprocess.run(  # nosec B603 B607  # nosemgrep  # noqa: S603, S607
+        ["git", "-C", str(root), *args], input=stdin, capture_output=True, check=True
+    ).stdout
 
 
 def resolve_commit(root: Path, rev: str) -> str:

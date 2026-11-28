@@ -71,7 +71,7 @@ def _profile(root: Path, rev: str = "HEAD", top: int = 20) -> cp.Profile:
 
 
 def _run(root: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — running the module IS the test; argv is this interpreter, the module and the test's own flags, no shell  # nosec B603  # noqa: S603
         [sys.executable, "-m", "tap.code_profile", "--root", str(root), *args],
         cwd=REPO_ROOT,
         check=True,
