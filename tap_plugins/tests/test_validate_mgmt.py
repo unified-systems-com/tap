@@ -12,6 +12,9 @@ from django.core.management.base import CommandError
 
 from tap.plugin_testing import requires_plugins
 
+#: The fixture plugin and the synthetic plugins below declare the floor; resolve the harness core at it.
+pytestmark = pytest.mark.usefixtures("core_at_floor")
+
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "validation_sample"
 
 

@@ -116,9 +116,9 @@ refused at boot, by plugin CI and at plugin release, each naming what to declare
   `python -m tap.compat_floor --wheel <wheel> --slug <slug>` on the built wheel before it
   generates or signs anything, reading the manifest the wheel ships.
 - **Author-time surface.** The conformance checker gains a `requires_tap` structure
-  check (see `req-tap-plugin-extdev-conformance` / `req-tap-plugin-validate-compat`): absent
-  → **info** (recommend declaring it — non-fatal, since `requires_tap` is optional in
-  v0, so it must not fail even under `--strict`); present-but-unsatisfied-by-the-harness-core
+  check (see `req-tap-plugin-extdev-conformance` / `req-tap-plugin-validate-compat`) that
+  applies the same rule: absent, no single lower bound, or below `COMPAT_FLOOR` → fail, with
+  or without `--strict` (Q90b, 2026-11-28); present-but-unsatisfied-by-the-harness-core
   → fail, so the developer sees a real mismatch at author time in their own harness.
 
 #### Acceptance Criteria
@@ -128,7 +128,7 @@ refused at boot, by plugin CI and at plugin release, each naming what to declare
 | req-tap-plugin-extdev-compat-floor-1 | Manifest Field | In Development | `requires_tap` is an optional top-level PEP 440 specifier string; malformed values are rejected at parse time. | Extends `req-tap-plugin-manifest-v0-top`. |
 | req-tap-plugin-extdev-compat-floor-2 | Boot Refuses On Mismatch | In Development | A pre-boot gate raises `PrebootError` when the running core version is outside a plugin's declared `requires_tap`. | Fail-closed, not run-then-crash. |
 | req-tap-plugin-extdev-compat-floor-3 | Core Version Resolved Robustly | In Development | Core version resolves from installed metadata, falling back to `pyproject.toml` in the cloned-core harness. | |
-| req-tap-plugin-extdev-compat-floor-4 | Absent Or Below The Floor Is Refused | In Development | A plugin with no `requires_tap`, with a range that has no single lower bound, or with a lower bound below `COMPAT_FLOOR` is refused by the pre-boot gate (`PrebootError`), by plugin CI's harness resolution and by the plugin release lane, each naming `COMPAT_FLOOR` and what to declare. | `tap/compat_floor.py` (`tap/tests/test_compat_floor.py`), `tap/preboot.py` `_requires_tap_gate` (`tap/tests/test_preboot.py`), `tap/ci_harness.py`, `plugin-release-sbom.yml`. Was "Absent Is Allowed In v0" until the 0.6.0 compatibility break. Not yet moved: the conformance checker's `requires-tap` check still reports an absent floor as info (`req-tap-plugin-validate-compat`). |
+| req-tap-plugin-extdev-compat-floor-4 | Absent Or Below The Floor Is Refused | In Development | A plugin with no `requires_tap`, with a range that has no single lower bound, or with a lower bound below `COMPAT_FLOOR` is refused by the pre-boot gate (`PrebootError`), by plugin CI's harness resolution and by the plugin release lane, each naming `COMPAT_FLOOR` and what to declare. | `tap/compat_floor.py` (`tap/tests/test_compat_floor.py`), `tap/preboot.py` `_requires_tap_gate` (`tap/tests/test_preboot.py`), `tap/ci_harness.py`, `plugin-release-sbom.yml`. Was "Absent Is Allowed In v0" until the 0.6.0 compatibility break. The conformance checker's `requires-tap` check applies the same rule (`req-tap-plugin-validate-compat-1`, Q90b). |
 
 ### Shippable Conformance Gate
 ----
@@ -149,7 +149,7 @@ the external-developer conformance gate and closes the remaining gap.
   developer at no extra cost.
 - **Gap closed now:** a `requires_tap` structure check (`req-tap-plugin-validate-compat`)
   is added to the `structure` level so a declared compat floor is checked at author time
-  (absent is informational, not a failure — optional in v0),
+  (absent or below `COMPAT_FLOOR` fails, the rule boot applies),
   and the reusable CI (`req-tap-plugin-extdev-repo-ci`) invokes
   `python -m tap_plugins.validate_plugin --strict` as its conformance step. The
   standalone `structure` level needs no Django, so it runs in a bare checkout;
@@ -164,7 +164,7 @@ the external-developer conformance gate and closes the remaining gap.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-plugin-extdev-conformance-1 | Ships In Harness | Implemented | The checker lives in `tap_plugins/` and travels with a cloned-core harness. | Already true. |
-| req-tap-plugin-extdev-conformance-2 | Compat Check Added | In Development | The `structure` level checks `requires_tap` (absent → info/non-fatal; declared-but-unsatisfied → fail). | New: `req-tap-plugin-validate-compat`. |
+| req-tap-plugin-extdev-conformance-2 | Compat Check Added | In Development | The `structure` level checks `requires_tap` (absent, no single lower bound or below `COMPAT_FLOOR` → fail; declared-but-unsatisfied → fail). | New: `req-tap-plugin-validate-compat`. |
 | req-tap-plugin-extdev-conformance-3 | CI Runs It Strict | In Development | The reusable per-repo CI runs `validate_plugin --strict` as its conformance step. | Wired by `req-tap-plugin-extdev-repo-ci`. |
 | req-tap-plugin-extdev-conformance-4 | Single Source Of Truth | Implemented | Conformance reuses TAP's real validation codepaths; no divergent second checker. | `req-tap-plugin-validate-codepaths`. |
 

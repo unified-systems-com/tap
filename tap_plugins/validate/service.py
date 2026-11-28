@@ -1407,26 +1407,24 @@ def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version
     ``req-tap-plugin-extdev-compat-floor`` (the VS Code ``engines.vscode`` model): a plugin
     declares the range of core (``tap``) versions it supports; the pre-boot gate refuses
     a mismatch at standup. This author-time check surfaces the same thing in the
-    developer's own cloned-core harness — a declared floor the harness core does *not*
-    satisfy is a failure, so the developer sees the mismatch before release rather than
-    at their users' boot. An absent floor is informational only: ``requires_tap`` is
-    optional in v0 (``req-tap-plugin-extdev-compat-floor-4``), so absence must NOT fail — not
-    even under ``--strict`` (a warning would, and strict is the reusable-CI conformance
-    gate). It tightens to a warning/failure in a later version once every TAP-owned plugin
-    declares one. The specifier itself is already validated at manifest parse (a malformed
-    value fails the manifest-parse check upstream), so here it is either None or well-formed.
+    developer's own cloned-core harness, so the developer sees it before release rather than
+    at their users' boot. It fails, under ``--strict`` or not, on the rule boot, plugin CI and
+    plugin release apply (``tap.compat_floor.requires_tap_problem``,
+    ``req-tap-plugin-extdev-compat-floor-4``): a plugin that declares no ``requires_tap``, a
+    range with no single lower bound, or a lower bound below ``COMPAT_FLOOR``. A declared floor
+    the harness core does not satisfy fails too. The specifier itself is already validated at
+    manifest parse (a malformed value fails the manifest-parse check upstream), so here it is
+    either None or well-formed.
     """
+    from tap.compat_floor import requires_tap_problem
     from tap.core_version import CoreVersionError, core_satisfies_requires_tap, core_tap_version
 
     check = CheckResult(id="requires-tap", name="Compatibility floor (requires_tap) is declared and satisfied")
 
     requires_tap = getattr(manifest, "requires_tap", None)
-    if requires_tap is None:
-        check.info(
-            "no requires_tap declared (optional in v0) — recommend declaring the range of TAP core "
-            'versions this plugin supports (e.g. requires_tap = ">=0.1,<0.2") so an incompatible core '
-            "is refused at boot"
-        )
+    problem = requires_tap_problem(requires_tap)
+    if requires_tap is None or problem is not None:  # an absent floor always has a problem
+        check.fail(f"plugin {problem}")
         result.checks.append(check)
         return
 
