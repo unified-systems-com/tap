@@ -21,6 +21,21 @@ from tap.host_syntax_floor import host_modules, parses_at_floor
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _repo_is_a_readable_checkout() -> bool:
+    """False inside a worktree session stack, whose `.git` file points at a host path the container does not mount."""
+    try:
+        cp.resolve_commit(REPO_ROOT, "HEAD")
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return True
+
+
+# The tests that profile this repository's own HEAD need git to read it; CI has a real checkout and runs them.
+needs_repo_checkout = pytest.mark.skipif(
+    not _repo_is_a_readable_checkout(), reason="git cannot read this repository's HEAD here (a worktree stack)"
+)
+
+
 def _git(root: Path, *args: str) -> str:
     env = {
         "GIT_AUTHOR_NAME": "t",
@@ -138,6 +153,7 @@ def test_the_profiler_is_a_host_module_at_the_floor() -> None:
 
 
 @pytest.mark.spec("req-dev-code-profile-kinds-1")
+@needs_repo_checkout
 def test_every_tracked_file_lands_in_exactly_one_kind() -> None:
     profile = _profile(REPO_ROOT)
     totals = profile["totals"]
@@ -269,6 +285,7 @@ def test_python_line_classes_and_structure() -> None:
 
 
 @pytest.mark.spec("req-dev-code-profile-lines-1")
+@needs_repo_checkout
 def test_python_counts_agree_with_ast_on_every_file_at_head() -> None:
     """The tokenize counts are an independent derivation; ast on 3.14 is the oracle."""
     files = [f for f in cp.read_tree(REPO_ROOT, cp.resolve_commit(REPO_ROOT, "HEAD")) if f.language == "python"]
