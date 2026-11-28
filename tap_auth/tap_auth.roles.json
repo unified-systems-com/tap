@@ -21,7 +21,7 @@
       ]
     },
     "tap_bootloader": {
-      "description": "The bootloader program actor's least-privilege boot bundle: everything boot needs and no more. Deliberately EXCLUDES destructive grid demolition (grid.purge, grid.delete) so a boot bug cannot nuke the grid, and ai.delegate (boot does not delegate). Program-only — never grantable to a person via login config. See spec-tap-boot-v0 req-boot-phases.",
+      "description": "The bootloader program actor's least-privilege boot bundle: everything boot needs and no more. Deliberately EXCLUDES destructive grid demolition (grid.purge, grid.delete) so a boot bug cannot nuke the grid, and ai.delegate (boot does not delegate). Program-only — never grantable to a person via login config. Holds cares.configure to apply a profile's own configurations section (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a): those entries are the profile author's, reviewed with the profile, and a not-configurable configuration or an arming field stays refused in the write path. See spec-tap-boot-v0 req-boot-phases.",
       "capabilities": [
         "grid.read",
         "grid.write",
@@ -33,7 +33,8 @@
         "plugins.manage",
         "cares.run_collectors",
         "cares.reconcile_collectors",
-        "cares.reconcile_emitters"
+        "cares.reconcile_emitters",
+        "cares.configure"
       ],
       "assignable_to": [
         "program"

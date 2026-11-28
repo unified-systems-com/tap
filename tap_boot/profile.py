@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/3b12fcd21ace (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/c0d1c22dd392 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@823e36f75ade/3b12fcd21ace (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@823e36f75ade/c0d1c22dd392 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -37,6 +37,7 @@ __all__ = [
     "SeedPluginStep",
     "FireCollectorStep",
     "RequiredSecret",
+    "ProfileConfiguration",
     "BootProfile",
     "PopulationStep",
     "DEFAULT_ON_FAILURE",
@@ -104,8 +105,34 @@ class FireCollectorStep:
     # Bare "scope:key" references into the profile's required_secrets manifest
     # (req-boot-required-secrets-2). Strings, not objects, by design.
     secrets: tuple[str, ...] = ()  # TAP-SECRET-FLOW: scope:key references, never values
+    # The run configuration to fire, by entity_id; required when the collector has more than one
+    # (req-tap-cares-runconfig-selection-2). None: the collector's only configuration.
+    configuration: str | None = None
 
     type: str = "fire-collector"
+
+
+@dataclass(frozen=True)
+class ProfileConfiguration:
+    """One entry of the profile's `configurations` section (req-tap-cares-runconfig-boot).
+
+    A run configuration of a configurable collector or emitter, applied by `entity_id` at every
+    boot. `component_type` is "collector" or "emitter", `component` its registry key.
+    """
+
+    entity_id: str
+    component_type: str
+    component: str
+    name: str
+    settings: dict[str, Any]
+    enabled: bool
+    description: str = ""
+    secret: str = ""  # TAP-SECRET-FLOW: a scope:key reference, never a value
+    note: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"configuration:{self.entity_id} ({self.component_type} {self.component})"
 
 
 PopulationStep = SeedPluginStep | FireCollectorStep
@@ -135,10 +162,18 @@ class BootProfile:
     # Declared secret requirements (req-boot-required-secrets). Kept coherent with
     # the steps' `secrets` refs by _validate_secret_coherence at load.
     required_secrets: tuple[RequiredSecret, ...] = ()  # TAP-SECRET-FLOW: declarations, never values
+    # The `configurations` section (req-tap-cares-runconfig-boot).
+    configurations: tuple[ProfileConfiguration, ...] = ()
+
+    @property
+    def enabled_configurations(self) -> tuple[ProfileConfiguration, ...]:
+        return tuple(c for c in self.configurations if c.enabled)
 
     @property
     def has_population(self) -> bool:
-        return bool(self.steps)
+        # Configurations apply inside the population phase (req-tap-cares-runconfig-boot), so a
+        # profile carrying only configurations still has one.
+        return bool(self.steps or self.configurations)
 
     @property
     def has_auth(self) -> bool:
@@ -225,6 +260,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
                     timeout_seconds=raw.get("timeout_seconds"),
                     note=raw.get("note", ""),
                     secrets=tuple(raw.get("secrets", [])),
+                    configuration=raw.get("configuration"),
                 )
             )
 
@@ -241,6 +277,20 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         required_secrets=tuple(
             RequiredSecret(scope=e["scope"], key=e["key"], kind=e["kind"], note=e["note"])
             for e in data.get("required_secrets", [])
+        ),
+        configurations=tuple(
+            ProfileConfiguration(
+                entity_id=e["entity_id"],
+                component_type="collector" if "collector" in e else "emitter",
+                component=e["collector"] if "collector" in e else e["emitter"],
+                name=e["name"],
+                settings=dict(e["settings"]),
+                enabled=e["enabled"],
+                description=e.get("description", ""),
+                secret=e.get("secret", ""),
+                note=e.get("note", ""),
+            )
+            for e in data.get("configurations", [])
         ),
     )
     _validate_secret_coherence(profile)
@@ -269,7 +319,24 @@ def _validate_secret_coherence(profile: BootProfile) -> None:
             f"Boot profile '{profile.profile_id}': duplicate required_secrets entr(y/ies): {', '.join(dupes)}."
         )
 
+    ids = [c.entity_id for c in profile.configurations]
+    duplicated = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicated:
+        raise BootProfileError(
+            f"Boot profile '{profile.profile_id}': configurations entr(y/ies) share an entity_id: "
+            f"{', '.join(duplicated)} (req-tap-cares-runconfig-boot)."
+        )
+
     referenced: set[str] = set()
+    for entry in profile.enabled_configurations:
+        if entry.secret:
+            referenced.add(entry.secret)
+            if entry.secret not in declared:
+                raise BootProfileError(
+                    f"Boot profile '{profile.profile_id}': {entry.label} names secret '{entry.secret}' but "
+                    "required_secrets declares no such entry (req-boot-required-secrets-3). "
+                    "Add the entry (scope/key/kind + least-privilege note)."
+                )
     for step in profile.enabled_steps:
         refs = getattr(step, "secrets", ())
         for ref in refs:
@@ -285,7 +352,7 @@ def _validate_secret_coherence(profile: BootProfile) -> None:
     if stale:
         raise BootProfileError(
             f"Boot profile '{profile.profile_id}': required_secrets entr(y/ies) referenced by no enabled "
-            f"step: {', '.join(stale)} (req-boot-required-secrets-4). Remove the stale entr(y/ies) — "
+            f"step or configuration: {', '.join(stale)} (req-boot-required-secrets-4). Remove the stale entr(y/ies) — "
             "disabling a step drops its requirement."
         )
 

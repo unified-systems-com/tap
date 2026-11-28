@@ -49,7 +49,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-self-test | [Readiness Takes The Configuration](#readiness-takes-the-configuration) | Proposed | Core's `misconfigured` check on every run of either kind; a collector's `self_test(config)` takes the configuration |
 | req-tap-cares-runconfig-emitter-arming | [Emitter Arming Binds The Configuration](#emitter-arming-binds-the-configuration) | Proposed | Arming moves to the configuration and binds code identity, revision and secret ref; any change re-arms; seeding never arms |
 | req-tap-cares-runconfig-web | [Web Surfaces](#web-surfaces) | Proposed | Configuration list and page, typed editor, "Not configurable" label, seeded warning, Run per configuration on the CARES landing page, configuration column on job tables |
-| req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | Proposed | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
+| req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
 | req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, the configuration reference as a dimension, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
@@ -568,9 +568,9 @@ The pages are hosted by the Administrivia plugin (`req-tap-cares-administrivia-o
 ----
 RID: `req-tap-cares-runconfig-boot`
 
-Status: `Proposed`
+Status: `In Development`
 
-A boot profile may carry a top-level `configurations` section: a list of entries, each with its own author-minted UUIDv7 `entity_id` (`req-tap-cares-runconfig-model-4`), its component by registry key, and `name`, `description`, `settings` and an optional `secret` (`"scope:key"`). An entry is for a configurable collector or emitter; one for a not-configurable component is refused. Preflight validates every enabled entry offline (no network, in the container) against the component's `CONFIG_SCHEMA` before any grid mutation, and an entry's `secret` must resolve to the profile's `required_secrets` like a step's ref (`req-boot-required-secrets-3`). Apply creates or updates each configuration by its `entity_id` through the configuration service; an unchanged entry writes nothing. Each entry is applied before the first enabled `fire-collector` step of its component, or at the end of the population phase when none fires it, and it wins over a plugin-seeded configuration with the same `entity_id`. A `fire-collector` step names its `configuration` by `entity_id` when its collector has more than one.
+A boot profile may carry a top-level `configurations` section: a list of entries, each with its own author-minted UUIDv7 `entity_id` (`req-tap-cares-runconfig-model-4`), its component by registry key as exactly one of `collector` or `emitter`, and `name`, `description`, `settings`, `enabled` and an optional `secret` (`"scope:key"`). An entry is for a configurable collector or emitter; one for a not-configurable component is refused. Preflight validates every enabled entry offline (no network, in the container) against the component's `CONFIG_SCHEMA` before any grid mutation, and an entry's `secret` must resolve to the profile's `required_secrets` like a step's ref (`req-boot-required-secrets-3`). Apply creates or updates each configuration by its `entity_id` through the configuration service, under the bootloader, which holds `cares.configure` for this; an unchanged entry writes nothing. Entries are applied in the early step with the plugins' run-configuration bundles, after them and before the live collector preflight (`req-tap-cares-runconfig-seed-guard-6`, owner ruling 2026-11-28 cares-config Q16b), so an entry wins over a plugin-seeded configuration with the same `entity_id`. No entry arms an emitter. A `fire-collector` step names its `configuration` by `entity_id` when its collector has more than one.
 
 A plugin may GRIFT-seed configurations in its seed bundles: default configurations of its configurable collectors, and the one `not_configurable` configuration of each of its not-configurable collectors and emitters (`req-tap-cares-runconfig-not-configurable`). It may not seed a configurable emitter's configuration (`req-tap-cares-runconfig-emitter-arming`). The checks on seeds are `req-tap-cares-runconfig-seed-guard`.
 
@@ -582,10 +582,10 @@ The `fire-collector` step's `secrets` field stays a list of strings (`tap_boot/s
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-boot-1 | Offline Preflight | Proposed | A profile entry whose settings fail its component's `CONFIG_SCHEMA`, or that names a not-configurable component, aborts boot in preflight, before any grid write, naming the entry and field. | |
-| req-tap-cares-runconfig-boot-2 | Idempotent Apply | Proposed | Booting the same profile twice writes each configuration once, under its `entity_id`; a changed entry writes one new revision. | `req-boot-idempotent`. |
+| req-tap-cares-runconfig-boot-1 | Offline Preflight | In Development | A profile entry whose settings fail its component's `CONFIG_SCHEMA`, that names a not-configurable or unregistered component, or whose `secret` is not loaded or is of a kind its component does not accept, aborts boot in preflight, before any grid write, naming the entry and field. | Owner ruling 2026-11-28 (cares-config Q20a): P6 ships in v0.6.0. |
+| req-tap-cares-runconfig-boot-2 | Idempotent Apply | In Development | Booting the same profile twice writes each configuration once, under its `entity_id`; a changed entry writes one new revision. | `req-boot-idempotent`. |
 | req-tap-cares-runconfig-boot-3 | Plugin Seeds | Proposed | A plugin seed bundle can create a configuration of its own configurable collector and the `not_configurable` configuration of its own not-configurable collector or emitter; a bundle configuration of a configurable emitter is refused. | |
-| req-tap-cares-runconfig-boot-4 | Step Secrets Stay Strings | Proposed | The `fire-collector` step's `secrets` schema is unchanged; settings never appear on a step. | |
+| req-tap-cares-runconfig-boot-4 | Step Secrets Stay Strings | In Development | The `fire-collector` step's `secrets` schema is unchanged; settings never appear on a step. A step may name its `configuration` by `entity_id`, and boot fires and self-tests it with that configuration. | |
 
 ## Deferred Configuration Work
 ----
