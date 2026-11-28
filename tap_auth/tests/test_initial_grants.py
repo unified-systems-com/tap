@@ -35,7 +35,7 @@ class TestRoleAssignmentModel:
 
     def test_program_assignable_excludes_viewer_includes_actors(self):
         assert roles.PROGRAM_ASSIGNABLE_ROLES == frozenset(
-            {"tap_admin", "tap_bootloader", "tap_cares.collector", "tap_cares.scheduler"}
+            {"tap_admin", "tap_bootloader", "tap_cares.collector", "tap_cares.emitter", "tap_cares.scheduler"}
         )
 
     def test_admin_is_assignable_to_both(self):
@@ -48,7 +48,7 @@ class TestRoleAssignmentModel:
         assert spec.capabilities == ("grid.read", "files.read")
 
     def test_program_only_roles_are_not_login_grantable(self):
-        for key in ("tap_bootloader", "tap_cares.collector", "tap_cares.scheduler"):
+        for key in ("tap_bootloader", "tap_cares.collector", "tap_cares.emitter", "tap_cares.scheduler"):
             assert not roles.is_login_grantable(key)
 
     def test_unknown_role_is_not_login_grantable(self):

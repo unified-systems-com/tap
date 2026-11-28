@@ -1,0 +1,113 @@
+"""The run convention's model mixin (req-tap-cares-run-node, req-tap-cares-run-lifecycle).
+
+`RunMixin` contributes the shared lifecycle fields every run node type carries. A run node type is
+an ordinary `BaseModel` that also inherits it; the plugin adds its own fields beside them. The
+`open_run` helper, the mop-up and the abort clean-up live in `tap_cares.run_lifecycle`.
+
+Spec: tap_cares/specs/spec-tap-cares-run.md
+"""
+
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+from django.db import models
+
+
+class RunStatus(models.TextChoices):
+    """The four run states (req-tap-cares-run-lifecycle-2). Terminal is sticky."""
+
+    RUNNING = "running", "Running"
+    COMPLETE = "complete", "Complete"
+    FAILED = "failed", "Failed"
+    ABANDONED = "abandoned", "Abandoned"
+
+
+TERMINAL_RUN_STATUSES = (RunStatus.COMPLETE, RunStatus.FAILED, RunStatus.ABANDONED)
+
+
+class ClosedBy(models.TextChoices):
+    RUN = "run", "The run"
+    MOP_UP = "mop_up", "The mop-up"
+
+
+class CleanupStatus(models.TextChoices):
+    """Abort clean-up states (req-tap-cares-run-abort-cleanup). Empty when no clean-up is involved."""
+
+    PENDING = "pending", "Pending"
+    ENQUEUED = "enqueued", "Enqueued"
+    SUCCEEDED = "succeeded", "Succeeded"
+    FAILED = "failed", "Failed"
+    REFUSED = "refused", "Refused"
+
+
+# Core's failure kinds; the list is open, and a plugin documents its own (req-tap-cares-run-node).
+FAILURE_ERROR = "error"
+FAILURE_INVALID_OUTPUT = "invalid_output"
+FAILURE_ABANDONED = "abandoned"
+FAILURE_CANCELLED = "cancelled"
+FAILURE_DEADLINE_EXCEEDED = "deadline_exceeded"
+
+
+# The mixin's fields as the CRUD schema states them, for a run type to merge into its own
+# FIELD_CRUD_SCHEMA so the trusted-internal patch path can write them.
+RUN_FIELD_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
+    "status": {"type": "string", "enum": [s.value for s in RunStatus]},
+    "started_at": {"type": ["string", "null"], "format": "date-time"},
+    "finished_at": {"type": ["string", "null"], "format": "date-time"},
+    "owner_job_id": {"type": ["string", "null"], "format": "uuid"},
+    "closed_by": {"type": "string", "enum": ["", *(c.value for c in ClosedBy)]},
+    "failure_kind": {"type": "string"},
+    "failure": {"type": "string"},
+    "results_written": {"type": "integer", "minimum": 0},
+    "cleanup_status": {"type": "string", "enum": ["", *(c.value for c in CleanupStatus)]},
+    "cleanup_task_id": {"type": "string"},
+    "cleanup_started_at": {"type": ["string", "null"], "format": "date-time"},
+    "cleanup_failure": {"type": "string"},
+}
+
+RUN_FIELD_VALIDATION_SCHEMA: dict[str, dict[str, Any]] = {
+    "status": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["status"]},
+    "closed_by": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["closed_by"]},
+    "cleanup_status": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["cleanup_status"]},
+}
+
+
+class RunMixin(models.Model):
+    """The shared fields of a run node (req-tap-cares-run-node-1).
+
+    It declares no trigger, actor or code-identity field (req-tap-cares-run-node-3): those are on
+    the owner job, reached through `owner_job_id`. `failure` and `cleanup_failure` are stored
+    whole after the secrets redaction (req-tap-cares-run-node-4).
+    """
+
+    # Further counts a run type keeps, each its own integer field (req-tap-cares-run-node).
+    RUN_COUNTS: ClassVar[tuple[str, ...]] = ()
+    # Overlap for run types whose owner is neither a collector's nor an emitter's job
+    # (req-tap-cares-run-overlap). Every run type today is owned by one, so this is unused there.
+    ALLOW_OVERLAP: ClassVar[bool] = True
+    # Whether this type records `deadline_at` (req-tap-cares-run-mopup step 2).
+    HAS_DEADLINE: ClassVar[bool] = False
+
+    status = models.CharField(max_length=16, choices=RunStatus.choices, default=RunStatus.RUNNING, db_index=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    owner_job_id = models.UUIDField(null=True, blank=True, db_index=True)
+    closed_by = models.CharField(max_length=16, blank=True, default="")
+    failure_kind = models.CharField(max_length=64, blank=True, default="")
+    failure = models.TextField(blank=True, default="")
+    results_written = models.PositiveIntegerField(default=0)
+    cleanup_status = models.CharField(max_length=16, blank=True, default="", db_index=True)
+    cleanup_task_id = models.CharField(max_length=128, blank=True, default="")
+    cleanup_started_at = models.DateTimeField(null=True, blank=True)
+    cleanup_failure = models.TextField(blank=True, default="")
+
+    class Meta:
+        abstract = True
+
+    def recorded_effects(self) -> bool:
+        """Whether this run recorded an effect a clean-up may need to undo (req-tap-cares-run-abort-cleanup).
+
+        Default: it wrote results. A run type with another kind of effect overrides it.
+        """
+        return self.results_written > 0

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/02c465471f09 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7f98d640db42 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/02c465471f09 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/7f98d640db42 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -491,11 +491,14 @@ def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> N
 
 def _reconcile_collectors(say: Echo) -> None:
     """Materialize a grid node for every registered collector (a local grid write, no fire)."""
-    from tap_cares.registry import reconcile_collector_nodes
+    from tap_cares.registry import reconcile_collector_nodes, reconcile_emitter_nodes
 
     logger.info("[f193] boot: reconciling collector nodes")
     say("Reconciling collector grid nodes ...")
     reconcile_collector_nodes()
+    # Emitter nodes too (req-tap-cares-v0-emitter-4): same dual existence, same moment.
+    say("Reconciling emitter grid nodes ...")
+    reconcile_emitter_nodes()
 
 
 def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: NullBootRecord) -> None:

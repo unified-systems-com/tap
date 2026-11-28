@@ -65,5 +65,7 @@ LINKS: dict[str, TypeLinks] = {
             )
         }
     ),
-    "schedule_fire": TypeLinks({2: Step(upgrade=_unchanged)}),
+    # 3: a fire may also trigger an emission (TRIGGERED_EMISSION, req-tap-cares-v0-emitter-2). A widening; no
+    # stored value changes.
+    "schedule_fire": TypeLinks({2: Step(upgrade=_unchanged), 3: Step(upgrade=_unchanged)}),
 }

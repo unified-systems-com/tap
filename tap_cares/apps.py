@@ -35,14 +35,58 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
+            # Emitter edges (req-tap-cares-v0-emitter-2): the collector twins, internal-only and keyless.
+            "slug": "HAS_EMISSION_JOB",
+            "internal_only": True,
+            "sources": [{"type": "emitter"}],
+            "targets": [{"type": "emission_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per emission run, written by run_emission beside the job it creates; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
+            "slug": "TRIGGERED_EMISSION",
+            "internal_only": True,
+            "sources": [{"type": "schedule_fire"}],
+            "targets": [{"type": "emission_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per fire that starts an emission, written when the job is created; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
+            # Written only when the emitter asks (ctx.link_payload_source): what it sent was made
+            # from this node. Never required.
+            "slug": "EMITTED_PAYLOAD",
+            "internal_only": True,
+            "sources": [{"type": "emission_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per payload source an emission names; it records what this grid sent "
+                        "from, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
             # req-tap-cares-runconfig-edge: every RunConfiguration has exactly one, to the component
             # it configures, written at creation and never retargeted (checked at batch close by
             # tap_cares.run_configuration_consistency). Public: a plugin's not-configurable seed writes
-            # it in GRIFT through the component's natural key. The Emitter target joins with the
-            # emitter primitive (tap#1357).
+            # it in GRIFT through the component's natural key. A collector or an emitter
+            # (req-tap-cares-v0-emitter).
             "slug": "CONFIGURES",
             "sources": [{"type": "run_configuration"}],
-            "targets": [{"type": "collector"}],
+            "targets": [{"type": "collector"}, {"type": "emitter"}],
             "identity": {"discriminators": []},
         },
         {

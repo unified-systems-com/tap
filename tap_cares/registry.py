@@ -28,13 +28,14 @@ Mirrors the search runner registry pattern in `tap_grid/registry.py`:
 from __future__ import annotations
 
 import uuid
-from typing import Final
+from typing import Any, Final, cast
 
 from django.core.exceptions import ImproperlyConfigured
 
 from tap.registry import ScopedRegistry, validate_scoped_token
 from tap_auth.enforcement import requires_capability
 from tap_cares.collectors.base import CollectorBase
+from tap_cares.emitters.base import EmitterBase
 from tap_cares.exceptions import (
     CollectorNotFoundError,
     InvalidCollectorRegistryKeyError,
@@ -268,3 +269,168 @@ def get_collector(collector_key: str) -> type[CollectorBase]:
         raise CollectorNotFoundError(
             f"No collector registered for key '{collector_key}'. " f"Registered: {collector_registry.keys()}"
         ) from None
+
+
+# --- Emitters (req-tap-cares-v0-emitter) -------------------------------------------------------
+#
+# The collector's dual existence, copied as it stands (consolidating the two is Issue# 1367 - tap):
+# `register_emitter` at ready() writes no grid node; `reconcile_emitter_nodes()` is the sole writer
+# of `Emitter` rows. One difference, by ruling: an Emitter's id is ASSIGNED (minted at create), not
+# derived; reconcile finds the row by its unique `emitter_registry` (req-tap-cares-v0-emitter-4).
+
+emitter_registry: ScopedRegistry[type[EmitterBase]] = ScopedRegistry(
+    "emitter",
+    validate_key=_validate_collector_token,
+    validate_scope=_validate_collector_token,
+    title="Emitter Registry",
+    description="Scoped registry of registered tap_cares emitter classes.",
+)
+
+_EMITTER_NODE_METADATA: dict[str, dict[str, str]] = {}
+
+
+def emitter_class_problems(cls: type) -> list[str]:
+    """Every reason registration refuses `cls` as an emitter (req-tap-cares-v0-emitter-4, -15, -20)."""
+    from datetime import timedelta
+
+    from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
+
+    if not (isinstance(cls, type) and issubclass(cls, EmitterBase)):
+        return [f"{cls!r} must be a subclass of EmitterBase"]
+    problems: list[str] = []
+    own = cls.__dict__.get("EMITTER_VERSION")
+    if "EMITTER_VERSION" not in cls.__dict__:
+        problems.append("EMITTER_VERSION is not declared in the class's own body")
+    elif type(own) is not int or own < 1:
+        problems.append(f"EMITTER_VERSION is {own!r}; it must be an integer of 1 or more")
+    deadline = getattr(cls, "DEADLINE", None)
+    if not isinstance(deadline, timedelta) or deadline <= timedelta(0):
+        problems.append(f"DEADLINE is {deadline!r}; it must be a positive timedelta the author chooses")
+    for attr in ("SECRET_KIND", "SECRET_SCHEMA"):
+        if not hasattr(cls, attr):
+            problems.append(f"{attr} is not declared")
+    try:
+        check_declaration(cls)
+    except ConfigurationDeclarationError as exc:
+        problems.append(str(exc))
+    return problems
+
+
+def register_emitter(
+    key: str,
+    cls: type[EmitterBase],
+    *,
+    scope: str,
+    name: str,
+    description: str,
+) -> None:
+    """Register an emitter capability: the read-only half of dual existence (req-tap-cares-v0-emitter-4).
+
+    Writes no grid node (req-tap-plugin-load-v0-ready-readonly). `scope` is the plugin's stable
+    slug, never inferred. Refuses, naming every problem, a class that is not an `EmitterBase`, lacks
+    `EMITTER_VERSION` in its own body (or it is not an integer of 1 or more), lacks a positive
+    `DEADLINE`, lacks `SECRET_KIND` / `SECRET_SCHEMA`, or whose run-configuration declaration is
+    refused (req-tap-cares-runconfig-schema-4). A class may be registered under several keys.
+    """
+    problems = emitter_class_problems(cls)
+    if problems:
+        raise ImproperlyConfigured(f"register_emitter {scope}:{key}: " + "; ".join(problems))
+    emitter_registry.register(key, cls, scope=scope)
+    _EMITTER_NODE_METADATA[f"{scope}:{key}"] = {"name": name, "description": description}
+
+
+def get_emitter(emitter_key: str) -> type[EmitterBase]:
+    """Return the emitter class registered under 'scope:key'."""
+    from tap_cares.exceptions import EmitterNotFoundError
+
+    try:
+        return emitter_registry.get(emitter_key)
+    except KeyError:
+        raise EmitterNotFoundError(
+            f"No emitter registered for key '{emitter_key}'. Registered: {emitter_registry.keys()}"
+        ) from None
+
+
+@requires_capability("cares.reconcile_emitters")
+def reconcile_emitter_nodes() -> dict[str, int]:
+    """Converge the grid's `Emitter` nodes on the registered emitters, in one batch.
+
+    The sole writer of `Emitter` rows (req-tap-cares-v0-emitter-4), under the caller-bound actor
+    (boot binds `tap_bootloader`). A missing row is created with a minted UUIDv7 id; a drifted
+    `name`, `description`, `secret_kind`, `deadline` or `emitter_version` is patched;
+    `emitter_registry` is identity and never patched. Idempotent. Returns `created` / `updated` /
+    `unchanged` counts. Never retires a row: an emitter whose plugin is gone keeps its node and
+    its run history, as collectors do.
+    """
+    from dataclasses import replace
+
+    from tap_cares.models import Emitter
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    summary = {"created": 0, "updated": 0, "unchanged": 0}
+    registered = emitter_registry.keys()
+    if not registered:
+        return summary
+    existing: dict[str, Any] = {
+        e.emitter_registry: e  # type: ignore[attr-defined]  # django-stubs: BaseModel manager
+        for e in list(Emitter.objects.filter(emitter_registry__in=registered))
+    }
+    ops: list[WriteOperation] = []
+    for qualified_key in registered:
+        meta = _EMITTER_NODE_METADATA.get(qualified_key)
+        if meta is None:
+            raise ImproperlyConfigured(
+                f"reconcile_emitter_nodes: emitter {qualified_key!r} is registered but has no node descriptor; "
+                "register_emitter records both halves together, so a registration path bypassed it."
+            )
+        cls = emitter_registry.get(qualified_key)
+        desired: dict[str, object] = {
+            "name": meta["name"],
+            "description": meta["description"],
+            "secret_kind": cls.SECRET_KIND,
+            "deadline_seconds": cls.DEADLINE.total_seconds(),
+            "emitter_version": cls.__dict__["EMITTER_VERSION"],
+        }
+        row = existing.get(qualified_key)
+        if row is None:
+            ops.append(
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="emitter",
+                    payload={**desired, "emitter_registry": qualified_key},
+                    entity_id=uuid.uuid7(),
+                )
+            )
+            summary["created"] += 1
+            continue
+        drift = {k: v for k, v in desired.items() if getattr(row, k) != v}
+        if drift:
+            ops.append(WriteOperation(verb="patch_node", target=row.entity_id, payload=drift))
+            summary["updated"] += 1
+        else:
+            summary["unchanged"] += 1
+    if not ops:
+        return summary
+    bound = get_caller_context() or CallerContext()
+    labelled = replace(
+        bound,
+        batch_name="Reconcile emitter nodes",
+        batch_description=(
+            f"Converge the grid's Emitter nodes on the registered emitters: "
+            f"{summary['created']} created, {summary['updated']} updated."
+        ),
+    )
+    result = write_batch(  # TAP-AUTHZ-COV: runs under the caller-bound program actor; grid.write re-checked at the write backstop
+        ops,
+        caller_context=labelled,
+        _internal_only_bypass=True,
+    )
+    if not result.success:
+        failed = [(r.operation, [(e.code, e.message) for e in r.errors]) for r in result.results if not r.success]
+        raise ImproperlyConfigured(
+            f"reconcile_emitter_nodes: batch of {len(ops)} op(s) failed "
+            f"(batch errors={[(e.code, e.message) for e in result.errors]}; op errors={failed})"
+        )
+    return summary

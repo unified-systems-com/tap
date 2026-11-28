@@ -30,7 +30,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from django.core.exceptions import ImproperlyConfigured
 from jsonschema import Draft202012Validator
@@ -195,6 +195,33 @@ def form_safe_violations(schema: Mapping[str, Any]) -> list[str]:
     return problems
 
 
+def load_package_schema(path: Any) -> dict[str, Any]:
+    """Load the JSON Schema at a package path, ``"package:relative/path.schema.json"``.
+
+    Raises `ValueError` naming what is wrong: a malformed path, a missing package or file, or a
+    document that is not a valid JSON Schema object.
+    """
+    import importlib.resources
+    import json
+
+    if not isinstance(path, str) or ":" not in path:
+        raise ValueError(f"is {path!r}; it must be a package path, 'package:relative/path.schema.json'")
+    package, _, relative = path.partition(":")
+    try:
+        text = importlib.resources.files(package).joinpath(relative).read_text()
+    except (ModuleNotFoundError, FileNotFoundError, NotADirectoryError, OSError) as exc:
+        raise ValueError(f"{path!r} cannot be read: {exc}") from exc
+    try:
+        schema = json.loads(text)
+        if not isinstance(schema, dict):
+            raise ValueError("it is not a JSON object")
+        Draft202012Validator.check_schema(schema)
+    except (ValueError, SchemaError) as exc:
+        message = exc.message if isinstance(exc, SchemaError) else str(exc)
+        raise ValueError(f"{path!r} is not a valid JSON Schema: {message}") from exc
+    return cast("dict[str, Any]", schema)
+
+
 def check_declaration(cls: type) -> Declaration:
     """Check `cls`'s run-configuration declaration as registration does; return it.
 
@@ -278,6 +305,20 @@ def check_declaration(cls: type) -> Declaration:
 
     raw_kinds = getattr(cls, "SECRET_KINDS", {})
     secret_kinds: dict[str, dict[str, Any] | None] = {}
+    if hasattr(cls, "SECRET_KIND"):
+        # An emitter declares one kind and its schema's package path (req-tap-cares-v0-emitter-7,
+        # req-tap-cares-runconfig-credential); a collector declares a SECRET_KINDS mapping.
+        if hasattr(cls, "SECRET_KINDS"):
+            problems.append("it declares both SECRET_KIND and SECRET_KINDS; an emitter declares SECRET_KIND only")
+        kind = getattr(cls, "SECRET_KIND", None)
+        if not isinstance(kind, str) or not kind:
+            problems.append(f"SECRET_KIND is {kind!r}; it must name an envelope kind")
+        else:
+            try:
+                secret_kinds[kind] = load_package_schema(getattr(cls, "SECRET_SCHEMA", None))
+            except ValueError as exc:
+                problems.append(f"SECRET_SCHEMA {exc}")
+        raw_kinds = {}
     if not isinstance(raw_kinds, Mapping):
         problems.append("SECRET_KINDS must map each envelope kind to its data JSON Schema (or None)")
     else:

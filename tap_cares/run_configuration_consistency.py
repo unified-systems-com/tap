@@ -41,7 +41,7 @@ CONFIGURE_CAPABILITY = "cares.configure"
 @dataclass(frozen=True, slots=True)
 class Component:
     entity_id: uuid.UUID
-    entity_type: str  # "collector" (and "emitter" with tap#1357)
+    entity_type: str  # "collector" or "emitter"
     registry_key: str
     declaration: Declaration | None  # None when the class is not registered in this process
     problem: str = ""  # why the declaration could not be read
@@ -75,23 +75,29 @@ def _live_configures_targets(config_entity_id: uuid.UUID) -> list[uuid.UUID]:
 
 
 def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False) -> Component | None:
-    from tap_cares.models import Collector
-    from tap_cares.registry import collector_registry
+    """The collector or emitter at `entity_id`, with its declaration when its class is registered here."""
+    from tap_cares.models import Collector, Emitter
+    from tap_cares.registry import collector_registry, emitter_registry
 
-    manager = Collector.all_objects if include_retired else Collector.objects
-    row = manager.filter(entity_id=entity_id).values_list("collector_registry", "entity__deleted_at").first()  # type: ignore[misc]
-    if row is None:
-        return None
-    key, deleted_at = row
-    retired = deleted_at is not None
-    try:
-        cls = collector_registry.get(key)
-    except Exception as exc:  # not registered in this process (plugin not loaded)
-        return Component(entity_id, "collector", key, None, f"collector {key!r} is not registered: {exc}", retired)
-    try:
-        return Component(entity_id, "collector", key, check_declaration(cls), retired=retired)
-    except Exception as exc:
-        return Component(entity_id, "collector", key, None, str(exc), retired)
+    for model, field, entity_type, registry in (
+        (Collector, "collector_registry", "collector", collector_registry),
+        (Emitter, "emitter_registry", "emitter", emitter_registry),
+    ):
+        manager = model.all_objects if include_retired else model.objects
+        row = manager.filter(entity_id=entity_id).values_list(field, "entity__deleted_at").first()
+        if row is None:
+            continue
+        key, deleted_at = row
+        retired = deleted_at is not None
+        try:
+            cls = registry.get(key)
+        except Exception as exc:  # not registered in this process (plugin not loaded)
+            return Component(entity_id, entity_type, key, None, f"{entity_type} {key!r} is not registered: {exc}", retired)
+        try:
+            return Component(entity_id, entity_type, key, check_declaration(cls), retired=retired)
+        except Exception as exc:
+            return Component(entity_id, entity_type, key, None, str(exc), retired)
+    return None
 
 
 def component_of(config: RunConfiguration) -> Component | None:
@@ -251,7 +257,14 @@ def _write_authority_failures(
     failures: list[ConsistencyFailure] = []
     seed = seeding_plugin()
     may_configure: bool | None = None
+    from tap_cares.models import _arming_write_allowed
+
     for config_id in sorted(written):
+        if _arming_write_allowed():
+            # arm_emitter's own audit write of the arming fields, under cares.arm_emitters
+            # (req-tap-cares-runconfig-emitter-arming-3): an operator arms a not-configurable
+            # emitter's seeded configuration the same way as a configurable one's.
+            continue
         configurability, live = rows[config_id]
         targets = [to for to, _ in edges_by_config.get(config_id, [])]
         component = _component_for_entity(targets[0], include_retired=True) if len(set(targets)) == 1 else None

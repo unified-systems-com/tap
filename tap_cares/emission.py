@@ -1,0 +1,568 @@
+"""The emitter run: its task, its send context, arming at run start, and its close.
+
+req-tap-cares-v0-emitter (spec-tap-cares-v0.md, Emitters), req-tap-cares-runconfig-emitter-arming
+(spec-tap-cares-run-configuration.md), req-tap-cares-run-lifecycle (spec-tap-cares-run.md).
+
+`run_emission` (in `tap_cares.services.emission`) admits the run and enqueues `run_emitter`; from
+then on this module's task body is the job's sole writer, apart from the mop-up's abandon and the
+late evidence `record_outcome` may add. The task, in order:
+
+1. writes `task_started_at`, `deadline_at` (= task start + `DEADLINE`) and the code identity, before
+   any plugin code runs;
+2. pins the configuration revision (`take_snapshot`), resolves its envelope and validates it
+   against `SECRET_SCHEMA`; a refusal closes the run `failed` / `misconfigured`;
+3. checks the configuration's arming against the present (`arming_verdict`): unarmed or stale
+   makes the run a dry run with that reason;
+4. calls `emit(ctx)` and closes the run with the conditional write from `running`.
+
+The close is sticky (req-tap-cares-run-lifecycle-3): a run the mop-up already abandoned stays
+abandoned whatever its thread does later.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, cast
+
+from django.db import transaction
+from django.tasks import task
+
+from tap_cares.models import EmissionJob, EmissionOutcome, RunConfiguration
+from tap_cares.runs import (
+    FAILURE_CANCELLED,
+    FAILURE_ERROR,
+    ClosedBy,
+    RunStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+LIFECYCLE_BATCH_SOURCE = "tap_cares.emitter"
+FAILURE_MISCONFIGURED = "misconfigured"
+
+# The configuration fields arming approves, besides the code identity and secret ref: any later
+# history row that differs from the armed revision in one of these makes the run arm_stale
+# (req-tap-cares-runconfig-emitter-arming-2, -4). The arming fields themselves are not among them,
+# so the arm write's own history row does not make it stale.
+ARMED_REVISION_FIELDS = (
+    "name",
+    "description",
+    "configurability",
+    "settings",
+    "schema_id",
+    "schema_version",
+    "secret_ref",
+    "seeded_by",
+    "max_concurrent_runs",
+)
+
+_ANSWERS = (
+    EmissionOutcome.DELIVERED.value,
+    EmissionOutcome.REFUSED.value,
+    EmissionOutcome.PARTIAL.value,
+    EmissionOutcome.UNKNOWN.value,
+)
+_DEFINITE = (EmissionOutcome.DELIVERED.value, EmissionOutcome.REFUSED.value, EmissionOutcome.PARTIAL.value)
+# Bidirectional controls (req-tap-cares-v0-emitter-13): a remote_reference holds none of them.
+_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+# A cleared conclusion: no outcome. Written as nulls because a patch merges into the stored object.
+CLEARED_CONCLUSION: dict[str, Any] = {"outcome": None, "accepted": None, "rejected": None}
+
+
+class SendRefused(RuntimeError):
+    """`record_send` refused: the run is no longer `running`, or is past its deadline."""
+
+    failure_kind = "send_refused"
+
+
+class EmissionFailed(RuntimeError):
+    """An emitter's `emit` raised; carries only the redacted failure text."""
+
+
+class EmissionMisconfigured(RuntimeError):
+    """The run's configuration or envelope was refused at start; recorded on the job."""
+
+
+@dataclass(frozen=True, slots=True)
+class SendPermit:
+    """What `record_send` returns: the attempt's position on the job, and whether to make the request."""
+
+    job_id: str
+    index: int
+    proceed: bool
+
+
+# ---------------------------------------------------------------------------
+# Outcomes (req-tap-cares-v0-emitter-9, -25)
+# ---------------------------------------------------------------------------
+
+
+def derive_outcome(sends: list[dict[str, Any]], conclusion: dict[str, Any] | None) -> str:
+    """The job's outcome: the emitter's conclusion when given, else derived from the attempts."""
+    if conclusion and conclusion.get("outcome"):
+        return str(conclusion["outcome"])
+    proceeding = [s for s in sends if s.get("proceeded")]
+    if not proceeding:
+        return EmissionOutcome.NOT_SENT.value
+    answers = [s.get("outcome") or EmissionOutcome.UNKNOWN.value for s in proceeding]
+    if EmissionOutcome.UNKNOWN.value in answers:
+        return EmissionOutcome.UNKNOWN.value
+    if all(a == EmissionOutcome.DELIVERED.value for a in answers):
+        return EmissionOutcome.DELIVERED.value
+    if all(a == EmissionOutcome.REFUSED.value for a in answers):
+        return EmissionOutcome.REFUSED.value
+    return EmissionOutcome.PARTIAL.value
+
+
+def printable_problem(value: str) -> str:
+    """Why `value` may not be stored as a `remote_reference`, or "" (req-tap-cares-v0-emitter-13)."""
+    for ch in value:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
+            return f"it holds control character U+{code:04X}"
+        if ch in _BIDI_CONTROLS:
+            return f"it holds bidirectional control U+{code:04X}"
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Arming at run start (req-tap-cares-runconfig-emitter-arming)
+# ---------------------------------------------------------------------------
+
+
+def arming_verdict(config: RunConfiguration, *, emitter_version: int | None, source_hash: str) -> str:
+    """ "" when `config` is armed for this code and this revision; else `unarmed` or `arm_stale`."""
+    if not config.send_authority:
+        return "unarmed"
+    if (
+        not source_hash
+        or not config.armed_source_hash
+        or config.armed_source_hash != source_hash
+        or config.armed_emitter_version != str(emitter_version)
+        or config.armed_secret_ref != (config.secret_ref or "")
+        or config.armed_history_id is None
+        or revision_changed_since(config.entity_id, config.armed_history_id)
+    ):
+        return "arm_stale"
+    return ""
+
+
+def revision_changed_since(config_id: uuid.UUID, armed_history_id: int) -> bool:
+    """Whether any history row after `armed_history_id` differs from it outside the arming fields."""
+    history = RunConfiguration.history.model.objects.filter(entity_id=config_id)
+    armed = history.filter(history_id=armed_history_id).values(*ARMED_REVISION_FIELDS).first()
+    if armed is None:
+        return True  # the armed revision cannot be found: nothing can show it still stands
+    later = history.filter(history_id__gt=armed_history_id).values(*ARMED_REVISION_FIELDS)
+    return any(row != armed for row in later)
+
+
+# ---------------------------------------------------------------------------
+# Writing the job
+# ---------------------------------------------------------------------------
+
+
+def _patch(job_id: str, fields: dict[str, Any]) -> None:
+    """Patch the job through the trusted-internal path, under the bound emitter actor and batch."""
+    from tap_auth.actors import EMITTER, acting_as, get_builtin_actor
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.services import _patch_node_internal
+
+    ambient = get_caller_context()
+    if ambient is not None and ambient.batch_id and is_emission_lifecycle_batch(str(ambient.batch_id), job_id):
+        result = _patch_node_internal(  # TAP-AUTHZ-COV: the emitter task body, bound to the tap_cares.emitter program actor; run_emission authorized cares.run_emitters; grid.write re-checked at the write backstop
+            job_id, fields, caller_context=ambient
+        )
+    else:
+        # Outside the run's lifecycle batch: late evidence after the close, or a run whose payload
+        # did not verify. The write is the emitter actor's, on a batch that says what it is.
+        with acting_as(
+            get_builtin_actor(EMITTER),
+            batch_name=f"Emission record: job {job_id}",
+            batch_description=(
+                f"A send record or late evidence for emission job {job_id}, written outside its lifecycle batch."
+            ),
+        ):
+            result = _patch_node_internal(  # TAP-AUTHZ-COV: the emitter program actor bound just above; grid.write re-checked at the write backstop
+                job_id, fields, caller_context=get_caller_context()
+            )
+    if not result.success:
+        raise RuntimeError(f"EmissionJob {job_id} patch failed: {[(e.code, e.message) for e in result.errors]}")
+
+
+def _locked(job_id: str) -> EmissionJob:
+    return cast("EmissionJob", EmissionJob.objects.select_for_update().get(entity_id=job_id))
+
+
+def close_run(
+    job_id: str,
+    status: str,
+    *,
+    closed_by: str = ClosedBy.RUN.value,
+    failure_kind: str = "",
+    failure: str = "",
+    extra: dict[str, Any] | None = None,
+) -> bool:
+    """The conditional close (req-tap-cares-run-lifecycle-3): writes only from `running`.
+
+    Returns whether it wrote. A row already terminal is left as it is, and the attempt is logged.
+    """
+    with transaction.atomic():
+        job = _locked(job_id)
+        if job.status != RunStatus.RUNNING.value:
+            logger.warning(
+                "[e3b1] emission %s is already %s (closed by %s); a %s close by %s changes nothing",
+                job_id,
+                job.status,
+                job.closed_by,
+                status,
+                closed_by,
+            )
+            return False
+        fields: dict[str, Any] = {
+            "status": status,
+            "finished_at": datetime.now(UTC).isoformat(),
+            "closed_by": closed_by,
+            "failure_kind": failure_kind,
+            "failure": failure,
+            "outcome": derive_outcome(job.sends or [], job.delivery_conclusion or {}),
+            **(extra or {}),
+        }
+        _patch(job_id, fields)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# The send context (req-tap-cares-v0-emitter-17, -25, -26)
+# ---------------------------------------------------------------------------
+
+
+class EmissionContext:
+    """What `emit(ctx)` is given: dry run, the deadline, and the four record calls."""
+
+    def __init__(self, job_id: str, *, dry_run: bool, deadline_at: datetime) -> None:
+        self.job_id = job_id
+        self.dry_run = dry_run
+        self.deadline_at = deadline_at
+
+    def record_send(self, operation: str, idempotency_key: str | None = None) -> SendPermit:
+        """Commit an attempt record before the attempt's first byte, and return its permit.
+
+        Refused when the run is no longer `running` (checked under the job's row lock, in the
+        transaction that writes the record) or past `deadline_at`. In a dry run the record says
+        `not_sent` and the permit does not proceed.
+        """
+        if not isinstance(operation, str) or not operation:
+            raise ValueError("record_send needs an operation label")
+        now = datetime.now(UTC)
+        with transaction.atomic():
+            job = _locked(self.job_id)
+            if job.status != RunStatus.RUNNING.value:
+                raise SendRefused(f"emission {self.job_id} is {job.status}; no further request may be recorded")
+            if job.deadline_at is not None and now > job.deadline_at:
+                raise SendRefused(f"emission {self.job_id} passed its deadline {job.deadline_at.isoformat()}")
+            proceed = not job.dry_run
+            sends = list(job.sends or [])
+            record: dict[str, Any] = {
+                "operation": operation,
+                "recorded_at": now.isoformat(),
+                "proceeded": proceed,
+                "outcome": None if proceed else EmissionOutcome.NOT_SENT.value,
+            }
+            if idempotency_key is not None:
+                record["idempotency_key"] = str(idempotency_key)
+            sends.append(record)
+            fields: dict[str, Any] = {"sends": sends}
+            conclusion = job.delivery_conclusion or {}
+            if proceed and conclusion.get("outcome"):
+                # A patch merges into a JSON object, so the conclusion is cleared by nulling its keys.
+                conclusion = dict(CLEARED_CONCLUSION)
+                fields["delivery_conclusion"] = conclusion
+            fields["outcome"] = derive_outcome(sends, conclusion)
+            _patch(self.job_id, fields)
+        logger.info(
+            "[5c0d] emission %s: send %s recorded (%s)", self.job_id, operation, "proceed" if proceed else "dry"
+        )
+        return SendPermit(self.job_id, len(sends) - 1, proceed)
+
+    def record_outcome(
+        self,
+        permit: SendPermit,
+        outcome: str,
+        *,
+        response_status: int | None = None,
+        remote_reference: str | None = None,
+        accepted: int | None = None,
+        rejected: int | None = None,
+    ) -> None:
+        """Report what the destination said about one attempt; allowed after the close (late evidence).
+
+        An `unknown` may be refined by a later answer; a definite answer is never overwritten.
+        """
+        if outcome not in _ANSWERS:
+            raise ValueError(f"outcome must be one of {_ANSWERS}; got {outcome!r}")
+        if remote_reference is not None:
+            problem = printable_problem(remote_reference)
+            if problem:
+                raise ValueError(f"remote_reference is not printable: {problem}")
+        with transaction.atomic():
+            job = _locked(permit.job_id)
+            sends = list(job.sends or [])
+            if not 0 <= permit.index < len(sends):
+                raise ValueError(f"emission {permit.job_id} has no attempt {permit.index}")
+            attempt = dict(sends[permit.index])
+            if not attempt.get("proceeded"):
+                raise ValueError("an attempt whose permit did not proceed made no request; it has no outcome")
+            if attempt.get("outcome") in _DEFINITE:
+                logger.warning(
+                    "[71a4] emission %s attempt %s already answered %s; %s is not recorded over it",
+                    permit.job_id,
+                    permit.index,
+                    attempt["outcome"],
+                    outcome,
+                )
+                return
+            attempt["outcome"] = outcome
+            for key, value in (
+                ("response_status", response_status),
+                ("remote_reference", remote_reference),
+                ("accepted", accepted),
+                ("rejected", rejected),
+            ):
+                if value is not None:
+                    attempt[key] = value
+            sends[permit.index] = attempt
+            _patch(permit.job_id, {"sends": sends, "outcome": derive_outcome(sends, job.delivery_conclusion or {})})
+        logger.info(
+            "[2f9e] emission %s: %s -> %s (HTTP %s)", permit.job_id, attempt["operation"], outcome, response_status
+        )
+
+    def conclude_delivery(self, outcome: str, *, accepted: int | None = None, rejected: int | None = None) -> None:
+        """The emitter's own conclusion about the job's delivery (req-tap-cares-v0-emitter-25)."""
+        if outcome not in (*_ANSWERS, EmissionOutcome.NOT_SENT.value):
+            raise ValueError(f"outcome must be an emission outcome; got {outcome!r}")
+        conclusion: dict[str, Any] = {"outcome": outcome, "accepted": accepted, "rejected": rejected}
+        with transaction.atomic():
+            _locked(self.job_id)
+            _patch(self.job_id, {"delivery_conclusion": conclusion, "outcome": outcome})
+
+    def record_versions(self, *, payload_format: str | None = None, destination_api: str | None = None) -> None:
+        fields: dict[str, Any] = {}
+        if payload_format is not None:
+            fields["payload_format_version"] = str(payload_format)
+        if destination_api is not None:
+            fields["destination_api_version"] = str(destination_api)
+        if fields:
+            _patch(self.job_id, fields)
+
+    def link_payload_source(self, entity_id: uuid.UUID | str) -> None:
+        """Write `EmissionJob --EMITTED_PAYLOAD--> <node>`: what was sent was made from that node."""
+        from tap_grid.caller_context import get_caller_context
+        from tap_grid.models import Entity
+        from tap_grid.services import _create_edge_internal
+
+        source = Entity.objects.get(pk=entity_id)
+        job = EmissionJob.objects.get(entity_id=self.job_id)
+        _create_edge_internal(  # TAP-AUTHZ-COV: called from emit() inside the emitter task body, bound to the tap_cares.emitter program actor
+            from_entity=job.entity,
+            to_entity=source,
+            edge_type="EMITTED_PAYLOAD",
+            caller_context=get_caller_context(),
+        )
+
+
+# ---------------------------------------------------------------------------
+# The task
+# ---------------------------------------------------------------------------
+
+
+def is_emission_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> bool:
+    """True only if `batch_entity_id` is the emitter runtime's batch and the job's writes rode it."""
+    from tap_grid.models import Batch
+
+    if not batch_entity_id:
+        return False
+    batch = cast("Batch | None", Batch.objects.filter(entity_id=batch_entity_id).first())
+    job = cast(
+        "EmissionJob | None", EmissionJob.objects.select_related("entity").filter(entity_id=job_entity_id).first()
+    )
+    if batch is None or job is None:
+        return False
+    return bool(batch.source == LIFECYCLE_BATCH_SOURCE and str(job.entity.last_changed_batch_id) == batch_entity_id)
+
+
+def seal_emission_batch(batch_entity_id: str, job_entity_id: str) -> None:
+    """Close (or fail) the run's lifecycle batch once the job is terminal; leave it open otherwise."""
+    from tap_auth.actors import EMITTER, acting_as, get_builtin_actor
+    from tap_auth.capabilities import WRITE_CAPABILITY
+    from tap_auth.enforcement import authorized
+    from tap_grid.batch import close_batch, fail_batch
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.models import Batch, BatchStatus
+
+    if not batch_entity_id:
+        return
+    try:
+        batch = cast("Batch | None", Batch.objects.filter(entity_id=batch_entity_id).first())
+        job = cast("EmissionJob | None", EmissionJob.objects.filter(entity_id=job_entity_id).first())
+        if batch is None or job is None or batch.status != BatchStatus.OPEN or batch.source != LIFECYCLE_BATCH_SOURCE:
+            return
+        if job.status == RunStatus.RUNNING.value:
+            return
+        actor = get_builtin_actor(EMITTER)
+        with (
+            acting_as(actor),
+            authorized(CallerContext(user=actor), WRITE_CAPABILITY, operation="tap_cares.emitter.seal"),
+        ):
+            if job.status == RunStatus.COMPLETE.value:
+                close_batch(batch)
+            else:
+                fail_batch(batch, f"Emission {job.status}: {job.failure_kind or job.outcome}")
+    except Exception:
+        logger.exception("[b8d2] emitter: could not seal lifecycle batch %s; it stays open", batch_entity_id)
+
+
+@contextmanager
+def _emitter_scope(job_entity_id: str, batch_id: str | None) -> Iterator[None]:
+    from tap_auth.actors import EMITTER, acting_as, get_builtin_actor
+
+    with acting_as(
+        get_builtin_actor(EMITTER),
+        batch_id=batch_id,
+        batch_name=f"Emission run (unscoped): job {job_entity_id}",
+        batch_description=f"Bookkeeping for emission job {job_entity_id}, run without a verified lifecycle batch.",
+    ):
+        yield
+
+
+@task()
+def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_batch_entity_id: str = "") -> None:
+    """Execute one emitter run as the `tap_cares.emitter` program actor (req-tap-cares-v0-emitter-11)."""
+    scoped = (
+        lifecycle_batch_entity_id
+        if is_emission_lifecycle_batch(lifecycle_batch_entity_id, emission_job_entity_id)
+        else None
+    )
+    if lifecycle_batch_entity_id and scoped is None:
+        logger.error(
+            "[0d6e] emitter: batch %s is not job %s's lifecycle batch; running unscoped",
+            lifecycle_batch_entity_id,
+            emission_job_entity_id,
+        )
+    with _emitter_scope(emission_job_entity_id, scoped):
+        try:
+            _run_emission_job(emitter_entity_id, emission_job_entity_id)
+        finally:
+            seal_emission_batch(scoped or "", emission_job_entity_id)
+
+
+def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
+    from tap_cares.emitters.base import EmitterConfig
+    from tap_cares.models import Emitter
+    from tap_cares.registry import get_emitter
+    from tap_cares.run_record import RunConfigurationRefusedAtStart, code_identity, take_snapshot
+    from tap_cares.secrets.models import SecretRef
+    from tap_cares.secrets.redaction import redact_known_values
+    from tap_cares.secrets.registry import resolve_secret
+
+    job = EmissionJob.objects.get(entity_id=job_id)
+    if job.status != RunStatus.RUNNING.value:
+        logger.warning("[a7c0] emission %s is %s before its task started; nothing to run", job_id, job.status)
+        return
+    emitter = Emitter.objects.get(entity_id=emitter_entity_id)
+    started = datetime.now(UTC)
+
+    # 1. Before any plugin code: the start, the deadline, the code identity.
+    try:
+        cls = get_emitter(emitter.emitter_registry)
+    except Exception as exc:
+        _patch(job_id, {"task_started_at": started.isoformat()})
+        close_run(job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=str(exc))
+        return
+    identity = code_identity(cls, emitter.emitter_registry, version_attr="EMITTER_VERSION")
+    deadline_at = started + cls.DEADLINE
+    _patch(job_id, {"task_started_at": started.isoformat(), "deadline_at": deadline_at.isoformat(), **identity})
+
+    # 2. The configuration revision and its envelope.
+    secret_data: dict[str, Any] = {}
+    try:
+        snapshot = take_snapshot(cast("uuid.UUID", job.run_configuration_id), emitter)
+        if not snapshot.secret_ref:
+            raise RunConfigurationRefusedAtStart(
+                f"run configuration {snapshot.entity_id} names no secret_ref; {emitter.emitter_registry} needs an "
+                f"envelope of kind {cls.SECRET_KIND!r} (req-tap-cares-v0-emitter-7)"
+            )
+        scope, _, key = snapshot.secret_ref.partition(":")
+        secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+    except Exception as exc:
+        close_run(
+            job_id,
+            RunStatus.FAILED.value,
+            failure_kind=FAILURE_MISCONFIGURED,
+            failure=redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data]),
+        )
+        return
+
+    # 3. Arming against the present.
+    config = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=snapshot.entity_id))
+    verdict = arming_verdict(config, emitter_version=identity["emitter_version"], source_hash=identity["source_hash"])
+    dry_run = job.dry_run or bool(verdict)
+    reason = job.dry_run_reason if job.dry_run else verdict
+    _patch(
+        job_id,
+        {
+            "run_configuration_history_id": snapshot.history_id,
+            "run_configuration_version": snapshot.version,
+            "secret_ref": snapshot.secret_ref,
+            "dry_run": dry_run,
+            "dry_run_reason": reason,
+        },
+    )
+
+    # 4. The plugin's work, and the close.
+    ctx = EmissionContext(job_id, dry_run=dry_run, deadline_at=deadline_at)
+    emitter_config = EmitterConfig(
+        emitter_entity_id=emitter.entity_id,
+        emission_job_entity_id=uuid.UUID(job_id),
+        run_configuration_entity_id=snapshot.entity_id,
+        run_configuration_history_id=snapshot.history_id,
+        run_configuration_version=snapshot.version,
+        settings=snapshot.settings,
+        secret_ref=snapshot.secret_ref,
+        secret_data=secret_data,
+    )
+    try:
+        cls(emitter_config).emit(ctx)
+    except Exception as exc:
+        failure = redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data])
+        close_run(
+            job_id,
+            RunStatus.FAILED.value,
+            failure_kind=str(getattr(exc, "failure_kind", "") or FAILURE_ERROR),
+            failure=failure,
+        )
+        # Re-raised so the queue records the task failed, but redacted and without the original
+        # as its cause: the queue and its logger print a traceback, and the emitter's own message
+        # may echo its credential (req-tap-cares-v0-emitter-13).
+        raise EmissionFailed(failure) from None
+    except BaseException as exc:
+        close_run(
+            job_id,
+            RunStatus.FAILED.value,
+            failure_kind=FAILURE_CANCELLED,
+            failure=redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data]),
+        )
+        raise
+    fresh = EmissionJob.objects.get(entity_id=job_id)
+    outcome = derive_outcome(fresh.sends or [], fresh.delivery_conclusion or {})
+    if dry_run or outcome == EmissionOutcome.DELIVERED.value:
+        close_run(job_id, RunStatus.COMPLETE.value)
+    else:
+        close_run(job_id, RunStatus.FAILED.value, failure_kind=outcome)

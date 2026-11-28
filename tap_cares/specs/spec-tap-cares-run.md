@@ -68,11 +68,11 @@ A plugin declares further counts as its own integer fields and names them in the
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-node-1 | Plugin Types On One Mixin | Proposed | A plugin run node type is a `BaseModel` that inherits `RunMixin`, is `KEYLESS` with a stated reason, and carries every field in the table; the mixin lives in `tap_cares`, not under `tap_plugin`. | No generic core run model exists. |
+| req-tap-cares-run-node-1 | Plugin Types On One Mixin | In Development | A plugin run node type is a `BaseModel` that inherits `RunMixin`, is `KEYLESS` with a stated reason, and carries every field in the table; the mixin lives in `tap_cares`, not under `tap_plugin`. | No generic core run model exists. |
 | req-tap-cares-run-node-2 | Owner Job Required And Live | Proposed | Opening a run with an `owner_job_id` that resolves to no `CollectionJob` or `EmissionJob`, or to a terminal one, is refused before any write. | |
-| req-tap-cares-run-node-3 | No Copied Provenance | Proposed | The mixin declares no trigger, actor, plugin release, commit, source hash or capability version field; a test reaches each through `owner_job_id`. | One place for each fact. |
-| req-tap-cares-run-node-4 | Failure Text Redacted, Uncapped | Proposed | `failure` and `cleanup_failure` pass through the secrets redaction before storage and are stored whole; a test stores a failure longer than any existing summary bound and reads it back unchanged. | |
-| req-tap-cares-run-node-5 | Self-Owning Bootstrap | Proposed | An `EmissionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check; any other run type naming itself as owner is refused. | The one exception to `-node-2`. |
+| req-tap-cares-run-node-3 | No Copied Provenance | In Development | The mixin declares no trigger, actor, plugin release, commit, source hash or capability version field; a test reaches each through `owner_job_id`. | One place for each fact. |
+| req-tap-cares-run-node-4 | Failure Text Redacted, Uncapped | In Development | `failure` and `cleanup_failure` pass through the secrets redaction before storage and are stored whole; a test stores a failure longer than any existing summary bound and reads it back unchanged. | |
+| req-tap-cares-run-node-5 | Self-Owning Bootstrap | In Development | An `EmissionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check; any other run type naming itself as owner is refused. | The one exception to `-node-2`. |
 
 ## Lifecycle And States
 ----
@@ -96,9 +96,9 @@ Open and close are written under whatever batch scope is bound when they run; fo
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-lifecycle-1 | UUIDv7 At Open | Proposed | The run node's entity id is a UUIDv7 minted at open, and the node is written with `status = running` before any result batch. | |
-| req-tap-cares-run-lifecycle-2 | Four States | Proposed | `status` takes exactly `running`, `complete`, `failed`, `abandoned`; any other value is refused at write. | |
-| req-tap-cares-run-lifecycle-3 | Conditional Close | Proposed | A close re-reads the row under a row lock and writes only from `running`; a test closes a run `abandoned`, then attempts a `complete` close and reads `abandoned` back. | Sticky terminal. |
+| req-tap-cares-run-lifecycle-1 | UUIDv7 At Open | In Development | The run node's entity id is a UUIDv7 minted at open, and the node is written with `status = running` before any result batch. | |
+| req-tap-cares-run-lifecycle-2 | Four States | In Development | `status` takes exactly `running`, `complete`, `failed`, `abandoned`; any other value is refused at write. | |
+| req-tap-cares-run-lifecycle-3 | Conditional Close | In Development | A close re-reads the row under a row lock and writes only from `running`; a test closes a run `abandoned`, then attempts a `complete` close and reads `abandoned` back. | Sticky terminal. |
 | req-tap-cares-run-lifecycle-4 | Results In Their Own Batches | Proposed | The open and close ride the bound lifecycle scope; each GRIFT batch of results is a separate batch. | |
 
 ## The `run_id` Stamp
@@ -200,8 +200,8 @@ A cooperative stop signal that would let a run close itself on shutdown is Backl
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-run-graceful-close-1 | Close On The Way Out | Proposed | A block that raises still writes its terminal state before the exception leaves the helper. | |
-| req-tap-cares-run-graceful-close-2 | No TAP Grace Period | Proposed | No TAP setting or code path waits on shutdown for a running run; a run killed with its process is closed only by the mop-up. | |
-| req-tap-cares-run-graceful-close-3 | Stuck Workers Named | Proposed | The spec names hung runs holding worker threads after they are closed `abandoned` as an accepted risk, with restarting the worker as the documented response; core adds no timeout requirement. | Timeouts stay optional and plugin-owned. |
+| req-tap-cares-run-graceful-close-2 | No TAP Grace Period | In Development | No TAP setting or code path waits on shutdown for a running run; a run killed with its process is closed only by the mop-up. | |
+| req-tap-cares-run-graceful-close-3 | Stuck Workers Named | In Development | The spec names hung runs holding worker threads after they are closed `abandoned` as an accepted risk, with restarting the worker as the documented response; core adds no timeout requirement. | Timeouts stay optional and plugin-owned. |
 
 ## Mop-Up By The Reaper
 ----
@@ -236,13 +236,13 @@ An `EmissionJob`, being its own owner, goes straight to the reaper's derive step
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-mopup-1 | Cascade From A Terminal Job | Proposed | A `running` run whose owner job is `SUCCESSFUL` or `FAILED` (or a terminal `EmissionJob`) is closed `abandoned` by the next tick, `closed_by = mop_up`, with a failure naming the job. | Includes a job the reaper reaped in the same tick. |
-| req-tap-cares-run-mopup-2 | Checked At Open | Proposed | Opening a run of a type sweeps that type's `running` rows first, applying the same steps, so a stale run of a dead job is closed before the new one opens. | |
-| req-tap-cares-run-mopup-3 | Live Runs Untouched | Proposed | A run whose owner job is claimed by a process heartbeating within `process_alive_threshold`, and whose deadline (if any) has not passed, is left `running`. | |
-| req-tap-cares-run-mopup-4 | Deadline Closes The Run | Proposed | A `running` run past its `deadline_at` is closed `abandoned` with `failure_kind = deadline_exceeded`, whether or not its thread is alive. A consumer that limits concurrency (the scheduler's overlap count) keeps counting such a run until its owner job's task has finished. | Core cannot stop the thread; owner ruling 2026-11-25 holds the slot. |
-| req-tap-cares-run-mopup-5 | Existing Numbers Only | Proposed | The mop-up reads the reaper's existing flat-age constant and steady_queue's `process_alive_threshold`; it declares no constant, setting or recurring task of its own. | `req-tap-cares-collector-job-reaper-1` still forbids a second recurring task. |
-| req-tap-cares-run-mopup-6 | Locked, Fail-Soft | Proposed | Each abandon holds a row lock through re-check and write; an exception on one row is logged with its run id and the sweep continues. | Mirrors `req-tap-cares-collector-job-reaper-6` and `-7`. |
-| req-tap-cares-run-mopup-7 | No Resume | Proposed | Nothing reopens an `abandoned` or `failed` run; a retry opens a new run with a new id. | |
+| req-tap-cares-run-mopup-1 | Cascade From A Terminal Job | In Development | A `running` run whose owner job is `SUCCESSFUL` or `FAILED` (or a terminal `EmissionJob`) is closed `abandoned` by the next tick, `closed_by = mop_up`, with a failure naming the job. | Includes a job the reaper reaped in the same tick. |
+| req-tap-cares-run-mopup-2 | Checked At Open | In Development | Opening a run of a type sweeps that type's `running` rows first, applying the same steps, so a stale run of a dead job is closed before the new one opens. | |
+| req-tap-cares-run-mopup-3 | Live Runs Untouched | In Development | A run whose owner job is claimed by a process heartbeating within `process_alive_threshold`, and whose deadline (if any) has not passed, is left `running`. | |
+| req-tap-cares-run-mopup-4 | Deadline Closes The Run | In Development | A `running` run past its `deadline_at` is closed `abandoned` with `failure_kind = deadline_exceeded`, whether or not its thread is alive. A consumer that limits concurrency (the scheduler's overlap count) keeps counting such a run until its owner job's task has finished. | Core cannot stop the thread; owner ruling 2026-11-25 holds the slot. |
+| req-tap-cares-run-mopup-5 | Existing Numbers Only | In Development | The mop-up reads the reaper's existing flat-age constant and steady_queue's `process_alive_threshold`; it declares no constant, setting or recurring task of its own. | `req-tap-cares-collector-job-reaper-1` still forbids a second recurring task. |
+| req-tap-cares-run-mopup-6 | Locked, Fail-Soft | In Development | Each abandon holds a row lock through re-check and write; an exception on one row is logged with its run id and the sweep continues. | Mirrors `req-tap-cares-collector-job-reaper-6` and `-7`. |
+| req-tap-cares-run-mopup-7 | No Resume | In Development | Nothing reopens an `abandoned` or `failed` run; a retry opens a new run with a new id. | |
 
 ## Abort Clean-Up Hook
 ----
@@ -281,14 +281,14 @@ Checks on where a clean-up sends (recorded destinations, a current destination g
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-abort-cleanup-1 | Pending In The Abandon, Dispatched Later | Proposed | Abandoning a run whose class overrides `on_abort` and that recorded an effect sets `cleanup_status = pending` in the abandon's own transaction; the reaper calls no plugin code and enqueues nothing; the next tick or open of the type enqueues one task carrying only the run type and id, records `cleanup_task_id`, and marks the row `enqueued`. | Transactional outbox. |
-| req-tap-cares-run-abort-cleanup-2 | Outside Endings Only | Proposed | A run closed `failed` or `complete` by its own code never gets a clean-up task from the reaper. | |
-| req-tap-cares-run-abort-cleanup-3 | Outcome Recorded, Not Retried | Proposed | A clean-up whose hook raises or reports failure leaves `cleanup_status = failed` with redacted text and is never dispatched again; one that returns leaves `succeeded`; a task that died after `cleanup_started_at` was set is recorded `failed`, not re-dispatched. | |
-| req-tap-cares-run-abort-cleanup-4 | Persisted Records, Current Configuration | Proposed | The hook receives the persisted run; the task reconstructs the class from the owner job's capability node with its current configuration, as a run does. A test rotates the envelope's credential after the abandon and observes the hook run with the new credential. | The retargeting scenario (recorded destinations, `destination_no_longer_granted`) moved to Backlog under Issue# 1369 - tap by owner ruling 2026-11-25. |
-| req-tap-cares-run-abort-cleanup-5 | Default No-Op | Proposed | A class that does not override `on_abort` gets no clean-up task and its run's `cleanup_status` stays empty. | |
-| req-tap-cares-run-abort-cleanup-6 | Only After A Recorded Effect | Proposed | An abandoned run for which `recorded_effects(run)` is false (for an emitter: a dry run, or an unarmed or `arm_stale` run) gets no clean-up and `cleanup_status` stays empty. | |
-| req-tap-cares-run-abort-cleanup-7 | Lost Dispatch Recovered | Proposed | An `enqueued` row with no `cleanup_started_at` whose task the reaper's derive steps find gone or dead returns to `pending` and is dispatched once more. The task claims under a lock on the run row by setting `cleanup_started_at` only while it is empty, so when two tasks run for one run (an enqueue whose `enqueued` write was lost), exactly one calls the hook and the other exits without calling it. | Uses only the reaper's existing evidence and numbers; the claim makes a doubled enqueue harmless regardless of queue guarantees. |
-| req-tap-cares-run-abort-cleanup-8 | Code Changed, Refused | Proposed | A test abandons a run, changes the registered class so its `source_hash` differs from the run's, and observes `cleanup_status = refused` with `code_changed`, the hook never called, and no re-dispatch. | Codex review scenario: clean-up after a code change. |
+| req-tap-cares-run-abort-cleanup-1 | Pending In The Abandon, Dispatched Later | In Development | Abandoning a run whose class overrides `on_abort` and that recorded an effect sets `cleanup_status = pending` in the abandon's own transaction; the reaper calls no plugin code and enqueues nothing; the next tick or open of the type enqueues one task carrying only the run type and id, records `cleanup_task_id`, and marks the row `enqueued`. | Transactional outbox. |
+| req-tap-cares-run-abort-cleanup-2 | Outside Endings Only | In Development | A run closed `failed` or `complete` by its own code never gets a clean-up task from the reaper. | |
+| req-tap-cares-run-abort-cleanup-3 | Outcome Recorded, Not Retried | In Development | A clean-up whose hook raises or reports failure leaves `cleanup_status = failed` with redacted text and is never dispatched again; one that returns leaves `succeeded`; a task that died after `cleanup_started_at` was set is recorded `failed`, not re-dispatched. | |
+| req-tap-cares-run-abort-cleanup-4 | Persisted Records, Current Configuration | In Development | The hook receives the persisted run; the task reconstructs the class from the owner job's capability node with its current configuration, as a run does. A test rotates the envelope's credential after the abandon and observes the hook run with the new credential. | The retargeting scenario (recorded destinations, `destination_no_longer_granted`) moved to Backlog under Issue# 1369 - tap by owner ruling 2026-11-25. |
+| req-tap-cares-run-abort-cleanup-5 | Default No-Op | In Development | A class that does not override `on_abort` gets no clean-up task and its run's `cleanup_status` stays empty. | |
+| req-tap-cares-run-abort-cleanup-6 | Only After A Recorded Effect | In Development | An abandoned run for which `recorded_effects(run)` is false (for an emitter: a dry run, or an unarmed or `arm_stale` run) gets no clean-up and `cleanup_status` stays empty. | |
+| req-tap-cares-run-abort-cleanup-7 | Lost Dispatch Recovered | In Development | An `enqueued` row with no `cleanup_started_at` whose task the reaper's derive steps find gone or dead returns to `pending` and is dispatched once more. The task claims under a lock on the run row by setting `cleanup_started_at` only while it is empty, so when two tasks run for one run (an enqueue whose `enqueued` write was lost), exactly one calls the hook and the other exits without calling it. | Uses only the reaper's existing evidence and numbers; the claim makes a doubled enqueue harmless regardless of queue guarantees. |
+| req-tap-cares-run-abort-cleanup-8 | Code Changed, Refused | In Development | A test abandons a run, changes the registered class so its `source_hash` differs from the run's, and observes `cleanup_status = refused` with `code_changed`, the hook never called, and no re-dispatch. | Codex review scenario: clean-up after a code change. |
 
 ## Overlap Per Run Type
 ----

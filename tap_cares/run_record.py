@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, cast
 from tap_cares.run_configuration import validation_errors
 
 if TYPE_CHECKING:
-    from tap_cares.models import Collector, RunConfiguration
+    from tap_cares.models import RunConfiguration
 
 
 class RunConfigurationSelectionError(ValueError):
@@ -41,8 +41,13 @@ class RunConfigurationRefusedAtStart(RuntimeError):
     """The configuration read at run start cannot be run as it stands."""
 
 
-def configurations_of(collector: Collector) -> list[RunConfiguration]:
-    """The live configurations whose live CONFIGURES edge points at `collector`."""
+def registry_key_of(component: Any) -> str:
+    """A collector's or an emitter's `scope:key`."""
+    return str(getattr(component, "collector_registry", None) or getattr(component, "emitter_registry", ""))
+
+
+def configurations_of(collector: Any) -> list[RunConfiguration]:
+    """The live configurations whose live CONFIGURES edge points at `collector` (or an emitter)."""
     from tap_cares.models import RunConfiguration
     from tap_grid.models import Edge
 
@@ -60,11 +65,11 @@ def configurations_of(collector: Collector) -> list[RunConfiguration]:
 
 
 def select_configuration(
-    collector: Collector, run_configuration: RunConfiguration | uuid.UUID | str | None
+    collector: Any, run_configuration: RunConfiguration | uuid.UUID | str | None
 ) -> RunConfiguration:
-    """The configuration this run uses (req-tap-cares-runconfig-selection-2)."""
+    """The configuration this run uses (req-tap-cares-runconfig-selection-2); a collector's or an emitter's."""
     configured = configurations_of(collector)
-    label = collector.collector_registry
+    label = registry_key_of(collector)
     if run_configuration is None:
         if len(configured) == 1:
             return configured[0]
@@ -98,7 +103,7 @@ class RunSnapshot:
     secret_ref: str
 
 
-def take_snapshot(config_entity_id: uuid.UUID | str, collector: Collector) -> RunSnapshot:
+def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnapshot:
     """Lock, read, check and pin the configuration a run is about to use.
 
     Refuses (RunConfigurationRefusedAtStart) a configuration that is retired, no longer configures
@@ -122,12 +127,12 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Collector) -> Ru
         component = component_of(config)
         if component is None or component.entity_id != collector.entity_id:
             raise RunConfigurationRefusedAtStart(
-                f"run configuration {config_id} no longer configures {collector.collector_registry}"
+                f"run configuration {config_id} no longer configures {registry_key_of(collector)}"
             )
         declaration = component.declaration
         if declaration is None:
             raise RunConfigurationRefusedAtStart(
-                f"{collector.collector_registry}'s run configuration cannot be checked: {component.problem}"
+                f"{registry_key_of(collector)}'s run configuration cannot be checked: {component.problem}"
             )
         if config.configurability != declaration.configurability:
             raise RunConfigurationRefusedAtStart(
@@ -162,19 +167,19 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Collector) -> Ru
         return RunSnapshot(config_id, int(row), int(locked.version), settings, config.secret_ref or "")
 
 
-def code_identity(cls: type, registry_key: str) -> dict[str, Any]:
+def code_identity(cls: type, registry_key: str, *, version_attr: str = "COLLECTOR_VERSION") -> dict[str, Any]:
     """What a run records about the collector code it loaded (req-tap-cares-collector-version).
 
     Rule 1: `COLLECTOR_VERSION` from the class's own body only. Rule 2: the plugin's slug (the
     registry scope), its manifest's release and its PEP 610 commit. Rule 4: the source hash.
     Nothing here fails a run; a value that cannot be read is left empty.
     """
-    own = cls.__dict__.get("COLLECTOR_VERSION")
+    own = cls.__dict__.get(version_attr)
     version = own if isinstance(own, int) and not isinstance(own, bool) and own >= 1 else None
     slug = registry_key.split(":", 1)[0]
     release, commit = _plugin_build(slug)
     return {
-        "collector_version": version,
+        version_attr.lower(): version,
         "plugin_slug": slug,
         "plugin_release": release,
         "plugin_commit": commit,
@@ -248,6 +253,52 @@ def occupying_statuses() -> tuple[str, ...]:
     return (CollectionJobStatus.READY.value, CollectionJobStatus.RUNNING.value)
 
 
+def live_emission_jobs() -> Any:
+    """Emission jobs that occupy capacity (req-tap-cares-runconfig-concurrency-6, req-tap-cares-run-mopup-4).
+
+    A job occupies while it is `running`, and also after the mop-up closed it for its deadline
+    while its task is still claimed by a live process: its thread may still be sending, so the slot
+    is held until the task has finished (owner ruling 2026-11-25). The admission count and the
+    scheduler's overlap count both read this.
+    """
+    from tap_cares.models import EmissionJob
+    from tap_cares.runs import ClosedBy, RunStatus
+
+    running = EmissionJob.objects.filter(status=RunStatus.RUNNING.value)
+    held = [
+        job.entity_id
+        for job in EmissionJob.objects.filter(
+            status=RunStatus.ABANDONED.value, closed_by=ClosedBy.MOP_UP.value, failure_kind="deadline_exceeded"
+        )
+        if task_still_executing(job)
+    ]
+    return running | EmissionJob.objects.filter(entity_id__in=held)
+
+
+def task_still_executing(job: Any) -> bool:
+    """Whether `job`'s task is still claimed by a live, heartbeating steady_queue process.
+
+    Reads steady_queue's own records and threshold, as the reaper does; adds no number. A task id
+    steady_queue cannot resolve (another backend) is not executing.
+    """
+    import steady_queue as steady_queue_config
+    from django.utils import timezone
+    from steady_queue.models import ClaimedExecution, Job
+
+    from tap_cares.services.reaper import _steady_queue_job_id
+
+    task_id = _steady_queue_job_id(getattr(job, "task_result_id", ""))
+    if task_id is None:
+        return False
+    steady_job = Job.objects.filter(pk=task_id).first()
+    if steady_job is None or steady_job.finished_at is not None:
+        return False
+    claim = ClaimedExecution.objects.filter(job_id=steady_job.pk).select_related("process").first()
+    if claim is None or claim.process is None:
+        return False
+    return bool(claim.process.last_heartbeat_at >= timezone.now() - steady_queue_config.process_alive_threshold)
+
+
 @dataclass(frozen=True, slots=True)
 class AdmissionRefusal:
     """Why a start was refused at the limit, naming the run that holds it (-concurrency-7)."""
@@ -264,7 +315,7 @@ class AdmissionRefusal:
         return f"Refused ({OVERLAP_REFUSED}): {what}; blocked by job {self.blocking_job_id}"
 
 
-def check_admission(collector: Collector, configuration: RunConfiguration) -> AdmissionRefusal | None:
+def check_admission(collector: Any, configuration: RunConfiguration) -> AdmissionRefusal | None:
     """Lock the configuration, then the collector, and judge the limits (-concurrency-2/-3/-4/-5).
 
     Must run inside the transaction that then creates the admitted job (the reservation), so two
@@ -286,12 +337,16 @@ def check_admission(collector: Collector, configuration: RunConfiguration) -> Ad
     declaration = component.declaration if component is not None else None
     if declaration is None:
         raise RunConfigurationSelectionError(
-            f"{collector.collector_registry}'s declaration cannot be read here, so its overlap rules cannot be "
+            f"{registry_key_of(collector)}'s declaration cannot be read here, so its overlap rules cannot be "
             f"checked: {component.problem if component else 'no component'}"
         )
-    live = CollectionJob.objects.filter(status__in=occupying_statuses())
+    live: Any
+    if component is not None and component.entity_type == "emitter":
+        live = live_emission_jobs()
+    else:
+        live = CollectionJob.objects.filter(status__in=occupying_statuses())
     within = list(
-        live.filter(run_configuration_id=fresh.entity_id)  # type: ignore[misc]  # django-stubs: BaseModel manager
+        live.filter(run_configuration_id=fresh.entity_id)
         .order_by("enqueued_at")
         .values_list("entity_id", flat=True)
     )
@@ -302,7 +357,7 @@ def check_admission(collector: Collector, configuration: RunConfiguration) -> Ad
     if not declaration.overlap_across_configurations:
         others = [c.entity_id for c in configurations_of(collector) if c.entity_id != fresh.entity_id]
         across = (
-            live.filter(run_configuration_id__in=others)  # type: ignore[misc]  # django-stubs: BaseModel manager
+            live.filter(run_configuration_id__in=others)
             .order_by("enqueued_at")
             .values_list("entity_id", flat=True)
         )

@@ -34,6 +34,7 @@ from django.db import models
 
 from tap_cares.exceptions import InvalidCollectorRegistryKeyError
 from tap_cares.registry import _validate_collector_token
+from tap_cares.runs import RUN_FIELD_CRUD_SCHEMA, RUN_FIELD_VALIDATION_SCHEMA, RunMixin
 from tap_grid.event_time import NO_EVENT_TIME, NoEventTime
 from tap_grid.models import BaseModel
 from tap_grid.natural_key import KEYLESS, Keyless
@@ -142,6 +143,85 @@ class Collector(BaseModel):
             _validate_collector_token(key_part)
         except InvalidCollectorRegistryKeyError as exc:
             raise ValidationError({"collector_registry": [str(exc)]}) from exc
+
+
+class Emitter(BaseModel):
+    """An on-grid tap_cares emitter capability (req-tap-cares-v0-emitter-4).
+
+    Materialized only by `reconcile_emitter_nodes()` from what `register_emitter` recorded at
+    `ready()`. Its id is assigned at create, never derived; reconcile finds it by its unique
+    `emitter_registry`. Arming is not a field here: it lives on each of the emitter's run
+    configurations (req-tap-cares-runconfig-emitter-arming).
+
+    Spec: tap_cares/specs/spec-tap-cares-v0.md (Emitters)
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "emitter"
+    ENTITY_NAME: ClassVar[str] = "Emitter"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "A registered capability that sends data out of TAP. Each run is an Emission Job; each of its "
+        "run configurations is armed separately by an operator before it may send."
+    )
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("emitter_registry",)
+    # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "emitter"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+
+    OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "emission_job"}], "edges": [{"type": "HAS_EMISSION_JOB"}]},
+    ]
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "run_configuration"}], "edges": [{"type": "CONFIGURES"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "emitter_registry": {"type": "string", "minLength": 3},
+        "secret_kind": {"type": "string", "minLength": 1},
+        "deadline_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "emitter_version": {"type": "integer", "minimum": 1},
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = [
+        "name",
+        "emitter_registry",
+        "secret_kind",
+        "deadline_seconds",
+        "emitter_version",
+    ]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
+    }
+
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    emitter_registry = models.CharField(max_length=512, unique=True)
+    secret_kind = models.CharField(max_length=255)
+    # The class's DEADLINE, in seconds, so the bound is visible on the grid; arming does not bind it.
+    deadline_seconds = models.FloatField()
+    emitter_version = models.PositiveIntegerField()
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_emitter"
+
+    def get_name(self) -> str:
+        return self.name or ""
+
+    def __str__(self) -> str:
+        return self.name
+
+    def validate(self) -> None:
+        """The scope:key format on `emitter_registry`, through the registry's own token check."""
+        value = self.emitter_registry or ""
+        if ":" not in value:
+            raise ValidationError({"emitter_registry": ["Must use scope:key format; short keys are not allowed."]})
+        scope_part, key_part = value.rsplit(":", 1)
+        try:
+            _validate_collector_token(scope_part)
+            _validate_collector_token(key_part)
+        except InvalidCollectorRegistryKeyError as exc:
+            raise ValidationError({"emitter_registry": [str(exc)]}) from exc
 
 
 def _empty_results_dict() -> dict[str, list]:
@@ -390,6 +470,147 @@ class CollectionJob(BaseModel):
         return self.get_status_display()
 
 
+class EmissionOutcome(models.TextChoices):
+    """An attempt's or a job's delivery outcome (req-tap-cares-v0-emitter-9)."""
+
+    NOT_SENT = "not_sent", "Not sent"
+    DELIVERED = "delivered", "Delivered"
+    REFUSED = "refused", "Refused"
+    PARTIAL = "partial", "Partial"
+    UNKNOWN = "unknown", "Unknown"
+
+
+class DryRunReason(models.TextChoices):
+    NONE = "", "Not a dry run"
+    REQUESTED = "requested", "Requested"
+    UNARMED = "unarmed", "Unarmed"
+    ARM_STALE = "arm_stale", "Arming stale"
+
+
+class EmissionJob(BaseModel, RunMixin):
+    """The run record of one emitter run, and a run under the run convention (req-tap-cares-v0-emitter-2).
+
+    Its own owner job: `owner_job_id` is its entity id, written in the same create
+    (req-tap-cares-run-node-5). Created by `run_emission`; after that the task body is its sole
+    writer, apart from the mop-up's abandon and the late evidence `record_outcome` may add. `sends`
+    holds one record per attempt, committed before the attempt's first byte
+    (req-tap-cares-v0-emitter-17); no body, digest, size, secret or response body is stored
+    (req-tap-cares-v0-emitter-13).
+
+    Spec: tap_cares/specs/spec-tap-cares-v0.md (Emitters), spec-tap-cares-run.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "emission_job"
+    ENTITY_NAME: ClassVar[str] = "Emission Job"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "One run of an emitter: whether it was a dry run and why, each send attempt it recorded before "
+        "making it, and what the destination said."
+    )
+    NATURAL_KEY: ClassVar[Keyless] = KEYLESS
+    NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "emission_job"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+    HAS_DEADLINE: ClassVar[bool] = True
+
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "emitter"}], "edges": [{"type": "HAS_EMISSION_JOB"}]},
+        {"nodes": [{"type": "schedule_fire"}], "edges": [{"type": "TRIGGERED_EMISSION"}]},
+    ]
+    OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"edges": [{"type": "EMITTED_PAYLOAD"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_CRUD_SCHEMA,
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "outcome": {"type": "string", "enum": [o.value for o in EmissionOutcome]},
+        "dry_run": {"type": "boolean"},
+        "dry_run_reason": {"type": "string", "enum": [r.value for r in DryRunReason]},
+        "manual_run": {"type": "boolean"},
+        "manual_run_source": {"type": "string", "maxLength": 255},
+        "sends": {"type": "array", "items": {"type": "object"}},
+        "delivery_conclusion": {"type": "object"},
+        "deadline_at": {"type": ["string", "null"], "format": "date-time"},
+        "run_configuration_id": {"type": ["string", "null"], "format": "uuid"},
+        "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
+        "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
+        "secret_ref": {"type": "string"},
+        "idempotency_key": {"type": "string", "maxLength": 255},
+        "refusal_reason": {"type": "string", "enum": ["", "overlap_refused"]},
+        "blocked_by_job_id": {"type": ["string", "null"], "format": "uuid"},
+        "emitter_version": {"type": ["integer", "null"], "minimum": 1},
+        "plugin_slug": {"type": "string", "maxLength": 255},
+        "plugin_release": {"type": "string", "maxLength": 64},
+        "plugin_commit": {"type": "string", "maxLength": 64},
+        "source_hash": {"type": "string", "maxLength": 64},
+        "payload_format_version": {"type": "string"},
+        "destination_api_version": {"type": "string"},
+        "task_result_id": {"type": "string", "maxLength": 128},
+        "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
+        "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_VALIDATION_SCHEMA,
+        "outcome": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["outcome"]},
+        "dry_run_reason": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["dry_run_reason"]},
+    }
+
+    name = models.CharField(max_length=255, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    outcome = models.CharField(
+        max_length=16, choices=EmissionOutcome.choices, default=EmissionOutcome.NOT_SENT, db_index=True
+    )
+    dry_run = models.BooleanField(default=True)
+    dry_run_reason = models.CharField(max_length=16, choices=DryRunReason.choices, blank=True, default="")
+    manual_run = models.BooleanField(default=False, db_index=True)
+    manual_run_source = models.CharField(max_length=255, blank=True, default="")
+    sends = models.JSONField(default=list, blank=True)
+    delivery_conclusion = models.JSONField(default=dict, blank=True)
+    deadline_at = models.DateTimeField(null=True, blank=True)
+    # The run record (req-tap-cares-runconfig-traceability): plain ids, as on CollectionJob.
+    run_configuration_id = models.UUIDField(null=True, blank=True, db_index=True)
+    run_configuration_history_id = models.BigIntegerField(null=True, blank=True)
+    run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
+    secret_ref = models.CharField(max_length=512, blank=True, default="")
+    idempotency_key = models.CharField(max_length=255, blank=True, default="")
+    refusal_reason = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    blocked_by_job_id = models.UUIDField(null=True, blank=True)
+    # The emitter code that ran (req-tap-cares-v0-emitter-20).
+    emitter_version = models.PositiveIntegerField(null=True, blank=True)
+    plugin_slug = models.CharField(max_length=255, blank=True, default="")
+    plugin_release = models.CharField(max_length=64, blank=True, default="")
+    plugin_commit = models.CharField(max_length=64, blank=True, default="")
+    source_hash = models.CharField(max_length=64, blank=True, default="")
+    payload_format_version = models.CharField(max_length=255, blank=True, default="")
+    destination_api_version = models.CharField(max_length=255, blank=True, default="")
+    task_result_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    enqueued_at = models.DateTimeField(null=True, blank=True)
+    task_started_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_emission_job"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run_configuration_id", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="emission_job_idempotency_per_configuration",
+            )
+        ]
+
+    def get_name(self) -> str:
+        return self.name or (f"Emission {self.entity_id}" if self.entity_id else "Emission")
+
+    def __str__(self) -> str:
+        return self.get_name()
+
+    def recorded_effects(self) -> bool:
+        """An emitter's effect is a send made with a proceeding permit (req-tap-cares-run-abort-cleanup)."""
+        return any(send.get("proceeded") for send in self.sends or [])
+
+
 class Schedule(BaseModel):
     """An on-grid recurring policy that says "run this collector when cron matches."
 
@@ -557,7 +778,7 @@ class ScheduleFireStatus(models.TextChoices):
 class ScheduleFire(BaseModel):
     """The on-grid execution-decision record for one evaluated cron slot.
 
-    TAP-IMPLEMENTS: req-tap-cares-scheduler-fire-model@3c7180cf74e0/4fe2257e21d3 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-scheduler-fire-model@3c7180cf74e0/4d0bddb95cce (derivation) —
         the per-slot execution-decision record.
 
     Created in Stage 1 of the scheduler tick (slot claim, status=PENDING) and
@@ -583,7 +804,8 @@ class ScheduleFire(BaseModel):
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
-    MODEL_VERSION: ClassVar[int] = 2
+    # 3: the outbound TRIGGERED_EMISSION edge to an emission job (req-tap-cares-v0-emitter-2). No stored value changes.
+    MODEL_VERSION: ClassVar[int] = 3
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "schedule_fire"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
@@ -592,6 +814,7 @@ class ScheduleFire(BaseModel):
     ]
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "collection_job"}], "edges": [{"type": "TRIGGERED_JOB"}]},
+        {"nodes": [{"type": "emission_job"}], "edges": [{"type": "TRIGGERED_EMISSION"}]},
     ]
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
@@ -662,7 +885,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/744d8c6030fc (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/89a63b97e9b9 (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -691,7 +914,7 @@ class RunConfiguration(BaseModel):
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "run_configuration"}
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
-        {"nodes": [{"type": "collector"}], "edges": [{"type": "CONFIGURES"}]},
+        {"nodes": [{"type": "collector"}, {"type": "emitter"}], "edges": [{"type": "CONFIGURES"}]},
     ]
     INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "schedule"}], "edges": [{"type": "SCHEDULED_TARGET"}]},
@@ -705,6 +928,14 @@ class RunConfiguration(BaseModel):
         "secret_ref": {"type": "string"},
         "seeded_by": {"type": "string"},
         "max_concurrent_runs": {"type": ["integer", "null"], "minimum": 1},
+        # The arming fields: in the schema so arm_emitter's patch is well-formed; validate() refuses
+        # any change to them outside arming_write() (req-tap-cares-runconfig-emitter-arming-3).
+        "send_authority": {"type": "boolean"},
+        "armed_emitter_version": {"type": "string"},
+        "armed_source_hash": {"type": "string"},
+        "armed_history_id": {"type": ["integer", "null"]},
+        "armed_version": {"type": ["integer", "null"]},
+        "armed_secret_ref": {"type": "string"},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name", "configurability"]
 

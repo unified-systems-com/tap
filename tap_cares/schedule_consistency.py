@@ -4,7 +4,10 @@
 check holds the same rule for the generic paths (the CRUD API, GRIFT): creating a schedule, writing
 its `SCHEDULED_TARGET` edge (a retarget included), or changing its `cron_expression` or
 `max_active_runs` needs `cares.manage_schedules`; changing `enabled` needs `cares.toggle_schedules`.
-No new capability gates collector schedules (owner ruling 2026-11-25). A plugin's own seed
+No new capability gates collector schedules (owner ruling 2026-11-25). A schedule whose target
+configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's
+target type) needs `cares.schedule_emitters` for all of those writes, enabling included
+(req-tap-cares-v0-emitter-22): an emitter's schedule decides when data leaves the box. A plugin's own seed
 (`tap_grid.seed_scope`) is exempt, as its configuration seeds are: the bundle is reviewed code. So is
 the scheduler program actor, which the two gated services write as after authorizing the caller.
 What changed is read from the schedule's last two history rows, so the scheduler's own
@@ -20,6 +23,7 @@ from tap_grid.batch_consistency import ConsistencyFailure, TouchedEntities
 
 MANAGE = "cares.manage_schedules"
 TOGGLE = "cares.toggle_schedules"
+SCHEDULE_EMITTERS = "cares.schedule_emitters"
 CODE = "schedule_write_refused"
 _MANAGED_FIELDS = ("cron_expression", "max_active_runs")
 
@@ -57,6 +61,9 @@ def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
             needs.setdefault(schedule_id, set()).add(MANAGE)
         if latest["enabled"] != before["enabled"]:
             needs.setdefault(schedule_id, set()).add(TOGGLE)
+    for schedule_id in needs:
+        if targets_an_emitter(schedule_id):
+            needs[schedule_id] = {SCHEDULE_EMITTERS}
     ctx = get_caller_context()
     if _is_scheduler_actor(ctx):
         # create_schedule / set_schedule_enabled authorize the requesting actor, then write as the
@@ -71,7 +78,7 @@ def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
                         schedule_id,
                         CODE,
                         f"this change to schedule {schedule_id} needs {capability}, which the actor does not hold "
-                        "(req-tap-cares-runconfig-capabilities-3)",
+                        "(req-tap-cares-runconfig-capabilities-3, req-tap-cares-v0-emitter-22)",
                     )
                 )
     return failures
@@ -82,3 +89,41 @@ def _is_scheduler_actor(ctx: Any) -> bool:
 
     user = getattr(ctx, "user", None)
     return user is not None and getattr(user, "pk", None) == getattr(get_builtin_actor(SCHEDULER), "pk", object())
+
+
+def configures_an_emitter(configuration_id: Any) -> bool:
+    """Whether the run configuration `configuration_id` CONFIGURES an Emitter (live or pending edge)."""
+    from tap_cares.models import Emitter
+    from tap_grid.batch_consistency import pending_edges
+    from tap_grid.models import Edge
+
+    targets = set(
+        Edge.objects.filter(  # type: ignore[misc]
+            from_entity_id=configuration_id, edge_type="CONFIGURES", entity__deleted_at__isnull=True
+        ).values_list("to_entity_id", flat=True)
+    ) | set(pending_edges(from_id=configuration_id, edge_type="CONFIGURES"))
+    return bool(targets) and Emitter.all_objects.filter(entity_id__in=targets).exists()
+
+
+def targets_an_emitter(schedule_id: Any) -> bool:
+    """Whether schedule `schedule_id`'s live (or pending) SCHEDULED_TARGET ends at an emitter's configuration."""
+    from tap_grid.batch_consistency import pending_edges
+    from tap_grid.models import Edge
+
+    targets = set(
+        Edge.objects.filter(  # type: ignore[misc]
+            from_entity_id=schedule_id, edge_type="SCHEDULED_TARGET", entity__deleted_at__isnull=True
+        ).values_list("to_entity_id", flat=True)
+    ) | set(pending_edges(from_id=schedule_id, edge_type="SCHEDULED_TARGET"))
+    return any(configures_an_emitter(t) for t in targets)
+
+
+def schedule_capability(target: Any, collector_capability: str) -> str:
+    """The capability a schedule write needs: `cares.schedule_emitters` for an emitter's configuration.
+
+    `target` is a run configuration's id, or a `Schedule` (judged by the configuration it targets).
+    """
+    from tap_cares.models import Schedule
+
+    emitter = targets_an_emitter(target.entity_id) if isinstance(target, Schedule) else configures_an_emitter(target)
+    return SCHEDULE_EMITTERS if emitter else collector_capability

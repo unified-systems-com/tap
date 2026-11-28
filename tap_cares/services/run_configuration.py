@@ -23,7 +23,7 @@ import uuid
 from typing import Any, cast
 
 from tap_auth.enforcement import requires_capability
-from tap_cares.models import Collector, RunConfiguration
+from tap_cares.models import Collector, Emitter, RunConfiguration
 from tap_grid.caller_context import CallerContext
 from tap_grid.service_types import WriteOperation
 
@@ -39,13 +39,18 @@ class RunConfigurationRefused(Exception):
         super().__init__("; ".join(f"{f}: {m}" if f else m for f, m in errors) or "refused")
 
 
-def _component(registry_key: str) -> Collector:
-    collector = cast("Collector | None", Collector.objects.filter(collector_registry=registry_key).first())
-    if collector is None:
+def _component(registry_key: str) -> Collector | Emitter:
+    """The collector or emitter registered as `registry_key`."""
+    component = cast(
+        "Collector | Emitter | None",
+        Collector.objects.filter(collector_registry=registry_key).first()
+        or Emitter.objects.filter(emitter_registry=registry_key).first(),
+    )
+    if component is None:
         raise RunConfigurationRefused(
-            [("component", f"no collector is registered as {registry_key!r}; name it by its registry key")]
+            [("component", f"no collector or emitter is registered as {registry_key!r}; name it by its registry key")]
         )
-    return collector
+    return component
 
 
 def _write(ops: list[WriteOperation], caller_context: CallerContext | None, what: str) -> Any:

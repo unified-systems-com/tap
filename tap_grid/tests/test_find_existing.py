@@ -187,7 +187,8 @@ class TestIndexIsGeneratedFromTheDeclaration:
     def test_there_are_keyed_types_to_check(self) -> None:
         # collector keys on collector_registry so a plugin seed can name it by key
         # (req-tap-cares-collector-model-13; tap_cares/specs/spec-tap-cares-run-configuration.md).
-        assert {t for t, _ in self._keyed_core_models()} == {"page", "panel", "collector"}
+        # emitter keys on emitter_registry the same way (req-tap-cares-v0-emitter-4, owner ruling 2026-11-25).
+        assert {t for t, _ in self._keyed_core_models()} == {"page", "panel", "collector", "emitter"}
 
     def test_every_keyed_type_is_index_backed(self) -> None:
         missing: list[str] = []

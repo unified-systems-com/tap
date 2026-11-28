@@ -113,6 +113,26 @@
       "risk": "medium"
     },
     {
+      "name": "cares.reconcile_emitters",
+      "description": "Materialize on-grid Emitter nodes from the in-memory emitter registry (the deferred grid-side half of dual-existence registration, req-tap-cares-v0-emitter-4). Held by the boot orchestrator's tap_bootloader; distinct from running or arming emitters.",
+      "risk": "medium"
+    },
+    {
+      "name": "cares.run_emitters",
+      "description": "Start an emitter run with a chosen run configuration (req-tap-cares-v0-emitter-12, req-tap-cares-runconfig-capabilities-2). A run sends only when that configuration is armed and not stale; otherwise it is a dry run. The shell door run_emitter defaults to a dry run and sends only with --send.",
+      "risk": "high"
+    },
+    {
+      "name": "cares.arm_emitters",
+      "description": "Arm or disarm one run configuration of an emitter (req-tap-cares-runconfig-emitter-arming): the operator's approval that this emitter code, this configuration revision and this secret ref may send data off the box. Audited on its own batch naming who armed what. Human-assignable; no program actor holds it.",
+      "risk": "high"
+    },
+    {
+      "name": "cares.schedule_emitters",
+      "description": "Decide when an emitter sends: write a SCHEDULED_TARGET edge to an emitter's run configuration (create or retarget), or change cron_expression, enabled or max_active_runs on such a schedule (req-tap-cares-v0-emitter-22). Separate from cares.manage_schedules and cares.toggle_schedules because an emitter schedule decides when data leaves the box.",
+      "risk": "high"
+    },
+    {
       "name": "ai.delegate",
       "description": "Delegate bounded authority to AI actors acting on a user's behalf.",
       "risk": "high"

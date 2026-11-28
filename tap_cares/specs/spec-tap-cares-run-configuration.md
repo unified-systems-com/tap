@@ -533,10 +533,10 @@ v0 has no `SIDE_EFFECTS` (`req-tap-cares-v0-emitter-1`, Retired). When Issue# 13
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-emitter-arming-1 | Arming Is Per Configuration | Proposed | Arming one configuration of an emitter leaves its other configurations unarmed; each sends only when itself armed and not stale. | |
-| req-tap-cares-runconfig-emitter-arming-2 | Any Change Re-Arms | Proposed | After arming, an edit to the settings, a change of `secret_ref`, an edit to `max_concurrent_runs`, `name` or `description`, a migration revision, a changed seed, a changed `EMITTER_VERSION` or a changed `source_hash` each make the next run a dry run with `dry_run_reason = arm_stale`. | Precision over churn; any change re-arms (owner ruling 2026-11-27). |
-| req-tap-cares-runconfig-emitter-arming-4 | Arm Binds The Prior Row | Proposed | After `arm_emitter --on`, `armed_history_id` is the `history_id` of the configuration's latest history row before the arm write; the next run, with no further write, is not `arm_stale`; a later write that changes any field outside the arming fields makes it `arm_stale`. | Owner ruling 2026-11-27. |
-| req-tap-cares-runconfig-emitter-arming-3 | One Writer | Proposed | Only `arm_emitter`, under `cares.arm_emitters`, writes the arming fields, on its own audit batch; the configuration service and every seed import refuse them. | Seeding never arms. |
+| req-tap-cares-runconfig-emitter-arming-1 | Arming Is Per Configuration | In Development | Arming one configuration of an emitter leaves its other configurations unarmed; each sends only when itself armed and not stale. | |
+| req-tap-cares-runconfig-emitter-arming-2 | Any Change Re-Arms | In Development | After arming, an edit to the settings, a change of `secret_ref`, an edit to `max_concurrent_runs`, `name` or `description`, a migration revision, a changed seed, a changed `EMITTER_VERSION` or a changed `source_hash` each make the next run a dry run with `dry_run_reason = arm_stale`. | Precision over churn; any change re-arms (owner ruling 2026-11-27). |
+| req-tap-cares-runconfig-emitter-arming-4 | Arm Binds The Prior Row | In Development | After `arm_emitter --on`, `armed_history_id` is the `history_id` of the configuration's latest history row before the arm write; the next run, with no further write, is not `arm_stale`; a later write that changes any field outside the arming fields makes it `arm_stale`. | Owner ruling 2026-11-27. |
+| req-tap-cares-runconfig-emitter-arming-3 | One Writer | In Development | Only `arm_emitter`, under `cares.arm_emitters`, writes the arming fields, on its own audit batch; the configuration service and every seed import refuse them. | Seeding never arms. |
 
 ## Web Surfaces
 ----

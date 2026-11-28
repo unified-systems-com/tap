@@ -177,6 +177,13 @@ class CollectorBase(ABC):
     # Result accumulators — mutate self.results in memory; the task body
     # persists everything at terminal state.
     # ------------------------------------------------------------------
+    def on_abort(self, run: Any) -> None:  # noqa: B027 - optional hook, default no-op
+        """Optional clean-up after one of this collector's run nodes was closed from outside.
+
+        Called at most once per run node the mop-up abandons, and only when it recorded an effect
+        (req-tap-cares-run-abort-cleanup). Must be idempotent and safe when the run was alive.
+        """
+
     def record_surface(self, **surface: Any) -> None:
         """Accumulate what this run can say about one listing surface it read.
 

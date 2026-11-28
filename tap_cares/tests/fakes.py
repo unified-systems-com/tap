@@ -8,6 +8,7 @@ plugin's seed delivers it (`seed_test_configurations`).
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from typing import ClassVar, cast
 
 from tap_cares import NOT_CONFIGURABLE
@@ -110,3 +111,29 @@ def fake_config(
         settings={},
         secret_ref="",
     )
+
+
+# --- Emitters (req-tap-cares-v0-emitter) -------------------------------------------------------
+
+FAKE_EMITTER_SECRET_KIND = "tap_cares_test_emitter_token"
+FAKE_EMITTER_SECRET_SCHEMA = "tap_cares.tests:schemas/fake_emitter_secret.schema.json"
+
+
+class FakeEmitterDeclarations:
+    """What every test emitter declares; a subclass adds its run-configuration choice."""
+
+    EMITTER_VERSION: ClassVar[int] = 1
+    DEADLINE: ClassVar[timedelta] = timedelta(minutes=5)
+    SECRET_KIND: ClassVar[str] = FAKE_EMITTER_SECRET_KIND
+    SECRET_SCHEMA: ClassVar[str] = FAKE_EMITTER_SECRET_SCHEMA
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+
+EMITTER_CONFIG_SCHEMA = {
+    "$id": "https://tap.example/tap_cares/tests/fake_emitter_config.schema.json",
+    "type": "object",
+    "required": ["channel"],
+    "properties": {"channel": {"type": "string", "minLength": 1, "title": "Channel"}},
+    "additionalProperties": False,
+}
