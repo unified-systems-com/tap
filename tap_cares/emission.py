@@ -566,23 +566,35 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     from tap_cares.secrets.redaction import redact_known_values
     from tap_cares.secrets.registry import resolve_secret
 
-    job = EmissionJob.objects.get(entity_id=job_id)
-    if job.status != RunStatus.RUNNING.value:
-        logger.warning("[a7c0] emission %s is %s before its task started; nothing to run", job_id, job.status)
-        return
-    emitter = Emitter.objects.get(entity_id=emitter_entity_id)
     started = datetime.now(UTC)
+    # Claim the start under the job's row lock. The queue can hand one task to a second worker
+    # (a graceful shutdown releases its claims back to the queue); that execution must not run
+    # the emitter again, since every send it made would be a second request. The first claim
+    # wins; the mop-up closes the run once the first execution's task has finished.
+    with transaction.atomic():
+        job = _locked(job_id)
+        if job.status != RunStatus.RUNNING.value:
+            logger.warning("[a7c0] emission %s is %s before its task started; nothing to run", job_id, job.status)
+            return
+        if job.task_started_at is not None:
+            logger.warning(
+                "[c3e1] emission %s already started at %s in another execution; not run again",
+                job_id,
+                job.task_started_at.isoformat(),
+            )
+            return
+        _patch(job_id, {"task_started_at": started.isoformat()})
+    emitter = Emitter.objects.get(entity_id=emitter_entity_id)
 
     # 1. Before any plugin code: the start, the deadline, the code identity.
     try:
         cls = get_emitter(emitter.emitter_registry)
     except Exception as exc:
-        _patch(job_id, {"task_started_at": started.isoformat()})
         close_run(job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=str(exc))
         return
     identity = code_identity(cls, emitter.emitter_registry, version_attr="EMITTER_VERSION")
     deadline_at = started + cls.DEADLINE
-    _patch(job_id, {"task_started_at": started.isoformat(), "deadline_at": deadline_at.isoformat(), **identity})
+    _patch(job_id, {"deadline_at": deadline_at.isoformat(), **identity})
 
     # 2. The configuration revision and its envelope.
     secret_data: dict[str, Any] = {}

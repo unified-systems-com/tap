@@ -319,6 +319,24 @@ def schedule(config: Any, *, cron: str = "* * * * *", max_active_runs: int = 1, 
     return created
 
 
+def resume(sched: Any, *, minutes: int) -> Any:
+    """Re-enable `sched` through the service, then put its `enabled_at` on the kit's clock.
+
+    Enabling stamps `enabled_at` with the real now; the kit's slots are fixed in 2099, so without
+    this the next tick would count every minute between as missed.
+    """
+    from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
+    from tap_cares.models import Schedule
+    from tap_cares.services import set_schedule_enabled
+
+    sched.refresh_from_db()
+    set_schedule_enabled(sched, True)
+    with acting_as(get_builtin_actor(SCHEDULER)):
+        Schedule.objects.filter(pk=sched.pk).update(enabled_at=slot(minutes) - timedelta(minutes=1))  # type: ignore[misc]
+        sched.refresh_from_db()
+    return sched
+
+
 def fires_of(sched: Any) -> list[Any]:
     from tap_cares.models import ScheduleFire
     from tap_grid.models import Edge

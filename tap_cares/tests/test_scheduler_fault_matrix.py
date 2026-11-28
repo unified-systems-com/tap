@@ -90,7 +90,7 @@ Single faults, one dimension off the normal path (S: test_scheduler_scenarios.py
 | W6 seen alive again in time | F TestSingleFaults.test_worker_stall_healed_before_any_tick_completes |
 | W6 on a collector | F TestSingleFaults.test_collector_reaped_then_its_worker_resumes |
 | W7 claim released before start | F TestSingleFaults.test_claim_released_before_start_runs_once |
-| W8 claim released mid-send | F TestSingleFaults.test_claim_released_mid_send_is_not_sent_again (xfail: BUG) |
+| W8 claim released mid-send | F TestSingleFaults.test_claim_released_mid_send_is_not_sent_again (was a bug: fixed) |
 | W9 died after its close | F TestSingleFaults.test_died_after_the_close_before_the_queue_recorded_it |
 | W2 on the clean-up task | F TestSingleFaults.test_cleanup_worker_died_before_the_hook_is_recovered |
 | W3 on the clean-up task | S TestAbortCleanup.test_cleanup_task_died_mid_hook_is_failed_not_retried |
@@ -119,7 +119,7 @@ Single faults, one dimension off the normal path (S: test_scheduler_scenarios.py
 | X5 rotated before pickup | F TestSingleFaults.test_rotation_before_pickup_uses_the_new_credential |
 | X5 rotated before clean-up | S TestAbortCleanup.test_cleanup_runs_once_with_the_current_credential |
 | X6 schedule disabled | F TestSingleFaults.test_schedule_disabled_with_a_run_queued |
-| X6 disabled, then re-enabled | F TestSingleFaults.test_emitter_schedule_disabled_then_re_enabled_fires_again (xfail: BUG) |
+| X6 disabled, then re-enabled | F TestSingleFaults.test_emitter_schedule_disabled_then_re_enabled_fires_again (was a bug: fixed) |
 | X7 another account | F TestSingleFaults.test_another_account_in_the_series_is_misconfigured (2 cases) |
 | X8 code changed | S TestAbortCleanup.test_code_changed_refuses_the_cleanup |
 | X3 disarmed before clean-up | F TestSingleFaults.test_disarm_after_the_abandon_refuses_the_cleanup |
@@ -189,27 +189,13 @@ from tap_cares.tests.scenario_kit import (
     race,
     rearm_gate,
     release,
+    resume,
     schedule,
     tick,
     wait_parked,
 )
 
 DELIVER: list[dict[str, Any]] = [{"send": "upload", "answer": "delivered", "status": 200}]
-
-REENABLE_BUG = (
-    "BUG: an emitter's schedule cannot be re-enabled. set_schedule_enabled opens the "
-    "cares.schedule_emitters gate for an emitter's schedule (tap_cares/services/scheduler.py:395-414), "
-    "and the enable stamp's below-pipeline writer 'scheduler_cursor' (scheduler.py:477) accepts only "
-    "cares.run_scheduler and cares.toggle_schedules (tap_grid/write_guard.py:164), so the "
-    "False -> True transition raises UnguardedOperation and rolls back."
-)
-
-REDELIVERY_BUG = (
-    "BUG: a re-delivered task re-runs a started emission. steady_queue's Worker.shutdown releases "
-    "in-flight claims back to the ready queue; _run_emission_job (tap_cares/emission.py:569-585) "
-    "checks only status == running, not task_started_at, so the second execution rewrites "
-    "task_started_at and deadline_at and calls emit() again: the request is made twice on one job."
-)
 
 
 def _sent_then_parked(gate: str) -> list[dict[str, Any]]:
@@ -448,10 +434,6 @@ class TestSingleFaults:
         assert (job.status, job.outcome) == ("complete", "delivered") and len(WIRE) == 1
         inv.check()
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=REDELIVERY_BUG,
-    )
     def test_claim_released_mid_send_is_not_sent_again(self, world, queue, inv):
         """W8 / K4: steady_queue releases a stopping worker's claims back to the queue
         (`Process.deregister` -> `release_all_claimed_executions`). If the run had already sent, a
@@ -668,7 +650,6 @@ class TestSingleFaults:
         assert emissions_of(config)[0].status == "complete" and len(WIRE) == 1
         inv.check()
 
-    @pytest.mark.xfail(strict=True, reason=REENABLE_BUG)
     def test_emitter_schedule_disabled_then_re_enabled_fires_again(self, world, queue, inv):
         """X6, undone: an operator pauses an emitter's schedule and resumes it. Resuming stamps
         `enabled_at` (req-tap-cares-scheduler-missed-count-4) and the next due slot fires."""
@@ -678,7 +659,7 @@ class TestSingleFaults:
         sched = schedule(config)
         set_schedule_enabled(fresh(sched), False)
         tick(0)
-        set_schedule_enabled(fresh(sched), True)
+        resume(sched, minutes=1)  # through set_schedule_enabled, the path the bug broke
         tick(1)
         assert _fire_status(sched) == ["TRIGGERED"]
         Worker("w1").run_next(queue)
@@ -1023,7 +1004,7 @@ class TestDoubleFaults:
         "tick_between",
         [
             pytest.param(True, id="mop-up-first"),
-            pytest.param(False, id="no-tick-between", marks=pytest.mark.xfail(strict=True, reason=REDELIVERY_BUG)),
+            pytest.param(False, id="no-tick-between"),
         ],
     )
     def test_released_claim_rerun_after_the_deadline_sends_nothing(self, world, queue, inv, tick_between):
