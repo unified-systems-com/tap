@@ -57,6 +57,7 @@ from tap.crypto_providers import (
     is_optout_propquery,
     system_openssl_boundary,
 )
+from tap.spec_trace import code_hash_of
 
 ELF_MAGIC = b"\x7fELF"
 #: Skip reading any single file larger than this (crypto libs are a few MB; a huge blob is not one).
@@ -442,12 +443,14 @@ def _source_findings(roots: Iterable[Path]) -> list[Finding]:
 _OPTOUT_PREFILTER = (b"usedforsecurity", b"fips", b"provider")
 
 
-def _optout_finding(artifact: str, scope: str, how: str) -> tuple[Finding, Disposition | None]:
+def _optout_finding(artifact: str, scope: str, how: str, digest: str) -> tuple[Finding, Disposition | None]:
     """An explicit FIPS opt-out, classified against the reviewed FIPS_OPT_OUTS table (first match).
 
     A disposition names a file AND the enclosing function (`<path>::<qualname>`), never a whole
     file: a dependency upgrade that adds an opt-out to a different function of an already-reviewed
-    file is a new, unclassified finding, not an inherited approval."""
+    file is a new, unclassified finding, not an inherited approval. It also carries the digest of
+    the reviewed unit's code (`_OptOutVisitor._unit`): an upgrade that edits a reviewed function,
+    even without touching its opt-out, is a new review too."""
     disp = next(
         (d for d in FIPS_OPT_OUTS if fnmatch.fnmatch(scope, d.artifact) or fnmatch.fnmatch(scope, f"*/{d.artifact}")),
         None,
@@ -463,6 +466,22 @@ def _optout_finding(artifact: str, scope: str, how: str) -> tuple[Finding, Dispo
             None,
         )
         return unreviewed, None
+    if disp.digest != digest:
+        changed = Finding(
+            artifact,
+            FIPS_OPT_OUT,
+            None,
+            f"{how} in {disp.artifact}: "
+            + (
+                f"the reviewed code changed (digest {digest}, reviewed {disp.digest}). "
+                if disp.digest
+                else f"the entry records no digest of the reviewed code (now {digest}). "
+            )
+            + "Re-read it and update the entry's digest "
+            "(tap.crypto_providers.FIPS_OPT_OUTS), or remove the opt-out.",
+            None,
+        )
+        return changed, None
     return Finding(artifact, FIPS_OPT_OUT, disp.boundary, disp.rationale, disp.rid), disp
 
 
@@ -473,15 +492,27 @@ def _is_literal_true(node: ast.expr) -> bool:
 class _OptOutVisitor(ast.NodeVisitor):
     """Collect opt-outs with the qualified name of the function or class that encloses each one."""
 
-    def __init__(self, spath: str) -> None:
+    def __init__(self, spath: str, module: ast.Module) -> None:
         self.spath = spath
+        self.module = module
         self.stack: list[str] = []
+        self.nodes: list[ast.AST] = []
         self.findings: list[tuple[Finding, Disposition | None]] = []
 
     def _scoped(self, node: ast.AST) -> None:
         self.stack.append(getattr(node, "name", ""))
+        self.nodes.append(node)
         self.generic_visit(node)
+        self.nodes.pop()
         self.stack.pop()
+
+    def _unit(self) -> ast.AST:
+        """The code a review covers: the outermost function enclosing the opt-out (so a nested
+        helper's edit re-arms its parent's review), else the innermost class, else the module."""
+        functions = [n for n in self.nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        if functions:
+            return functions[0]
+        return self.nodes[-1] if self.nodes else self.module
 
     visit_FunctionDef = _scoped
     visit_AsyncFunctionDef = _scoped
@@ -489,7 +520,8 @@ class _OptOutVisitor(ast.NodeVisitor):
 
     def _add(self, node: ast.AST, how: str) -> None:
         scope = f"{self.spath}::{'.'.join(self.stack)}"
-        self.findings.append(_optout_finding(f"{self.spath}:{getattr(node, 'lineno', 0)}", scope, how))
+        artifact = f"{self.spath}:{getattr(node, 'lineno', 0)}"
+        self.findings.append(_optout_finding(artifact, scope, how, code_hash_of(self._unit())))
 
     def visit_Call(self, node: ast.Call) -> None:
         for kw in node.keywords:
@@ -507,7 +539,7 @@ class _OptOutVisitor(ast.NodeVisitor):
                 self._add(node, f"property query {node.value!r}")
 
 
-def _optout_findings(roots: Iterable[Path]) -> list[Finding]:
+def _optout_findings(roots: Iterable[Path], own_test_roots: Iterable[Path] = ()) -> list[Finding]:
     """Inventory every explicit FIPS opt-out in Python source under `roots` (req-fips-optout-inventory):
     a `usedforsecurity=` argument that is anything but a literal `True`, the `"usedforsecurity"` key
     spelled as a string (a `**{...}` call or `getattr` route), and a string constant that is an
@@ -515,7 +547,12 @@ def _optout_findings(roots: Iterable[Path]) -> list[Finding]:
     Unlike the import/weak-digest scan this one also covers installed THIRD-PARTY source, because a
     dependency's opt-out reaches the same `default` provider TAP's would. Native code is out of reach
     here; the ELF layer covers bundled crypto, and the system libraries TAP loads pass no property
-    query of their own."""
+    query of their own.
+
+    Test code is inventoried too, except under `own_test_roots`: TAP's own test suite, which
+    exercises opt-outs on purpose and never ships to a serving path. A dependency's or plugin's
+    test module is installed beside its code and importable, so it is not exempt."""
+    exempt = tuple(Path(r) for r in own_test_roots)
     findings: list[Finding] = []
     classified: list[tuple[Finding, Disposition | None]] = []
     seen: set[Path] = set()
@@ -528,7 +565,9 @@ def _optout_findings(roots: Iterable[Path]) -> list[Finding]:
                 continue
             seen.add(path)
             # The scanner and its registry name the keyword and clauses they look for; neither is an opt-out.
-            if _skip_source_file(path) or str(path).endswith(("/tap/crypto_bom.py", "/tap/crypto_providers.py")):
+            if str(path).endswith(("/tap/fips.py", "/tap/crypto_bom.py", "/tap/crypto_providers.py")):
+                continue
+            if _skip_source_file(path) and any(path.is_relative_to(r) for r in exempt):
                 continue
             spath = str(path)
             try:
@@ -557,7 +596,7 @@ def _optout_findings(roots: Iterable[Path]) -> list[Finding]:
                     )
                 )
                 continue
-            visitor = _OptOutVisitor(spath)
+            visitor = _OptOutVisitor(spath, tree)
             visitor.visit(tree)
             classified.extend(visitor.findings)
     findings.extend(_over_count_fails(classified))
@@ -625,6 +664,7 @@ def scan(
     jvm_roots: Iterable[Path] = (),
     source_roots: Iterable[Path] = (),
     optout_roots: Iterable[Path] = (),
+    optout_own_test_roots: Iterable[Path] = (),
 ) -> Report:
     """Scan the given roots and distributions, returning a Report. This is the reusable core — the
     same call scans core's environment or a single plugin's closure, only the roots differ."""
@@ -643,7 +683,7 @@ def scan(
     report.findings.extend(_distribution_findings(dist_names))
     report.findings.extend(_jvm_findings(jvm_roots, dist_names))
     report.findings.extend(_source_findings(source_roots))
-    report.findings.extend(_optout_findings(optout_roots))
+    report.findings.extend(_optout_findings(optout_roots, optout_own_test_roots))
     report.findings.extend(_wasm_dist_findings(dist_names))
     return report
 
@@ -661,6 +701,7 @@ def core_report() -> Report:
         jvm_roots=(_VENV_ROOT, *_BINARY_ROOTS, *_LIBCRYPTO_ROOTS),
         source_roots=(*core_src, *_plugin_source_roots()),
         optout_roots=(*core_src, *_dependency_source_roots()),
+        optout_own_test_roots=core_src,
     )
 
 

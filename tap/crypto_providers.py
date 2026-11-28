@@ -138,6 +138,10 @@ class Disposition:
     #: reviewed fails every finding in that scope, so an opt-out added inside an already-reviewed
     #: function is a new review, not an inherited approval.
     count: int | None = None
+    #: Opt-out entries only: `tap.spec_trace.code_hash_of` over the reviewed unit (the outermost
+    #: function enclosing the opt-out). Any code change to that function re-arms the review, even one
+    #: that adds no opt-out; formatting, comments and docstrings do not.
+    digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -374,7 +378,10 @@ def is_optout_propquery(text: str) -> bool:
 #: Every reviewed opt-out: an fnmatch glob over `<path>::<enclosing qualname>` and the reason the
 #: algorithm it reaches protects nothing. A file AND a function, never a line number, so an upstream
 #: edit that moves a call does not churn this table, while an opt-out added to another function of
-#: the same file, or to a new file, is a new finding.
+#: the same file, or to a new file, is a new finding. Each also records the digest of the code it
+#: reviewed, so an upgrade that edits a reviewed function re-arms its review (a dependency bump that
+#: leaves the function alone does not). Stamp a digest only after re-reading the function: the scan's
+#: failure message prints the current one.
 FIPS_OPT_OUTS: tuple[Disposition, ...] = (
     Disposition(
         "django/db/backends/utils.py::names_digest",
@@ -384,6 +391,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "not a protection (assessment record §5.1).",
         OPTOUT_RID,
         count=1,
+        digest="a526ea892789",
     ),
     Disposition(
         "django/utils/cache.py::set_response_etag",
@@ -393,6 +401,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "protection. Unreached today (no ConditionalGetMiddleware).",
         OPTOUT_RID,
         count=1,
+        digest="f11a5cc56001",
     ),
     Disposition(
         "django/utils/cache.py::_generate_cache_key",
@@ -402,6 +411,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no cache_page or per-site cache).",
         OPTOUT_RID,
         count=2,
+        digest="5a76288b424e",
     ),
     Disposition(
         "django/utils/cache.py::_generate_cache_header_key",
@@ -411,6 +421,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no cache_page or per-site cache).",
         OPTOUT_RID,
         count=1,
+        digest="140d1016e541",
     ),
     Disposition(
         "django/core/cache/utils.py::make_template_fragment_key",
@@ -420,6 +431,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no {% cache %} tag).",
         OPTOUT_RID,
         count=1,
+        digest="12dbe3fec24f",
     ),
     Disposition(
         "django/core/cache/backends/filebased.py::FileBasedCache._key_to_file",
@@ -429,6 +441,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (TAP uses DatabaseCache).",
         OPTOUT_RID,
         count=1,
+        digest="480e25609183",
     ),
     Disposition(
         "django/contrib/staticfiles/storage.py::HashedFilesMixin.file_hash",
@@ -438,6 +451,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "nothing. Unreached today (not ManifestStaticFilesStorage).",
         OPTOUT_RID,
         count=1,
+        digest="b569ff1d6b5c",
     ),
     Disposition(
         "django/test/runner.py::Shuffler._hash_text",
@@ -446,6 +460,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "The test runner hashes test names to derive a shuffle order: test tooling, never on a serving path.",
         OPTOUT_RID,
         count=1,
+        digest="45a4d451c0e1",
     ),
     Disposition(
         "lark/load_grammar.py::sha256_digest",
@@ -455,6 +470,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "systems as the reason for the flag. A cache key, not a protection.",
         OPTOUT_RID,
         count=1,
+        digest="e7b68b30ee36",
     ),
     Disposition(
         "coverage/misc.py::Hasher.__init__",
@@ -464,6 +480,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "never on a serving path.",
         OPTOUT_RID,
         count=1,
+        digest="e8a9be6f9ca6",
     ),
     Disposition(
         "coverage/data.py::hash_for_data_file",
@@ -472,6 +489,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "coverage.py hashes a data file to tell combined runs apart: a development tool, never on a serving path.",
         OPTOUT_RID,
         count=1,
+        digest="2bbea061ac23",
     ),
     Disposition(
         "coverage/files.py::flat_rootname",
@@ -481,6 +499,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "never on a serving path.",
         OPTOUT_RID,
         count=1,
+        digest="2cc7a2d35288",
     ),
     Disposition(
         "coverage/lcovreport.py::line_hash",
@@ -490,6 +509,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "tool, never on a serving path.",
         OPTOUT_RID,
         count=1,
+        digest="b83788e315a5",
     ),
     Disposition(
         "requests/auth.py::HTTPDigestAuth.build_digest_header*",
@@ -501,6 +521,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "does (REACHED_OPT_OUT_TRIPWIRES).",
         OPTOUT_RID,
         count=5,
+        digest="e0ccadadcd5b",
     ),
 )
 

@@ -13,6 +13,7 @@ a refused fetch poisons the process's default library context (L18).
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import pytest
 
 from tap import crypto_bom
 from tap.crypto_providers import FIPS_OPT_OUT, FIPS_OPT_OUTS, Boundary, Disposition
+from tap.spec_trace import code_hash_of
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTIVATION_SCRIPT = REPO_ROOT / "docker" / "activate-fips-system-wide.sh"
@@ -33,6 +35,14 @@ def _pyfile(root: Path, name: str, body: str) -> Path:
     path = root / name
     path.write_text(body, encoding="utf-8")
     return path
+
+
+def _digest(body: str, function: str | None = None) -> str:
+    """The digest a review of `function` in `body` records (the whole module when None)."""
+    tree = ast.parse(body)
+    if function is None:
+        return code_hash_of(tree)
+    return code_hash_of(next(n for n in ast.walk(tree) if getattr(n, "name", None) == function))
 
 
 @pytest.mark.spec("req-fips-optout-inventory-1")
@@ -95,13 +105,27 @@ def test_an_unreadable_candidate_fails_closed(tmp_path, monkeypatch) -> None:
     assert finding.boundary is None and finding.is_failure and "unreadable" in finding.detail
 
 
-@pytest.mark.spec("req-fips-optout-inventory-1")
-def test_test_code_and_the_self_check_are_not_inventoried(tmp_path) -> None:
-    (tmp_path / "tests").mkdir()
-    _pyfile(tmp_path / "tests", "test_x.py", "import hashlib\nhashlib.md5(b'x', usedforsecurity=False)\n")
+@pytest.mark.spec("req-fips-optout-inventory-5")
+def test_tap_s_own_tests_and_the_self_check_are_not_inventoried(tmp_path) -> None:
+    own = tmp_path / "tap_grid"
+    (own / "tests").mkdir(parents=True)
+    _pyfile(own / "tests", "test_x.py", "import hashlib\nhashlib.md5(b'x', usedforsecurity=False)\n")
     (tmp_path / "tap").mkdir()
     _pyfile(tmp_path / "tap", "fips.py", "import _hashlib\n_hashlib.new('md5', b'x', usedforsecurity=False)\n")
-    assert crypto_bom._optout_findings([tmp_path]) == []
+    assert crypto_bom._optout_findings([tmp_path], own_test_roots=[own]) == []
+
+
+@pytest.mark.spec("req-fips-optout-inventory-5")
+@pytest.mark.parametrize("where", [("tests", "helpers.py"), ("pkg", "test_x.py")])
+def test_a_dependency_s_test_code_is_inventoried(tmp_path, where: tuple[str, str]) -> None:
+    """A dependency or plugin ships its tests beside its code, importable; only TAP's own suite is exempt."""
+    dep = tmp_path / "site-packages" / "somedep" / where[0]
+    dep.mkdir(parents=True)
+    _pyfile(dep, where[1], "import hashlib\nhashlib.md5(b'x', usedforsecurity=False)\n")
+    own = tmp_path / "tap_grid"
+    own.mkdir()
+    [finding] = crypto_bom._optout_findings([tmp_path / "site-packages", own], own_test_roots=[own])
+    assert finding.is_failure and "FIPS_OPT_OUTS" in finding.detail
 
 
 @pytest.mark.spec("req-fips-optout-inventory-2")
@@ -114,8 +138,11 @@ def test_an_undispositioned_opt_out_fails_the_gate(tmp_path) -> None:
 
 @pytest.mark.spec("req-fips-optout-inventory-2")
 def test_a_reviewed_opt_out_is_recorded_not_failed(tmp_path, monkeypatch) -> None:
-    _pyfile(tmp_path, "cachekey.py", "import hashlib\nhashlib.md5(b'x', usedforsecurity=False)\n")
-    reviewed = Disposition("*/cachekey.py::", FIPS_OPT_OUT, Boundary.NON_SECURITY_USE, "cache key", "rid", count=1)
+    body = "import hashlib\nhashlib.md5(b'x', usedforsecurity=False)\n"
+    _pyfile(tmp_path, "cachekey.py", body)
+    reviewed = Disposition(
+        "*/cachekey.py::", FIPS_OPT_OUT, Boundary.NON_SECURITY_USE, "cache key", "rid", count=1, digest=_digest(body)
+    )
     monkeypatch.setattr(crypto_bom, "FIPS_OPT_OUTS", (reviewed,))
     [finding] = crypto_bom._optout_findings([tmp_path])
     assert finding.boundary is Boundary.NON_SECURITY_USE and not finding.is_failure
@@ -125,15 +152,20 @@ def test_a_reviewed_opt_out_is_recorded_not_failed(tmp_path, monkeypatch) -> Non
 @pytest.mark.spec("req-fips-optout-inventory-2")
 def test_a_review_covers_one_function_not_the_whole_file(tmp_path, monkeypatch) -> None:
     (tmp_path / "django" / "utils").mkdir(parents=True)
-    _pyfile(
-        tmp_path / "django" / "utils",
-        "cache.py",
+    body = (
         "from hashlib import md5\n"
         "def set_response_etag(r):\n    return md5(r, usedforsecurity=False)\n"
-        "def sign_session(r):\n    return md5(r, usedforsecurity=False)\n",
+        "def sign_session(r):\n    return md5(r, usedforsecurity=False)\n"
     )
+    _pyfile(tmp_path / "django" / "utils", "cache.py", body)
     reviewed = Disposition(
-        "django/utils/cache.py::set_response_etag", FIPS_OPT_OUT, Boundary.NON_SECURITY_USE, "etag", "rid", count=1
+        "django/utils/cache.py::set_response_etag",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "etag",
+        "rid",
+        count=1,
+        digest=_digest(body, "set_response_etag"),
     )
     monkeypatch.setattr(crypto_bom, "FIPS_OPT_OUTS", (reviewed,))
     by_line = {f.artifact.rsplit(":", 1)[1]: f for f in crypto_bom._optout_findings([tmp_path])}
@@ -144,16 +176,22 @@ def test_a_review_covers_one_function_not_the_whole_file(tmp_path, monkeypatch) 
 @pytest.mark.spec("req-fips-optout-inventory-2")
 def test_an_opt_out_added_inside_a_reviewed_function_fails(tmp_path, monkeypatch) -> None:
     (tmp_path / "django" / "utils").mkdir(parents=True)
-    _pyfile(
-        tmp_path / "django" / "utils",
-        "cache.py",
+    body = (
         "from hashlib import md5\n"
         "def set_response_etag(r):\n"
         "    Q = 'provider=default'\n"
-        "    return md5(r, usedforsecurity=False)\n",
+        "    return md5(r, usedforsecurity=False)\n"
     )
+    _pyfile(tmp_path / "django" / "utils", "cache.py", body)
+    # The digest matches the code as it stands, so only the count can fail it.
     reviewed = Disposition(
-        "django/utils/cache.py::set_response_etag", FIPS_OPT_OUT, Boundary.NON_SECURITY_USE, "etag", "rid", count=1
+        "django/utils/cache.py::set_response_etag",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "etag",
+        "rid",
+        count=1,
+        digest=_digest(body, "set_response_etag"),
     )
     monkeypatch.setattr(crypto_bom, "FIPS_OPT_OUTS", (reviewed,))
     findings = crypto_bom._optout_findings([tmp_path])
@@ -176,6 +214,61 @@ def test_every_reviewed_opt_out_carries_a_reason() -> None:
         assert sep and scope and ":" not in path, f"name a file and its function, never a line: {d.artifact}"
         assert len(d.rationale.split()) >= 8, f"{d.artifact}: a reason, not a label"
         assert isinstance(d.count, int) and d.count >= 1, f"{d.artifact}: state how many opt-outs were reviewed"
+        assert d.digest and len(d.digest) == 12, f"{d.artifact}: record the digest of the code that was reviewed"
+
+
+_REVIEWED = (
+    "from hashlib import md5\n"
+    "def set_response_etag(r):\n"
+    "    def helper(b):\n"
+    "        return md5(b, usedforsecurity=False)\n"
+    "    return helper(r.content)\n"
+)
+
+
+def _reviewed_etag() -> Disposition:
+    return Disposition(
+        "django/utils/cache.py::set_response_etag*",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "etag",
+        "rid",
+        count=1,
+        digest=_digest(_REVIEWED, "set_response_etag"),
+    )
+
+
+@pytest.mark.spec("req-fips-optout-inventory-4")
+@pytest.mark.parametrize(
+    ("edit", "rearmed"),
+    [
+        # A code change anywhere in the reviewed function, even with the opt-out itself untouched.
+        (("return helper(r.content)", "return helper(r.headers)"), True),
+        # The nested helper's edit re-arms its parent's review: the unit is the outermost function.
+        (("return md5(b, usedforsecurity=False)", "return md5(b + b, usedforsecurity=False)"), True),
+        # Comments and formatting are not code.
+        (("    return helper(r.content)\n", "    return helper( r.content )  # etag\n"), False),
+    ],
+)
+def test_an_edit_to_a_reviewed_function_re_arms_its_review(
+    tmp_path, monkeypatch, edit: tuple[str, str], rearmed: bool
+) -> None:
+    (tmp_path / "django" / "utils").mkdir(parents=True)
+    _pyfile(tmp_path / "django" / "utils", "cache.py", _REVIEWED.replace(*edit))
+    monkeypatch.setattr(crypto_bom, "FIPS_OPT_OUTS", (_reviewed_etag(),))
+    [finding] = crypto_bom._optout_findings([tmp_path])
+    assert finding.is_failure is rearmed, finding.detail
+    if rearmed:
+        assert "reviewed code changed" in finding.detail and "digest" in finding.detail
+
+
+@pytest.mark.spec("req-fips-optout-inventory-4")
+def test_an_edit_elsewhere_in_the_file_keeps_the_review(tmp_path, monkeypatch) -> None:
+    (tmp_path / "django" / "utils").mkdir(parents=True)
+    _pyfile(tmp_path / "django" / "utils", "cache.py", _REVIEWED + "def unrelated():\n    return 2\n")
+    monkeypatch.setattr(crypto_bom, "FIPS_OPT_OUTS", (_reviewed_etag(),))
+    [finding] = crypto_bom._optout_findings([tmp_path])
+    assert not finding.is_failure, finding.detail
 
 
 @pytest.mark.spec("req-fips-optout-inventory-2")
