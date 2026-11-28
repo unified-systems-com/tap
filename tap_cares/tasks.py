@@ -505,12 +505,24 @@ def _record_candidates(
         if completeness_of(batch) is None:
             return
         previous_batch, previous_produced = _previous_run(collector_entity_id, job_entity_id)
+        from tap_cares.run_record import observed_by_other_configurations
+
+        run_configuration_id = (
+            CollectionJob.objects.filter(entity_id=job_entity_id)
+            .values_list("run_configuration_id", flat=True)  # type: ignore[misc]  # django-stubs: BaseModel manager
+            .first()
+        )
         with _bookkeeping_scope("tap_cares.collector.record_candidates"):
             record_candidates(
                 batch,
                 produced_batches={batch_id for batch_id, _ in getattr(instance, "_produced_batches", [])},
                 previous_batch=previous_batch,
                 previous_produced_batches=previous_produced,
+                # One configuration never withdraws, or cascades into, what another last observed
+                # (req-tap-cares-runconfig-series-5, -6).
+                observed_elsewhere=(
+                    observed_by_other_configurations(run_configuration_id) if run_configuration_id else None
+                ),
             )
     except Exception as exc:
         logger.exception(

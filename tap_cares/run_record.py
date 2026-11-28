@@ -393,3 +393,55 @@ def stamp_lifecycle_batch(batch_entity_id: str, stamp: dict[str, Any]) -> None:
     batch.metadata = {**(batch.metadata or {}), **stamp}
     with below_pipeline_write("bookkeeping"):
         batch.save(update_fields=["metadata"])
+
+
+# ---------------------------------------------------------------------------
+# The observation series (req-tap-cares-runconfig-series-5, -6)
+# ---------------------------------------------------------------------------
+
+
+def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> Any:
+    """The `observed_elsewhere` predicate for candidate derivation of one configuration's run.
+
+    Given entity ids, it returns those whose `last_observed_batch_id` is a batch of another
+    configuration's successful collection job: a batch that job imported (its PRODUCED_BATCH edge)
+    or its lifecycle batch. The same successful-jobs rule the watermark will use
+    (req-tap-cares-progressive-watermark-8). A batch no run is known for names no other series.
+    """
+    from tap_cares.models import CollectionJob, CollectionJobStatus
+    from tap_grid.models import Edge, Entity
+
+    this = uuid.UUID(str(run_configuration_id))
+
+    def observed_elsewhere(entity_ids: Any) -> set[uuid.UUID]:
+        ids = list(entity_ids)
+        if not ids:
+            return set()
+        last = dict(
+            Entity.objects.filter(pk__in=ids, last_observed_batch_id__isnull=False).values_list(
+                "pk", "last_observed_batch_id"
+            )
+        )
+        if not last:
+            return set()
+        batches = set(last.values())
+        job_of_batch: dict[Any, set[Any]] = {}
+        for job_id, batch_id in Edge.objects.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
+            edge_type="PRODUCED_BATCH", to_entity_id__in=batches
+        ).values_list("from_entity_id", "to_entity_id"):
+            job_of_batch.setdefault(batch_id, set()).add(job_id)
+        for job_id, batch_id in CollectionJob.objects.filter(entity__last_changed_batch_id__in=batches).values_list(
+            "entity_id", "entity__last_changed_batch_id"
+        ):
+            job_of_batch.setdefault(batch_id, set()).add(job_id)
+        jobs = {j for js in job_of_batch.values() for j in js}
+        other = set(
+            CollectionJob.objects.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
+                entity_id__in=jobs, status=CollectionJobStatus.SUCCESSFUL.value, run_configuration_id__isnull=False
+            )
+            .exclude(run_configuration_id=this)
+            .values_list("entity_id", flat=True)
+        )
+        return {eid for eid, batch_id in last.items() if job_of_batch.get(batch_id, set()) & other}
+
+    return observed_elsewhere

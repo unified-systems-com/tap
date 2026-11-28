@@ -367,3 +367,35 @@ class TestSeries:
         third = run_collection(collectors["regional"])
         assert self._previous(collectors["regional"], third) == second.entity_id
         assert first.entity_id != second.entity_id
+
+
+class RegionalImports(CollectorBase):
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+    def run(self) -> None:
+        self.submit_grift(_stamp_document(STAMP_BATCH["id"]))
+
+
+@pytest.mark.django_db(transaction=True)
+class TestObservedByOtherConfigurations:
+    """req-tap-cares-runconfig-series-5: what another configuration's successful run last observed."""
+
+    def test_the_other_configurations_observation_is_named(self, collectors):
+        from tap_cares.run_record import observed_by_other_configurations
+
+        register_collector(key="regimports", cls=RegionalImports, scope=SCOPE, name="rr ri", description="series")
+        reconcile_collector_nodes()
+        collector = cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:regimports"))
+        a = create_run_configuration(component=f"{SCOPE}:regimports", name="a", settings={"regions": ["a"]})
+        b = create_run_configuration(component=f"{SCOPE}:regimports", name="b", settings={"regions": ["b"]})
+        STAMP_BATCH.clear()
+        STAMP_BATCH.update(id=str(uuid.uuid7()))
+        job = run_collection(collector, run_configuration=b)
+        assert job.status == CollectionJobStatus.SUCCESSFUL, job.summary
+        node = uuid.uuid5(uuid.NAMESPACE_URL, f"produced-batch-claims/{STAMP_BATCH['id']}")
+        assert observed_by_other_configurations(a.entity_id)([node]) == {node}
+        assert observed_by_other_configurations(b.entity_id)([node]) == set()
+        assert observed_by_other_configurations(a.entity_id)([uuid.uuid7()]) == set()

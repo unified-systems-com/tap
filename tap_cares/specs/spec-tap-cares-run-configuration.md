@@ -413,8 +413,8 @@ A run compares itself only with runs of the **same configuration**. Two configur
 | req-tap-cares-runconfig-series-2 | Edits Stay In The Series | Proposed | A run after a revision that narrowed the scope compares with the run before the edit and records `scope_withdrawn` candidates for what fell out of scope. | |
 | req-tap-cares-runconfig-series-3 | New Credential, New Series | In Development | A run after a revision that changed `secret_ref` has no previous run (`previous: null`) and records no `scope_withdrawn` candidate. | |
 | req-tap-cares-runconfig-series-4 | Emitters Carry None | Proposed | No emission reads an earlier emission's record to decide what it does. | |
-| req-tap-cares-runconfig-series-5 | No Withdrawal Across Configurations | Proposed | When configuration A narrows its scope, an entity whose `last_observed_batch_id` is a batch of configuration B's successful job is not a `scope_withdrawn` candidate of A's run; one A last observed is. | Owner ruling 2026-11-27; perspectives deferred. |
-| req-tap-cares-runconfig-series-6 | No Cascade Across Configurations | Proposed | When configuration A's narrowed scope would retire a parent whose contained closure holds a child that configuration B's successful job last observed, the retirement is refused as `contradicted`, and both stay. | `req-grid-reconcile-previous-run-4`. |
+| req-tap-cares-runconfig-series-5 | No Withdrawal Across Configurations | In Development | When configuration A narrows its scope, an entity whose `last_observed_batch_id` is a batch of configuration B's successful job is not a `scope_withdrawn` candidate of A's run; one A last observed is. | Owner ruling 2026-11-27; perspectives deferred. |
+| req-tap-cares-runconfig-series-6 | No Cascade Across Configurations | In Development | When configuration A's narrowed scope would retire a parent whose contained closure holds a child that configuration B's successful job last observed, the retirement is refused as `contradicted`, and both stay. | `req-grid-reconcile-previous-run-4`. |
 
 ## Declared Overlap, Refused At The Limit
 ----
