@@ -453,9 +453,11 @@ def build_header(document: Any, *, using: str = "default", unversioned: bool = F
     """The ``metadata`` of a document this grid writes: the format, the spine and every type's version.
 
     With ``unversioned``, a header that states the spine and every type the document carries at
-    version 1, whatever this grid is at now: what tests use for a hand-built document whose records
-    are written at version 1. The types listed are the same ones, from the same reading of the
-    document, as the exporter's.
+    its floor, the oldest version still imported (``TypeLinks.oldest``: the version it had at the
+    compatibility floor, 1 for a type that has not moved since), whatever this grid is at now:
+    what tests use for a hand-built document whose records are written at the oldest version a
+    grid still reads. The types listed are the same ones, from the same reading of the document,
+    as the exporter's.
 
     The spine version is the one the database records, and each type's is the version applied to
     this grid's rows, read from the catalog in one query (rule 6 of ``req-grift-header-versions``).
@@ -475,8 +477,8 @@ def build_header(document: Any, *, using: str = "default", unversioned: bool = F
     if unversioned:
         return {
             "grift_version": VERSIONED_FORMAT,
-            SPINE_VERSION_KEY: FIRST_VERSION,
-            TYPE_VERSIONS_KEY: dict.fromkeys(carried, FIRST_VERSION),
+            SPINE_VERSION_KEY: version_links.links_for(version_links.SPINE).oldest,
+            TYPE_VERSIONS_KEY: {slug: version_links.links_for(slug).oldest for slug in carried},
         }
     applied = dict(EntityType.objects.using(using).filter(slug__in=carried).values_list("slug", "model_version"))
     recorded = spine_version.recorded_version(using=using)

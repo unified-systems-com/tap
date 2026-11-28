@@ -14,7 +14,7 @@ from tap_grid.models import Batch, Edge, Entity
 
 
 def _stated(document: dict[str, Any]) -> dict[str, Any]:
-    """State a format "1" header for a hand-built document: the spine and every type at 1."""
+    """State a format "1" header for a hand-built document: the spine and every type at its floor."""
     document["metadata"] = build_header(document, unversioned=True)
     return document
 
@@ -123,7 +123,7 @@ class TestGriftDocumentSchema:
         assert any(e.code == "schema_validation_failed" and "metadata" in e.message for e in result.errors)
 
     def test_missing_batches_key(self):
-        doc = {"metadata": {"grift_version": "1", "spine_version": 1, "type_versions": {}}, "_reserved": {}}
+        doc = {"metadata": {"grift_version": "1", "spine_version": 2, "type_versions": {}}, "_reserved": {}}
         result = grift_import(doc)
         assert not result.success
         assert any(e.code == "schema_validation_failed" for e in result.errors)

@@ -742,8 +742,9 @@ class TestTheGuardBetweenVersions:
     def test_core_declares_a_link_for_each_version_it_moved_and_no_other(self) -> None:
         """Core declares chains for the spine and for its types above version 1, and for nothing else.
 
-        The guard finds nothing missing, and each chain has one link for every version after the
-        first, up to the installed one.
+        The guard finds nothing missing. Each chain starts at the version its type had at the
+        compatibility floor (``oldest``), which is every moved type's installed version today, so
+        it holds one link for every version after that floor and none below it.
         """
         from tap.guards.model_version import core_problems
 
@@ -751,11 +752,14 @@ class TestTheGuardBetweenVersions:
         moved = {slug: version for slug, version in INSTALLED.items() if version > 1}
         expected = {version_links.SPINE: SPINE, **moved} if SPINE > 1 else moved
         core_chains = {
-            slug: sorted(version_links.links_for(slug).links)
+            slug: (version_links.links_for(slug).oldest, sorted(version_links.links_for(slug).links))
             for slug in version_links._declared
             if slug == version_links.SPINE or slug in INSTALLED
         }
-        assert core_chains == {slug: list(range(2, version + 1)) for slug, version in expected.items()}
+        assert set(core_chains) == set(expected)
+        for slug, (floor, links) in core_chains.items():
+            assert floor <= expected[slug], slug
+            assert links == list(range(floor + 1, expected[slug] + 1)), slug
 
     def test_links_are_found_in_an_app_s_model_links_module(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import sys
