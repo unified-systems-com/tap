@@ -124,6 +124,9 @@ def seed_problems(
     `bundles` narrows each plugin to the bundles a boot profile actually seeds (see `read_bundles`):
     a profile that seeds a plugin's schedule but not its configuration is judged on what it seeds.
     """
+    from django.core.exceptions import ImproperlyConfigured
+
+    from tap_cares.exceptions import TapCaresError
     from tap_cares.registry import collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
@@ -174,7 +177,7 @@ def seed_problems(
         try:
             registry = emitter_registry if key in emitter_registry.keys() else collector_registry
             declaration = check_declaration(registry.get(key))
-        except Exception:
+        except (ImproperlyConfigured, LookupError, TapCaresError):
             continue  # undeclared or unreadable: registration's rule, enforced in the release PR
         seeded = seeded_for.get(key, [])
         if declaration.configurable and seeded:

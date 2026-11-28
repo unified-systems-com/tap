@@ -10,8 +10,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/grid-fixtures-tap",
-          "rev": "v0.3.7",
-          "commit": "36fa9722838c2a1a872e986a7388285b01ab26dd"
+          "rev": "a5f9a4bbc3306c6848cde4bf9b1227b01f64fdf0",
+          "commit": "a5f9a4bbc3306c6848cde4bf9b1227b01f64fdf0"
         },
         "note": "Fixture: the neutral grid_fixtures__* vocabulary the core suites build fixtures from (tap.plugin_testing.BASELINE_PLUGIN_SLUGS)."
       },
@@ -40,6 +40,13 @@
   "population": {
     "on_failure": "abort",
     "steps": [
+      {
+        "type": "seed-plugin",
+        "plugin": "grid_fixtures",
+        "bundle": "run_configuration",
+        "enabled": true,
+        "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures is pinned to its run-configuration cut-over commit until a release carries it."
+      },
       {
         "type": "seed-plugin",
         "plugin": "validation_sample",

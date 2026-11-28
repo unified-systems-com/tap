@@ -361,7 +361,8 @@ def validation_errors(declaration: Declaration, settings: Any) -> list[tuple[str
         if settings != {}:
             return [("", "a not-configurable component's settings are always {}")]
         return []
-    assert declaration.schema is not None
+    if declaration.schema is None:  # a configurable declaration always carries its schema
+        raise ConfigurationDeclarationError("a configurable declaration has no CONFIG_SCHEMA")
     validator = Draft202012Validator(declaration.schema)
     errors = sorted(validator.iter_errors(settings), key=lambda e: (list(e.absolute_path), e.message))
     return [(_path(e.absolute_path), e.message) for e in errors]

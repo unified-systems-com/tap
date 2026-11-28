@@ -128,8 +128,7 @@ def _handler_findings(handler: ast.ExceptHandler) -> Iterable[tuple[str, ast.AST
                 yield "raw-reraise", node
                 if isinstance(node.cause, ast.Name):
                     allowed.add(id(node.cause))
-        elif isinstance(node, ast.Call) and _is_logger_call(node):
-            assert isinstance(node.func, ast.Attribute)
+        elif isinstance(node, ast.Call) and _is_logger_call(node) and isinstance(node.func, ast.Attribute):
             if node.func.attr == "exception" or any(
                 kw.arg == "exc_info" and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
                 for kw in node.keywords

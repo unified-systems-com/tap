@@ -729,7 +729,8 @@ def _run_collection_job(
         from tap_cares.run_record import batch_stamp, stamp_lifecycle_batch
 
         with _bookkeeping_scope("tap_cares.collector.stamp_lifecycle_batch"):
-            assert cls is not None  # a snapshot is taken only for a loaded class
+            if cls is None:  # a snapshot is taken only for a loaded class
+                raise RuntimeError("lifecycle stamp without a loaded collector class")
             stamp_lifecycle_batch(scoped_batch_id, batch_stamp(config, cls, collector.collector_registry))
 
     # ------------------------------------------------------------------
@@ -835,7 +836,8 @@ def _run_collection_job(
         # Raise so Django Tasks' own failure machinery sees the failure
         # (req-tap-cares-collector-failure-mode-5), scrubbed and with no chained original.
         raise CollectionFailed(run_failure) from None
-    assert instance is not None  # run() returned, so the instance was built
+    if instance is None:  # run() returned, so the instance was built
+        raise RuntimeError("collector run returned without an instance")
 
     # The account the credential reached, where the collector confirmed one, goes on the lifecycle
     # batch too: the next run of this series compares against it (req-tap-cares-runconfig-credential-5).

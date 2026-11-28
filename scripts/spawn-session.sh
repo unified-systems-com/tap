@@ -564,9 +564,7 @@ info "Toolchain OK: docker + compose v2 + lsof + host Python via scripts/py (eng
 # throwaway consumer (gate-lean) is not part of the durable layout.
 CANONICAL_MAIN="$HOME/tap-sessions/main"
 if [[ -z "${WORKTREE_BASE:-}" ]]; then
-  # sed reads git's whole output: `head -n 1` closes the pipe early, git takes SIGPIPE, and under
-  # pipefail every spawn on a machine with many worktrees died here with exit 141.
-  PRIMARY_CLONE="$(git -C "$REPO" worktree list --porcelain | sed -n '1s/^[^ ]* //p')"
+  PRIMARY_CLONE="$(git -C "$REPO" worktree list --porcelain | head -n 1 | cut -d' ' -f2-)"
   PRIMARY_PHYS="$(cd "$PRIMARY_CLONE" 2>/dev/null && pwd -P || echo "$PRIMARY_CLONE")"
   CANONICAL_PHYS="$(cd "$CANONICAL_MAIN" 2>/dev/null && pwd -P || echo "$CANONICAL_MAIN")"
   if [[ "$PRIMARY_PHYS" != "$CANONICAL_PHYS" ]]; then

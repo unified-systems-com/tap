@@ -69,8 +69,8 @@ def queue() -> Iterator[Queue]:
         yield q
 
 
-def _armed(world: EmitterWorld, script: list[dict[str, Any]] = DELIVER, short: str = "scripted", **kw: Any) -> Any:
-    config = world.configure(short, script, **kw)
+def _armed(world: EmitterWorld, script: list[dict[str, Any]] | None = None, short: str = "scripted", **kw: Any) -> Any:
+    config = world.configure(short, DELIVER if script is None else script, **kw)
     world.arm(config)
     return config
 

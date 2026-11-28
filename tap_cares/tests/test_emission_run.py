@@ -25,8 +25,8 @@ def world() -> Iterator[EmitterWorld]:
         yield w
 
 
-def _armed(world: EmitterWorld, script: list[dict[str, Any]] = SEND, **kw: Any) -> Any:
-    config = world.configure("scripted", script, **kw)
+def _armed(world: EmitterWorld, script: list[dict[str, Any]] | None = None, **kw: Any) -> Any:
+    config = world.configure("scripted", SEND if script is None else script, **kw)
     world.arm(config)
     return config
 

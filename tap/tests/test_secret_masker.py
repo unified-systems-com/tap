@@ -150,7 +150,7 @@ class TestLogging:
     def test_message_and_args_are_scrubbed(self):
         _envelope({"token": TOKEN})
         logger, stream = self._logger()
-        logger.info("[0000] token %s in %r", TOKEN, {"t": TOKEN})
+        logger.info("[0000] token %s in %r", TOKEN, {"t": TOKEN})  # nosemgrep — the test logs a fake token to see it masked
         assert TOKEN not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
 
     def test_a_traceback_and_its_whole_chain_are_scrubbed(self):
@@ -306,7 +306,7 @@ class TestQ15Fixes:
         logger = logging.getLogger("tap.tests.secret_masker.unformattable")
         logger.handlers = [handler]
         logger.propagate = False
-        logger.warning("[0000] two args %s %s", TOKEN)  # one argument short
+        logger.warning("[0000] two args %s %s", TOKEN)  # pylint: disable=logging-too-few-args — one argument short, on purpose
         written = stream.getvalue() + capsys.readouterr().err
         assert TOKEN not in written and "unformattable log record" in written
 
