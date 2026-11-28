@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/82558da8c1a8 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/0581bc9178a9 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/82558da8c1a8 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/0581bc9178a9 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -643,6 +643,16 @@ def _preflight_collectors(
     # (a liveness gap: rotate it). Coherence at load guarantees every ref resolves
     # to a declared entry.
     missing_secrets, blocked = _preflight_required_secrets(profile, fire_keys, fire_steps, say, rec)
+    if missing_secrets and profile.on_failure == "abort":
+        # A provisioning gap under abort stops here, before the run configurations seed: a boot that
+        # cannot succeed leaves no write behind (owner ruling 2026-11-28, cares-config Q21b). The
+        # live self-tests are not run; the next boot, with the secret provided, reports them.
+        refs = ", ".join(m["ref"] for m in missing_secrets)
+        raise BootError(
+            f"{len(missing_secrets)} required secret(s) missing/mismatched: {refs}; on_failure=abort — "
+            "stopping before any seed step ran.",
+            detail={"failed_step": "preflight", "failing_checks": [], "missing_secrets": missing_secrets},
+        )
     before_live()
 
     from tap_cares.models import Collector

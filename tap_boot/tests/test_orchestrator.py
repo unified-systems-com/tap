@@ -418,8 +418,8 @@ def test_missing_required_secret_aborts_offline_before_any_live_call(monkeypatch
     )
     with pytest.raises(BootError, match="required secret") as excinfo:
         run_boot(profile)
-    # Aborted before any seed but the run configurations (req-tap-cares-runconfig-seed-guard-6).
-    assert all(bundle == "run_configuration" for _slug, bundle in seeded), seeded
+    # A provisioning gap under abort stops before even the run configurations seed (Q21b).
+    assert seeded == []
     assert calls == []  # the blocked collector's live self-test never ran
     missing_entry = excinfo.value.detail["missing_secrets"][0]
     assert missing_entry["ref"] == "github_core:collector"
