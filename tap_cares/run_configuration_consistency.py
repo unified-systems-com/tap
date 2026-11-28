@@ -14,6 +14,10 @@ Two halves:
   (`tap_grid.batch_consistency`) over every configuration the batch touched, and refuses a batch
   that leaves one with no live `CONFIGURES` edge or two, one whose edge was ever pointed at a
   different component, or a not-configurable component with more than one live configuration.
+  It also holds who may write one (req-tap-cares-runconfig-capabilities-1,
+  -not-configurable-2): a configurable configuration needs `cares.configure`; a not-configurable
+  one is written only by its own plugin's seed (`tap_grid.seed_scope`), or retired with its
+  component, whatever the actor holds.
 """
 
 from __future__ import annotations
@@ -30,6 +34,8 @@ if TYPE_CHECKING:
 
 CONFIGURES = "CONFIGURES"
 CODE = "run_configuration_inconsistent"
+REFUSED = "run_configuration_write_refused"
+CONFIGURE_CAPABILITY = "cares.configure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +45,12 @@ class Component:
     registry_key: str
     declaration: Declaration | None  # None when the class is not registered in this process
     problem: str = ""  # why the declaration could not be read
+    retired: bool = False  # the component's node is tombstoned
+
+    @property
+    def plugin(self) -> str:
+        """The plugin that registered the component: the scope half of `scope:key`."""
+        return self.registry_key.split(":", 1)[0]
 
 
 def _as_uuid(value: object) -> uuid.UUID | None:
@@ -62,22 +74,24 @@ def _live_configures_targets(config_entity_id: uuid.UUID) -> list[uuid.UUID]:
     )
 
 
-def _component_for_entity(entity_id: uuid.UUID) -> Component | None:
+def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False) -> Component | None:
     from tap_cares.models import Collector
     from tap_cares.registry import collector_registry
 
-    collector = Collector.objects.filter(entity_id=entity_id).only("collector_registry").first()
-    if collector is None:
+    manager = Collector.all_objects if include_retired else Collector.objects
+    row = manager.filter(entity_id=entity_id).values_list("collector_registry", "entity__deleted_at").first()
+    if row is None:
         return None
-    key = collector.collector_registry
+    key, deleted_at = row
+    retired = deleted_at is not None
     try:
         cls = collector_registry.get(key)
     except Exception as exc:  # not registered in this process (plugin not loaded)
-        return Component(entity_id, "collector", key, None, f"collector {key!r} is not registered: {exc}")
+        return Component(entity_id, "collector", key, None, f"collector {key!r} is not registered: {exc}", retired)
     try:
-        return Component(entity_id, "collector", key, check_declaration(cls))
+        return Component(entity_id, "collector", key, check_declaration(cls), retired=retired)
     except Exception as exc:
-        return Component(entity_id, "collector", key, None, str(exc))
+        return Component(entity_id, "collector", key, None, str(exc), retired)
 
 
 def component_of(config: RunConfiguration) -> Component | None:
@@ -97,27 +111,41 @@ def component_of(config: RunConfiguration) -> Component | None:
 
 
 def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailure]:
-    """Batch-close rules over every configuration the batch touched (collect-all)."""
+    """Batch-close rules over every configuration the batch touched (collect-all).
+
+    A configuration is touched when the batch wrote it or one of its `CONFIGURES` edges, or
+    touched the component an edge of it points at: retiring a collector ends its configurations'
+    edges by the endpoint rule, and the check must see those configurations too.
+    """
     from tap_cares.models import RunConfiguration, RunConfigurationConfigurability
     from tap_grid.models import Edge
 
     config_ids = set(
         RunConfiguration.all_objects.filter(entity_id__in=touched.node_ids).values_list("entity_id", flat=True)
+    ) | set(
+        Edge.all_objects.filter(to_entity_id__in=touched.node_ids, edge_type=CONFIGURES).values_list(
+            "from_entity_id", flat=True
+        )
     )
     if not config_ids:
         return []
 
-    live_ids = set(
-        RunConfiguration.objects.filter(entity_id__in=config_ids, entity__deleted_at__isnull=True).values_list(
-            "entity_id", flat=True
-        )
-    )
+    rows = {
+        eid: (configurability, deleted_at is None)
+        for eid, configurability, deleted_at in RunConfiguration.all_objects.filter(
+            entity_id__in=config_ids
+        ).values_list("entity_id", "configurability", "entity__deleted_at")
+    }
+    live_ids = {eid for eid, (_, live) in rows.items() if live}
     failures: list[ConsistencyFailure] = []
     edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]] = {}
     for from_id, to_id, deleted_at in Edge.all_objects.filter(
-        from_entity_id__in=live_ids, edge_type=CONFIGURES
+        from_entity_id__in=set(rows), edge_type=CONFIGURES
     ).values_list("from_entity_id", "to_entity_id", "entity__deleted_at"):
         edges_by_config.setdefault(from_id, []).append((to_id, deleted_at is None))
+
+    written = _written_configs(touched, set(rows))
+    failures.extend(_write_authority_failures(written, rows, edges_by_config))
 
     components_touched: set[uuid.UUID] = set()
     for config_id in sorted(live_ids):
@@ -130,7 +158,8 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                     config_id,
                     CODE,
                     f"run configuration {config_id} has {len(live_targets)} live CONFIGURES edges; it must have "
-                    "exactly one, to the collector or emitter it configures (req-tap-cares-runconfig-edge-1)",
+                    "exactly one, to the collector or emitter it configures; a configuration of a retired component is "
+                    "retired with it, in the same batch (req-tap-cares-runconfig-edge-1)",
                 )
             )
         if len(ever_targets) > 1:
@@ -187,4 +216,70 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                             "(req-tap-cares-runconfig-not-configurable-3)",
                         )
                     )
+    return failures
+
+
+def _written_configs(touched: TouchedEntities, config_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Configurations the batch wrote: the row itself, or a `CONFIGURES` edge from it."""
+    written = {eid for eid in touched.written_ids if eid in config_ids}
+    for edge_id, (edge_type, from_id, _to_id) in touched.edges.items():
+        if edge_type == CONFIGURES and from_id in config_ids and edge_id in touched.written_ids:
+            written.add(from_id)
+    return written
+
+
+def _write_authority_failures(
+    written: set[uuid.UUID],
+    rows: dict[uuid.UUID, tuple[str, bool]],
+    edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]],
+) -> list[ConsistencyFailure]:
+    """Who may write a configuration (req-tap-cares-runconfig-capabilities-1, -not-configurable-2).
+
+    Not-configurable (by its row or by its component's declaration): only the component's own
+    plugin's seed, or its retirement together with its retired component. Any other path is
+    refused, even for an actor holding `cares.configure`. Configurable: the actor must hold
+    `cares.configure`.
+    """
+    from tap_auth import policy
+    from tap_cares.models import RunConfigurationConfigurability
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.seed_scope import seeding_plugin
+
+    failures: list[ConsistencyFailure] = []
+    seed = seeding_plugin()
+    may_configure: bool | None = None
+    for config_id in sorted(written):
+        configurability, live = rows[config_id]
+        targets = [to for to, _ in edges_by_config.get(config_id, [])]
+        component = _component_for_entity(targets[0], include_retired=True) if len(set(targets)) == 1 else None
+        not_configurable = configurability == RunConfigurationConfigurability.NOT_CONFIGURABLE or (
+            component is not None and component.declaration is not None and not component.declaration.configurable
+        )
+        if not_configurable:
+            if component is not None and seed == component.plugin:
+                continue
+            if component is not None and component.retired and not live:
+                continue  # removed with its component
+            owner = f"plugin {component.plugin!r}" if component is not None else "its component's plugin"
+            failures.append(
+                ConsistencyFailure(
+                    config_id,
+                    REFUSED,
+                    f"run configuration {config_id} is not configurable: only {owner}'s own seed writes or "
+                    "removes it, or it is retired with its component; this write is refused whatever the "
+                    "actor holds (req-tap-cares-runconfig-not-configurable-2)",
+                )
+            )
+            continue
+        if may_configure is None:
+            may_configure = policy.can(get_caller_context(), CONFIGURE_CAPABILITY)
+        if not may_configure:
+            failures.append(
+                ConsistencyFailure(
+                    config_id,
+                    REFUSED,
+                    f"writing run configuration {config_id} needs {CONFIGURE_CAPABILITY}, which the actor does "
+                    "not hold (req-tap-cares-runconfig-capabilities-1)",
+                )
+            )
     return failures

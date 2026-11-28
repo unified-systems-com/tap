@@ -88,6 +88,11 @@
       "risk": "medium"
     },
     {
+      "name": "cares.configure",
+      "description": "Create, edit and delete a configurable RunConfiguration of a collector or an emitter, and write its CONFIGURES edge at creation (req-tap-cares-runconfig-capabilities). Refused on a not_configurable configuration, which only its own plugin's seed writes. Because a configuration names its secret, holding this lets an actor bind a component to any loaded envelope of a kind any component declares; no narrower per-credential grant exists in v0 (Issue# 1204 - tap). Grant it only to actors trusted with every credential on the grid. Grid-wide in v0.",
+      "risk": "high"
+    },
+    {
       "name": "cares.arm_reconcile",
       "description": "Arm or disarm a collector's reconcile authority and set its budget (Issue# 655 - tap): the operator's switch that lets a collector's runs retire what the reconcile verb judges gone. Distinct from grid.reconcile (running the verb on a run) and from cares.run_collectors (triggering a run): arming is an operator act, off by default, audited on its own batch naming who armed what. Human-assignable; no program actor holds it.",
       "risk": "high"

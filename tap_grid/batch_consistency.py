@@ -33,13 +33,15 @@ class TouchedEntities:
     """What one batch wrote: node ids, and edges with both endpoints.
 
     `node_ids` holds every entity id an operation created, changed or retired (tombstoned rows
-    included), edges included, plus
-    both endpoints of every edge an operation created, changed or retired. `edges` maps each touched
-    edge's id to `(edge_type, from_entity_id, to_entity_id)`.
+    included), edges included, plus both endpoints of every edge an operation created, changed or
+    retired. `written_ids` is the subset an operation wrote itself (its target, its minted id or its
+    result), without the endpoints that are there only because an edge names them. `edges` maps
+    each touched edge's id to `(edge_type, from_entity_id, to_entity_id)`.
     """
 
     node_ids: frozenset[uuid.UUID]
     edges: dict[uuid.UUID, tuple[str, uuid.UUID, uuid.UUID]] = field(default_factory=dict)
+    written_ids: frozenset[uuid.UUID] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,15 +87,21 @@ def collect_touched(operations: Iterable[object], result_entity_ids: Iterable[uu
     from tap_grid.models import Edge
 
     ids: set[uuid.UUID] = set()
+    written: set[uuid.UUID] = set()
     for value in result_entity_ids:
         eid = _as_uuid(value)
         if eid is not None:
-            ids.add(eid)
+            written.add(eid)
     for op in operations:
-        for attr in ("target", "from_target", "to_target", "entity_id"):
+        for attr in ("target", "entity_id"):
+            eid = _as_uuid(getattr(op, attr, None))
+            if eid is not None:
+                written.add(eid)
+        for attr in ("from_target", "to_target"):
             eid = _as_uuid(getattr(op, attr, None))
             if eid is not None:
                 ids.add(eid)
+    ids |= written
     edges: dict[uuid.UUID, tuple[str, uuid.UUID, uuid.UUID]] = {}
     if ids:
         rows = Edge.all_objects.filter(Q(entity_id__in=ids)).values_list(
@@ -103,7 +111,7 @@ def collect_touched(operations: Iterable[object], result_entity_ids: Iterable[uu
             edges[eid] = (edge_type, from_id, to_id)
             ids.add(from_id)
             ids.add(to_id)
-    return TouchedEntities(node_ids=frozenset(ids), edges=edges)
+    return TouchedEntities(node_ids=frozenset(ids), edges=edges, written_ids=frozenset(written))
 
 
 def run_batch_checks(touched: TouchedEntities) -> list[ConsistencyFailure]:
