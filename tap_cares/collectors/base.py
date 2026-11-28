@@ -106,6 +106,10 @@ class CollectorBase(ABC):
     #: concrete collector overrides it; the base default is deliberately small.
     RECONCILE_BUDGET_DEFAULT: ClassVar[int] = 100
 
+    #: The `scope:key` the task body loaded this class under; it stamps the batches this run writes
+    #: (req-tap-cares-collector-version-6). Empty for a collector built outside a run.
+    _loaded_registry_key: str = ""
+
     def __init__(self, config: CollectorConfig) -> None:
         self.config = config
         # In-memory accumulators. Populated by record_*/submit_grift during run().
@@ -276,6 +280,18 @@ class CollectorBase(ABC):
     # accumulates (batch_entity_id, disposition) on self._produced_batches.
     # ------------------------------------------------------------------
 
+    def _registry_key(self) -> str:
+        """This class's `scope:key` in the collector registry; "" for a class registered nowhere.
+
+        Read from the in-process registry, not the grid: no read is needed to know what this code is.
+        """
+        from tap_cares.registry import collector_registry
+
+        if self._loaded_registry_key:  # set by the task body, which knows what it loaded
+            return self._loaded_registry_key
+        matches = [key for key in collector_registry.keys() if collector_registry.get(key) is type(self)]
+        return matches[0] if len(matches) == 1 else ""
+
     def submit_grift(
         self,
         document: dict[str, Any] | str | bytes,
@@ -335,10 +351,16 @@ class CollectorBase(ABC):
         """
         # Local import keeps tap_grid out of the import-time graph for tap_cares
         # tests that don't need it.
-        from tap_grid.grift import collector_derivation_scope, grift_import
-
         # The in-process collector runner is the one writer trusted to stamp src: derived
         # (req-grid-dimension-reference-6; aws-build Q54 D3).
+        # Every batch this run imports says which configuration revision and which collector code
+        # wrote it; a document that sets either key itself is refused (req-tap-cares-collector-version-6/-7,
+        # req-tap-cares-runconfig-traceability-2).
+        from tap_cares.run_record import batch_stamp, stamp_document
+        from tap_grid.grift import collector_derivation_scope, grift_import
+
+        document = stamp_document(document, batch_stamp(self.config, type(self), self._registry_key()))
+
         with collector_derivation_scope():
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
                 document,

@@ -627,6 +627,11 @@
             "shape": "none"
           },
           "fields": {
+            "blocked_by_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
             "collector_version": {
               "null": true,
               "type": "PositiveIntegerField"
@@ -679,6 +684,11 @@
             },
             "plugin_slug": {
               "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "refusal_reason": {
+              "max_length": 32,
               "null": false,
               "type": "CharField"
             },
@@ -753,6 +763,13 @@
               "name"
             ],
             "fields": {
+              "blocked_by_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "collector_version": {
                 "minimum": 1,
                 "type": [
@@ -800,6 +817,13 @@
               },
               "plugin_slug": {
                 "maxLength": 255,
+                "type": "string"
+              },
+              "refusal_reason": {
+                "enum": [
+                  "",
+                  "overlap_refused"
+                ],
                 "type": "string"
               },
               "results": {
@@ -919,7 +943,7 @@
             }
           }
         },
-        "fingerprint": "1969808cffadfa176236d923dc039300cfc65b73fdd0072362e9beb1f5340bbd",
+        "fingerprint": "53b3fef4473ece3b5bbb626e5990ebfe51685d67b213b9f481f434201b242a84",
         "version": 3
       }
     ],

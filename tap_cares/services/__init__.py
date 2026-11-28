@@ -450,36 +450,6 @@ def _is_lifecycle_batch_of(batch_entity_id: str, job_entity_id: str, *, operatio
     return True
 
 
-def _fail_kickoff_batch(batch: Batch, ctx: CallerContext, reason: str) -> None:
-    """Fail a lifecycle batch whose writes are never coming.
-
-    Both kickoff failure paths land here — the synchronous one inside
-    `run_collection`, and the deferred one in the `transaction.on_commit`
-    callback, which runs after `run_collection` has returned when a caller
-    wrapped it in its own transaction. A batch opened for work that will never
-    happen must not be left `open` to read as a run in flight
-    (req-tap-cares-collector-run-collection-13).
-
-    Best-effort by construction: it must never mask the original failure, so a
-    failure to fail is logged and swallowed.
-    """
-    from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
-
-    try:
-        with (
-            acting_as(get_builtin_actor(COLLECTOR)),
-            authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.collector.seal_lifecycle_batch"),
-        ):
-            batch.refresh_from_db()
-            if batch.status == BatchStatus.OPEN:
-                fail_batch(batch, reason)
-    except Exception:
-        logger.exception(
-            "[b111] collector: could not fail lifecycle batch %s after a kickoff failure",
-            batch.entity_id,
-        )
-
-
 def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
     """Close (or fail) a job's lifecycle batch once the job is terminal.
 
@@ -541,6 +511,14 @@ def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
         )
 
 
+def _job_for_key(run_configuration_id: Any, idempotency_key: str) -> CollectionJob | None:
+    """The run a manual Run request with this key already opened, if any (-concurrency-8)."""
+    return cast(
+        "CollectionJob | None",
+        CollectionJob.objects.filter(run_configuration_id=run_configuration_id, idempotency_key=idempotency_key).first(),
+    )
+
+
 @requires_capability("cares.run_collectors")
 def run_collection(
     collector: Collector,
@@ -550,6 +528,7 @@ def run_collection(
     manual_run: bool = False,
     manual_run_source: str = "",
     run_mode: str = CollectionJobRunMode.FULL,
+    idempotency_key: str = "",
 ) -> CollectionJob:
     """Start a collection run for the given Collector.
 
@@ -648,17 +627,33 @@ def run_collection(
     else:
         description = f"Collection run of {collector_label!r} enqueued at {now.isoformat()}."
 
-    # One batch for this run's own lifecycle writes, opened before the first of
-    # them so every one of them lands in it — including the ones a worker makes
-    # after this function has returned (req-tap-cares-collector-run-collection-10).
-    lifecycle_batch = _open_lifecycle_batch(collector_label, now, ctx, reconcile=_reconcile_config(collector))
-    lifecycle_batch_entity_id = str(lifecycle_batch.entity_id)
-    ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id)
+    # A manual Run request carries a client key; a repeat of it returns the run the first opened
+    # (req-tap-cares-runconfig-concurrency-8).
+    if idempotency_key:
+        existing = _job_for_key(configuration.entity_id, idempotency_key)
+        if existing is not None:
+            return existing
+
+    # Two-phase admission (req-tap-cares-runconfig-concurrency). One transaction holds the
+    # lifecycle batch, the admission locks (configuration row, then collector row), the job (the
+    # reservation) and its task: Steady Queue keeps task rows in this same database, so the job and
+    # its task commit together or not at all and no reservation is left without a task (-11). A
+    # kickoff that raises anywhere in here leaves nothing: no batch, no job, no task
+    # (req-tap-cares-collector-run-collection-13). Under the test suite's ImmediateBackend the task
+    # body runs inline, inside this transaction; the lock-release rule (-delivery-7) is a property of
+    # the real queue, where the worker runs on its own connection after this commits.
+    from tap_cares.run_record import OVERLAP_REFUSED, check_admission
 
     try:
-        job_create = _create_node_internal(
-            "collection_job",
-            {
+        with transaction.atomic():
+            # One batch for this run's own lifecycle writes, opened before the first of them so every
+            # one of them lands in it, including the worker's (req-tap-cares-collector-run-collection-10).
+            lifecycle_batch = _open_lifecycle_batch(collector_label, now, ctx, reconcile=_reconcile_config(collector))
+            lifecycle_batch_entity_id = str(lifecycle_batch.entity_id)
+            ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id)
+
+            refusal = check_admission(collector, configuration)
+            payload: dict[str, Any] = {
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
                 "status": CollectionJobStatus.READY.value,
@@ -667,84 +662,55 @@ def run_collection(
                 "manual_run": manual_run,
                 "manual_run_source": manual_run_source,
                 "run_configuration_id": str(configuration.entity_id),
-            },
-            caller_context=ctx,
-        )
-        if not job_create.success:
-            raise RuntimeError(
-                f"run_collection: CollectionJob create failed: " f"{[(e.code, e.message) for e in job_create.errors]}"
+                "idempotency_key": idempotency_key,
+            }
+            if refusal is not None:
+                # Refused at the limit: recorded, closed at once, never queued, nothing cancelled
+                # (-concurrency-7, -10). It binds no revision, so no history pin.
+                payload.update(
+                    {
+                        "status": CollectionJobStatus.FAILED.value,
+                        "finished_at": now.isoformat(),
+                        "summary": refusal.summary()[:2048],
+                        "refusal_reason": OVERLAP_REFUSED,
+                        "blocked_by_job_id": str(refusal.blocking_job_id),
+                    }
+                )
+            job_create = _create_node_internal("collection_job", payload, caller_context=ctx)
+            if not job_create.success:
+                raise RuntimeError(
+                    f"run_collection: CollectionJob create failed: "
+                    f"{[(e.code, e.message) for e in job_create.errors]}"
+                )
+            job = CollectionJob.objects.get(entity_id=job_create.entity_id)
+            _create_edge_internal(
+                from_entity=collector.entity,
+                to_entity=job.entity,
+                edge_type="HAS_COLLECTION_JOB",
+                caller_context=ctx,
             )
-
-        job = CollectionJob.objects.get(entity_id=job_create.entity_id)
-
-        _create_edge_internal(
-            from_entity=collector.entity,
-            to_entity=job.entity,
-            edge_type="HAS_COLLECTION_JOB",
-            caller_context=ctx,
-        )
-
-        # Defer the enqueue until any surrounding transaction commits, so the
-        # Steady Queue worker (on a separate DB connection) never picks up a
-        # task whose CollectionJob row hasn't been flushed yet
-        # (req-tap-cares-task-backend-transactional-integrity-1). With no
-        # outer transaction in progress, transaction.on_commit fires the
-        # callback immediately — preserving current behavior for the
-        # Administrivia handlers and scheduler Stage 2 call sites.
-        #
-        # Also captures task_result.id from the returned TaskResult and
-        # patches it onto CollectionJob.task_result_id. We do it on the
-        # enqueue side rather than from inside run_collector because
-        # Steady Queue 0.2.0 doesn't honor takes_context=True; see the
-        # comment on run_collector in tap_cares/tasks.py.
-        collector_entity_id = str(collector.entity_id)
-        job_entity_id = str(job.entity_id)
-
-        def _enqueue_and_record_task_id() -> None:
-            # This callback runs on the OTHER side of the commit when a caller
-            # wrapped `run_collection` in its own `transaction.atomic()` — after
-            # this function has returned, so the kickoff-failure handler below is
-            # no longer on the stack. An enqueue that raises there would strand a
-            # committed, empty, `open` batch with no task ever coming: the exact
-            # state this change exists to eliminate. Seal it here too
-            # (req-tap-cares-collector-run-collection-13), then re-raise so the
-            # failure still surfaces.
-            try:
-                task_result = run_collector.enqueue(collector_entity_id, job_entity_id, lifecycle_batch_entity_id)
-            except Exception as exc:
-                # ONLY an enqueue failure fails the batch. Past this line the task
-                # is accepted and the run is live, so the batch must stay open for
-                # the worker to seal — failing it here would hand a SUCCESSFUL job
-                # a permanently FAILED batch, which is the disagreement this whole
-                # change exists to prevent, and the seal cannot correct it because
-                # a non-OPEN batch is left alone.
-                _fail_kickoff_batch(lifecycle_batch, ctx, f"enqueue failed after commit: {type(exc).__name__}: {exc}")
-                raise
-            if task_result.id:
-                # The request/task context has been torn down by now, so the
-                # ambient actor is gone. Pass the resolved tap_cares.collector
-                # ctx explicitly so this bookkeeping write still binds a named
-                # actor (the on-commit analogue of the prod-break the task-body
-                # acting_as binding closes).
-                try:
-                    _patch_node_internal(job_entity_id, {"task_result_id": task_result.id}, caller_context=ctx)
-                except Exception:
-                    # Correlation metadata for an already-running task. Nothing
-                    # depends on it — the sole-writer invariant means the task body
-                    # never reads it — so a failure here is logged, not escalated
-                    # into a failed batch or a failed enqueue.
-                    logger.exception(
-                        "[04dc] collector: could not record task_result_id on job %s; the run is unaffected",
-                        job_entity_id,
-                    )
-
-        transaction.on_commit(_enqueue_and_record_task_id)
-    except Exception as exc:
-        # The batch was opened for writes that are now never coming. Fail it
-        # carrying the reason rather than leaving an empty `open` batch behind
-        # to be mistaken for a run in flight (req-tap-cares-collector-run-collection-13).
-        # Best-effort and never masks the original failure.
-        _fail_kickoff_batch(lifecycle_batch, ctx, f"run_collection failed before enqueue: {type(exc).__name__}: {exc}")
+            job_entity_id = str(job.entity_id)
+            if refusal is not None:
+                _seal_lifecycle_batch(lifecycle_batch_entity_id, job_entity_id)
+            else:
+                task_result = run_collector.enqueue(str(collector.entity_id), job_entity_id, lifecycle_batch_entity_id)
+                if task_result.id:
+                    # Correlation metadata only; nothing depends on it (the task body never reads
+                    # it), so a failure here is logged and the admission still commits.
+                    try:
+                        with transaction.atomic():
+                            _patch_node_internal(job_entity_id, {"task_result_id": task_result.id}, caller_context=ctx)
+                    except Exception:
+                        logger.exception(
+                            "[04dc] collector: could not record task_result_id on job %s; the run is unaffected",
+                            job_entity_id,
+                        )
+    except Exception:
+        # A concurrent request with the same key won the unique constraint: return its run.
+        if idempotency_key:
+            existing = _job_for_key(configuration.entity_id, idempotency_key)
+            if existing is not None:
+                return existing
         raise
 
     # Refresh once to pick up whatever terminal state the task body wrote

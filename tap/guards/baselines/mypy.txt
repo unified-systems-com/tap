@@ -29,7 +29,6 @@ tap_cares/management/commands/dev_validation_spike.py:no-untyped-def:2
 tap_cares/models.py:type-arg:1
 tap_cares/registry.py:attr-defined:2
 tap_cares/services/__init__.py:no-any-return:1
-tap_cares/services/reaper.py:arg-type:1
 tap_cares/services/reaper.py:misc:1
 tap_cares/services/scheduler.py:arg-type:3
 tap_cares/services/scheduler.py:attr-defined:7

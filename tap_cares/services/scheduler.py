@@ -31,7 +31,6 @@ from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.models import (
     CollectionJob,
-    CollectionJobStatus,
     Collector,
     Schedule,
     ScheduleFire,
@@ -262,12 +261,12 @@ def _active_run_count(schedule: Schedule) -> int:
         edge_type="TRIGGERED_JOB",
     ).values_list("to_entity_id", flat=True)
 
+    from tap_cares.run_record import occupying_statuses
+
+    # The same occupancy predicate admission reads (req-tap-cares-runconfig-concurrency-6).
     return CollectionJob.objects.filter(
         entity_id__in=list(job_ids),
-        status__in=[
-            CollectionJobStatus.READY.value,
-            CollectionJobStatus.RUNNING.value,
-        ],
+        status__in=occupying_statuses(),
     ).count()
 
 
@@ -622,6 +621,11 @@ def evaluate_tick(
                 )
                 continue
 
+            if job.refusal_reason:
+                # At a limit: the run is refused and recorded on its own closed job; the fire is
+                # skipped naming the blocking run, never queued or caught up later (-concurrency-7).
+                _finalize_fire_skipped(fire, f"Skipped: {job.summary}", fire_context)
+                continue
             _finalize_fire_triggered(
                 fire,
                 job,

@@ -270,6 +270,8 @@ class CollectionJob(BaseModel):
         "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
         "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
         "idempotency_key": {"type": "string", "maxLength": 255},
+        "refusal_reason": {"type": "string", "enum": ["", "overlap_refused"]},
+        "blocked_by_job_id": {"type": ["string", "null"], "format": "uuid"},
         # The collector code that ran (req-tap-cares-collector-version, rules 1-5).
         "collector_version": {"type": ["integer", "null"], "minimum": 1},
         "plugin_slug": {"type": "string", "maxLength": 255},
@@ -349,6 +351,10 @@ class CollectionJob(BaseModel):
     run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
     # A manual Run request's client key; unique per configuration (-concurrency-8).
     idempotency_key = models.CharField(max_length=255, blank=True, default="")
+    # A start refused at a limit is closed at once, naming why and the run that held it
+    # (-concurrency-7, -10). Empty on every admitted run.
+    refusal_reason = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    blocked_by_job_id = models.UUIDField(null=True, blank=True)
     # The collector code that ran (req-tap-cares-collector-version). Empty on runs before it.
     collector_version = models.PositiveIntegerField(null=True, blank=True)
     plugin_slug = models.CharField(max_length=255, blank=True, default="")

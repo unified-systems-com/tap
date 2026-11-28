@@ -41,7 +41,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from django.tasks import task
 
@@ -413,7 +413,11 @@ def _record_completeness(scoped_batch_id: str | None, instance: Any) -> None:
 
 
 def _previous_run(collector_entity_id: str, job_entity_id: str) -> tuple[Any, set[str]]:
-    """The previous SUCCESSFUL run of this collector: its lifecycle batch and the batches it produced.
+    """The previous SUCCESSFUL run of this run's series: its lifecycle batch and the batches it produced.
+
+    The series is the run configuration, and within it the `secret_ref` its pinned revision named
+    (req-tap-cares-runconfig-series): another configuration's run, or one under another credential,
+    is never this run's previous run.
 
     The previous run's completeness statement is the previous scope statement that
     candidate derivation compares this run's against for withdrawal
@@ -424,19 +428,44 @@ def _previous_run(collector_entity_id: str, job_entity_id: str) -> tuple[Any, se
     (`_is_lifecycle_batch_of`), so a job whose batch pointer does not check out yields
     no previous run rather than a foreign one. ``(None, set())`` when there is none.
     """
+    from tap_cares.models import RunConfiguration
     from tap_cares.services import _is_lifecycle_batch_of
     from tap_grid.batch import produced_batches
     from tap_grid.models import Batch, Edge
 
+    # The series is the configuration, and within it the credential (req-tap-cares-runconfig-series-1,
+    # -3): only a run of this run's configuration whose pinned revision named the same secret_ref.
+    this = (
+        CollectionJob.objects.filter(entity_id=job_entity_id)
+        .values_list("run_configuration_id", "run_configuration_history_id")  # type: ignore[misc]  # django-stubs
+        .first()
+    )
+    if this is None or this[0] is None or this[1] is None:
+        return None, set()
+    history = RunConfiguration.history.model.objects
+    secret_ref = history.filter(history_id=this[1]).values_list("secret_ref", flat=True).first()
     job_ids = Edge.objects.filter(from_entity_id=collector_entity_id, edge_type="HAS_COLLECTION_JOB").values_list(
         "to_entity_id", flat=True
     )  # type: ignore[misc]  # django-stubs sees the BaseModel manager
-    previous = (
-        CollectionJob.objects.filter(entity_id__in=list(job_ids), status=CollectionJobStatus.SUCCESSFUL.value)
-        .exclude(entity_id=job_entity_id)
-        .order_by("-finished_at", "-entity_id")
-        .first()
+    candidates = cast(
+        "list[CollectionJob]",
+        list(
+            CollectionJob.objects.filter(
+                entity_id__in=list(job_ids),
+                status=CollectionJobStatus.SUCCESSFUL.value,
+                run_configuration_id=this[0],
+                run_configuration_history_id__isnull=False,
+            )
+            .exclude(entity_id=job_entity_id)
+            .order_by("-finished_at", "-entity_id")
+        ),
     )
+    previous = None
+    for candidate in candidates:
+        pinned = history.filter(history_id=candidate.run_configuration_history_id)
+        if pinned.values_list("secret_ref", flat=True).first() == secret_ref:
+            previous = candidate
+            break
     if previous is None:
         return None, set()
     # The batch that last changed the job: its lifecycle batch (the typed batch_id it replaced was
@@ -644,6 +673,24 @@ def _run_collection_job(
         },
     )
     job.refresh_from_db()
+    if snapshot is not None and scoped_batch_id:
+        # The lifecycle batch was opened at enqueue, before any class was loaded; stamp it now, in
+        # place, from the class this worker loaded (req-tap-cares-collector-version-13). Only a
+        # verified batch: an unverified payload runs unscoped and stamps nothing.
+        from tap_cares.run_record import batch_stamp, stamp_lifecycle_batch
+
+        stamp_config = CollectorConfig(
+            collector_entity_id=collector.entity_id,
+            collection_job_entity_id=uuid.UUID(str(collection_job_entity_id)),
+            run_configuration_entity_id=snapshot.entity_id,
+            run_configuration_history_id=snapshot.history_id,
+            run_configuration_version=snapshot.version,
+            settings=snapshot.settings,
+            secret_ref=snapshot.secret_ref,
+        )
+        with _bookkeeping_scope("tap_cares.collector.stamp_lifecycle_batch"):
+            assert cls is not None  # a snapshot is taken only for a loaded class
+            stamp_lifecycle_batch(scoped_batch_id, batch_stamp(stamp_config, cls, collector.collector_registry))
 
     # ------------------------------------------------------------------
     # Phase 1 — self-test. Default-on gate for every CollectionJob
@@ -717,6 +764,7 @@ def _run_collection_job(
             secret_ref=snapshot.secret_ref,
         )
         instance = cls(config)
+        instance._loaded_registry_key = collector.collector_registry  # the batch stamp's registry key
         # Run the collector. It accumulates results/_produced_batches/summary on
         # itself; nothing it does touches the CollectionJob row.
         instance.run()

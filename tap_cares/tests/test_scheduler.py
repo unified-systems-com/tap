@@ -332,6 +332,30 @@ class TestEvaluateTickTriggered:
         job = CollectionJob.objects.get(entity_id=triggered_edges.first().to_entity_id)
         assert job.status == CollectionJobStatus.SUCCESSFUL
 
+    def test_a_fire_at_the_overlap_limit_is_skipped_naming_the_blocking_run(self, collector):
+        """req-tap-cares-runconfig-concurrency-7: refused, recorded, never queued.
+
+        HappyCollector forbids overlap within its configuration, so a fire while a run of it is
+        live opens no run: the fire is SKIPPED naming the blocking job, and a closed refused job
+        records the attempt.
+        """
+        from tap_cares.run_record import configurations_of
+        from tap_grid.services import _create_node_internal
+
+        [cfg] = configurations_of(collector)
+        live = _create_node_internal(
+            "collection_job", {"name": "in flight", "status": "RUNNING", "run_configuration_id": str(cfg.entity_id)}
+        )
+        assert live.success, live.errors
+        slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        _pin_enabled_at_before(schedule, slot)
+        [fire] = evaluate_tick(now=slot)
+        fire.refresh_from_db()
+        assert fire.status == ScheduleFireStatus.SKIPPED
+        assert str(live.entity_id) in fire.summary and "overlap_refused" in fire.summary
+        assert CollectionJob.objects.filter(refusal_reason="overlap_refused").count() == 1
+
     def test_non_matching_slot_creates_no_fire(self, collector):
         """req-tap-cares-scheduler-fire-model-8: non-matching ticks produce no rows.
 

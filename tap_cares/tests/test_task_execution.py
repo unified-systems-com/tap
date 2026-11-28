@@ -11,9 +11,11 @@ the time run_collection returns.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
 from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, fake_config, seed_test_configurations
@@ -108,7 +110,7 @@ class TestFailurePath:
         assert "boom from BoomCollector" in job.summary
         assert job.finished_at is not None
 
-    def test_unregistered_collector_marks_job_failed(self, isolate_collector_registry):
+    def test_unregistered_collector_marks_job_failed(self, isolate_collector_registry, monkeypatch):
         # Special case: a Collector node whose runner is NOT registered (the
         # "uninstalled-plugin" scenario). Under the phase-1 gate this now
         # fails via the self-test service entry point (RUNNER_UNAVAILABLE),
@@ -119,7 +121,15 @@ class TestFailurePath:
 
         col = _register_and_fetch("never-registered", HappyCollector, scope="tap_cares.tests.fakes")
         scope, key = col.collector_registry.split(":", 1)
-        del collector_registry._data[scope][key]  # the plugin is uninstalled
+        import tap_cares.tasks as tasks
+
+        body = tasks._run_collection_job
+
+        def stale_worker(*args: Any, **kwargs: Any) -> None:
+            del collector_registry._data[scope][key]  # the worker never loaded this plugin
+            return body(*args, **kwargs)
+
+        monkeypatch.setattr(tasks, "_run_collection_job", stale_worker)
         job = run_collection(col)
         job.refresh_from_db()
         assert job.status == CollectionJobStatus.FAILED
@@ -308,46 +318,36 @@ class TestPhaseOneGate:
 
 @pytest.mark.django_db(transaction=True)
 class TestTransactionalIntegrity:
-    """Positively assert the `transaction.on_commit` enqueue deferral.
+    """The job and its task commit together or not at all (req-tap-cares-task-backend-transactional-integrity-1,
+    req-tap-cares-runconfig-concurrency-11).
 
-    `req-tap-cares-task-backend-transactional-integrity-{1,3}` only claim to
-    be "verified by the existing test suite continuing to pass" — i.e. by the
-    *absence* of breakage. That is verification-by-nothing: deleting the
-    `transaction.on_commit(...)` wrap in `run_collection` would leave every
-    other test green (the happy-path tests pass because they commit, not
-    because the wrap is correct).
-
-    This test gives the requirement teeth. With the wrap intact, calling
-    `run_collection` inside an outer `transaction.atomic()` must NOT execute
-    the collector until that block commits — under `ImmediateBackend` the
-    collector runs synchronously at `.enqueue()` time, so "did it run yet" is
-    directly observable via `HappyCollector.runs` and `job.status`.
-
-    Regression behavior: if the wrap is removed, `.enqueue()` fires inside the
-    atomic block and the collector runs synchronously *before* commit, so the
-    in-block `runs == []` / status-READY assertions fail. The transactional
-    hazard this guards (a Steady Queue worker on another connection seeing a
-    task row before the CollectionJob row commits) is production-only and
-    otherwise has no automated guard at all.
+    `run_collection` enqueues inside the transaction that creates the job, so an outer
+    transaction that rolls back takes the job (and, on Steady Queue, its task row) with it, and one
+    that commits keeps both. Under `ImmediateBackend` the collector runs inline at `.enqueue()`, so
+    its run is visible inside the block; what this guards is that nothing outlives a rollback.
     """
 
-    def test_enqueue_is_deferred_until_outer_commit(self, isolate_collector_registry):
+    def test_a_rolled_back_caller_leaves_no_job(self, isolate_collector_registry):
         from django.db import transaction
 
         col = _register_and_fetch("happy-txn", HappyCollector, scope="tap_cares.tests.fakes")
 
+        class _Rollback(Exception):
+            pass
+
+        with pytest.raises(_Rollback), transaction.atomic():
+            job = run_collection(col)
+            assert CollectionJob.objects.filter(entity_id=job.entity_id).exists()
+            raise _Rollback
+
+        assert not CollectionJob.objects.filter(entity_id=job.entity_id).exists()
+
+    def test_a_committed_caller_keeps_the_job_and_its_run(self, isolate_collector_registry):
+        from django.db import transaction
+
+        col = _register_and_fetch("happy-txn2", HappyCollector, scope="tap_cares.tests.fakes")
         with transaction.atomic():
             job = run_collection(col)
-            # Inside the still-open outer transaction the on_commit callback
-            # has NOT fired, so the enqueue is deferred and the collector has
-            # not run. (Without the wrap, ImmediateBackend would have run it
-            # synchronously here and these assertions would fail.)
-            assert HappyCollector.runs == []
-            assert job.status == CollectionJobStatus.READY
-            assert job.started_at is None
-
-        # The atomic block committed: on_commit fired -> enqueue -> the
-        # ImmediateBackend ran the collector synchronously to completion.
         job.refresh_from_db()
         assert HappyCollector.runs == [str(job.entity_id)]
         assert job.status == CollectionJobStatus.SUCCESSFUL

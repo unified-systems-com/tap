@@ -169,3 +169,201 @@ class TestCodeIdentity:
         )
         assert first.success and other.success
         assert not second.success
+
+
+class NoOverlap(NotConfigurable, CollectorBase):
+    def run(self) -> None:
+        SEEN.append(self.config)
+
+
+class Capped(CollectorBase):
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+
+    def run(self) -> None:
+        SEEN.append(self.config)
+
+
+def _live_run(config_id: uuid.UUID) -> uuid.UUID:
+    """A run of `config_id` still in flight (under ImmediateBackend real runs finish inline)."""
+    from tap_grid.services import _create_node_internal
+
+    result = _create_node_internal(
+        "collection_job",
+        {"name": "in flight", "status": "RUNNING", "run_configuration_id": str(config_id)},
+    )
+    assert result.success, result.errors
+    return uuid.UUID(str(result.entity_id))
+
+
+@pytest.fixture
+def admission(collectors) -> dict[str, Collector]:
+    for key, cls in (("nooverlap", NoOverlap), ("capped", Capped)):
+        register_collector(key=key, cls=cls, scope=SCOPE, name=f"rr {key}", description="admission test")
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    return {
+        c.collector_registry.split(":")[1]: c
+        for c in cast("list[Collector]", list(Collector.objects.filter(collector_registry__startswith=SCOPE)))
+    }
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAdmission:
+    """req-tap-cares-runconfig-concurrency-2, -3, -4, -7, -8, -10."""
+
+    def test_within_one_configuration_refused_naming_the_live_run(self, admission):
+        from tap_cares.run_record import configurations_of
+
+        [cfg] = configurations_of(admission["nooverlap"])
+        blocker = _live_run(cfg.entity_id)
+        job = run_collection(admission["nooverlap"])
+        assert (job.status, job.refusal_reason, job.blocked_by_job_id) == ("FAILED", "overlap_refused", blocker)
+        assert job.run_configuration_id == cfg.entity_id and job.run_configuration_history_id is None
+        assert job.task_result_id == "" and SEEN == []  # nothing enqueued, no component code ran
+        assert str(blocker) in job.summary
+
+    def test_a_finished_run_does_not_block(self, admission):
+        first = run_collection(admission["nooverlap"])
+        second = run_collection(admission["nooverlap"])
+        assert (first.status, second.status) == ("SUCCESSFUL", "SUCCESSFUL")
+
+    def test_across_configurations_refused_when_forbidden(self, admission):
+        a = create_run_configuration(component=f"{SCOPE}:capped", name="a", settings={"regions": ["a"]})
+        b = create_run_configuration(component=f"{SCOPE}:capped", name="b", settings={"regions": ["b"]})
+        blocker = _live_run(a.entity_id)
+        job = run_collection(admission["capped"], run_configuration=b)
+        assert (job.refusal_reason, job.blocked_by_job_id) == ("overlap_refused", blocker)
+        assert "another of this collector's configurations" in job.summary
+
+    def test_overlap_within_allowed_until_the_cap(self, admission):
+        cfg = create_run_configuration(
+            component=f"{SCOPE}:capped", name="c", settings={"regions": ["a"]}, max_concurrent_runs=2
+        )
+        _live_run(cfg.entity_id)
+        admitted = run_collection(admission["capped"])
+        assert admitted.status == "SUCCESSFUL" and admitted.refusal_reason == ""
+        _live_run(cfg.entity_id)
+        refused = run_collection(admission["capped"])
+        assert refused.refusal_reason == "overlap_refused" and "max_concurrent_runs" in refused.summary
+
+    def test_the_same_idempotency_key_returns_the_same_run(self, admission):
+        first = run_collection(admission["nooverlap"], idempotency_key="click-1")
+        again = run_collection(admission["nooverlap"], idempotency_key="click-1")
+        assert again.entity_id == first.entity_id
+        assert CollectionJob.objects.filter(idempotency_key="click-1").count() == 1
+
+    def test_a_refused_run_seals_its_lifecycle_batch(self, admission):
+        from tap_cares.run_record import configurations_of
+        from tap_grid.models import Batch, BatchStatus
+
+        [cfg] = configurations_of(admission["nooverlap"])
+        _live_run(cfg.entity_id)
+        job = run_collection(admission["nooverlap"])
+        batch = Batch.objects.get(entity_id=job.entity.last_changed_batch_id)
+        assert batch.status == BatchStatus.FAILED and "overlap_refused" in batch.error_message
+
+
+STAMP_BATCH: dict[str, Any] = {}
+
+
+def _stamp_document(batch_id: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    from tap_cares.tests.test_produced_batch_claims import _document
+
+    doc = _document(batch_id)
+    if metadata is not None:
+        doc["batches"][0]["batch_node"]["metadata"] = metadata
+    return doc
+
+
+class Imports(NotConfigurable, CollectorBase):
+    COLLECTOR_VERSION: ClassVar[int] = 2
+
+    def run(self) -> None:
+        self.submit_grift(_stamp_document(STAMP_BATCH["id"], STAMP_BATCH.get("metadata")))
+
+
+@pytest.fixture
+def importer(collectors) -> Collector:
+    register_collector(key="imports", cls=Imports, scope=SCOPE, name="rr imports", description="stamp test")
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    return cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:imports"))
+
+
+@pytest.mark.django_db(transaction=True)
+class TestBatchStamp:
+    """req-tap-cares-runconfig-traceability-2; req-tap-cares-collector-version-6, -7, -13."""
+
+    def test_every_imported_batch_names_the_revision_and_the_code(self, importer):
+        from tap_grid.models import Batch
+
+        STAMP_BATCH.clear()
+        STAMP_BATCH.update(id=str(uuid.uuid7()), metadata={"note": "kept"})
+        job = run_collection(importer)
+        assert job.status == CollectionJobStatus.SUCCESSFUL, job.summary
+        meta = Batch.objects.get(entity_id=STAMP_BATCH["id"]).metadata
+        assert meta["note"] == "kept"
+        assert meta["run_configuration"] == {
+            "entity_id": str(job.run_configuration_id),
+            "history_id": job.run_configuration_history_id,
+            "version": job.run_configuration_version,
+        }
+        assert meta["collector"]["registry_key"] == f"{SCOPE}:imports"
+        assert meta["collector"]["collector_version"] == 2 and meta["collector"]["entity_id"] == str(importer.entity_id)
+
+    def test_the_lifecycle_batch_is_stamped_in_place(self, importer):
+        from tap_grid.models import Batch
+        from tap_grid.reconcile import RUN_CONFIG_KEY
+
+        STAMP_BATCH.clear()
+        STAMP_BATCH.update(id=str(uuid.uuid7()))
+        job = run_collection(importer)
+        lifecycle = Batch.objects.get(entity_id=job.entity.last_changed_batch_id)
+        assert lifecycle.metadata["run_configuration"]["history_id"] == job.run_configuration_history_id
+        assert lifecycle.metadata["collector"]["collector_version"] == 2
+        assert RUN_CONFIG_KEY in lifecycle.metadata  # its other keys survive
+
+    def test_a_document_that_sets_a_reserved_key_is_refused(self, importer):
+        from tap_grid.models import Batch
+
+        STAMP_BATCH.clear()
+        STAMP_BATCH.update(id=str(uuid.uuid7()), metadata={"collector": {"registry_key": "someone-else"}})
+        job = run_collection(importer)
+        assert job.status == CollectionJobStatus.FAILED
+        assert "core writes for every run" in job.summary
+        assert not Batch.objects.filter(entity_id=STAMP_BATCH["id"]).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSeries:
+    """req-tap-cares-runconfig-series-1 and -3: the previous run is the configuration's, under one credential."""
+
+    def _previous(self, collector: Collector, job: CollectionJob) -> uuid.UUID | None:
+        from tap_cares.tasks import _previous_run
+
+        batch, _ = _previous_run(str(collector.entity_id), str(job.entity_id))
+        if batch is None:
+            return None
+        return cast("uuid.UUID", CollectionJob.objects.get(entity__last_changed_batch_id=batch.entity_id).entity_id)
+
+    def test_each_configuration_is_its_own_series(self, collectors):
+        a, b = _config("regional", ["a"]), _config("regional", ["b"])
+        a1 = run_collection(collectors["regional"], run_configuration=a)
+        b1 = run_collection(collectors["regional"], run_configuration=b)
+        a2 = run_collection(collectors["regional"], run_configuration=a)
+        assert self._previous(collectors["regional"], a2) == a1.entity_id  # not b1, which finished later
+        assert self._previous(collectors["regional"], b1) is None
+
+    def test_a_new_secret_ref_starts_a_new_series(self, collectors):
+        cfg = _config("regional", ["a"])
+        first = run_collection(collectors["regional"])
+        update_run_configuration(cfg.entity_id, secret_ref="aws_core:other_account")
+        second = run_collection(collectors["regional"])
+        assert second.status == CollectionJobStatus.SUCCESSFUL, second.summary
+        assert self._previous(collectors["regional"], second) is None
+        third = run_collection(collectors["regional"])
+        assert self._previous(collectors["regional"], third) == second.entity_id
+        assert first.entity_id != second.entity_id

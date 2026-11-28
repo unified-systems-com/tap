@@ -225,3 +225,171 @@ def source_hash(cls: type) -> str:
         return hashlib.sha256("\n".join(sorted(pairs)).encode()).hexdigest()
     except Exception:
         return ""
+
+
+# ---------------------------------------------------------------------------
+# Admission (req-tap-cares-runconfig-concurrency)
+# ---------------------------------------------------------------------------
+
+OVERLAP_REFUSED = "overlap_refused"
+
+
+def occupying_statuses() -> tuple[str, ...]:
+    """The one occupancy predicate (-concurrency-6): a job occupies capacity while non-terminal.
+
+    Admission and the scheduler's overlap count both read this. A collection job has no
+    deadline-abandoned state; the emission half of the rule lands with emitters (P4).
+    """
+    from tap_cares.models import CollectionJobStatus
+
+    return (CollectionJobStatus.READY.value, CollectionJobStatus.RUNNING.value)
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionRefusal:
+    """Why a start was refused at the limit, naming the run that holds it (-concurrency-7)."""
+
+    blocking_job_id: uuid.UUID
+    rule: str  # "within", "across" or "cap"
+
+    def summary(self) -> str:
+        what = {
+            "within": "another run of this configuration is live and the collector forbids overlap within it",
+            "across": "a run of another of this collector's configurations is live and it forbids overlap across them",
+            "cap": "this configuration's max_concurrent_runs is reached",
+        }[self.rule]
+        return f"Refused ({OVERLAP_REFUSED}): {what}; blocked by job {self.blocking_job_id}"
+
+
+def check_admission(collector: Collector, configuration: RunConfiguration) -> AdmissionRefusal | None:
+    """Lock the configuration, then the collector, and judge the limits (-concurrency-2/-3/-4/-5).
+
+    Must run inside the transaction that then creates the admitted job (the reservation), so two
+    concurrent starts serialize on the configuration row (within, cap) and the collector row
+    (across): of two that together exceed a limit, exactly one is admitted.
+    """
+    from django.db import transaction
+
+    from tap_cares.models import CollectionJob, RunConfiguration
+    from tap_cares.run_configuration_consistency import component_of
+    from tap_grid.models import Entity
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError("check_admission must run inside the admission transaction")
+    Entity.objects.select_for_update(no_key=True).filter(pk=configuration.entity_id).first()
+    Entity.objects.select_for_update(no_key=True).filter(pk=collector.entity_id).first()
+    fresh = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=configuration.entity_id))
+    component = component_of(fresh)
+    declaration = component.declaration if component is not None else None
+    if declaration is None:
+        raise RunConfigurationSelectionError(
+            f"{collector.collector_registry}'s declaration cannot be read here, so its overlap rules cannot be "
+            f"checked: {component.problem if component else 'no component'}"
+        )
+    live = CollectionJob.objects.filter(status__in=occupying_statuses())
+    within = list(
+        live.filter(run_configuration_id=fresh.entity_id)  # type: ignore[misc]  # django-stubs: BaseModel manager
+        .order_by("enqueued_at")
+        .values_list("entity_id", flat=True)
+    )
+    if within and not declaration.overlap_within_configuration:
+        return AdmissionRefusal(within[0], "within")
+    if fresh.max_concurrent_runs is not None and len(within) >= fresh.max_concurrent_runs:
+        return AdmissionRefusal(within[0], "cap")
+    if not declaration.overlap_across_configurations:
+        others = [c.entity_id for c in configurations_of(collector) if c.entity_id != fresh.entity_id]
+        across = (
+            live.filter(run_configuration_id__in=others)  # type: ignore[misc]  # django-stubs: BaseModel manager
+            .order_by("enqueued_at")
+            .values_list("entity_id", flat=True)
+        )
+        first = across.first()
+        if first is not None:
+            return AdmissionRefusal(first, "across")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The batch copy (req-tap-cares-runconfig-traceability-2; req-tap-cares-collector-version-6/-7/-13)
+# ---------------------------------------------------------------------------
+
+RUN_CONFIGURATION_KEY = "run_configuration"
+COLLECTOR_KEY = "collector"
+RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY)
+
+
+class ReservedBatchKeyError(ValueError):
+    """A collector's own document set a key that is core's statement about the run."""
+
+
+def batch_stamp(config: Any, cls: type, registry_key: str) -> dict[str, Any]:
+    """The two reserved keys every batch a run writes carries: which configuration revision, which code."""
+    identity = code_identity(cls, registry_key) if registry_key else {}
+    return {
+        RUN_CONFIGURATION_KEY: {
+            "entity_id": str(config.run_configuration_entity_id),
+            "history_id": config.run_configuration_history_id,
+            "version": config.run_configuration_version,
+        },
+        COLLECTOR_KEY: {
+            "entity_id": str(config.collector_entity_id),
+            "registry_key": registry_key,
+            "collector_version": identity.get("collector_version"),
+            "plugin_slug": identity.get("plugin_slug", ""),
+            "plugin_release": identity.get("plugin_release", ""),
+        },
+    }
+
+
+def stamp_document(document: Any, stamp: dict[str, Any]) -> Any:
+    """A copy of a collector's GRIFT document with `stamp` on every batch's metadata.
+
+    A document that already sets either reserved key on a batch is refused (collector-version-7,
+    runconfig-traceability-2): the key is core's statement, not the author's. Every other
+    metadata key survives. A document that is not a parsed mapping is returned unchanged, for
+    the importer to reject as it would.
+    """
+    import copy
+
+    if isinstance(document, (str, bytes)):
+        try:
+            document = json.loads(document)
+        except ValueError:
+            return document
+    if not isinstance(document, dict):
+        return document
+    stamped = copy.deepcopy(document)
+    for i, batch in enumerate(stamped.get("batches") or []):
+        if not isinstance(batch, dict):
+            continue
+        node = batch.setdefault("batch_node", {})
+        if not isinstance(node, dict):
+            continue
+        metadata = node.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            continue
+        taken = [k for k in RESERVED_BATCH_KEYS if k in metadata]
+        if taken:
+            raise ReservedBatchKeyError(
+                f"batches[{i}].batch_node.metadata sets {', '.join(taken)}, which core writes for every run "
+                "(req-tap-cares-collector-version-7, req-tap-cares-runconfig-traceability-2)"
+            )
+        node["metadata"] = {**metadata, **stamp}
+    return stamped
+
+
+def stamp_lifecycle_batch(batch_entity_id: str, stamp: dict[str, Any]) -> None:
+    """Add the stamp to a run's open lifecycle batch in place (collector-version-13).
+
+    Its opening time and its other metadata keys are kept. The caller has verified the batch as
+    the job's and holds the service write scope.
+    """
+    from tap_grid.models import Batch, BatchStatus
+    from tap_grid.write_guard import below_pipeline_write
+
+    batch = Batch.objects.get(entity_id=batch_entity_id)
+    if batch.status != BatchStatus.OPEN:
+        raise RuntimeError(f"lifecycle batch {batch_entity_id} is {batch.status}, not open; it cannot be stamped")
+    batch.metadata = {**(batch.metadata or {}), **stamp}
+    with below_pipeline_write("bookkeeping"):
+        batch.save(update_fields=["metadata"])
