@@ -244,6 +244,7 @@ def _write_authority_failures(
     """
     from tap_auth import policy
     from tap_cares.models import RunConfigurationConfigurability
+    from tap_cares.run_record import run_migration_licensed
     from tap_grid.caller_context import get_caller_context
     from tap_grid.seed_scope import seeding_plugin
 
@@ -273,6 +274,8 @@ def _write_authority_failures(
                 )
             )
             continue
+        if run_migration_licensed(config_id):
+            continue  # a run's own migration of this configuration (req-tap-cares-runconfig-schema-migration-1)
         if may_configure is None:
             may_configure = policy.can(get_caller_context(), CONFIGURE_CAPABILITY)
         if not may_configure:

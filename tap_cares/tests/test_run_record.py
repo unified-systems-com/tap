@@ -399,3 +399,79 @@ class TestObservedByOtherConfigurations:
         assert observed_by_other_configurations(a.entity_id)([node]) == {node}
         assert observed_by_other_configurations(b.entity_id)([node]) == set()
         assert observed_by_other_configurations(a.entity_id)([uuid.uuid7()]) == set()
+
+
+SCHEMA_V2: dict[str, Any] = {
+    "$id": "https://example.test/run-record/v2",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["zones"],
+    "properties": {"zones": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+}
+
+
+def _regions_to_zones(settings: dict[str, Any]) -> dict[str, Any]:
+    return {"zones": settings["regions"]}
+
+
+@pytest.mark.django_db(transaction=True)
+class TestMigrationAtStart:
+    """req-tap-cares-runconfig-schema-migration-1, -2, -4."""
+
+    def _at_v1(self, collectors) -> RunConfiguration:
+        return _config("regional", ["us-east-1"])
+
+    def test_an_old_revision_is_migrated_and_the_run_pins_the_new_one(self, collectors, monkeypatch):
+        cfg = self._at_v1(collectors)
+        monkeypatch.setattr(Regional, "CONFIG_SCHEMA", SCHEMA_V2)
+        monkeypatch.setattr(Regional, "CONFIG_SCHEMA_VERSION", 2)
+        monkeypatch.setattr(Regional, "CONFIG_MIGRATIONS", {2: _regions_to_zones}, raising=False)
+        job = run_collection(collectors["regional"])
+        assert job.status == CollectionJobStatus.SUCCESSFUL, job.summary
+        stored = RunConfiguration.objects.get(entity_id=cfg.entity_id)
+        assert (stored.settings, stored.schema_version, stored.schema_id) == (
+            {"zones": ["us-east-1"]},
+            2,
+            SCHEMA_V2["$id"],
+        )
+        [received] = SEEN
+        assert received.settings == {"zones": ["us-east-1"]} and job.run_configuration_version == 2
+        row = RunConfiguration.history.model.objects.get(history_id=job.run_configuration_history_id)
+        assert row.settings == received.settings
+        from tap_grid.history_invariant import history_drift
+
+        assert history_drift(RunConfiguration, [cfg.entity_id]) == []
+
+    def test_an_unmigratable_revision_fails_the_run_and_is_unchanged(self, collectors, monkeypatch):
+        cfg = self._at_v1(collectors)
+        monkeypatch.setattr(Regional, "CONFIG_SCHEMA", SCHEMA_V2)
+        monkeypatch.setattr(Regional, "CONFIG_SCHEMA_VERSION", 2)
+        monkeypatch.setattr(Regional, "CONFIG_MIGRATIONS", {2: lambda s: {"zones": []}}, raising=False)
+        job = run_collection(collectors["regional"])
+        assert job.status == CollectionJobStatus.FAILED and "misconfigured" in job.summary
+        assert SEEN == []
+        assert RunConfiguration.objects.get(entity_id=cfg.entity_id).settings == {"regions": ["us-east-1"]}
+
+    def test_newer_than_the_code_is_refused_and_not_rewritten(self, collectors):
+        cfg = self._at_v1(collectors)
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(schema_version=9)  # type: ignore[misc]
+        job = run_collection(collectors["regional"])
+        assert job.status == CollectionJobStatus.FAILED and "newer than" in job.summary
+        assert RunConfiguration.objects.get(entity_id=cfg.entity_id).schema_version == 9
+
+    def test_a_migration_from_a_stale_revision_cannot_overwrite_an_edit(self, collectors):
+        """-schema-migration-5: the write carries the version it migrated from."""
+        from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
+        from tap_cares.run_configuration import check_declaration
+        from tap_cares.run_record import RunConfigurationRefusedAtStart, _migrate_at_start
+
+        cfg = self._at_v1(collectors)
+        stale = RunConfiguration.objects.get(entity_id=cfg.entity_id)
+        stale_version = stale.entity.version
+        update_run_configuration(cfg.entity_id, settings={"regions": ["edited"]})  # lands first
+        with (
+            acting_as(get_builtin_actor(COLLECTOR)),
+            pytest.raises(RunConfigurationRefusedAtStart, match="not written"),
+        ):
+            _migrate_at_start(stale, check_declaration(Regional), {"regions": ["us-east-1"]}, 1, stale_version)
+        assert RunConfiguration.objects.get(entity_id=cfg.entity_id).settings == {"regions": ["edited"]}

@@ -17,6 +17,7 @@ Spec: tap_cares/specs/spec-tap-cares-run-configuration.md (req-tap-cares-runconf
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import importlib
 import importlib.metadata
@@ -102,9 +103,9 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Collector) -> Ru
 
     Refuses (RunConfigurationRefusedAtStart) a configuration that is retired, no longer configures
     `collector`, contradicts the collector's current declaration (-mode-switch-2,
-    -seed-guard-4), or whose settings do not validate. A configuration stored at an older schema
-    version is refused until the run-time migration (req-tap-cares-runconfig-schema-migration)
-    is built.
+    -seed-guard-4), or whose settings do not validate or cannot be migrated. A configuration at an
+    older schema version is migrated here and written as a new revision, under this lock, and the
+    run pins that revision (req-tap-cares-runconfig-schema-migration-1, -5).
     """
     from django.db import transaction
 
@@ -136,16 +137,16 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Collector) -> Ru
         settings: dict[str, Any] = dict(config.settings or {})
         if declaration.configurable:
             stored_version = config.schema_version or 0
-            if stored_version != declaration.schema_version:
-                # Writing the migrated revision under this lock is -schema-migration's and not
-                # built; running migrated settings against the stored row's pin would break
-                # -delivery-5, so the run is refused, loudly, instead.
+            current_version = declaration.schema_version or 0
+            if stored_version > current_version:
                 raise RunConfigurationRefusedAtStart(
-                    f"run configuration {config_id} is at schema version {stored_version} and "
-                    f"{component.registry_key} is at {declaration.schema_version}; the run-time migration "
-                    "(req-tap-cares-runconfig-schema-migration) is not built yet, so save the configuration "
-                    "again from the editor to bring it to the current version"
+                    f"misconfigured: run configuration {config_id} is at schema version {stored_version}, newer than "
+                    f"{component.registry_key}'s {current_version}; it is not rewritten "
+                    "(req-tap-cares-runconfig-schema-migration-4)"
                 )
+            if stored_version < current_version:
+                settings = _migrate_at_start(config, declaration, settings, stored_version, int(locked.version))
+                locked.refresh_from_db()
             problems = validation_errors(declaration, settings)
             if problems:
                 raise RunConfigurationRefusedAtStart(
@@ -445,3 +446,79 @@ def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> A
         return {eid for eid, batch_id in last.items() if job_of_batch.get(batch_id, set()) & other}
 
     return observed_elsewhere
+
+
+# The one configuration a run is migrating at start, licensed to write it without cares.configure.
+_MIGRATION_WRITE: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
+    "tap_cares_run_migration_write", default=None
+)
+
+
+def run_migration_licensed(config_id: uuid.UUID) -> bool:
+    """True only inside the run-start migration of `config_id` (read by the batch-close check)."""
+    return _MIGRATION_WRITE.get() == config_id
+
+
+def _migrate_at_start(
+    config: RunConfiguration, declaration: Any, settings: dict[str, Any], from_version: int, expected_version: int
+) -> dict[str, Any]:
+    """Migrate a configuration's settings to the current schema and write them as a new revision.
+
+    req-tap-cares-runconfig-schema-migration-1, -2, -5. The steps are pure; the write carries
+    `entity_expected_version`, so a migration from a stale revision is refused rather than
+    overwriting a newer edit. It is authored by the running component's program actor, licensed
+    for this one configuration only (`run_migration_licensed`), not by `cares.configure`.
+    """
+    from tap_cares.run_configuration import SettingsInvalidError, migrate_settings
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    try:
+        migrated = migrate_settings(declaration, settings, from_version)
+    except SettingsInvalidError as exc:
+        raise RunConfigurationRefusedAtStart(
+            f"misconfigured: run configuration {config.entity_id} cannot be migrated from schema version "
+            f"{from_version}: {exc} (req-tap-cares-runconfig-schema-migration-2)"
+        ) from exc
+    ambient = get_caller_context() or CallerContext()
+    ctx = CallerContext(
+        user=ambient.user,
+        batch_name=f"run configuration migration: {config.entity_id}",
+        batch_description=(
+            f"A run migrated run configuration {config.entity_id} from schema version {from_version} to "
+            f"{declaration.schema_version} before using it (req-tap-cares-runconfig-schema-migration-1)"
+        ),
+    )
+    token = _MIGRATION_WRITE.set(config.entity_id)
+    try:
+        result = write_batch(  # TAP-AUTHZ-COV: run-start migration inside the collector task body, as the collector program actor; licensed for this one configuration
+            [
+                WriteOperation(
+                    # replace, not patch: a patch merges into the stored settings object, and a
+                    # migration that renames a field must not leave the old one behind.
+                    verb="replace_node",
+                    target=config.entity_id,
+                    payload={
+                        "name": config.name,
+                        "description": config.description,
+                        "configurability": config.configurability,
+                        "settings": migrated,
+                        "secret_ref": config.secret_ref,
+                        "seeded_by": config.seeded_by,
+                        "max_concurrent_runs": config.max_concurrent_runs,
+                    },
+                    entity_expected_version=expected_version,
+                )
+            ],
+            caller_context=ctx,
+        )
+    finally:
+        _MIGRATION_WRITE.reset(token)
+    if not result.success:
+        problems = "; ".join(e.message for r in result.results for e in r.errors)
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config.entity_id}'s migrated revision was not written: {problems} "
+            "(req-tap-cares-runconfig-schema-migration-5)"
+        )
+    return migrated
