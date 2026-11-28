@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -86,6 +86,12 @@ class EmissionFailed(RuntimeError):
     """An emitter's `emit` raised; carries only the redacted failure text."""
 
 
+class EmissionAccountMismatch(RuntimeError):
+    """`confirm_account` found the credential reached another account than the series' last run."""
+
+    failure_kind = FAILURE_MISCONFIGURED
+
+
 class EmissionMisconfigured(RuntimeError):
     """The run's configuration or envelope was refused at start; recorded on the job."""
 
@@ -130,6 +136,50 @@ def printable_problem(value: str) -> str:
         if ch in _BIDI_CONTROLS:
             return f"it holds bidirectional control U+{code:04X}"
     return ""
+
+
+def previous_emission_account(job: EmissionJob) -> str | None:
+    """The account the series' previous complete run recorded, or None (req-tap-cares-runconfig-series).
+
+    The series is the run configuration and, within it, the `secret_ref` this run pinned; a
+    previous run that confirmed no account leaves nothing to compare against, as for a collector.
+    """
+    if job.run_configuration_id is None or not job.secret_ref:
+        return None
+    previous = (
+        EmissionJob.objects.filter(  # type: ignore[misc]  # django-stubs sees the BaseModel manager
+            run_configuration_id=job.run_configuration_id,
+            secret_ref=job.secret_ref,
+            status=RunStatus.COMPLETE.value,
+        )
+        .exclude(entity_id=job.entity_id)
+        .order_by("-finished_at", "-entity_id")
+        .values_list("account_identity", flat=True)
+        .first()
+    )
+    return str(previous) if previous is not None else None
+
+
+def checked_count_mapping(counts: Mapping[str, int]) -> dict[str, int]:
+    """`counts` as stored on an attempt, or ValueError naming the first problem.
+
+    The labels are the emitter's own; core imposes none. A label is a non-empty printable string,
+    for the same reason a `remote_reference` is; a value is a non-negative integer, since a count is
+    all this field may carry from a response (req-tap-cares-v0-emitter-13).
+    """
+    if not isinstance(counts, Mapping):
+        raise ValueError(f"counts must be a mapping of label to count; got {type(counts).__name__}")
+    checked: dict[str, int] = {}
+    for label, value in counts.items():
+        if not isinstance(label, str) or not label:
+            raise ValueError(f"a counts label must be a non-empty string; got {label!r}")
+        problem = printable_problem(label)
+        if problem:
+            raise ValueError(f"counts label {label!r} is not printable: {problem}")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"counts[{label!r}] must be a non-negative integer; got {value!r}")
+        checked[label] = value
+    return checked
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +302,44 @@ class EmissionContext:
         self.dry_run = dry_run
         self.deadline_at = deadline_at
 
+    def confirm_account(self, identity: str) -> None:
+        """Say which account this run's credential reached; end the run if it reached another.
+
+        For an emitter whose destination reports which account a credential authenticates as
+        (req-tap-cares-runconfig-credential-5, -6), the counterpart of `CollectorBase.confirm_account`.
+        Call it before the first send; after a proceeding send it is refused, because the check
+        must come before any effect. The identity is recorded on the job as `account_identity`.
+        When the identity differs from the one the series' previous complete run recorded, it closes
+        the run `failed` / `misconfigured` and raises `EmissionAccountMismatch`; the run is closed
+        either way, so an emitter that catches the exception still cannot send. Replacing the credential at the
+        same secret_ref keeps the series; another account is another secret_ref.
+        """
+        identity = str(identity)
+        if not identity:
+            raise ValueError("confirm_account needs the account identity the destination reported")
+        problem = printable_problem(identity)
+        if problem:
+            raise ValueError(f"the account identity is not printable: {problem}")
+        with transaction.atomic():
+            job = _locked(self.job_id)
+            if job.status != RunStatus.RUNNING.value:
+                raise SendRefused(f"emission {self.job_id} is {job.status}; its account is no longer confirmed")
+            if job.recorded_effects():
+                raise ValueError(
+                    "confirm_account must be called before the first send (req-tap-cares-runconfig-credential-6)"
+                )
+            previous = previous_emission_account(job)
+            _patch(self.job_id, {"account_identity": identity})
+        if previous is not None and previous != identity:
+            failure = (
+                f"misconfigured: this run's credential reached account {identity!r}, and the configuration's "
+                f"previous run observed {previous!r}; a different account is a different secret_ref "
+                "(req-tap-cares-runconfig-credential-5)"
+            )
+            # Closed here, not left to the exception: an emitter that catches it still cannot send.
+            close_run(self.job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=failure)
+            raise EmissionAccountMismatch(failure)
+
     def record_send(self, operation: str, idempotency_key: str | None = None) -> SendPermit:
         """Commit an attempt record before the attempt's first byte, and return its permit.
 
@@ -301,13 +389,18 @@ class EmissionContext:
         remote_reference: str | None = None,
         accepted: int | None = None,
         rejected: int | None = None,
+        counts: Mapping[str, int] | None = None,
     ) -> None:
         """Report what the destination said about one attempt; allowed after the close (late evidence).
 
         An `unknown` may be refined by a later answer; a definite answer is never overwritten.
+        ``counts`` holds any further tallies the destination reported, under labels the emitter
+        chooses (``{"created": 4, "gap_fill_only": 2}``). Core stores them on the attempt and never
+        reads them: they decide nothing, and whoever consumes the record interprets them.
         """
         if outcome not in _ANSWERS:
             raise ValueError(f"outcome must be one of {_ANSWERS}; got {outcome!r}")
+        checked_counts = checked_count_mapping(counts) if counts is not None else None
         if remote_reference is not None:
             problem = printable_problem(remote_reference)
             if problem:
@@ -335,6 +428,7 @@ class EmissionContext:
                 ("remote_reference", remote_reference),
                 ("accepted", accepted),
                 ("rejected", rejected),
+                ("counts", checked_counts),
             ):
                 if value is not None:
                     attempt[key] = value

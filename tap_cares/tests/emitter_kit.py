@@ -9,7 +9,9 @@ by writing the script, not a new class:
     {"send": "upload", "answer": None}          # request made, no answer: the attempt stays unknown
     {"send": "upload", "answer": "unknown"}     # an explicit unknown (a timeout after sending)
     {"send": "upload", "answer": "partial", "accepted": 3, "rejected": 1}
+    {"send": "upload", "answer": "delivered", "counts": {"created": 4, "gap_fill_only": 2}}
     {"send": "upload", "idempotency_key": "k-1", "answer": "delivered"}
+    {"account": "acct-1"}                       # ctx.confirm_account; "swallow": True catches a mismatch
     {"conclude": "delivered"}
     {"versions": {"payload_format": "v2", "destination_api": "2026-01"}}
     {"raise": "RuntimeError", "message": "boom"}
@@ -115,7 +117,14 @@ class ScriptedBase(EmitterBase):
                         remote_reference=step.get("ref"),
                         accepted=step.get("accepted"),
                         rejected=step.get("rejected"),
+                        counts=step.get("counts"),
                     )
+            elif "account" in step:
+                try:
+                    ctx.confirm_account(step["account"])
+                except Exception:
+                    if not step.get("swallow"):
+                        raise
             elif "conclude" in step:
                 ctx.conclude_delivery(step["conclude"])
             elif "versions" in step:

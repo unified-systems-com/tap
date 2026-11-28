@@ -220,6 +220,7 @@ class Migration(migrations.Migration):
                 ("task_result_id", models.CharField(blank=True, db_index=True, default="", max_length=128)),
                 ("enqueued_at", models.DateTimeField(blank=True, null=True)),
                 ("task_started_at", models.DateTimeField(blank=True, null=True)),
+                ("account_identity", models.TextField(blank=True, null=True)),
                 ("history_id", models.AutoField(primary_key=True, serialize=False)),
                 ("history_date", models.DateTimeField(db_index=True)),
                 ("history_change_reason", models.CharField(max_length=100, null=True)),
@@ -477,6 +478,7 @@ class Migration(migrations.Migration):
                 ("task_result_id", models.CharField(blank=True, db_index=True, default="", max_length=128)),
                 ("enqueued_at", models.DateTimeField(blank=True, null=True)),
                 ("task_started_at", models.DateTimeField(blank=True, null=True)),
+                ("account_identity", models.TextField(blank=True, null=True)),
                 (
                     "entity",
                     models.OneToOneField(

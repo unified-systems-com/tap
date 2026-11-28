@@ -1349,6 +1349,10 @@
             "shape": "none"
           },
           "fields": {
+            "account_identity": {
+              "null": true,
+              "type": "TextField"
+            },
             "blocked_by_job_id": {
               "max_length": 32,
               "null": true,
@@ -1558,6 +1562,12 @@
               "name"
             ],
             "fields": {
+              "account_identity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "blocked_by_job_id": {
                 "format": "uuid",
                 "type": [
@@ -1837,7 +1847,7 @@
             }
           }
         },
-        "fingerprint": "9413d0cfaf34212d625592c0865abd437ed71ca0a37af8dbce97a32974f48fd1",
+        "fingerprint": "649f20e5499851904c780b0b2d1f5391f00157fe016d61a883016d80d24dbf3f",
         "version": 1
       }
     ],

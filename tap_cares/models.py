@@ -550,6 +550,7 @@ class EmissionJob(BaseModel, RunMixin):
         "task_result_id": {"type": "string", "maxLength": 128},
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
         "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+        "account_identity": {"type": ["string", "null"]},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
@@ -589,6 +590,9 @@ class EmissionJob(BaseModel, RunMixin):
     task_result_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
     enqueued_at = models.DateTimeField(null=True, blank=True)
     task_started_at = models.DateTimeField(null=True, blank=True)
+    # The account this run's credential reached, as the destination reported it to
+    # `ctx.confirm_account`; null when the emitter did not say (req-tap-cares-runconfig-credential-5, -6).
+    account_identity = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not reported", "" is not a value
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_emission_job"

@@ -28,7 +28,7 @@ Mirrors the search runner registry pattern in `tap_grid/registry.py`:
 from __future__ import annotations
 
 import uuid
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from django.core.exceptions import ImproperlyConfigured
 

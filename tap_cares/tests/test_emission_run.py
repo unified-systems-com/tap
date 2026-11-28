@@ -175,7 +175,11 @@ class TestOutcomes:
         assert [s.get("idempotency_key") for s in job.sends] == ["k1", "k1"]
 
     def test_a_later_proceeding_attempt_clears_the_conclusion(self, world):
-        script: list[dict[str, Any]] = [{"send": "u", "answer": "delivered"}, {"conclude": "delivered"}, {"send": "v", "answer": None}]
+        script: list[dict[str, Any]] = [
+            {"send": "u", "answer": "delivered"},
+            {"conclude": "delivered"},
+            {"send": "v", "answer": None},
+        ]
         job = world.run(_armed(world, script))
         assert not job.delivery_conclusion.get("outcome")
         assert job.outcome == "unknown"
@@ -198,6 +202,47 @@ class TestOutcomes:
         job = world.run(_armed(world, [{"send": "u", "answer": "delivered", "ref": "bad‮ref"}]))
         assert job.status == "failed"
         assert "remote_reference" in job.failure
+
+    def test_counts_the_emitter_labels_are_kept_on_the_attempt(self, world):
+        """Q10 (George r15): extra tallies under the emitter's own labels; core never reads them."""
+        counts = {"accepted": 6, "created": 4, "rejected": 0, "gap_fill_only": 2}
+        script = [{"send": "ingest", "answer": "delivered", "status": 202, "counts": counts}]
+        job = world.run(_armed(world, script))
+        assert (job.status, job.outcome) == ("complete", "delivered")
+        assert job.sends[0]["counts"] == counts
+        assert "accepted" not in job.sends[0]  # a label in counts is not the core accepted field
+
+    def test_counts_do_not_decide_the_outcome(self, world):
+        script = [{"send": "u", "answer": "delivered", "counts": {"rejected": 9}}]
+        assert world.run(_armed(world, script)).outcome == "delivered"
+
+    def test_no_counts_leaves_none_on_the_attempt(self, world):
+        assert "counts" not in world.run(_armed(world)).sends[0]
+
+    def test_a_label_that_is_not_a_string_is_refused(self):
+        # Unreachable through the kit's JSON script, so checked on the validator itself.
+        from tap_cares.emission import checked_count_mapping
+
+        with pytest.raises(ValueError, match="non-empty string"):
+            checked_count_mapping({3: 1})  # type: ignore[dict-item]
+
+    @pytest.mark.parametrize(
+        ("counts", "problem"),
+        [
+            ({"": 1}, "non-empty string"),
+            ({"bad\u202elabel": 1}, "not printable"),
+            ({"tab\tlabel": 1}, "not printable"),
+            ({"created": -1}, "non-negative integer"),
+            ({"created": 1.5}, "non-negative integer"),
+            ({"created": True}, "non-negative integer"),
+            ({"created": "4"}, "non-negative integer"),
+            ([("created", 4)], "mapping"),
+        ],
+    )
+    def test_malformed_counts_are_refused(self, world, counts, problem):
+        job = world.run(_armed(world, [{"send": "u", "answer": "delivered", "counts": counts}]))
+        assert job.status == "failed"
+        assert problem in job.failure
 
 
 @pytest.mark.django_db(transaction=True)
@@ -320,3 +365,56 @@ class TestCommands:
         config = world.configure("scripted", SEND)
         call_command("arm_emitter", str(config.entity_id), "--on", "--as", _operator("cares.arm_emitters").username)
         assert world.run(config).dry_run is False
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAccountConfirmation:
+    """req-tap-cares-runconfig-credential-5, -6: an emitter confirms the account its credential reached."""
+
+    ACCT = [{"account": "acct-1"}, *SEND]
+
+    def test_the_identity_is_recorded_on_the_job(self, world):
+        job = world.run(_armed(world, self.ACCT))
+        assert (job.status, job.account_identity) == ("complete", "acct-1")
+
+    def test_the_same_account_again_runs(self, world):
+        config = _armed(world, self.ACCT)
+        world.run(config)
+        assert world.run(config).status == "complete"
+
+    def test_another_account_in_the_series_is_misconfigured_before_any_send(self, world):
+        config = world.configure("scripted", self.ACCT)
+        assert world.run(config).status == "complete"  # a dry run still confirms the account
+        config = world.edit(config, settings={"script": [{"account": "acct-2"}, *SEND]})
+        world.arm(config)
+        job = world.run(config)
+        assert (job.status, job.failure_kind, job.account_identity) == ("failed", "misconfigured", "acct-2")
+        assert "acct-1" in job.failure and job.sends == [] and WIRE == []
+
+    def test_a_caught_mismatch_still_cannot_send(self, world):
+        config = world.configure("scripted", self.ACCT)
+        world.run(config)
+        config = world.edit(config, settings={"script": [{"account": "acct-2", "swallow": True}, *SEND]})
+        world.arm(config)
+        job = world.run(config)
+        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+        assert job.sends == [] and WIRE == []
+
+    def test_another_secret_ref_starts_a_new_series(self, world):
+        config = world.configure("scripted", self.ACCT)
+        world.run(config)
+        config = world.edit(
+            config, secret_ref=f"{kit.SCOPE}:other", settings={"script": [{"account": "acct-2"}, *SEND]}
+        )
+        assert world.run(config).status == "complete"
+
+    def test_a_failed_run_is_not_the_series_previous(self, world):
+        config = world.configure("scripted", [{"account": "acct-1"}, {"raise": "RuntimeError", "message": "boom"}])
+        world.run(config)
+        config = world.edit(config, settings={"script": [{"account": "acct-2"}, *SEND]})
+        assert world.run(config).status == "complete"
+
+    def test_after_a_proceeding_send_it_is_refused(self, world):
+        job = world.run(_armed(world, [*SEND, {"account": "acct-1"}]))
+        assert job.status == "failed" and "before the first send" in job.failure
+        assert job.account_identity is None
