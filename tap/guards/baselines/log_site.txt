@@ -18,3 +18,7 @@
 # in effective strict mode. New log calls must be authored *with* a token,
 # minted via `scripts/log-site-id`. Do not add entries here except as a
 # genuine last resort.
+# 2026-11-28: the scenario kit stands in for steady_queue's own logger, and captures other loggers by
+# name, so these two cannot take __name__.
+tap_cares/tests/scenario_kit.py::Worker.perform::getLogger::getlogger-arg#b409fd660ff1
+tap_cares/tests/scenario_kit.py::capture_logs::getLogger::getlogger-arg#8f86273c6e03

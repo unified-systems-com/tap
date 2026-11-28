@@ -16,6 +16,7 @@ by writing the script, not a new class:
     {"versions": {"payload_format": "v2", "destination_api": "2026-01"}}
     {"raise": "RuntimeError", "message": "boom"}
     {"wait": "<gate name>"}                     # block until the test opens the gate (concurrency)
+    {"answer_previous": "delivered", "status": 200}  # a late answer to the last proceeding attempt
     {"secret_in_error": true}                   # raise an error that echoes the envelope's token
 
 `emitter_world()` registers the scripted emitters, reconciles their nodes, loads envelopes, and
@@ -61,6 +62,8 @@ CLEANUPS: list[dict[str, Any]] = []
 GATES: dict[str, threading.Event] = {}
 # Set by a run when it reaches a `wait` step, so a test knows it is parked there.
 PARKED: dict[str, threading.Event] = {}
+# Every credential value `load_envelopes` has loaded, rotations included: what no record or log may hold.
+LOADED_TOKENS: set[str] = set()
 
 
 def gate(name: str) -> threading.Event:
@@ -78,6 +81,7 @@ def reset_world_state() -> None:
         event.set()  # release anything left waiting
     GATES.clear()
     PARKED.clear()
+    LOADED_TOKENS.clear()
 
 
 class ScriptedBase(EmitterBase):
@@ -95,11 +99,13 @@ class ScriptedBase(EmitterBase):
 
     def emit(self, ctx: Any) -> None:
         job = str(self.config.emission_job_entity_id)
+        last_permit = None
         for step in self.script():
             if "send" in step:
                 permit = ctx.record_send(step["send"], idempotency_key=step.get("idempotency_key"))
                 if not permit.proceed:
                     continue
+                last_permit = permit
                 WIRE.append(
                     {
                         "job": job,
@@ -119,6 +125,9 @@ class ScriptedBase(EmitterBase):
                         rejected=step.get("rejected"),
                         counts=step.get("counts"),
                     )
+            elif "answer_previous" in step:
+                assert last_permit is not None, "answer_previous needs a proceeding send before it"
+                ctx.record_outcome(last_permit, step["answer_previous"], response_status=step.get("status"))
             elif "account" in step:
                 try:
                     ctx.confirm_account(step["account"])
@@ -301,6 +310,7 @@ def load_envelopes(**tokens: str) -> None:
     for key, token in tokens.items():
         ref = SecretRef(scope=SCOPE, key=key)
         data = {"token": token, "base_url": "https://destination.invalid"}
+        LOADED_TOKENS.add(token)
         current.setdefault(SCOPE, {})[key] = Secret(ref, FAKE_EMITTER_SECRET_KIND, "test", data, {}, Path("/dev/null"))
     secret_registry._reset_for_testing(current)  # replaces a loaded key too: a credential rotation
 
