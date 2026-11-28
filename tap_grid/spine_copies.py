@@ -68,9 +68,9 @@ SPINE_COPY_FIELDS: frozenset[str] = frozenset({"spine_deleted_at", "spine_dimens
 #: The event-time columns every history table carries (req-grid-history-event-time), declared on
 #: ``tap_grid.history.HistoricalBatchRecord``; the boot gate refuses a history table without them.
 HISTORY_EVENT_FIELDS: frozenset[str] = frozenset(SPINE_EVENT_FIELDS)
-#: The core migration each set of columns arrived with, which a regenerated plugin migration follows.
-SPINE_COPIES_MIGRATION = "0023_spine_copies"
-HISTORY_EVENT_MIGRATION = "0024_history_event_time"
+#: The core migration both sets of columns are in, which a regenerated plugin migration follows:
+#: tap_grid's baseline, since the reset at the compatibility floor (req-boot-schema-floor).
+COLUMNS_MIGRATION = "0001_baseline"
 
 #: The table that maps an entity type to its typed table, read by the push trigger. Not a Django
 #: model, so ``flush`` (which empties every model table) leaves it alone and the triggers keep
@@ -353,7 +353,7 @@ def _remedy(entity_type: str) -> str:
     label = _app_label(entity_type)
     return (
         f"the migrations of app {label} predate the spine copies: regenerate them against this core "
-        f"(manage.py makemigrations {label}, depending on tap_grid 0023_spine_copies), raise the plugin's "
+        f"(manage.py makemigrations {label}, depending on tap_grid {COLUMNS_MIGRATION}), raise the plugin's "
         "requires_tap to this core, and migrate; boot refuses to start until then"
     )
 
@@ -463,16 +463,11 @@ class SpineColumnsMissing(RuntimeError):
                 "(req-grid-history-event-time rule 9)."
             )
         labels = sorted({m.app_label for m in missing})
-        follows = " and ".join(
-            name
-            for name, needed in ((SPINE_COPIES_MIGRATION, typed), (HISTORY_EVENT_MIGRATION, history))
-            if needed
-        )
         super().__init__(
             " ".join(parts) + " The instance refuses to start rather than fail on them later. "
             "The app's migrations were generated against an older core: regenerate them against this "
             f"core (manage.py makemigrations {' '.join(labels)}; the new migration depends on tap_grid "
-            f"{follows}), raise the plugin's requires_tap to this core, release it and migrate. "
+            f"{COLUMNS_MIGRATION}), raise the plugin's requires_tap to this core, release it and migrate. "
             "manage.py spine_copies lists these tables (req-grid-entity-spine-copies rule 20)."
         )
 

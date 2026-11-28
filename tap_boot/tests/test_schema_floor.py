@@ -1,9 +1,9 @@
 """The boot's schema preflight: a database from before the compatibility floor is refused (req-boot-schema-floor).
 
 The decisions are tested against stand-in ``django_migrations`` rows and stand-in migration files,
-because no ``0001_baseline`` exists yet: the reset that generates them lands with this preflight,
-in the same release. Two tests read this suite's own test database, which records the
-pre-reset chains (``0001_initial`` and on) and is therefore refused today.
+and then against this suite's own test database: built from the models after the reset
+(req-boot-reset-baselines), it records one ``0001_baseline`` for every TAP-owned app and passes,
+and the same database made to record a pre-reset name is refused.
 """
 
 from __future__ import annotations
@@ -105,15 +105,45 @@ def test_the_refusal_names_the_app_the_floor_and_the_reload_command() -> None:
     assert "scripts/dc down -v" in message
 
 
+def _recorded_by_app() -> dict[str, set[str]]:
+    from django.db import connection
+    from django.db.migrations.recorder import MigrationRecorder
+
+    by_app: dict[str, set[str]] = {}
+    for app_label, name in MigrationRecorder(connection).applied_migrations():
+        by_app.setdefault(app_label, set()).add(name)
+    return by_app
+
+
+@pytest.mark.spec("req-boot-schema-floor-1")
+@pytest.mark.spec("req-boot-reset-baselines-1")
+@pytest.mark.django_db
+def test_this_suite_s_model_built_database_records_every_baseline_and_passes() -> None:
+    """The test database is built from the models (``tap_boot.model_schema``), the road every fresh install takes."""
+    from django.db.migrations.loader import MigrationLoader
+
+    with_migrations = {app for app, _ in MigrationLoader(None, ignore_no_migrations=True).disk_migrations}
+    covered = schema_floor.covered_app_labels() & with_migrations
+    assert {"tap_auth", "tap_cares", "tap_files", "tap_grid", "tap_viz", "tap_web"} <= covered
+    recorded = _recorded_by_app()
+    assert {app: recorded.get(app) for app in sorted(covered)} == {
+        app: {schema_floor.BASELINE} for app in sorted(covered)
+    }
+    schema_floor.check_schema_floor()
+    call_command("check_schema_floor")
+
+
 @pytest.mark.spec("req-boot-schema-floor-1")
 @pytest.mark.django_db
-def test_this_suite_s_pre_reset_database_is_refused() -> None:
-    """The test database records the pre-reset chains, so the preflight refuses it until the baselines land.
+def test_the_same_database_recording_a_pre_reset_name_is_refused() -> None:
+    """``tap_grid`` recording ``0001_initial`` and not its baseline: a database migrated on the old chain."""
+    from django.db import connection
+    from django.db.migrations.recorder import MigrationRecorder
 
-    When the reset generates ``0001_baseline`` for every app this test flips: the same database,
-    rebuilt from the reset's models, records the baselines and passes.
-    """
-    with pytest.raises(schema_floor.SchemaFloorRefused, match="tap_grid"):
+    recorder = MigrationRecorder(connection)
+    recorder.record_unapplied("tap_grid", schema_floor.BASELINE)
+    recorder.record_applied("tap_grid", "0001_initial")
+    with pytest.raises(schema_floor.SchemaFloorRefused, match=r"tap_grid \(1 recorded: 0001_initial\)"):
         schema_floor.check_schema_floor()
     with pytest.raises(CommandError, match=f"predates TAP {COMPAT_FLOOR}"):
         call_command("check_schema_floor")

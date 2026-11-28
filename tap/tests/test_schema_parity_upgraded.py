@@ -185,7 +185,7 @@ def test_a_minted_fixture_records_its_version(minted: Path) -> None:
     manifest = json.loads((minted / schema_parity.MANIFEST).read_text())
     assert manifest["fixture_version"] == FIXTURE_VERSION
     assert (minted / manifest["dump"]).is_file()
-    assert "tap_upgrade_probe.0001_initial" in manifest["migrations"]
+    assert "tap_upgrade_probe.0001_baseline" in manifest["migrations"]
     assert "tap_upgrade_probe.0002_marker" not in manifest["migrations"]
 
 

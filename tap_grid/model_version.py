@@ -195,7 +195,7 @@ def set_applied_version(type_slug: str, version: int, *, using: str = DEFAULT_DB
     transaction as the conversion: a migration that fails afterwards rolls this back with the
     rows, so the applied version stays where it was (rule 3). It refuses to run outside a
     transaction for that reason. The migration that calls it depends on
-    ``("tap_grid", "0022_model_and_spine_versions")``, which adds the column.
+    ``("tap_grid", "0001_baseline")`` (or a later tap_grid migration), which has the column.
 
     A type with no catalog row yet (a database migrated from nothing, where registration found
     no table at start) gets a row holding the slug and the version; registration fills in the

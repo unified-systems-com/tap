@@ -37,7 +37,7 @@ TRANSFORMS = (
 )
 
 #: 0002 runs after the fixture plugin's last migration (whichever is installed), whose rows it rewrites.
-DEPENDENCIES = [("tap_upgrade_probe", "0001_initial"), ("validation_sample", "__latest__")]
+DEPENDENCIES = [("tap_upgrade_probe", "0001_baseline"), ("validation_sample", "__latest__")]
 
 
 def rewrite_descriptions(apps: Any, schema_editor: Any) -> None:
