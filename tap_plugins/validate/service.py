@@ -534,7 +534,7 @@ def _accessor_callers(package_root: Path) -> list[str]:
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, UnicodeDecodeError):
+        except OSError, SyntaxError, UnicodeDecodeError:
             continue
         imported = {
             alias.asname or alias.name
@@ -1522,7 +1522,7 @@ def _check_model_version_records(manifest: Any, result: ValidationResult) -> Non
     for state in states:
         for problem in type_problems(state, entries_for(record, state)):
             check.fail(problem, path=record_file)
-        # Rules 15 and 16: a version after the first with no link fails, recorded or not, and a
+        # Rules 15 and 16: a version after the type's floor with no link fails, recorded or not, and a
         # step between two recorded versions declares what it costs.
         for problem in link_problems(state, entries_for(record, state)):
             check.fail(problem, path=record_file)

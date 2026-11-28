@@ -267,7 +267,9 @@ class TestHeader:
         """Format "0" is refused with no switch set, naming what is read; ``=0`` reads it again (rule 12)."""
         monkeypatch.delenv(grift_upgrade.REQUIRE_VERSIONS_ENV, raising=False)
         assert grift_upgrade.formats_read() == ("1",)
-        refused = grift_import(_unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("refused form")])])))
+        refused = grift_import(
+            _unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("refused form")])]))
+        )
         assert not refused.success and _codes(refused) == ["unsupported_grift_version"]
         assert "'0'" in refused.errors[0].message and "'1'" in refused.errors[0].message
         assert not Entity.objects.filter(name="refused form").exists()
@@ -279,7 +281,9 @@ class TestHeader:
 
         monkeypatch.setenv(grift_upgrade.REQUIRE_VERSIONS_ENV, "0")
         assert grift_upgrade.formats_read() == ("0", "1")
-        assert grift_import(_unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("old form")])]))).success
+        assert grift_import(
+            _unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("old form")])]))
+        ).success
 
     @HV[5]
     def test_stated_versions_reach_no_row(self) -> None:
@@ -405,7 +409,7 @@ class TestOlderRecords:
 
     def test_a_record_older_than_the_oldest_imported_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(PgNode, "MODEL_VERSION", 3)
-        version_links.declare(NODE, {2: RENAME, 3: Step(lambda fields: fields)}, oldest=2)
+        version_links.declare(NODE, {3: Step(lambda fields: fields)}, oldest=2)
         result = grift_import(_document(nodes=[_node("too old")]))
         assert _codes(result) == ["version_too_old"]
         assert "version 1" in result.errors[0].message and "is 2" in result.errors[0].message
@@ -619,6 +623,31 @@ class TestTheGuardBetweenVersions:
         assert len(problems) == 1 and "version 2 to 3" in problems[0] and "no link" in problems[0]
         version_links.declare("synthetic", {2: Step(lambda fields: fields), 3: Break("a new unit")})
         assert definition.link_problems(third, []) == []
+
+    @MV[6]
+    @pytest.mark.parametrize("kind", [mv.NODE, mv.EDGE])
+    def test_the_chain_starts_at_the_type_s_floor(self, kind: str) -> None:
+        """A type whose oldest imported version is 2 needs links from 2 on, node types and edge types alike."""
+        if kind == mv.NODE:
+            third = _state(3, {"name": TEXT})
+        else:
+            body = definition.edge_definition(
+                sources=None, targets=None, property_schema={"type": "object"}, event_time=None, identity=None
+            )
+            third = definition.TypeState(kind=mv.EDGE, slug="synthetic", version=3, definition=body)
+        version_links.declare("synthetic", {3: Step(lambda fields: fields)}, oldest=2)
+        assert definition.link_problems(third, []) == []
+
+        version_links.declare("synthetic", {3: Step(lambda fields: fields)})
+        problems = definition.link_problems(third, [])
+        assert len(problems) == 1 and "version 1 to 2" in problems[0] and "floor (version 1" in problems[0]
+
+        version_links.declare("synthetic", {2: Step(lambda fields: fields), 3: Step(lambda fields: fields)}, oldest=2)
+        problems = definition.link_problems(third, [])
+        assert len(problems) == 1 and "arriving at version 2, at or below the type's floor" in problems[0]
+
+        version_links.declare("synthetic", {}, oldest=3)
+        assert definition.link_problems(third, []) == [], "a type at its floor needs no link at all"
 
     @MV[6]
     def test_plugin_validation_fails_a_type_whose_chain_is_missing_a_link(
