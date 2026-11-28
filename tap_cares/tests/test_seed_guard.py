@@ -81,3 +81,38 @@ class TestSeedGuard:
         cid, entry = str(uuid.uuid7()), str(uuid.uuid7())
         plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid), _schedule(entry)])
         assert seed_problems([plugin], profile_configurations=[entry]) == []
+
+
+def _two_bundle_plugin(tmp_path: Path, cid: str) -> Any:
+    """A plugin whose configuration and schedule are separate bundles, as the real plugins ship them."""
+    for name, doc in (
+        ("run_configuration", {"nodes": [_config(cid)], "edges": [_configures(cid)]}),
+        ("schedule", {"nodes": [], "edges": [_schedule(cid)]}),
+    ):
+        (tmp_path / f"{name}.grift.json").write_text(json.dumps({"metadata": {}, "_reserved": {}, "batches": [doc]}))
+    grift = [SimpleNamespace(name=n, path=f"{n}.grift.json") for n in ("run_configuration", "schedule")]
+    return SimpleNamespace(manifest=SimpleNamespace(slug=SLUG, plugin_root=tmp_path, grift=grift))
+
+
+class TestWhatAProfileSeeds:
+    """Boot judges what its profile seeds (req-tap-cares-runconfig-seed-guard-3)."""
+
+    @pytest.mark.spec("req-tap-cares-runconfig-seed-guard-2")
+    def test_a_plugin_seeded_by_two_steps_is_read_once(self, fixed, tmp_path):
+        plugin = _two_bundle_plugin(tmp_path, str(uuid.uuid7()))
+        assert seed_problems([plugin, plugin]) == []
+
+    def test_both_bundles_named_pass(self, fixed, tmp_path):
+        plugin = _two_bundle_plugin(tmp_path, str(uuid.uuid7()))
+        assert seed_problems([plugin], bundles={SLUG: {"run_configuration", "schedule"}}) == []
+
+    @pytest.mark.spec("req-tap-cares-runconfig-seed-guard-1")
+    def test_a_schedule_seeded_without_its_configuration_fails(self, fixed, tmp_path):
+        cid = str(uuid.uuid7())
+        problems = seed_problems([_two_bundle_plugin(tmp_path, cid)], bundles={SLUG: {"schedule"}})
+        assert any(cid in p and "seed-guard-1" in p for p in problems)
+        assert any(KEY in p and "exactly one" in p for p in problems)
+
+    def test_a_slug_mapped_to_none_reads_every_bundle(self, fixed, tmp_path):
+        plugin = _two_bundle_plugin(tmp_path, str(uuid.uuid7()))
+        assert seed_problems([plugin], bundles={SLUG: None}) == []

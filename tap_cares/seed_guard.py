@@ -22,7 +22,7 @@ registered by no installed plugin is not judged either.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -50,14 +50,23 @@ class SeedPicture:
     schedule_targets: list[tuple[str, str]] = field(default_factory=list)  # (target id, where)
 
 
-def read_bundles(plugins: Iterable[Any]) -> SeedPicture:
-    """Read every GRIFT bundle the given plugin configs declare."""
+def read_bundles(plugins: Iterable[Any], bundles: Mapping[str, Collection[str] | None] | None = None) -> SeedPicture:
+    """Read the GRIFT bundles the given plugin configs declare, each plugin once.
+
+    `bundles` maps a plugin slug to the names of the bundles to read; a slug mapped to ``None``, or
+    absent when `bundles` is ``None``, has every bundle read.
+    """
     picture = SeedPicture()
+    seen: set[str] = set()
     for config in plugins:
         manifest = getattr(config, "manifest", None)
-        if manifest is None:
+        if manifest is None or manifest.slug in seen:
             continue
+        seen.add(manifest.slug)
+        selected = None if bundles is None else bundles.get(manifest.slug)
         for bundle in manifest.grift:
+            if selected is not None and bundle.name not in selected:
+                continue
             doc = json.loads((manifest.plugin_root / bundle.path).read_text())
             for b, batch in enumerate(doc.get("batches", [])):
                 for n, node in enumerate(batch.get("nodes", [])):
@@ -83,9 +92,17 @@ def read_bundles(plugins: Iterable[Any]) -> SeedPicture:
 
 
 def seed_problems(
-    plugins: Iterable[Any], *, profile_configurations: Iterable[str] = (), registered: Iterable[str] | None = None
+    plugins: Iterable[Any],
+    *,
+    bundles: Mapping[str, Collection[str] | None] | None = None,
+    profile_configurations: Iterable[str] = (),
+    registered: Iterable[str] | None = None,
 ) -> list[str]:
-    """Every seed-guard problem in the given plugins' bundles, each naming the component and where."""
+    """Every seed-guard problem in the given plugins' bundles, each naming the component and where.
+
+    `bundles` narrows each plugin to the bundles a boot profile actually seeds (see `read_bundles`):
+    a profile that seeds a plugin's schedule but not its configuration is judged on what it seeds.
+    """
     from tap_cares.registry import collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
@@ -97,7 +114,7 @@ def seed_problems(
     # Judged for seeds (-2): only the components these plugins register. A profile that seeds one
     # plugin is not blamed for another's.
     owned = {k for k in keys if k.split(":", 1)[0] in slugs}
-    picture = read_bundles(plugins)
+    picture = read_bundles(plugins, bundles)
     problems: list[str] = []
     for config_id, arming, where in picture.armed:
         problems.append(

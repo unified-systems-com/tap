@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/cefb8fc749fd (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/261573040a0a (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/cefb8fc749fd (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/261573040a0a (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -797,8 +797,24 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     # name collectors by natural key, and target only seeded configurations with their schedules.
     from tap_cares.seed_guard import seed_problems
 
-    seeded = [resolve_tap_plugin(s.plugin) for s in profile.enabled_steps if isinstance(s, SeedPluginStep)]
-    problems = seed_problems(seeded)
+    # Judged on what the profile seeds: each plugin once, and only the bundles its steps name (a
+    # step naming no bundle seeds them all). A profile that seeds a schedule must seed the
+    # configuration it targets, explicitly; boot does not pull one in.
+    seeded: dict[str, Any] = {}
+    selected: dict[str, set[str] | None] = {}
+    for s in profile.enabled_steps:
+        if not isinstance(s, SeedPluginStep):
+            continue
+        config = resolve_tap_plugin(s.plugin)
+        slug = config.manifest.slug if config.manifest is not None else s.plugin
+        seeded.setdefault(slug, config)
+        if s.bundle is None:
+            selected[slug] = None
+        elif slug not in selected:
+            selected[slug] = {s.bundle}
+        elif (names := selected[slug]) is not None:
+            names.add(s.bundle)
+    problems = seed_problems(list(seeded.values()), bundles=selected)
     if problems:
         raise BootError(
             "seed-plugin: the profile's configuration seeds break the seed rules "

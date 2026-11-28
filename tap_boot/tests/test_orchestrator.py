@@ -674,3 +674,37 @@ class TestPluginDimensionVocabulary:
             names = Dimension.all_objects.filter(entity_id=_CORE_TAP_META_ID).values_list("name", flat=True)  # type: ignore[misc]
             assert list(names) in ([], ["tap.meta"])
 
+
+
+
+def test_seed_guard_judges_each_plugin_once_on_the_bundles_its_steps_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two steps seeding one plugin are one plugin to the guard (req-tap-cares-runconfig-seed-guard-3).
+
+    A profile seeding two of a plugin's bundles once handed the guard the plugin twice, so its one
+    not-configurable configuration counted as two and boot refused.
+    """
+    from types import SimpleNamespace
+
+    from tap_boot.orchestrator import _resolve_steps
+    from tap_cares import seed_guard
+    from tap_plugins import seeding
+
+    grift = [SimpleNamespace(name=n, path=f"{n}.grift.json") for n in ("run_configuration", "schedule")]
+    plugin = SimpleNamespace(manifest=SimpleNamespace(slug="twostep", grift=grift))
+    monkeypatch.setattr(seeding, "resolve_tap_plugin", lambda name: plugin)
+    seen: dict[str, Any] = {}
+
+    def capture(plugins: list[Any], **kwargs: Any) -> list[str]:
+        seen["slugs"] = [p.manifest.slug for p in plugins]
+        seen["bundles"] = kwargs.get("bundles")
+        return []
+
+    monkeypatch.setattr(seed_guard, "seed_problems", capture)
+
+    def resolve(*bundles: str | None) -> tuple[Any, Any]:
+        _resolve_steps(_profile(*(SeedPluginStep(plugin="twostep", enabled=True, bundle=b) for b in bundles)), print)
+        return seen["slugs"], seen["bundles"]
+
+    assert resolve("run_configuration", "schedule") == (["twostep"], {"twostep": {"run_configuration", "schedule"}})
+    assert resolve("schedule", "schedule") == (["twostep"], {"twostep": {"schedule"}})
+    assert resolve("schedule", None) == (["twostep"], {"twostep": None})
