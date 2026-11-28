@@ -73,9 +73,9 @@ def envelopes() -> Any:
 
     saved = secret_registry.all()
     for key, kind, data in (
-        ("account_a", "test_token", {"token": "a"}),
-        ("account_b", "test_token", {"token": "b"}),
-        ("wrong_kind", "other_kind", {"token": "c"}),
+        ("account_a", "test_token", {"token": "tok-account-a"}),
+        ("account_b", "test_token", {"token": "tok-account-b"}),
+        ("wrong_kind", "other_kind", {"token": "tok-wrong-kind"}),
         ("bad_data", "test_token", {"nope": 1}),
     ):
         ref = SecretRef(scope=SCOPE, key=key)

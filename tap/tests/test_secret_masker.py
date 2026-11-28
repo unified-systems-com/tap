@@ -23,17 +23,9 @@ TOKEN = "s3cr3t/t0k+en=&x"
 
 @pytest.fixture(autouse=True)
 def isolated_masker() -> Iterator[None]:
-    """Each test starts empty; whatever the session had registered is restored afterwards."""
-    saved = (set(masker._registered), set(masker._runtime), {k: set(v) for k, v in masker._not_secret.items()})
+    """Each test starts empty; the harness puts the session's registrations back afterwards."""
     masker._reset_for_testing()
-    try:
-        yield
-    finally:
-        masker._reset_for_testing()
-        masker._registered.update(saved[0])
-        masker._runtime.update(saved[1])
-        masker._not_secret.update(saved[2])
-        masker._dirty = True
+    yield
 
 
 def _envelope(data: dict[str, Any], kind: str = "test_kind") -> SecretEnvelope:
@@ -164,10 +156,18 @@ class TestLogging:
     def test_the_tap_logging_config_uses_the_scrubbing_formatter(self):
         assert build_logging_config([], env={})["formatters"]["tap"]["()"] == "tap.secret_masker.ScrubbingFormatter"
 
-    @pytest.mark.parametrize("name", ["tap_cares", "steady_queue", "tap_plugin", "django"])
-    def test_the_live_loggers_write_through_it(self, name):
-        handlers = logging.getLogger(name).handlers or logging.getLogger().handlers
-        assert handlers and all(isinstance(h.formatter, ScrubbingFormatter) for h in handlers)
+    def test_every_handler_django_applies_writes_through_it(self):
+        """The config Django applies at setup: every handler uses the scrubbing `tap` formatter.
+
+        Checked on settings.LOGGING, not the live loggers, which other tests reconfigure.
+        """
+        from django.conf import settings
+
+        config = settings.LOGGING
+        assert config["formatters"]["tap"]["()"] == "tap.secret_masker.ScrubbingFormatter"
+        assert config["handlers"] and all(h.get("formatter") == "tap" for h in config["handlers"].values())
+        for name, entry in config["loggers"].items():
+            assert set(entry.get("handlers", [])) <= set(config["handlers"]), name
 
 
 class TestSafeExceptionText:

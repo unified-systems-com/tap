@@ -558,12 +558,12 @@ def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_b
 
 
 def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
+    from tap.secret_masker import safe_exception_text
     from tap_cares.emitters.base import EmitterConfig
     from tap_cares.models import Emitter
     from tap_cares.registry import get_emitter
     from tap_cares.run_record import RunConfigurationRefusedAtStart, code_identity, take_snapshot
     from tap_cares.secrets.models import SecretRef
-    from tap_cares.secrets.redaction import redact_known_values
     from tap_cares.secrets.registry import resolve_secret
 
     started = datetime.now(UTC)
@@ -590,7 +590,11 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     try:
         cls = get_emitter(emitter.emitter_registry)
     except Exception as exc:
-        close_run(job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=str(exc))
+        unloaded = safe_exception_text(exc)
+    else:
+        unloaded = ""
+    if unloaded:
+        close_run(job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=unloaded)
         return
     identity = code_identity(cls, emitter.emitter_registry, version_attr="EMITTER_VERSION")
     deadline_at = started + cls.DEADLINE
@@ -612,7 +616,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
             job_id,
             RunStatus.FAILED.value,
             failure_kind=FAILURE_MISCONFIGURED,
-            failure=redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data]),
+            failure=safe_exception_text(exc, [secret_data]),
         )
         return
 
@@ -644,28 +648,29 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
         secret_ref=snapshot.secret_ref,
         secret_data=secret_data,
     )
+    failure: str | None = None
+    failure_kind = FAILURE_ERROR
     try:
         cls(emitter_config).emit(ctx)
     except Exception as exc:
-        failure = redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data])
-        close_run(
-            job_id,
-            RunStatus.FAILED.value,
-            failure_kind=str(getattr(exc, "failure_kind", "") or FAILURE_ERROR),
-            failure=failure,
-        )
-        # Re-raised so the queue records the task failed, but redacted and without the original
-        # as its cause: the queue and its logger print a traceback, and the emitter's own message
-        # may echo its credential (req-tap-cares-v0-emitter-13).
-        raise EmissionFailed(failure) from None
+        failure = safe_exception_text(exc, [secret_data])
+        failure_kind = str(getattr(exc, "failure_kind", "") or FAILURE_ERROR)
     except BaseException as exc:
+        # A shutdown or cancellation propagates as itself, so the worker stops as it was told to.
         close_run(
             job_id,
             RunStatus.FAILED.value,
             failure_kind=FAILURE_CANCELLED,
-            failure=redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data]),
+            failure=safe_exception_text(exc, [secret_data]),
         )
-        raise
+        raise  # TAP-SECRET-FLOW: a BaseException (SystemExit, KeyboardInterrupt, cancel) must stay itself
+    if failure is not None:
+        # Closed outside the handler, so an error in the close cannot chain the emitter's exception in.
+        close_run(job_id, RunStatus.FAILED.value, failure_kind=failure_kind, failure=failure)
+        # Raised so the queue records the task failed, but scrubbed and without the original as its
+        # cause: the queue logs a traceback and stores the text, and the emitter's own message may
+        # echo its credential (req-tap-cares-v0-emitter-13, req-tap-cares-secrets-masker-5).
+        raise EmissionFailed(failure) from None
     fresh = EmissionJob.objects.get(entity_id=job_id)
     outcome = derive_outcome(fresh.sends or [], fresh.delivery_conclusion or {})
     if dry_run or outcome == EmissionOutcome.DELIVERED.value:

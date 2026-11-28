@@ -22,6 +22,7 @@ from typing import Any, cast
 
 from django.db import transaction
 
+from tap.secret_masker import safe_exception_text
 from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.collectors.config import CollectorConfig
@@ -159,7 +160,7 @@ def self_test_collector(
                 )
             result = cls.self_test(config).with_collector_registry(collector.collector_registry)
         except Exception as exc:  # noqa: BLE001
-            logger.exception(
+            logger.exception(  # TAP-SECRET-FLOW: the tap formatter masks registered values in the traceback (masker-2)
                 "[8797] collector_self_test_failed collector=%s registry=%s",
                 collector.entity_id,
                 collector.collector_registry,
@@ -168,7 +169,7 @@ def self_test_collector(
                 [
                     check_fail(
                         "SELF_TEST_EXCEPTION",
-                        f"Collector self-test failed with {type(exc).__name__}: {exc}",
+                        f"Collector self-test failed with {safe_exception_text(exc)}",
                         readiness_status=CollectorReadinessStatus.ERROR,
                         context={
                             "collector_registry": collector.collector_registry,

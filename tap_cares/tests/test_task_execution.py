@@ -352,3 +352,77 @@ class TestTransactionalIntegrity:
         assert HappyCollector.runs == [str(job.entity_id)]
         assert job.status == CollectionJobStatus.SUCCESSFUL
         assert job.started_at is not None and job.finished_at is not None
+
+
+# ---------------------------------------------------------------------------
+# A collector's credential in its own exception (req-tap-cares-secrets-masker-5)
+# ---------------------------------------------------------------------------
+
+_LEAKED = "collector-tok-" + "9f8e7d6c5b4a"  # assembled: no literal credential shape in the tree
+
+
+class _EchoingCollector(NotConfigurable, CollectorBase):
+    """A collector whose HTTP library echoes the query-string credential into its error."""
+
+    def run(self) -> None:
+        raise RuntimeError(f"401 Client Error for url: https://api.example/v1?api_key={_LEAKED}")
+
+
+class _EchoingSelfTest(NotConfigurable, CollectorBase):
+    @classmethod
+    def self_test(cls, config: Any) -> Any:
+        raise RuntimeError(f"auth probe failed: Authorization: Bearer {_LEAKED}")
+
+    def run(self) -> None:  # pragma: no cover - phase 1 stops the run
+        raise AssertionError("not reached")
+
+
+@pytest.mark.django_db(transaction=True)
+class TestCredentialEchoedInAnError:
+    """C1 and C2 of the 2026-11-28 secret review: the text reached the job, the log and the queue."""
+
+    @pytest.fixture(autouse=True)
+    def _credential_loaded(self):
+        from tap.secret_masker import mask_value
+
+        mask_value(_LEAKED)  # what resolving the collector's envelope registers
+
+    def _run_on_a_worker(self, col: Collector) -> tuple[CollectionJob, Any]:
+        from steady_queue.models import FailedExecution
+
+        from tap_cares.tests.scenario_kit import Worker, ledger_queue
+
+        with ledger_queue() as queue:
+            job = run_collection(col)
+            worker = Worker("w1")
+            worker.run_next(queue, "collector")
+            failed = list(FailedExecution.objects.values_list("error", flat=True))
+        job.refresh_from_db()
+        return job, (worker, failed)
+
+    def _assert_nowhere(self, job: CollectionJob, worker: Any, failed: list[str]) -> None:
+        import json
+        import traceback
+
+        assert job.status == CollectionJobStatus.FAILED
+        assert _LEAKED not in job.summary and _LEAKED not in json.dumps(job.self_test, default=str)
+        assert _LEAKED not in json.dumps(job.results, default=str)
+        for exc in worker.errors:
+            assert _LEAKED not in "".join(traceback.format_exception(exc))
+        assert all(_LEAKED not in text for text in failed)
+
+    def test_a_run_failure(self, isolate_collector_registry):
+        col = _register_and_fetch("echo", _EchoingCollector, scope="tap_cares.tests.fakes")
+        job, (worker, failed) = self._run_on_a_worker(col)
+        self._assert_nowhere(job, worker, failed)
+        assert "401 Client Error" in job.summary and "***REDACTED***" in job.summary
+        from tap_cares.tasks import CollectionFailed
+
+        assert [type(e) for e in worker.errors] == [CollectionFailed]
+        assert worker.errors[0].__cause__ is None and worker.errors[0].__suppress_context__
+
+    def test_a_self_test_failure(self, isolate_collector_registry):
+        col = _register_and_fetch("echo-st", _EchoingSelfTest, scope="tap_cares.tests.fakes")
+        job, (worker, failed) = self._run_on_a_worker(col)
+        self._assert_nowhere(job, worker, failed)
+        assert job.self_test["checks"][0]["code"] == "SELF_TEST_EXCEPTION"

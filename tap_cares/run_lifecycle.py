@@ -354,8 +354,8 @@ def _refusal(run: Any, cls: type[Any]) -> str:
 @task()
 def run_abort_cleanup(model_label: str, run_id: str) -> None:
     """Claim, check and run one abort clean-up; record its outcome. Never retried once started."""
+    from tap.secret_masker import safe_exception_text
     from tap_auth.actors import acting_as
-    from tap_cares.secrets.redaction import redact_known_values
 
     model = _model(model_label)
     with _as_owner(model), transaction.atomic():
@@ -376,7 +376,7 @@ def run_abort_cleanup(model_label: str, run_id: str) -> None:
         try:
             instance, secret_data = _construct(kind, cls, row)
         except Exception as exc:
-            failure = redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data])
+            failure = safe_exception_text(exc, [secret_data])
             _patch_run(
                 row, {"cleanup_status": CleanupStatus.FAILED.value, "cleanup_failure": failure}, "clean-up failed"
             )
@@ -385,7 +385,7 @@ def run_abort_cleanup(model_label: str, run_id: str) -> None:
         with acting_as(_actor_for(kind)):
             instance.on_abort(row)
     except Exception as exc:
-        failure = redact_known_values(f"{type(exc).__name__}: {exc}", [secret_data])
+        failure = safe_exception_text(exc, [secret_data])
         with _as_owner(model):
             _patch_run(
                 row, {"cleanup_status": CleanupStatus.FAILED.value, "cleanup_failure": failure}, "clean-up failed"

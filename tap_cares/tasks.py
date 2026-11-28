@@ -45,6 +45,7 @@ from typing import Any
 
 from django.tasks import task
 
+from tap.secret_masker import mask, safe_exception_text
 from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
 from tap_cares.collectors.config import CollectorConfig
 from tap_cares.exceptions import CollectorNotReadyError
@@ -213,14 +214,23 @@ def _record_unlinked_claims(instance: Any, unlinked: list[dict[str, Any]]) -> No
             )
 
 
+class CollectionFailed(RuntimeError):
+    """A collector run failed; carries only the scrubbed failure text (req-tap-cares-secrets-masker-5).
+
+    The task body raises this, `from None`, in place of the collector's own exception: the queue
+    logs a failing task's traceback and stores its text in its own table, and the collector's
+    message may echo its credential.
+    """
+
+
 def _safe_summary(exc: BaseException) -> str:
-    msg = f"{type(exc).__name__}: {exc}"
+    msg = safe_exception_text(exc)
     if len(msg) > _SUMMARY_CAP:
         msg = msg[:_SUMMARY_CAP]
     return msg
 
 
-def _derive_failure_summary(instance: object, exc: BaseException) -> str:
+def _derive_failure_summary(instance: object, failure_text: str) -> str:
     """Compose the at-a-glance summary for a FAILED terminal patch.
 
     Precedence:
@@ -235,14 +245,14 @@ def _derive_failure_summary(instance: object, exc: BaseException) -> str:
     """
     explicit = getattr(instance, "summary", "")
     if explicit:
-        return explicit[:_SUMMARY_CAP]
+        return mask(explicit)[:_SUMMARY_CAP]  # the collector's own text can echo its credential too
     results = getattr(instance, "results", None)
     if isinstance(results, dict):
         errors = results.get("error") or []
         if errors:
             n = len(errors)
             return f"Failed with {n} error{'s' if n != 1 else ''}"
-    return _safe_summary(exc)
+    return failure_text
 
 
 @task()
@@ -611,7 +621,7 @@ def _fail_misconfigured(job_entity_id: str, collector_registry: str, exc: Except
             "self_test": readiness.to_dict(),
         },
     )
-    raise _MISCONFIGURED(summary) from exc
+    raise _MISCONFIGURED(summary) from None  # the summary is scrubbed; the original stays out of the chain
 
 
 def _run_collection_job(
@@ -639,6 +649,7 @@ def _run_collection_job(
     job = CollectionJob.objects.get(entity_id=collection_job_entity_id)
     snapshot = None
     identity: dict[str, Any] = {}
+    start_failure: str | None = None
     try:
         collector = Collector.objects.get(entity_id=collector_entity_id)
         try:
@@ -658,22 +669,25 @@ def _run_collection_job(
             except Exception as refused:
                 # Core checks the configuration before any component code: a refusal ends the run
                 # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
-                _fail_misconfigured(collection_job_entity_id, collector.collector_registry, refused)
+                _fail_misconfigured(collection_job_entity_id, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
             identity = code_identity(cls, collector.collector_registry)
+    except _MISCONFIGURED:
+        raise  # TAP-SECRET-FLOW: core's own refusal, its text already scrubbed and raised from None
     except Exception as exc:
-        if isinstance(exc, _MISCONFIGURED):
-            raise
+        start_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
+    if start_failure is not None:
         # A missing Collector node fails the job before phase 1; self_test never ran, so it is not written.
+        # Written outside the handler, so an error in the write cannot chain the original exception in.
         _patch_job(
             collection_job_entity_id,
             {
                 "status": CollectionJobStatus.FAILED.value,
                 "finished_at": datetime.now(UTC).isoformat(),
-                "summary": _safe_summary(exc),
+                "summary": start_failure,
                 "results": dict(_EMPTY_RESULTS),
             },
         )
-        raise
+        raise CollectionFailed(start_failure) from None
 
     now = datetime.now(UTC)
     _patch_job(
@@ -774,6 +788,7 @@ def _run_collection_job(
     # patch so readiness stays queryable on a failed run too.
     # ------------------------------------------------------------------
     instance = None
+    run_failure: str | None = None
     try:
         # Resolve the collector class and instantiate. The instance owns its
         # own accumulator state (self.results, self._produced_batches, self.summary).
@@ -786,6 +801,10 @@ def _run_collection_job(
         # itself; nothing it does touches the CollectionJob row.
         instance.run()
     except Exception as exc:
+        # Only the scrubbed text leaves the handler; the terminal write happens below, outside it, so
+        # an error there cannot chain the collector's exception into the queue's traceback.
+        run_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
+    if run_failure is not None:
         # Terminal write: FAILED. One patch carries the full accumulator. If
         # the collector set self.summary, that wins; otherwise derive a count
         # summary from results["error"], finally falling back to the exception
@@ -798,10 +817,10 @@ def _run_collection_job(
             # (req-tap-cares-collector-grift-import-6), before the patch so a refused claim rides
             # it. Best-effort per batch, so it never masks the collector failure re-raised below.
             _record_unlinked_claims(instance, _link_produced_batches(job, instance._produced_batches))
-            summary = _derive_failure_summary(instance, exc)
+            summary = _derive_failure_summary(instance, run_failure)
             results = instance.results
         else:
-            summary = _safe_summary(exc)
+            summary = run_failure
             results = dict(_EMPTY_RESULTS)
         _patch_job(
             collection_job_entity_id,
@@ -813,9 +832,10 @@ def _run_collection_job(
                 "self_test": self_test_payload,
             },
         )
-        # Re-raise so Django Tasks' own failure machinery sees the failure
-        # (req-tap-cares-collector-failure-mode-5).
-        raise
+        # Raise so Django Tasks' own failure machinery sees the failure
+        # (req-tap-cares-collector-failure-mode-5), scrubbed and with no chained original.
+        raise CollectionFailed(run_failure) from None
+    assert instance is not None  # run() returned, so the instance was built
 
     # The account the credential reached, where the collector confirmed one, goes on the lifecycle
     # batch too: the next run of this series compares against it (req-tap-cares-runconfig-credential-5).

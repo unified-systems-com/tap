@@ -206,6 +206,27 @@ class ScrubbingFormatter(logging.Formatter):
         return mask(super().format(record))
 
 
+def _snapshot() -> tuple[set[tuple[str, Path, str]], set[str], dict[str, set[Path]]]:
+    """The masker's registrations, for a test harness to put back after a test."""
+    with _lock:
+        return set(_registered), set(_runtime), {kind: set(paths) for kind, paths in _not_secret.items()}
+
+
+def _restore(snapshot: tuple[set[tuple[str, Path, str]], set[str], dict[str, set[Path]]]) -> None:
+    global _dirty
+    registered, runtime, not_secret = snapshot
+    with _lock:
+        if (registered, runtime, not_secret) == (_registered, _runtime, _not_secret):
+            return
+        _registered.clear()
+        _registered.update(registered)
+        _runtime.clear()
+        _runtime.update(runtime)
+        _not_secret.clear()
+        _not_secret.update({kind: set(paths) for kind, paths in not_secret.items()})
+        _dirty = True
+
+
 def _reset_for_testing() -> None:
     global _pattern, _dirty
     with _lock:
