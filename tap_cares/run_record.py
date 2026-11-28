@@ -220,7 +220,7 @@ def source_hash(cls: type) -> str:
     otherwise the module's one file. Bytecode, caches and run output are excluded.
     """
     try:
-        module = importlib.import_module(cls.__module__)
+        module = importlib.import_module(cls.__module__)  # nosemgrep — a registered class's own, already-loaded module
         path = Path(module.__file__ or "")
         root = path.parent if module.__package__ and path.parent.joinpath("__init__.py").exists() else path
         files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())

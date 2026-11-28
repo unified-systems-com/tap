@@ -24,7 +24,7 @@ from tap_cares.registry import (
     register_emitter,
 )
 from tap_cares.run_configuration import check_declaration
-from tap_cares.tests.fakes import EMITTER_CONFIG_SCHEMA, FAKE_EMITTER_SECRET_KIND, FakeEmitterDeclarations
+from tap_cares.tests.fakes import EMITTER_CONFIG_SCHEMA, FAKE_EMITTER_ENVELOPE_KIND, FakeEmitterDeclarations
 
 SCOPE = "emitter_tests"
 
@@ -137,8 +137,8 @@ class TestRegistration:
 
     def test_declared_kind_carries_its_schema(self):
         declaration = check_declaration(ConfigurableEmitter)
-        assert list(declaration.secret_kinds) == [FAKE_EMITTER_SECRET_KIND]
-        schema = declaration.secret_kinds[FAKE_EMITTER_SECRET_KIND]
+        assert list(declaration.secret_kinds) == [FAKE_EMITTER_ENVELOPE_KIND]
+        schema = declaration.secret_kinds[FAKE_EMITTER_ENVELOPE_KIND]
         assert schema is not None and schema["required"] == ["token", "base_url"]
 
 
@@ -155,7 +155,7 @@ class TestReconcile:
         fixed = Emitter.objects.get(emitter_registry=f"{SCOPE}:fixed")
         assert (fixed.emitter_version, fixed.secret_kind, fixed.deadline_seconds) == (
             2,
-            FAKE_EMITTER_SECRET_KIND,
+            FAKE_EMITTER_ENVELOPE_KIND,
             300.0,
         )
 

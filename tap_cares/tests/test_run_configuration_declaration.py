@@ -314,4 +314,5 @@ def test_not_configurable_constant_is_a_singleton() -> None:
     import pickle
 
     assert repr(NOT_CONFIGURABLE) == "NOT_CONFIGURABLE"
-    assert pickle.loads(pickle.dumps(NOT_CONFIGURABLE, protocol=pickle.HIGHEST_PROTOCOL)) is NOT_CONFIGURABLE
+    # nosemgrep — round-trips an in-process sentinel; no untrusted bytes are unpickled
+    assert pickle.loads(pickle.dumps(NOT_CONFIGURABLE, protocol=pickle.HIGHEST_PROTOCOL)) is NOT_CONFIGURABLE  # nosemgrep

@@ -37,7 +37,7 @@ from typing import Any, ClassVar, cast
 
 from tap_cares import NOT_CONFIGURABLE
 from tap_cares.emitters import NO_SELF_TEST, EmitterBase
-from tap_cares.tests.fakes import FAKE_EMITTER_SECRET_KIND, FAKE_EMITTER_SECRET_SCHEMA
+from tap_cares.tests.fakes import FAKE_EMITTER_ENVELOPE_KIND, FAKE_EMITTER_ENVELOPE_SCHEMA
 
 SCOPE = "emitter_kit"
 TOKEN = "tok-s3cr3t-value-0042"
@@ -92,8 +92,8 @@ class ScriptedBase(EmitterBase):
 
     EMITTER_VERSION: ClassVar[int] = 1
     DEADLINE: ClassVar[timedelta] = timedelta(minutes=5)
-    SECRET_KIND: ClassVar[str] = FAKE_EMITTER_SECRET_KIND
-    SECRET_SCHEMA: ClassVar[str] = FAKE_EMITTER_SECRET_SCHEMA
+    SECRET_KIND: ClassVar[str] = FAKE_EMITTER_ENVELOPE_KIND
+    SECRET_SCHEMA: ClassVar[str] = FAKE_EMITTER_ENVELOPE_SCHEMA
     # A fixed script for not-configurable emitters (their settings are always {}).
     FIXED_SCRIPT: ClassVar[list[dict[str, Any]]] = [{"send": "upload", "answer": "delivered", "status": 200}]
 
@@ -348,7 +348,7 @@ def load_envelopes(**tokens: str) -> None:
         ref = SecretRef(scope=SCOPE, key=key)
         data = {"token": token, "base_url": "https://destination.invalid"}
         LOADED_TOKENS.add(token)
-        current.setdefault(SCOPE, {})[key] = Secret(ref, FAKE_EMITTER_SECRET_KIND, "test", data, {}, Path("/dev/null"))
+        current.setdefault(SCOPE, {})[key] = Secret(ref, FAKE_EMITTER_ENVELOPE_KIND, "test", data, {}, Path("/dev/null"))
     secret_registry._reset_for_testing(current)  # replaces a loaded key too: a credential rotation
 
 

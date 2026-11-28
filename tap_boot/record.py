@@ -159,7 +159,7 @@ class BootRecord(NullBootRecord):
                     # mkstemp makes the file 0600, so the container's uid alone could read it and the
                     # developer opening their own worktree's record was refused. The record holds the
                     # boot's outcome and scrubbed check messages, never a secret value.
-                    os.chmod(tmp_name, 0o644)
+                    os.chmod(tmp_name, 0o644)  # NOSONAR (S2612) — readable by its developer; holds no secret value
                     os.replace(tmp_name, target)
                 except BaseException:
                     Path(tmp_name).unlink(missing_ok=True)
