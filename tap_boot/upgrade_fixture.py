@@ -236,7 +236,7 @@ def _write_runs() -> None:
     from django.test import override_settings
 
     from tap_auth.actors import acting_as
-    from tap_cares.models import Collector, Emitter, RunConfiguration
+    from tap_cares import models as cares
     from tap_cares.services import (
         arm_emitter,
         create_run_configuration,
@@ -260,8 +260,9 @@ def _write_runs() -> None:
         update_run_configuration(uuid.UUID(EMITTER_CONFIGURATION), settings={"label": LABELS[1]}, caller_context=ctx)
         arm_emitter(EMITTER_CONFIGURATION, on=True, caller_context=ctx)
         update_run_configuration(uuid.UUID(EMITTER_CONFIGURATION), settings={"label": LABELS[2]}, caller_context=ctx)
-        emitter_config = RunConfiguration.objects.get(entity_id=EMITTER_CONFIGURATION)
-        seeded = RunConfiguration.objects.get(entity_id=SEEDED_CONFIGURATION)
+        configurations: Any = cares.RunConfiguration.objects  # the LiveManager is typed by BaseModel
+        emitter_config = configurations.get(entity_id=EMITTER_CONFIGURATION)
+        seeded = configurations.get(entity_id=SEEDED_CONFIGURATION)
         for name, configuration in ((EMITTER_SCHEDULE, emitter_config), (COLLECTOR_SCHEDULE, seeded)):
             create_schedule(
                 name=name,
@@ -273,29 +274,40 @@ def _write_runs() -> None:
         # Run in this process: the fixture records finished runs, not tasks queued for a worker.
         with override_settings(TASKS={"default": {"BACKEND": "django.tasks.backends.immediate.ImmediateBackend"}}):
             run_collection(
-                Collector.objects.get(collector_registry=COLLECTOR_KEY), run_configuration=seeded, caller_context=ctx
+                _get(cares.Collector, collector_registry=COLLECTOR_KEY), run_configuration=seeded, caller_context=ctx
             )
             run_emission(
-                Emitter.objects.get(emitter_registry=EMITTER_KEY),
+                _get(cares.Emitter, emitter_registry=EMITTER_KEY),
                 dry_run=True,
                 run_configuration=emitter_config,
                 caller_context=ctx,
             )
 
 
+def _get(model: Any, **lookup: Any) -> Any:
+    return model.objects.get(**lookup)
+
+
 def _history_settings(history_id: Any, configuration: str) -> Any:
     """The settings of one history row of a configuration, or a marker when the row is not there."""
     from tap_cares.models import RunConfiguration
 
-    row = RunConfiguration.history.filter(history_id=history_id, entity_id=configuration).first()
+    history: Any = RunConfiguration.history  # simple-history's descriptor, untyped
+    row = history.filter(history_id=history_id, entity_id=configuration).first()
     return row.settings if row is not None else "<no such history row>"
 
 
 def verify_runs() -> list[str]:
     """Every way the v2 run records no longer mean what was written; empty when they do."""
-    from tap_cares.models import CollectionJob, EmissionJob, Emitter, RunConfiguration, Schedule
+    from tap_cares import models as cares
     from tap_grid.models import Edge, Entity
 
+    RunConfiguration: Any = cares.RunConfiguration  # noqa: N806 - the managers are typed by BaseModel
+    CollectionJob: Any = cares.CollectionJob  # noqa: N806
+    EmissionJob: Any = cares.EmissionJob  # noqa: N806
+    Emitter: Any = cares.Emitter  # noqa: N806
+    Schedule: Any = cares.Schedule  # noqa: N806
+    edges: Any = Edge.objects  # the LiveManager is typed by BaseModel
     problems: list[str] = []
     config = RunConfiguration.objects.filter(entity_id=EMITTER_CONFIGURATION).first()
     if config is None:
@@ -323,7 +335,7 @@ def verify_runs() -> list[str]:
             continue
         targets = {
             str(t)
-            for t in Edge.objects.filter(
+            for t in edges.filter(
                 from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET", entity__deleted_at__isnull=True
             ).values_list("to_entity_id", flat=True)
         }
@@ -364,7 +376,7 @@ def verify_runs() -> list[str]:
     if emitter is None:
         problems.append(f"emitter {EMITTER_KEY}: missing")
     else:
-        owned = Edge.objects.filter(from_entity_id=emitter.entity_id, edge_type="HAS_EMISSION_JOB").count()
+        owned = edges.filter(from_entity_id=emitter.entity_id, edge_type="HAS_EMISSION_JOB").count()
         if owned != 1:
             problems.append(f"emitter {EMITTER_KEY}: {owned} HAS_EMISSION_JOB edge(s), expected 1")
     return problems

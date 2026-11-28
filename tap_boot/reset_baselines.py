@@ -165,18 +165,16 @@ def _operations(operations: Iterable[Any]) -> Iterator[Any]:
 
 def effects(migrations: Iterable[tuple[str, str, Any]]) -> list[Effect]:
     """The operations no model describes, over (app, name, migration) triples."""
+    from django.contrib.postgres.operations import CreateExtension
     from django.db.migrations.operations import RunPython, RunSQL
-
-    try:
-        from django.contrib.postgres.operations import CreateExtension
-    except ImportError:  # pragma: no cover - psycopg is a core dependency
-        CreateExtension = ()  # type: ignore[assignment,misc]  # noqa: N806
 
     found: list[Effect] = []
     for app_label, name, migration in migrations:
         for operation in _operations(migration.operations):
             if isinstance(operation, RunPython):
-                found.append(Effect(app_label, name, "RunPython", operation.code.__name__))
+                found.append(
+                    Effect(app_label, name, "RunPython", getattr(operation.code, "__name__", repr(operation.code)))
+                )
             elif isinstance(operation, RunSQL):
                 sql = operation.sql if isinstance(operation.sql, str) else repr(operation.sql)
                 found.append(Effect(app_label, name, "RunSQL", " ".join(sql.split())[:60]))
