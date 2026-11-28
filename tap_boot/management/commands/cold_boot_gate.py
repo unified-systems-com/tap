@@ -287,6 +287,15 @@ class Command(BaseCommand):
     # -- steps ---------------------------------------------------------------
 
     def _step_migrate(self, _cmd: Command) -> str:
+        # The schema preflight first, before a road is chosen, as the entrypoint runs it
+        # (req-boot-schema-floor): a database whose TAP-owned migration history predates the
+        # compatibility floor is refused here, since migrate_from_models would migrate it normally.
+        from tap_boot.schema_floor import SchemaFloorRefused, check_schema_floor
+
+        try:
+            check_schema_floor()
+        except SchemaFloorRefused as exc:
+            raise GateStepFailed(str(exc)) from exc
         # createcachetable BEFORE migrate: the tap_health E001 system check hard-fails
         # migrate if tap_cache is missing (chicken-and-egg), so provision it first —
         # the same ordering the container entrypoint uses.

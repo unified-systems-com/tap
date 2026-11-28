@@ -240,6 +240,17 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         ),
     ),
     DeclaredSurface(
+        surface="Schema floor preflight (a pre-reset database is refused)",
+        rid="req-boot-schema-floor",
+        cadence="Per container start (entrypoint, before the road is chosen) + pre-push (`cold_boot_gate`)",
+        status="CI-guarded units; fail-closed at boot",
+        enforced_by=(
+            "`manage.py check_schema_floor` (`tap_boot.schema_floor`) in `docker/entrypoint.sh` and the "
+            "`cold_boot_gate` step `schema:migrate`; unit-guarded by `tap_boot/tests/test_schema_floor.py` and "
+            "`tap/tests/test_schema_from_models_wiring.py`"
+        ),
+    ),
+    DeclaredSurface(
         surface="Baseline fixture vocabulary present for core runs",
         rid="req-dev-validation-baseline-vocabulary",
         cadence="Per-commit (`pytest`, collection time)",

@@ -406,7 +406,6 @@ fi
 # itself has `requires_system_checks = []`, so it runs no checks and is safe
 # against an as-yet-unmigrated DB; it creates the table via the schema editor
 # independently of migration state.
-echo "==> Provisioning the DatabaseCache table (createcachetable)..."
 # An initialized installation runs its schema steps under the installation lock, so a second start
 # waits for the first's migrate instead of racing it (req-tap-bake-initializer: only one thing
 # migrates). Elsewhere the prefix is empty and the steps run exactly as before.
@@ -414,6 +413,15 @@ TAP_LOCKED=()
 if [ -n "${TAP_INITIALIZED}" ]; then
     TAP_LOCKED=(/app/.venv/bin/python -m tap.initialize locked --)
 fi
+# The schema preflight (req-boot-schema-floor), BEFORE the boot chooses a road: a database whose
+# TAP-owned apps record migrations from before the compatibility floor (tap/compat_floor.py) and
+# none of their 0001_baseline lineage is refused here, naming the floor and the reload command.
+# It must run before migrate_from_models, which migrates any non-empty database normally
+# (req-boot-schema-from-models-2), and before createcachetable, so a refused database is left as
+# it was. Under the installation lock, so it reads a database no other start is migrating.
+echo "==> Schema preflight (the compatibility floor)..."
+"${TAP_LOCKED[@]}" uv run python manage.py check_schema_floor || { emit_abort migrate "the database predates the compatibility floor (see above)"; exit 1; }
+echo "==> Provisioning the DatabaseCache table (createcachetable)..."
 "${TAP_LOCKED[@]}" uv run python manage.py createcachetable || { emit_abort migrate "createcachetable failed"; exit 1; }
 
 # Schema from the models (req-boot-schema-from-models, tap#1258). When the boot variable
