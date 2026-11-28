@@ -309,6 +309,11 @@
                       "pattern": "^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$"
                     }
                   },
+                  "configuration": {
+                    "description": "The run configuration this step fires, by its entity_id: required when the collector has more than one, and refused in preflight when it is not one of the collector's (req-tap-cares-runconfig-selection-2, req-tap-cares-runconfig-boot).",
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
                   "timeout_seconds": {
                     "description": "Seconds to await this collector's job to a terminal state. Omit for the bootloader default (90s); set higher for slow collectors (a full cloud pull). Per-collector default timeouts are a backlog item (req-boot-collector-timeout).",
                     "type": "integer",
@@ -396,6 +401,76 @@
           "mode",
           "reason"
         ]
+      }
+    },
+    "configurations": {
+      "description": "Run configurations of configurable collectors and emitters this profile brings up (req-tap-cares-runconfig-boot). Each enabled entry is validated offline in preflight and applied by entity_id after the plugins' run-configuration bundles and before the live collector preflight (req-tap-cares-runconfig-seed-guard-6); an unchanged entry writes nothing. A not-configurable component's configuration comes only from its plugin's seed, and no entry arms an emitter: arming is an operator act.",
+      "type": "array",
+      "items": {
+        "description": "One run configuration, applied by its entity_id at every boot.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entity_id",
+          "name",
+          "settings",
+          "enabled"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "collector"
+            ]
+          },
+          {
+            "required": [
+              "emitter"
+            ]
+          }
+        ],
+        "properties": {
+          "entity_id": {
+            "description": "The configuration's UUIDv7, minted by the profile's author and never changed (req-tap-cares-runconfig-model-4).",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "collector": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The configurable collector this configures, by registry key (scope:key). Exactly one of collector or emitter."
+          },
+          "emitter": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The configurable emitter this configures, by registry key (scope:key). Exactly one of collector or emitter."
+          },
+          "name": {
+            "description": "The configuration's name.",
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "description": "What this configuration is for.",
+            "type": "string"
+          },
+          "settings": {
+            "description": "The settings, validated offline in preflight against the component's CONFIG_SCHEMA (req-tap-cares-runconfig-boot-1).",
+            "type": "object"
+          },
+          "secret": {
+            "description": "The envelope this configuration uses, as scope:key. It must be one of the profile's required_secrets entries (req-boot-required-secrets-3).",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$"
+          },
+          "enabled": {
+            "description": "false skips the entry without removing it.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Free-text annotation for the human reader.",
+            "type": "string"
+          }
+        }
       }
     },
     "web": {

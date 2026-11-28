@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b9e7066d0943 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b71d0dcc63c4 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/b9e7066d0943 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/b71d0dcc63c4 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -38,7 +38,7 @@ import sys
 import time
 from collections.abc import Callable, Collection
 from types import FrameType
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
@@ -521,6 +521,7 @@ def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: 
         done, failed = _seed_configurations(profile, plan, bootloader, say, rec)
         seeded_early.update(done)
         failures.extend(failed)
+        failures.extend(_apply_profile_configurations(profile, say, rec))
 
     # Readiness preflight (req-boot-obs-preflight): self-test every collector the
     # profile will fire, before any seed-plugin step but the configurations mutates the grid.
@@ -668,36 +669,44 @@ def _preflight_collectors(
             say(f"    FAILED — preflight {key}: required secret(s) unavailable ({refs}); live self-test skipped.")
             continue
         collector = Collector.objects.get(collector_registry=key)
-        t0 = time.monotonic()
-        ok, job = fire_collector_and_await(
-            collector,
-            run_mode="self_test_only",
-            manual_run_source="boot-preflight",
-            timeout_seconds=PREFLIGHT_AWAIT_TIMEOUT_SECONDS,
-        )
-        entry: dict[str, Any] = {
-            "type": "preflight",
-            "key": key,
-            "status": "ok" if ok else "failed",
-            "duration_seconds": round(time.monotonic() - t0, 3),
-            "job_id": _job_entity_id(job),
-            "summary": job.summary or None,
-        }
-        if ok:
-            say(f"  [preflight] {key} OK ")
-        else:
-            checks = _failing_checks(job, key)
-            entry["failing_checks"] = checks
-            failures.append((key, checks, job.summary or ""))
-            logger.error("[244a] boot preflight failed for %s: %s", key, job.summary or "see CollectionJob")
-            say(f"    FAILED — preflight {key}: {job.summary or 'see CollectionJob'}")
-            _say_checks(checks, say)
-        rec.record_step(entry)
+        # Each configuration the profile fires this collector with is self-tested once; None is the
+        # collector's only configuration (req-tap-cares-runconfig-selection-2).
+        configurations = list(dict.fromkeys(s.configuration for s in fire_steps[key]))
+        for configuration in configurations:
+            t0 = time.monotonic()
+            ok, job = fire_collector_and_await(
+                collector,
+                run_configuration=configuration,
+                run_mode="self_test_only",
+                manual_run_source="boot-preflight",
+                timeout_seconds=PREFLIGHT_AWAIT_TIMEOUT_SECONDS,
+            )
+            entry: dict[str, Any] = {
+                "type": "preflight",
+                "key": key,
+                "status": "ok" if ok else "failed",
+                "duration_seconds": round(time.monotonic() - t0, 3),
+                "job_id": _job_entity_id(job),
+                "summary": job.summary or None,
+            }
+            if configuration is not None:
+                entry["configuration"] = configuration
+            shown = key if configuration is None else f"{key} ({configuration})"
+            if ok:
+                say(f"  [preflight] {shown} OK ")
+            else:
+                checks = _failing_checks(job, key)
+                entry["failing_checks"] = checks
+                failures.append((key, checks, job.summary or ""))
+                logger.error("[244a] boot preflight failed for %s: %s", shown, job.summary or "see CollectionJob")
+                say(f"    FAILED — preflight {shown}: {job.summary or 'see CollectionJob'}")
+                _say_checks(checks, say)
+            rec.record_step(entry)
 
     if not failures:
         return set()
 
-    failing_keys = [key for key, _checks, _summary in failures]
+    failing_keys = list(dict.fromkeys(key for key, _checks, _summary in failures))
     if profile.on_failure == "abort":
         all_checks = [c for _key, checks, _summary in failures for c in checks]
         parts = [f"Collector preflight failed for {len(failures)} collector(s): {', '.join(failing_keys)}"]
@@ -851,7 +860,12 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
             selected[slug] = {s.bundle}
         elif (names := selected[slug]) is not None:
             names.add(s.bundle)
-    problems = seed_problems(list(seeded.values()), bundles=selected)
+    entries = profile.enabled_configurations
+    problems = seed_problems(
+        list(seeded.values()), bundles=selected, profile_configurations=[e.entity_id for e in entries]
+    )
+    # The profile's own configurations, offline, before any grid write (req-tap-cares-runconfig-boot-1).
+    problems += _configuration_problems(profile)
     if problems:
         raise BootError(
             "seed-plugin: the profile's configuration seeds break the seed rules "
@@ -864,6 +878,137 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     logger.info("[8e0f] boot population plan: %d step(s) (%d disabled, skipped)", len(plan), skipped)
     say(f"Population plan: {len(plan)} step(s) to apply ({skipped} disabled).")
     return plan
+
+
+def _configuration_problems(profile: BootProfile) -> list[str]:
+    """Every problem with the profile's enabled configurations, checked offline (req-tap-cares-runconfig-boot-1).
+
+    The component must be a registered, configurable collector or emitter of the type the entry
+    names; the settings must pass its CONFIG_SCHEMA; and a named secret must be loaded, of a kind
+    both the profile declares and the component accepts. Each problem names the entry and field.
+    """
+    from tap_cares.exceptions import SecretError
+    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.run_configuration import check_declaration, validation_errors
+    from tap_cares.secrets import SecretRef, resolve_secret
+
+    declared_kinds = {entry.ref: entry.kind for entry in profile.required_secrets}
+    problems: list[str] = []
+    for entry in profile.enabled_configurations:
+        registry = collector_registry if entry.component_type == "collector" else emitter_registry
+        if entry.component not in registry.keys():
+            problems.append(
+                f"{entry.label}: no {entry.component_type} is registered as {entry.component!r} "
+                "(req-tap-cares-runconfig-boot-1)"
+            )
+            continue
+        try:
+            declaration = check_declaration(registry.get(entry.component))
+        except Exception as exc:  # noqa: BLE001 - a refused declaration is reported, not raised
+            from tap.secret_masker import safe_exception_text
+
+            problems.append(f"{entry.label}: its component's declaration is refused: {safe_exception_text(exc)}")
+            continue
+        if not declaration.configurable:
+            problems.append(
+                f"{entry.label}: {entry.component} is NOT_CONFIGURABLE; its one configuration comes from its "
+                "plugin's seed, never a profile entry (req-tap-cares-runconfig-boot-1)"
+            )
+            continue
+        for field, message in validation_errors(declaration, entry.settings):
+            problems.append(
+                f"{entry.label}: settings{('.' + field) if field else ''}: {message} (req-tap-cares-runconfig-boot-1)"
+            )
+        if entry.secret:
+            kind = declared_kinds.get(entry.secret, "")
+            if declaration.secret_kinds and kind not in declaration.secret_kinds:
+                problems.append(
+                    f"{entry.label}: secret {entry.secret} is declared kind {kind!r}; {entry.component} accepts "
+                    f"{', '.join(sorted(declaration.secret_kinds))} (req-tap-cares-runconfig-credential)"
+                )
+            scope, _, key = entry.secret.partition(":")
+            try:
+                secret = resolve_secret(SecretRef(scope=scope, key=key))
+            except SecretError as exc:
+                problems.append(f"{entry.label}: secret {entry.secret} is not loaded ({type(exc).__name__})")
+            else:
+                if secret.kind != kind:
+                    problems.append(
+                        f"{entry.label}: secret {entry.secret} has envelope kind {secret.kind!r}, declared {kind!r}"
+                    )
+    return problems
+
+
+def _apply_profile_configurations(profile: BootProfile, say: Echo, rec: NullBootRecord) -> list[str]:
+    """Create or update each enabled profile configuration by entity_id; return the failed labels.
+
+    req-tap-cares-runconfig-boot-2: an unchanged entry writes nothing; a changed one writes one new
+    revision. It runs after the plugins' configuration bundles, so an entry wins over a plugin seed
+    with the same entity_id. Writes go through the configuration service, under the bootloader.
+    """
+    import uuid
+
+    from tap_cares.models import RunConfiguration
+    from tap_cares.run_configuration_consistency import component_of
+    from tap_cares.services.run_configuration import (
+        RunConfigurationRefused,
+        create_run_configuration,
+        update_run_configuration,
+    )
+
+    entries = profile.enabled_configurations
+    if not entries:
+        return []
+    say(f"Applying {len(entries)} profile run configuration(s) ...")
+    logger.info("[9d2a] boot: applying %d profile run configuration(s)", len(entries))
+    seeded_by = f"boot_profile:{profile.profile_id}"
+    failed: list[str] = []
+    for entry in entries:
+        entity_id = uuid.UUID(entry.entity_id)
+        wanted: dict[str, Any] = {
+            "name": entry.name,
+            "description": entry.description,
+            "settings": entry.settings,
+            "secret_ref": entry.secret,
+            "seeded_by": seeded_by,
+        }
+        record: dict[str, Any] = {"type": "configuration", "entity_id": entry.entity_id, "component": entry.component}
+        try:
+            existing = cast("RunConfiguration | None", RunConfiguration.objects.filter(entity_id=entity_id).first())
+            if existing is None:
+                create_run_configuration(component=entry.component, entity_id=entity_id, **wanted)
+                status = "created"
+            else:
+                component = component_of(existing)
+                configures = component.registry_key if component is not None else ""
+                if configures != entry.component:
+                    raise RunConfigurationRefused(
+                        [("component", f"{entity_id} already configures {configures or 'nothing'}")]
+                    )
+                changes = {k: v for k, v in wanted.items() if getattr(existing, k) != v}
+                if changes:
+                    update_run_configuration(entity_id, **changes)
+                    status = "updated"
+                else:
+                    status = "unchanged"
+        except RunConfigurationRefused as exc:
+            from tap.secret_masker import mask
+
+            detail = mask(str(exc))
+            logger.error("[2f7e] boot: profile %s refused: %s", entry.label, detail)
+            say(f"    FAILED — {entry.label}: {detail}")
+            rec.record_step(record | {"status": "failed", "note": detail})
+            failed.append(entry.label)
+            if profile.on_failure == "abort":
+                raise BootError(
+                    f"Population step failed: {entry.label}; on_failure=abort — stopping before the collector "
+                    "preflight.",
+                    detail={"failed_step": entry.label},
+                ) from None
+            continue
+        say(f"  [configuration] {entry.component} {entry.entity_id} {status}")
+        rec.record_step(record | {"status": "ok", "note": status})
+    return failed
 
 
 def _seed_slug(step: SeedPluginStep) -> str:
@@ -996,6 +1141,7 @@ def _apply_fire_collector(step: FireCollectorStep, say: Echo) -> tuple[bool, dic
     say(f"  [fire-collector] {step.key} (run_mode={step.run_mode}, timeout={timeout:g}s) ...")
     ok, job = fire_collector_and_await(
         collector,
+        run_configuration=step.configuration,
         run_mode=step.run_mode,
         manual_run_source="boot",
         timeout_seconds=timeout,

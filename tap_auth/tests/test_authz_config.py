@@ -108,6 +108,9 @@ def test_bootloader_bundle_is_exactly_the_least_privilege_set():
         "cares.run_collectors",
         "cares.reconcile_collectors",
         "cares.reconcile_emitters",
+        # A profile's own configurations section is applied through the configuration service
+        # (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a).
+        "cares.configure",
     }
 
 
