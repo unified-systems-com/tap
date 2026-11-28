@@ -198,3 +198,31 @@ class TestMaskedReprs:
 
         config = EmitterConfig(uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), 1, 1, {}, "s:k", {"token": "plain-value"})
         assert "plain-value" not in repr(config)
+
+
+class TestShortValueWarning:
+    """req-tap-cares-secrets-masker-6: masked as always, warned once, never naming the value."""
+
+    def test_a_short_unmarked_value_is_masked_and_warned_once(self, caplog):
+        _envelope({"region": "us", "token": TOKEN})
+        with caplog.at_level(logging.WARNING, logger="tap.secret_masker"):
+            assert mask("in us") == f"in {MASK}"
+            mask("again us")
+        warnings = [r for r in caplog.records if "shorter than 8" in r.getMessage()]
+        assert len(warnings) == 1
+        text = warnings[0].getMessage()
+        assert "scope:key" in text and "region" in text and "test_kind" in text
+        assert '"us"' not in text and " us " not in text
+
+    def test_a_marked_short_value_is_neither_masked_nor_warned(self, caplog):
+        _envelope({"region": "us"})
+        declare_kind_schema("test_kind", {"properties": {"region": {"x-tap-secret": False}}})
+        with caplog.at_level(logging.WARNING, logger="tap.secret_masker"):
+            assert mask("in us") == "in us"
+        assert not [r for r in caplog.records if "shorter than 8" in r.getMessage()]
+
+    def test_a_long_value_is_not_warned(self, caplog):
+        _envelope({"token": TOKEN})
+        with caplog.at_level(logging.WARNING, logger="tap.secret_masker"):
+            mask(TOKEN)
+        assert not [r for r in caplog.records if "shorter than 8" in r.getMessage()]

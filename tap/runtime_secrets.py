@@ -100,7 +100,7 @@ class SecretEnvelope:
         # (req-tap-cares-secrets-masker-1): the one choke point every secret path shares.
         from tap.secret_masker import register_secret_data
 
-        register_secret_data(self.kind, self.data)
+        register_secret_data(self.kind, self.data, source=self.qualified)
 
     def __repr__(self) -> str:
         return f"SecretEnvelope(qualified={self.qualified!r}, kind={self.kind!r}, source={self.source_path})"

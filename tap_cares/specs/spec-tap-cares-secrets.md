@@ -503,7 +503,9 @@ and to the encoded forms a library prints.
 - **Registration.** Every envelope TAP builds (`tap.runtime_secrets.SecretEnvelope`, and a
   `tap_cares` `Secret`) registers every string leaf of its `data`. A plugin registers a credential
   it mints at run time (a session token, an OAuth access token) with `tap.secret_masker.mask_value`.
-  Only strings are registered; there is no minimum length.
+  Only strings are registered; there is no minimum length. A value shorter than 8 characters is
+  still masked, and warned about once, naming its envelope and field, never the value (owner
+  ruling 2026-11-28).
 - **Forms.** Each value is masked as itself, URL-encoded (`quote`, `quote_plus`), JSON- and
   `repr`-escaped, and base64 (standard and URL-safe, padded or not); a `user:secret` pair in one
   mapping, the user half named like a user (`username`, `client_id`, `access_key_id`, ...), is
@@ -527,6 +529,7 @@ and to the encoded forms a library prints.
 | req-tap-cares-secrets-masker-2 | Log Lines Scrubbed | In Development | Every TAP logger writes through the scrubbing formatter; a registered value in a message, its args or any exception of a logged traceback's chain is masked in the line. | |
 | req-tap-cares-secrets-masker-3 | Secret Data Never Printed | In Development | A `Secret`'s data, an `EmitterConfig`'s `secret_data` and any dataclass field holding a credential print without their values in a repr or str. | |
 | req-tap-cares-secrets-masker-4 | Secret-Flow Ratchet | In Development | A static guard flags, in functions holding secret material or calling plugin code, a raw re-raise, a logged traceback and exception text used without a sanitizer, and a secret-named dataclass field that prints; the flagged set equals its baseline, which ratchets toward zero. | `tap/guards/secret_flow.py` |
+| req-tap-cares-secrets-masker-6 | Short Values Warned, Still Masked | In Development | A registered value shorter than 8 characters that its kind has not marked `"x-tap-secret": false` is still masked, and is warned about once per kind and field, naming its envelope (`scope:key`), kind and field and never the value. | Owner ruling 2026-11-28 (cares-config Q14): a short value is most likely an unmarked setting whose masking rewrites every log line. |
 | req-tap-cares-secrets-masker-5 | Scrubbed Run Failures | In Development | A collector, emitter or clean-up task that fails stores only scrubbed exception text on its record and raises only a scrubbed exception to the queue, with no chained original. | |
 
 ## Consumer-Defined Secret Kinds

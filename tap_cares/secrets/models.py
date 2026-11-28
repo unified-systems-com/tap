@@ -64,7 +64,7 @@ class Secret:
         # (req-tap-cares-secrets-masker-1).
         from tap.secret_masker import register_secret_data
 
-        register_secret_data(self.kind, self.data)
+        register_secret_data(self.kind, self.data, source=self.ref.qualified)
 
     def __repr__(self) -> str:
         return f"Secret(ref={self.ref.qualified!r}, kind={self.kind!r}, source={self.source_path})"

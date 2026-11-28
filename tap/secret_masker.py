@@ -37,6 +37,13 @@ from urllib.parse import quote, quote_plus
 
 MASK: Final[str] = "***REDACTED***"
 
+#: A registered value shorter than this is still masked, but warned about once, naming its envelope
+#: and field and never the value (owner ruling 2026-11-28, cares-config Q14). A short value is most
+#: likely a setting its kind has not marked ``"x-tap-secret": false`` (a region, a flag), and masking
+#: it rewrites that text in every log line and record. The warning makes that visible; it never
+#: unmasks anything, so a short real secret stays covered.
+SHORT_VALUE_WARNING: Final[int] = 8
+
 #: The JSON Schema keyword a secret kind's data schema sets to ``false`` on a property whose value
 #: is not secret (a host, a scheme, a TLS flag kept for the liveness check).
 NOT_SECRET_KEYWORD: Final[str] = "x-tap-secret"
@@ -55,8 +62,14 @@ _registered: set[tuple[str, Path, str]] = set()
 _runtime: set[str] = set()
 # kind -> paths its data schema marks not secret.
 _not_secret: dict[str, set[Path]] = {}
+# (kind, path, value) -> the envelopes ("scope:key") that registered it, for the short-value warning.
+_sources: dict[tuple[str, Path, str], set[str]] = {}
+# (kind, path) pairs already warned about.
+_warned: set[tuple[str, Path]] = set()
 _pattern: re.Pattern[str] | None = None
 _dirty = False
+_logger = logging.getLogger(__name__)
+_emitting = threading.local()
 
 
 def _leaves(node: Any, path: Path = ()) -> Iterator[tuple[Path, str]]:
@@ -86,14 +99,20 @@ def _pairs(node: Any) -> Iterator[tuple[str, str]]:
             yield from _pairs(value)
 
 
-def register_secret_data(kind: str, data: Mapping[str, Any]) -> None:
-    """Register every string leaf of an envelope's `data`; called wherever an envelope is built."""
+def register_secret_data(kind: str, data: Mapping[str, Any], *, source: str = "") -> None:
+    """Register every string leaf of an envelope's `data`; called wherever an envelope is built.
+
+    `source` is the envelope's ``scope:key``, named (with the field) in the short-value warning.
+    """
     global _dirty
     leaves = set(_leaves(data))
     pairs = {f"{user}:{secret}" for user, secret in _pairs(data)}
     with _lock:
         before = len(_registered), len(_runtime)
-        _registered.update((kind, path, value) for path, value in leaves)
+        for path, value in leaves:
+            _registered.add((kind, path, value))
+            if source:
+                _sources.setdefault((kind, path, value), set()).add(source)
         # A `user:secret` pair is how HTTP Basic carries a credential; its variants include base64.
         _runtime.update(pairs)
         if (len(_registered), len(_runtime)) != before:
@@ -171,14 +190,40 @@ def _compiled() -> re.Pattern[str] | None:
     with _lock:
         if not _dirty:
             return _pattern
-        values = {value for kind, path, value in _registered if path not in _not_secret.get(kind, ())}
-        values |= _runtime
+        active = [(kind, path, value) for kind, path, value in _registered if path not in _not_secret.get(kind, ())]
+        values = {value for _, _, value in active} | _runtime
+        short = []
+        for kind, path, value in active:
+            if len(value) < SHORT_VALUE_WARNING and (kind, path) not in _warned:
+                _warned.add((kind, path))
+                short.append((kind, path, sorted(_sources.get((kind, path, value), ()))))
         _dirty = False
+    _warn_short(short)
     forms = sorted({form for value in values for form in variants(value)}, key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(form) for form in forms)) if forms else None
     with _lock:
         _pattern = pattern
     return pattern
+
+
+def _warn_short(short: list[tuple[str, Path, list[str]]]) -> None:
+    """Warn once per (kind, field) about a short masked value; never names the value itself."""
+    if not short or getattr(_emitting, "active", False):
+        return
+    _emitting.active = True  # the warning is itself formatted through the masker
+    try:
+        for kind, path, sources in short:
+            _logger.warning(
+                "[e7b2] secret masker: envelope %s (kind %s) field %s holds a value shorter than %d characters; "
+                "it is masked wherever it appears. If the field is not secret, mark it "
+                '"x-tap-secret": false in the kind\'s data schema (req-tap-cares-secrets-masker-6)',
+                ", ".join(sources) or "(unnamed)",
+                kind,
+                ".".join(path) or "(root)",
+                SHORT_VALUE_WARNING,
+            )
+    finally:
+        _emitting.active = False
 
 
 def mask(text: str) -> str:
@@ -233,5 +278,7 @@ def _reset_for_testing() -> None:
         _registered.clear()
         _runtime.clear()
         _not_secret.clear()
+        _sources.clear()
+        _warned.clear()
         _pattern = None
         _dirty = False
