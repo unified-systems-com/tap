@@ -26,7 +26,7 @@ Registration refuses a class missing any of them, naming each problem.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
@@ -52,7 +52,7 @@ class EmitterConfig:
     run_configuration_version: int
     settings: dict[str, Any]  # {} when the configuration is not_configurable
     secret_ref: str
-    secret_data: dict[str, Any]
+    secret_data: dict[str, Any] = field(repr=False)  # never printed (req-tap-cares-secrets-masker-3)
 
 
 class EmitterBase(ABC):

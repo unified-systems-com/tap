@@ -13,7 +13,7 @@ Both are frozen dataclasses. Secret's __repr__ deliberately omits `data` and
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -59,8 +59,47 @@ class Secret:
     metadata: Mapping[str, Any]
     source_path: Path
 
+    def __post_init__(self) -> None:
+        # A Secret built without an envelope (a test, a provider) registers its values too
+        # (req-tap-cares-secrets-masker-1).
+        from tap.secret_masker import register_secret_data
+
+        register_secret_data(self.kind, self.data)
+
     def __repr__(self) -> str:
         return f"Secret(ref={self.ref.qualified!r}, kind={self.kind!r}, source={self.source_path})"
+
+
+class SecretData(Mapping[str, Any]):
+    """A secret's data, read-only, whose repr and str never print a value (req-tap-cares-secrets-masker-3).
+
+    `dict(data)` and `data[key]` read it as usual; `repr(data)`, an f-string or a test's assertion
+    diff show only its keys.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, value: Mapping[str, Any]) -> None:
+        self._data = MappingProxyType(dict(value))
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return f"SecretData(keys={sorted(self._data)!r})"
+
+    __str__ = __repr__
+
+
+def freeze_secret_data(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return a read-only, repr-masked view of a secret's `data`."""
+    return SecretData(value)
 
 
 def freeze_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:

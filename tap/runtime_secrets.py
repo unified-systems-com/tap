@@ -95,6 +95,13 @@ class SecretEnvelope:
         """The ``scope:key`` string used for registry lookup and diagnostics."""
         return f"{self.scope}:{self.key}"
 
+    def __post_init__(self) -> None:
+        # Every envelope built, loaded or source-resolved, registers its values with the masker
+        # (req-tap-cares-secrets-masker-1): the one choke point every secret path shares.
+        from tap.secret_masker import register_secret_data
+
+        register_secret_data(self.kind, self.data)
+
     def __repr__(self) -> str:
         return f"SecretEnvelope(qualified={self.qualified!r}, kind={self.kind!r}, source={self.source_path})"
 

@@ -331,6 +331,11 @@ def check_declaration(cls: type) -> Declaration:
     if problems:
         raise ConfigurationDeclarationError(f"{name}: run-configuration declaration refused: " + "; ".join(problems))
 
+    from tap.secret_masker import declare_kind_schema
+
+    for kind, kind_schema in secret_kinds.items():  # which fields the masker may leave readable
+        declare_kind_schema(kind, kind_schema)
+
     return Declaration(
         configurability=CONFIGURABLE if schema is not None else NOT_CONFIGURABLE_VALUE,
         schema=schema,

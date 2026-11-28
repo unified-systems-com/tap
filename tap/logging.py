@@ -252,7 +252,7 @@ def build_logging_config(
 ) -> dict[str, Any]:
     """Build the `dictConfig`-shaped dict for `settings.LOGGING`.
 
-    TAP-IMPLEMENTS: req-tap-logging-config-location@2eec970aa550/51ee0f46ed71 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-logging-config-location@2eec970aa550/0a094a5c0279 (derivation) — the one
         assembly of the logging config; ``settings.LOGGING`` is this function's return
         value and nothing else composes the dict.
 
@@ -287,7 +287,9 @@ def build_logging_config(
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {
-            "tap": {"format": _FORMAT, "datefmt": _DATEFMT},
+            # Masks every registered secret value in the finished line, traceback included
+            # (req-tap-cares-secrets-masker-2).
+            "tap": {"()": "tap.secret_masker.ScrubbingFormatter", "fmt": _FORMAT, "datefmt": _DATEFMT},
         },
         "handlers": {
             "console": {

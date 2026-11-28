@@ -137,17 +137,65 @@ length floor — `github_pat_`, `AKIA`, `xox[baprs]-`, PEM armor.
 Silence is the failure mode here. An undetectable kind that nobody wrote down looks exactly like a
 covered one.
 
-## Step 6: Redaction
+## Step 6: Redaction, and Whether the Masker Covers This Secret's Format
 
 The value must not reach logs, tracebacks, run records, or CI output
-(`req-tap-cares-secrets-redaction`). Concretely:
+(`req-tap-cares-secrets-redaction`, `req-tap-cares-secrets-masker`). Most of this is now
+automatic: every envelope's string values are registered with the process-wide masker
+(`tap/secret_masker.py`) when it loads, and every TAP log line is scrubbed of them, traceback
+included. The masker only recognizes the forms it was built for, so **this step is a coverage
+check, not a formality.**
 
-- Any dataclass or object holding the material defines `__repr__` **omitting it** — see
-  `GitCredential` in `tap/plugin_source_auth.py`.
+### 6a. Mark what is not secret, explicitly
+
+Every string in `data` is masked unless the kind's data schema marks the property
+`"x-tap-secret": false`. Mark the liveness fields the envelope keeps (`base_url`, `api_host`,
+`scheme`, a CA bundle), or they are masked in every log line and the logs become unreadable.
+Never mark the credential itself. A field you are unsure about stays unmarked.
+
+### 6b. Check the format against what the masker covers
+
+The masker catches a registered value printed as itself, URL-encoded (`quote` / `quote_plus`),
+JSON- or `repr`-escaped, base64 (standard or URL-safe, padded or not), and a `user:secret` pair
+(the user half under a user-like key: `username`, `client_id`, `access_key_id`, ...) in the same
+forms, which covers HTTP Basic. Walk through how the consumer will **use** the credential, call by
+call, and ask whether what reaches a log, an exception or a record is one of those forms.
+
+**It does not cover these. Stop and escalate to the user if the plan involves any of them:**
+
+- **A credential minted at run time** from the stored one: an STS session token, an OAuth
+  access or refresh token, a signed URL, a JWT built from a private key, a cookie. These never sit
+  in an envelope. The consumer must call `tap.secret_masker.mask_value(token)` the moment it holds
+  one; say where in the plan that happens.
+- **A transformed value**: an HMAC or other signature over the secret, a hash, a derived key, a
+  value split across fields or truncated. A signature is safe to log only if it can't be replayed;
+  ask.
+- **A non-string secret**: a numeric PIN, a key held as bytes, a nested structure the consumer
+  reassembles. Only strings are registered.
+- **A pair the masker won't recognize**: a username stored under an unusual key, or a password in
+  another envelope. Rename the key to a user-like one, or call `mask_value` on the joined pair.
+- **Output that bypasses logging**: `print`, writing to `sys.stdout`, a subprocess that echoes its
+  arguments, a third-party library that writes to its own file or sends to its own service.
+- **A store the scrub doesn't reach**: any record, file or table the consumer writes exception text
+  or responses to. Store exception text only through `safe_exception_text`.
+
+Escalating means telling the user, before writing the code, which of these the plan involves, what
+would leak and where, and the options: register it with `mask_value`, change the flow so it never
+reaches text, or extend the masker (a new form in `variants()`, with a test), which is a change to
+core. Then adjust the plan to what the user rules. Don't pick a workaround silently. A format the
+masker doesn't cover looks exactly like a covered one until it leaks.
+
+### 6c. What still needs your hands
+
+- Any dataclass or object holding the material keeps it out of its repr: `field(repr=False)`, or a
+  `__repr__` that omits it (see `GitCredential` in `tap/plugin_source_auth.py`). The secret-flow
+  guard (`tap/guards/secret_flow.py`) flags a secret-named dataclass field that prints.
 - Never interpolate a credential into a URL. In the install path this is load-bearing: a token in
   a git URL lands in the venv's `direct_url.json`. Pass it out-of-band (`GIT_ASKPASS`, an env
   overlay, a header).
-- Failure messages name the **scope:key**, never the value.
+- Failure messages name the **scope:key**, never the value. Code that catches an exception near
+  the credential raises a scrubbed one `from None` and stores `safe_exception_text(exc)`; the guard
+  flags a bare re-raise, a logged traceback, or raw exception text there.
 
 ## Step 7: Where the Value Comes From
 
@@ -197,5 +245,7 @@ TAP secret, so there is no resolution recursion.
 - [ ] `data` JSON Schema exists, every field described, least privilege stated
 - [ ] Necessity expressed as a health probe, not a flag
 - [ ] Pattern added to `CREDENTIAL_PATTERNS` **or** undetectability recorded in the spec
+- [ ] Non-secret liveness fields marked `"x-tap-secret": false`; the credential left unmarked
+- [ ] Format checked against the masker's coverage (Step 6b); any uncovered form escalated to the user and resolved as they ruled
 - [ ] Redaction verified: `__repr__`, no credential in any URL, errors name `scope:key` only
 - [ ] Spec section written; guards green; `git status` clean of secret files

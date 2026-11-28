@@ -103,7 +103,7 @@ class FireCollectorStep:
     note: str = ""
     # Bare "scope:key" references into the profile's required_secrets manifest
     # (req-boot-required-secrets-2). Strings, not objects, by design.
-    secrets: tuple[str, ...] = ()
+    secrets: tuple[str, ...] = ()  # TAP-SECRET-FLOW: scope:key references, never values
 
     type: str = "fire-collector"
 
@@ -134,7 +134,7 @@ class BootProfile:
     profile_kind: str | None = None
     # Declared secret requirements (req-boot-required-secrets). Kept coherent with
     # the steps' `secrets` refs by _validate_secret_coherence at load.
-    required_secrets: tuple[RequiredSecret, ...] = ()
+    required_secrets: tuple[RequiredSecret, ...] = ()  # TAP-SECRET-FLOW: declarations, never values
 
     @property
     def has_population(self) -> bool:

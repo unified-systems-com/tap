@@ -1,9 +1,9 @@
 """Startup-time `*.secret.json` loader.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/80f20c9afe3b (derivation) —
+TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/c48603f83d3d (derivation) —
     the accumulate-failures, never-crash startup load lives here.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/80f20c9afe3b (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/c48603f83d3d (derivation) — the
     read-once-per-process-at-startup contract is this loader's behavior; restart to rotate.
 
 req-tap-cares-secrets-files, req-tap-cares-secrets-shape
@@ -64,7 +64,7 @@ from tap_cares.exceptions import (
     InvalidSecretRegistryKeyError,
     SecretLoadError,
 )
-from tap_cares.secrets.models import Secret, SecretLoadFailure, SecretRef, freeze_mapping
+from tap_cares.secrets.models import Secret, SecretLoadFailure, SecretRef, freeze_mapping, freeze_secret_data
 from tap_cares.secrets.registry import SecretLoadReport, secret_load_report, secret_registry
 
 logger = logging.getLogger(__name__)
@@ -232,7 +232,7 @@ def _load_secret_file(path: Path) -> Secret:
         ref=SecretRef(scope=envelope.scope, key=envelope.key),
         kind=envelope.kind,
         description=envelope.description,
-        data=freeze_mapping(envelope.data),
+        data=freeze_secret_data(envelope.data),
         metadata=freeze_mapping(envelope.metadata),
         source_path=path,
     )
