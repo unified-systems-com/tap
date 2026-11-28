@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from tap_grid.grift import grift_import
-from tap_grid.grift.upgrade import REQUIRE_VERSIONS_ENV, build_header
+from tap_grid.grift.upgrade import build_header
 from tap_grid.models import Batch, BatchEvent, Edge, Entity
 from tap_grid.tests.test_grift import (
     _batch_container,
@@ -204,16 +204,17 @@ class TestGriftVersionPinned:
         doc["metadata"]["grift_version"] = 0
         _refused(grift_import(doc), "schema_validation_failed", "schema", "$.metadata.grift_version", before)
 
-    def test_version_0_is_refused_unless_asked_for(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv(REQUIRE_VERSIONS_ENV, raising=False)
-        before = _snapshot()
+    def test_version_0_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Format "0" has no reader and no switch that brings one back (req-grift-header-versions rule 12)."""
         doc = _minimal_doc([_batch_container(_batch_entity_id(), nodes=[_character_node(_node_entity_id())])])
         doc["metadata"] = {"grift_version": "0"}
-        _refused(grift_import(doc), "unsupported_grift_version", "preflight", "$.metadata.grift_version", before)
-        monkeypatch.setenv(REQUIRE_VERSIONS_ENV, "0")
-        result = grift_import(doc)
-        assert result.success, result.errors
-        assert result.counts.nodes_imported == 1
+        for setting in (None, "0"):
+            if setting is None:
+                monkeypatch.delenv("TAP_REQUIRE_GRIFT_VERSIONS", raising=False)
+            else:
+                monkeypatch.setenv("TAP_REQUIRE_GRIFT_VERSIONS", setting)
+            before = _snapshot()
+            _refused(grift_import(doc), "unsupported_grift_version", "preflight", "$.metadata.grift_version", before)
 
 
 # ---------------------------------------------------------------------------

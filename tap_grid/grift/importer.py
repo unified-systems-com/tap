@@ -32,7 +32,7 @@ from tap_grid.batch import close_batch, create_batch
 from tap_grid.caller_context import CallerContext
 from tap_grid.exceptions import ServiceValidationError
 from tap_grid.grift.refs import resolve_refs, substitute_ids
-from tap_grid.grift.upgrade import formats_read, upgrade_document
+from tap_grid.grift.upgrade import FORMATS_READ, upgrade_document
 from tap_grid.models import BaseModel, Entity
 from tap_grid.natural_key import AmbiguousIdentity, Keyless, identity_lock_key, key_values, normalized_key_values
 from tap_grid.service_types import WriteOperation
@@ -1895,11 +1895,11 @@ def _run_preflight(
                     "$.metadata.grift_version",
                 )
             )
-        elif gv not in formats_read():
+        elif gv not in FORMATS_READ:
             # req-grid-import-grift-preflight-4: an unknown version refuses the file rather than
             # guessing at its meaning (Issue# 630 - tap). The refusal names the version it was
             # given and the versions it reads (req-grift-header-versions rules 10 and 12).
-            reads = " and ".join(repr(version) for version in formats_read())
+            reads = " and ".join(repr(version) for version in FORMATS_READ)
             issues.append(
                 _issue(
                     "unsupported_grift_version",

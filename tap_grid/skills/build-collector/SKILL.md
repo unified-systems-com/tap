@@ -331,7 +331,9 @@ One run = one batch. Shape:
 
 ```python
 {
-    "metadata": {"grift_version": "0"},
+    # Format "1", the one format read: state it with tap_grid.grift.upgrade.build_header(document)
+    # once the batches are assembled (it lists every type the document carries or names).
+    "metadata": {"grift_version": "1", "spine_version": ..., "type_versions": {...}},
     "_reserved": {},
     "batches": [{
         "batch_entity": {"entity_id": <uuid>, "entity_type": "batch", "name": ..., "dimensions": {}},

@@ -14,19 +14,15 @@ It runs on the parsed document and is called from one place, the top of the impo
 no identity and reads no row; it reads the model registry and the declared links, and nothing in
 the database.
 
-The unversioned format
-----------------------
-Format ``"0"`` states no versions. It is refused by default, naming the version (rule 12,
-Issue# 1288 - tap): the fleet's committed documents and the producers that build documents in
-code state ``"1"``. ``TAP_REQUIRE_GRIFT_VERSIONS=0`` reads it again as it always was, with no
-upgrade, which is to read the spine and every type at version 1 (``req-grift-header-versions``
-rule 11), for an instance pinned to a plugin release that still ships or builds one.
+Only format ``"1"`` is read. Format ``"0"``, which states no versions, is refused like any other
+format this importer does not read, naming the version given and the versions read
+(``req-grift-header-versions`` rule 12): its reader and the ``TAP_REQUIRE_GRIFT_VERSIONS=0`` way
+back were removed at the compatibility floor (``tap.compat_floor.COMPAT_FLOOR``).
 """
 
 from __future__ import annotations
 
 import copy
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,13 +38,10 @@ from tap_grid.model_version import (
 )
 from tap_grid.version_links import Break, RecordRefused, Step
 
-#: The format that states no versions, and the one that states them.
-UNVERSIONED_FORMAT = "0"
+#: The format that states the versions, and the only one this importer reads.
 VERSIONED_FORMAT = "1"
-#: A document at the unversioned format is refused by default (rule 12). Setting this to ``0`` reads
-#: it again, as the spine and every type at version 1: an operator's way back for a pinned plugin
-#: release that still ships or builds one. Any other value, or none, refuses it.
-REQUIRE_VERSIONS_ENV = "TAP_REQUIRE_GRIFT_VERSIONS"
+#: The format versions this importer reads (``req-grift-header-versions`` rules 10 and 12).
+FORMATS_READ: tuple[str, ...] = (VERSIONED_FORMAT,)
 
 SPINE_VERSION_KEY = "spine_version"
 TYPE_VERSIONS_KEY = "type_versions"
@@ -56,12 +49,6 @@ TYPE_VERSIONS_KEY = "type_versions"
 #: A step or key function raised something other than a refusal. Distinct from
 #: ``record_refused_by_upgrade``, which is a step's own decision about a record.
 STEP_FAILED = "upgrade_step_failed"
-
-
-def formats_read() -> tuple[str, ...]:
-    """The format versions this importer reads now."""
-    refused = set() if os.environ.get(REQUIRE_VERSIONS_ENV, "") == "0" else {UNVERSIONED_FORMAT}
-    return tuple(version for version in (UNVERSIONED_FORMAT, VERSIONED_FORMAT) if version not in refused)
 
 
 @dataclass(frozen=True)
@@ -416,9 +403,9 @@ def _text(value: Any) -> str | None:
 def upgrade_document(document: Any) -> UpgradeOutcome:
     """Bring a parsed GRIFT document to the installed versions, or say why it is refused.
 
-    Reads a document of any shape without raising; what is malformed is the importer's to
-    report. An unversioned document, and one that already states the installed versions, comes
-    back as the same object.
+    Reads a document of any shape without raising; what is malformed, and a format it does not
+    read, is the importer's to report. A document that already states the installed versions
+    comes back as the same object.
 
     ``req-grid-entity-model-version`` rules 19 to 25: the upgrade an import makes before it
     validates and before it writes, from the versions the document's header states to the
@@ -428,19 +415,8 @@ def upgrade_document(document: Any) -> UpgradeOutcome:
     metadata = document.get("metadata") if isinstance(document, dict) else None
     if not isinstance(metadata, dict):
         return outcome
-    stated_format = metadata.get("grift_version")
-    if stated_format != VERSIONED_FORMAT:
-        if stated_format == UNVERSIONED_FORMAT and UNVERSIONED_FORMAT not in formats_read():
-            outcome.refusals.append(
-                UpgradeIssue(
-                    "unsupported_grift_version",
-                    f"grift_version {UNVERSIONED_FORMAT!r} states no versions and is not read: this importer "
-                    f"reads GRIFT version {VERSIONED_FORMAT!r} only. Add metadata.spine_version and "
-                    "metadata.type_versions and state grift_version "
-                    f"{VERSIONED_FORMAT!r}",
-                    "$.metadata.grift_version",
-                )
-            )
+    if metadata.get("grift_version") != VERSIONED_FORMAT:
+        # A format this importer does not read: the importer's preflight refuses it, naming it.
         return outcome
 
     plan, needed = _read_header(document, outcome)
@@ -476,10 +452,10 @@ def upgrade_document(document: Any) -> UpgradeOutcome:
 def build_header(document: Any, *, using: str = "default", unversioned: bool = False) -> dict[str, Any]:
     """The ``metadata`` of a document this grid writes: the format, the spine and every type's version.
 
-    With ``unversioned``, the header of a format ``"0"`` document restated at ``"1"`` (``tap_grid.grift.
-    restamp``): what such a document's records are at, which is the spine and every type at version 1
-    (rule 11), whatever this grid is at now. The types listed are the same ones, from the same reading
-    of the document, so the exporter and the restamp cannot disagree about which types a header names.
+    With ``unversioned``, a header that states the spine and every type the document carries at
+    version 1, whatever this grid is at now: what tests use for a hand-built document whose records
+    are written at version 1. The types listed are the same ones, from the same reading of the
+    document, as the exporter's.
 
     The spine version is the one the database records, and each type's is the version applied to
     this grid's rows, read from the catalog in one query (rule 6 of ``req-grift-header-versions``).

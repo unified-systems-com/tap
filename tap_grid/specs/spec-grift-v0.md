@@ -353,10 +353,6 @@ These schemas are normative for structure and basic field validation. Model-spec
       },
       "allOf": [
         {
-          "if": { "properties": { "grift_version": { "const": "0" } }, "required": ["grift_version"] },
-          "then": { "properties": { "spine_version": false, "type_versions": false } }
-        },
-        {
           "if": { "properties": { "grift_version": { "const": "1" } }, "required": ["grift_version"] },
           "then": { "required": ["spine_version", "type_versions"] }
         }
@@ -622,8 +618,8 @@ The top-level object contains exactly these keys:
 
 `metadata` contains:
 
-- `grift_version`: string, required. `"1"` states versions; `"0"` is the earlier form, which states none
-- `spine_version`, `type_versions`: required at `"1"`, refused at `"0"` (`req-grift-header-versions`)
+- `grift_version`: string, required. `"1"`, which states versions, is the one format read; `"0"`, the earlier form, which states none, is refused like any unknown format (`req-grift-header-versions` rule 12)
+- `spine_version`, `type_versions`: required at `"1"` (`req-grift-header-versions`)
 
 `_reserved` contains:
 
@@ -642,7 +638,9 @@ Unknown top-level keys are invalid.
 ```json
 {
   "metadata": {
-    "grift_version": "0"
+    "grift_version": "1",
+    "spine_version": 2,
+    "type_versions": {}
   },
   "_reserved": {},
   "batches": []
@@ -654,7 +652,9 @@ Unknown top-level keys are invalid.
 ```json
 {
   "metadata": {
-    "grift_version": "0"
+    "grift_version": "1",
+    "spine_version": 2,
+    "type_versions": { "batch": 2, "character": 1, "WIELDS": 1 }
   },
   "_reserved": {},
   "batches": [
@@ -1343,20 +1343,20 @@ Status: `In Development`
 A document says which definitions wrote it. Beside `grift_version`, which says how to parse the file, the header carries the version of the spine and the version of every type the document carries. An importer uses them to upgrade older records before it validates them, and to refuse a document written by definitions newer than its own. What the versions are and how an import acts on them is specified in `spec-grid-entity.md` (`req-grid-entity-model-version`, `req-grid-entity-spine-version`); this requirement specifies only how they are written in the document.
 
 #### Status Details
-In Development. Rules 1 to 12 are built in core: format `"0"` is refused by default, `GRIFT_VERSION` is `"1"`, and no committed core document states `"0"`. The plugin producers that build documents in code have moved too, each in its own release (below); what is left is the fleet nightly passing against this core. Issue# 1284 - tap records the rulings, among them the one on format `"0"` (2026-11-22) and the default flip (Q65b, 2026-11-25); Issue# 1288 - tap tracks moving the fleet.
+In Development. Rules 1 to 12 are built in core: format `"0"` is refused and its reader is gone, `GRIFT_VERSION` is `"1"`, and no committed core document states `"0"`. The plugin producers that build documents in code have moved too, each in its own release (below); what is left is the fleet nightly passing against this core. Issue# 1284 - tap records the rulings, among them the one on format `"0"` (2026-11-22) and the default flip (Q65b, 2026-11-25); Issue# 1288 - tap tracks moving the fleet.
 
 Built:
 
-- The schema (`tap_grid/schemas/grift-document.schema.json`): `spine_version` and `type_versions` are properties of `metadata`, each value an integer of 1 or more; at `grift_version` `"1"` both are required, at `"0"` both are refused, and `metadata` still refuses an unknown key.
+- The schema (`tap_grid/schemas/grift-document.schema.json`): `spine_version` and `type_versions` are properties of `metadata`, each value an integer of 1 or more; at `grift_version` `"1"` both are required, and `metadata` still refuses an unknown key. The schema no longer describes format `"0"`; the importer refuses it before the schema matters.
 - The exporter writes `grift_version` `"1"` with both fields (`build_header` in `tap_grid/grift/upgrade.py`): the spine version the database records, and for every type the document carries or names the version the type catalog records as applied. `build_header` is also the call for any producer that builds a document in code.
-- The importer reads `"1"`, and `"0"` only under `TAP_REQUIRE_GRIFT_VERSIONS=0`. At `"1"` a missing `spine_version`, and a carried or named type with no entry in `type_versions`, refuse the document with `version_unstated`, naming what is missing, before validation and before anything is written. A format it does not read is refused with `unsupported_grift_version`, naming the version given and the versions read.
+- The importer reads `"1"` only (`FORMATS_READ` in `tap_grid/grift/upgrade.py`). At `"1"` a missing `spine_version`, and a carried or named type with no entry in `type_versions`, refuse the document with `version_unstated`, naming what is missing, before validation and before anything is written. A format it does not read is refused with `unsupported_grift_version`, naming the version given and the versions read.
 
 What moved, and why the requirement is not Implemented:
 
-- The refusal is the default (rule 12). With no switch set, a document stating `"0"` is refused with `unsupported_grift_version`, naming the version, and writes nothing. `TAP_REQUIRE_GRIFT_VERSIONS=0` reads it again, as rule 11 says: an operator's way back for an instance pinned to a plugin release that still ships or builds one. `GRIFT_VERSION`, which the importer records in its batch provenance, is `"1"`.
-- Core's committed documents are restated at `"1"` by `manage.py restamp_grift PATH ... [--out FILE] [--check]` (`tap_grid/grift/restamp.py`), on a document or a directory of `*.grift.json`. It restates a `"0"` document with `spine_version` 1 and a `type_versions` entry of 1 for every type the document carries or names, which is what rule 11 reads a `"0"` document as, listed by the exporter's own `build_header` (`unversioned=True`). Only the text of the top-level `metadata` value changes; every record is left byte for byte. A document already at `"1"` is left alone, and with `--check` reported; a document naming a type nothing installed registers is refused, naming it; `--check` writes nothing and exits non-zero while a document would change. Tested in `tap_grid/tests/test_grift_restamp.py`. The batch-corpus runner (`tap_grid/batch_corpus/runner.py`), the one producer in core that built a `"0"` document in code, states its header with `build_header`.
-- The plugin repositories' committed documents were restamped in their own releases (Issue# 1288 - tap). The producers that build a document in code state `"1"` with `build_header` from these releases on, read 2026-11-25: aws-core v0.9.1, anchore v0.1.10, compliance-core v0.8.15, fedramp-20x-ksi v0.4.5, fedramp-20x-vdr v0.1.8, github-core v0.14.3, grid-fixtures v0.3.6, grype v0.1.3, gryphon-playground v0.6.6, qualys v0.12.1, samsite v0.2.8 and zizmor v0.2.2. An instance pinned to an earlier release of one of them needs `TAP_REQUIRE_GRIFT_VERSIONS=0` for that plugin's collections to import.
-- Rule 11's deadline is reached by the same release: it raises the spine to version 2 and `batch`, `collection_job`, `schedule` and `schedule_fire` to version 2 (`req-grid-entity-spine-copies`, and the `NO_EVENT_TIME` declarations: rule 31 of `req-grid-entity-event-time`, ruled 2026-11-23 on Issue# 1284 - tap: Q45a for `batch` and `collection_job`, Q58a for `schedule` and `schedule_fire`). Every link those versions add is a step that returns a record unchanged, so a `"0"` document read with no upgrade still lands what it would have; but from this release on the reading of `"0"` as version 1 is a statement about the document, not about the grid, and the restamp and the default refusal belong in this release, not a later one.
+- The refusal is the only reading (rule 12). A document stating `"0"` is refused with `unsupported_grift_version`, naming the version and the version read, and writes nothing. The way back that `TAP_REQUIRE_GRIFT_VERSIONS=0` gave, and the reader behind it, were removed at the compatibility floor (`COMPAT_FLOOR` in `tap/compat_floor.py`, 0.6.0): from that release no supported instance is pinned to a plugin release that ships or builds a `"0"` document. `GRIFT_VERSION`, which the importer records in its batch provenance, is `"1"`.
+- Core's committed documents were restated at `"1"` in 0.5.0 by `manage.py restamp_grift`, a one-time tool that is removed with the reader: no supported document is at `"0"` for it to restate. A document still at `"0"` is re-exported from a grid at the floor or later. `tap_grid/tests/test_grift_versions.py` checks that every committed core document states `"1"` with both fields. The batch-corpus runner (`tap_grid/batch_corpus/runner.py`), the one producer in core that built a `"0"` document in code, states its header with `build_header`.
+- The plugin repositories' committed documents were restamped in their own releases (Issue# 1288 - tap). The producers that build a document in code state `"1"` with `build_header` from these releases on, read 2026-11-25: aws-core v0.9.1, anchore v0.1.10, compliance-core v0.8.15, fedramp-20x-ksi v0.4.5, fedramp-20x-vdr v0.1.8, github-core v0.14.3, grid-fixtures v0.3.6, grype v0.1.3, gryphon-playground v0.6.6, qualys v0.12.1, samsite v0.2.8 and zizmor v0.2.2. An earlier release of one of them is below the compatibility floor and is refused at load (`req-tap-plugin-extdev-compat-floor-4`).
+- Rule 11's deadline is reached by the same release: it raises the spine to version 2 and `batch`, `collection_job`, `schedule` and `schedule_fire` to version 2 (`req-grid-entity-spine-copies`, and the `NO_EVENT_TIME` declarations: rule 31 of `req-grid-entity-event-time`, ruled 2026-11-23 on Issue# 1284 - tap: Q45a for `batch` and `collection_job`, Q58a for `schedule` and `schedule_fire`). Every link those versions add is a step that returns a record unchanged, so a `"0"` document read with no upgrade still landed what it would have; but from that release on the reading of `"0"` as version 1 was a statement about the document, not about the grid, and the restamp and the default refusal belonged in that release. The reader itself is gone at the floor (rule 12).
 
 #### Implementation
 
@@ -1385,8 +1385,8 @@ What moved, and why the requirement is not Implemented:
 8. The versions describe the document's source. An importer does not store them on any row. Its batch records what it upgraded (`req-grid-entity-model-version` rule 26).
 9. Both fields are added to the `metadata` schema as required properties, and `metadata` continues to refuse unknown keys.
 10. Adding the two fields moves `grift_version` from `"0"` to `"1"`. An importer refuses a document whose `grift_version` it does not know, naming the version it was given and the versions it reads. An importer built before this requirement therefore refuses a new document for a reason it can state, the format version, and not for an unknown key.
-11. A document at format `"0"` states no versions. While it is read, it is read as the spine and every type it carries at version 1, with no upgrade. That reading is true only while no type and no spine is above version 1, so it ends, at the latest, before any type anywhere is raised to version 2.
-12. Format `"0"` is read until the fleet is moved, and refused after. The refusal names the version, and it is the default: a document stating `"0"` is refused with no switch set. `TAP_REQUIRE_GRIFT_VERSIONS=0` reads it again, as rule 11 says, for an instance pinned to a plugin release that still ships or builds one; it is an operator's way back, and no committed document or producer relies on it. The base-model release (Issue# 1288 - tap) moves the fleet: every committed document in core and in the plugin repositories is restamped `"1"` with both fields, every collector that builds a document in code states them, core's `GRIFT_VERSION` constant moves to `"1"`, and each plugin's tap floor is raised to a core that reads `"1"`. With that release the refusal becomes the default.
+11. A document at format `"0"` states no versions. While it was read (until the compatibility floor, rule 12), it was read as the spine and every type it carries at version 1, with no upgrade. That reading is true only while no type and no spine is above version 1, and spine and `batch` have been at version 2 since 0.5.0, so it is not read at all now.
+12. Format `"0"` was read until the fleet was moved, and refused after: from 0.5.0 by default, with `TAP_REQUIRE_GRIFT_VERSIONS=0` as an operator's way back, and from the compatibility floor (`COMPAT_FLOOR`, 0.6.0) always. A document stating `"0"` is refused like any format the importer does not read, naming the version given and the version read, and writes nothing. No switch reads it, `manage.py restamp_grift` is gone, and a document still at `"0"` is re-exported from a grid at the floor or later. The base-model release (Issue# 1288 - tap) moved the fleet: every committed document in core and in the plugin repositories was restamped `"1"` with both fields, every collector that builds a document in code states them, core's `GRIFT_VERSION` constant moved to `"1"`, and each plugin's tap floor was raised to a core that reads `"1"`.
 
 #### Acceptance Criteria
 
@@ -1398,7 +1398,7 @@ What moved, and why the requirement is not Implemented:
 | req-grift-header-versions-4 | Absent Is Refused | Implemented | A document with no `spine_version`, or carrying a type with no `type_versions` entry, is refused, names what is missing and writes nothing. | Code `version_unstated`, at format `"1"` |
 | req-grift-header-versions-5 | Not Stored On Rows | Implemented | After an import no entity or typed row holds the document's stated versions; the import's batch names what was upgraded. | The batch's importer provenance holds `upgraded` |
 | req-grift-header-versions-6 | Format Version Moves To 1 | Implemented | An export states `grift_version` `"1"`. An importer refuses a format it does not read, naming the version given and the versions it reads. | An importer that reads only `"0"` is the released one, not run here |
-| req-grift-header-versions-7 | Format 0 Is Read Only When Asked | Implemented | A document stating `"0"` is refused, naming the version, and writes nothing; with `TAP_REQUIRE_GRIFT_VERSIONS=0` it imports with no upgrade and no version refusal. | The default flipped with Issue# 1284 - tap |
+| req-grift-header-versions-7 | Format 0 Is Refused | Implemented | A document stating `"0"` is refused, naming the version and the version read, and writes nothing, whether or not `TAP_REQUIRE_GRIFT_VERSIONS` is set; no switch reads it. | The default flipped with Issue# 1284 - tap; the switch and the reader were removed at the compatibility floor (0.6.0). Was "Format 0 Is Read Only When Asked" |
 | req-grift-header-versions-8 | The Fleet States Its Versions | Implemented | No committed GRIFT document in core states `"0"`, `GRIFT_VERSION` is `"1"`, and a document stating `"0"` is refused with no switch set. | Core half; Issue# 1288 - tap. `tap_web/data/entity-viewer.grift.json` and `entity-editor.grift.json` are synthetic-page subgraph descriptors read by `tap_web.synthetic.load_subgraph`, not batch documents; no importer reads them. The plugin producers that build documents in code move in their own releases |
 
 ## Write Sections
