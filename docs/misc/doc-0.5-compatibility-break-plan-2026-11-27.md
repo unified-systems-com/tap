@@ -1,7 +1,7 @@
 ---
 title: 0.5.0 Compatibility Break Plan
 date: 2026-11-27
-status: proposal
+status: plan
 audience:
   - developer
   - llm
@@ -14,7 +14,7 @@ related:
   - docs/misc/doc-0.5-ci-review-2026-11-27.md
 ---
 
-> This is a snapshot of the claude.ai doc at revision 32, written by the hard-things and make-it-fast sessions after Codex reviewed revision 24. It is kept here for the record. At the time of this snapshot, none of its decisions had been ruled on. The two make-it-fast reports under Sources are committed beside this file. Their links below point to those copies, not to the original local handoff paths. Where the plan says Codex reviewed it, or that review findings "held", that is the authors' account. The review itself was run outside this repository and is not committed here, so treat those statements as narrative, not evidence. The plan's claims about the code cite file:line and can be checked directly.
+> This is a snapshot of the claude.ai doc at revision 49, written by the hard-things and make-it-fast sessions. It is kept here for the record. George ruled on it on 2026-11-28, as the dated "Ruled" line under Decisions records: D1–D14 yes, and the five inventory calls as recommended. R's version number was still open at the time of this snapshot, and the build waits on cares-config (D10). The two make-it-fast reports under Sources are committed beside this file, at their reviewed commit `21e4e525`; Order of work step 2 re-runs both before anything is deleted. Their links below point to those copies, not to the original local handoff paths. Where the plan says Codex reviewed it, or that review findings "held", that is the authors' account. The review itself was run outside this repository and is not committed here, so treat those statements as narrative, not evidence. The plan's claims about the code cite file:line and can be checked directly.
 
 # 0.5.0 Compatibility Break Plan
 
@@ -25,6 +25,10 @@ No production database exists yet, only our local session stacks, so TAP resets 
 ## Decisions
 
 Fourteen rulings settle the plan, and I recommend yes to each. R is the reset release (D11). D12–D14, and the revised D5 and D6, come from Codex's review of PR #1397 (hard-things r198); each of its six findings held against the code. The five open rows from the code inventory follow below.
+
+**Sequencing (r199).** The plan runs after cares-config's collector, run-record and emitter work has merged and its plugin adoption wave has finished. That work needs nothing the plan deletes. Its `tap_cares` migrations 0005–0007 fold into the cares baseline. Its record-version raises become the R floors. It adds no inherited field and no plugin column (req-tap-cares-runconfig-traceability-4), so D12 is unaffected. The regscale plugin has no migrations, so its reset is only a floor raise. The changes this makes are in D10, D11, One floor and Order of work.
+
+**Ruled 2026-11-28 by George.** D1–D14: yes. The five inventory calls: as recommended. R's version number is still open (hard-things Q87; v0.6.0 recommended). The build starts once cares-config's work has merged (D10).
 
 | ID | Decision | Recommendation |
 | --- | --- | --- |
@@ -37,8 +41,8 @@ Fourteen rulings settle the plan, and I recommend yes to each. R is the reset re
 | D7 | `product-health` boots its products from the models, following D3. | Yes. Otherwise it is the last from-zero replay outside the triggers. |
 | D8 | Delete the 23 delete-at-0.5 paths in one series of PRs. | Yes. Each is cited and has no live caller. |
 | D9 | Merge the nine CI duplications. Images are pulled or built one way: the provenance-verified way. | Yes. Today one copy skips the attestation check. |
-| D10 | Rule now, build in the next hard-things session after the Monday regscale work. The reset is a fleet pass, run by agents as wave 3 was. The 360-minute limit stays until D6 lands, then gitlab and anchore return to the 90-minute default. | Yes. None of this is on the Monday path. |
-| D11 | R is v0.5.1. v0.5.0 is marked superseded: its database and plugin floors are not supported. | Yes. It keeps 0.5 as the line you named. A reset breaks 0.5.0, so 0.6.0 would be the strict semver choice, but nothing runs 0.5.0. |
+| D10 | Rule now. Build once cares-config's collector, run and emitter work has merged and its plugin adoption wave has finished. The reset is a fleet pass, run by agents as wave 3 was. The 360-minute limit stays until D6 lands, then gitlab and anchore return to the 90-minute default. | Yes. It keeps the reset off cares-config's critical path, and the baselines then capture cares-config's final schema instead of chasing it. |
+| D11 | R is the first release that carries the reset; I recommend v0.6.0. v0.5.1 is being cut now (release PR #1395), and the cares-config work ships in later 0.5.x releases. Every release before R is superseded: its database and plugin floors are not supported. | Yes. 0.5.1 is taken, and a floor partway through the 0.5 line would leave some 0.5 releases supported and the earlier ones not. A new minor marks the break where semver puts it, which Codex also suggested. |
 | D12 | The storage shape every TAP model inherits (BaseModel, its history models and the spine copies) is a plugin contract from R. Approved shared-field changes land in the reset. A later change either carries a core-owned upgrade for existing plugin tables or is declared a compatibility break; raising a model version or a plugin floor does not count. CI adds a row that runs an unchanged released plugin wheel on newer core against an upgraded database, starting from a pinned product composition. | Yes. Today a shared field forces every plugin to regenerate migrations and release (tap\_grid/spine\_copies.py:471), and a reset does not remove that coupling. |
 | D13 | Every migration effect the models cannot carry (RunSQL, a RunPython that seeds rows, a trigger) names its fresh-install treatment in the same PR. The reset carries every such effect of the deleted chains into the baseline or a shared init hook. From-zero triggers widen beyond Django's pin to every migration-bearing dependency and to shared init code, such as the spine-copy triggers. | Yes. The model build refuses RunSQL and skips RunPython (tap\_boot/model\_schema.py), so with D3 as the default an unnamed effect is lost on every fresh install. |
 | D14 | The compatibility promise is written down. From R, TAP keeps the supported plugin and service APIs, GRIFT and model-version evolution, the boot and manifest formats, and the meaning of persisted data. A bumped version with a refusal is error handling, not compatibility. | Yes. Without a definition, each check decides for itself what compatible means. |
@@ -69,10 +73,10 @@ Each refusal is explicit and names what to do, under the explicit-over-silent ru
 
 ## One floor
 
-One constant, `COMPAT_FLOOR = "0.5.1"` (R), read by every check below, replaces five checks that would otherwise each pick their own minimum.
+One constant, `COMPAT_FLOOR = R` (R's version, written in when R is cut), read by every check below, replaces five checks that would otherwise each pick their own minimum.
 
 - **Boot, schema.** One shared preflight, used by the entrypoint, `cold_boot_gate` and every supported init or migrate path, reads `django_migrations` before choosing a road. It covers only the TAP-owned apps, core's and each installed plugin's. Django's `auth`, `contenttypes` and other third-party apps keep their own migration names and are never checked. Per app: an app with rows but none from its recognised baseline lineage (`0001_baseline`, or a later squash that replaces it) is refused, naming the floor and the reload command. An app with no rows is a fresh install of that app, such as a plugin added to an existing R database, and migrates normally. The existing refusal of a database newer than the code stays. The new name matters: every core app already has a `0001_initial`, so a reset that reused that name would be read as already applied on an old database. The check runs before the `migrate_from_models` branch, because that branch runs plain `migrate` on any non-empty database (req-boot-schema-from-models-2).
-- **Records.** `tap_grid/model_links.py` and `tap_cares/model_links.py` drop their v1→v2 steps and refuse a record below the version its type had at R. The floor is per type: a type added after R, such as the coming RunConfiguration, starts at its own v1 and is never refused for it. The link validator changes with them: `declaration_problems` (`tap_grid/version_links.py:158`) requires a link from version 1, so a type whose oldest version is 2 is still refused today; the chain must start at the type's floor. This interacts with req-grid-entity-model-version-10 and -14.
+- **Records.** `tap_grid/model_links.py` and `tap_cares/model_links.py` drop their v1→v2 steps and refuse a record below the version its type had at R. The floor is per type: a type added after R, such as the coming RunConfiguration, starts at its own v1 and is never refused for it. The link validator changes with them: `declaration_problems` (`tap_grid/version_links.py:158`) requires a link from version 1, so a type whose oldest version is 2 is still refused today; the chain must start at the type's floor. cares-config raises several cares types before R: collector to 2; collection\_job, schedule and schedule\_fire to 3; and the SCHEDULED\_TARGET edge to 2. It also adds RunConfiguration and the emitter types at 1. Those versions become their floors, so the links cares-config adds are deleted at the reset too, and the floor covers edge types as well as node types. This interacts with req-grid-entity-model-version-10 and -14.
 - **GRIFT.** Format "0" and its restamp are deleted. Rule 11 (spec-grift-v0.md:1388) assumes nothing is above version 1, but spine and batch have been at version 2 since 0.5.0, so the format "0" reader may already misread.
 - **Plugins.** `tap/ci_harness.py:150-158` refuses a `requires_tap` floor or `latest_ref` below the floor, with the reason. `plugin-release-sbom.yml` refuses the same floor at release. Preboot enforces it at load too: `_requires_tap_gate` (`tap/preboot.py:1089`) skips a plugin that declares no `requires_tap`, and now refuses it, as well as a floor below R. Before R exists, plugin candidates are tested through an explicit candidate-harness override, because plugin CI requires the floor to resolve to a released tag.
 - **Separate identifiers.** The release version, the migration lineage, the GRIFT format and each type's model version are related boundaries with different identifiers. `COMPAT_FLOOR` names the release, and each check maps it to its own identifier as it stood at R.
@@ -107,7 +111,7 @@ How the reset is built:
 1. Precondition: `makemigrations --check` is clean at core head, and in each plugin at its head, so the models equal the end state of the chain being deleted.
 2. Core: delete each app's migrations and generate `0001_baseline` from the models. The 8 core files with RunPython (tap\_grid 0005, 0010, 0012 and 0023; tap\_cares 0003; tap\_web 0002 and 0003; tap\_viz 0002) are dropped. Nightly parity already shows a model-built database has the same rows as a migrated one, so they add nothing to an empty database. Any `CreateExtension` moves into the baseline.
 3. Prove it: a model build and a from-zero migrate of the baselines must match on schema, rows and recorded migrations. Then cut R.
-4. Plugins, in migration-dependency order: the `*_core` plugins first (compliance\_core, computing\_core, identity\_core and the rest), then their dependents. In each one, delete the chain and generate `0001_baseline` depending on the `0001_baseline` of each app it depends on, which must already be released or pinned to its reset branch. Set `requires_tap >= 0.5.1` and release. Agents prepare all the plugin PRs against core's branch before core merges, so the window in which plugin nightlies are red against core main is the time it takes to merge and release them. The pilot, run end to end first, is the first core plugin in that order, or gitlab-tap if it has no plugin dependencies.
+4. Plugins, in migration-dependency order: the `*_core` plugins first (compliance\_core, computing\_core, identity\_core and the rest), then their dependents. In each one, delete the chain and generate `0001_baseline` depending on the `0001_baseline` of each app it depends on, which must already be released or pinned to its reset branch. Set `requires_tap >= R` and release. Agents prepare all the plugin PRs against core's branch before core merges, so the window in which plugin nightlies are red against core main is the time it takes to merge and release them. The pilot, run end to end first, is the first core plugin in that order, or gitlab-tap if it has no plugin dependencies.
 5. Reload every local session stack and the CI fixture plugins (grid-fixtures-tap and the core\_ci fixtures).
 
 ## CI after 0.5
@@ -128,9 +132,9 @@ No job in any of the 17 workflows tests an upgrade from an older release today, 
 | plugin-nightly (owner-issue) | Night verdict | Re-key to the new row |
 | plugin-release-sbom | Nothing checks `requires_tap` | Refuses a floor below `COMPAT_FLOOR` |
 
-No baseline database exists anywhere, so the upgrade lane mints one each run from R's released images. For core that costs about what today's job does, 75–112 s. Once the plugin floors are at R (0.5.1), the old-harness fallbacks in plugin-ci (821-822, 838-842, 586) never fire and are deleted.
+No baseline database exists anywhere, so the upgrade lane mints one each run from R's released images. For core that costs about what today's job does, 75–112 s. Once the plugin floors are at R, the old-harness fallbacks in plugin-ci (821-822, 838-842, 586) never fire and are deleted.
 
-The populated fixture (D6) is built once per supported source release, through that release's own service and GRIFT surface, and kept as a versioned CI artifact. Its meaning check compares timestamps too; only the columns a migration declares it transforms are exempt.
+The populated fixture (D6) is built once per supported source release, through that release's own service and GRIFT surface, and kept as a versioned CI artifact. It includes cares-config's records (run configurations with their history and revision pins, schedules that target them, run records, emitters and emission jobs), and it checks the history invariant: a record's history count equals its version. Its meaning check compares timestamps too; only the columns a migration declares it transforms are exempt.
 
 ## Compatibility code
 
@@ -152,6 +156,8 @@ The deletions amend six specs: spec-tap-boot-bootstrap, spec-tap-plugin-architec
 
 The review found nine pieces of CI written more than once; each becomes one shared step or action (D9).
 
+cares-config already merges one more: a shared `install-gitleaks` action, used by core-ci and product-lines. It also adds a post-boot credential scan of the instance's log and database to core-ci, which the merged boot-and-health step must keep.
+
 | Duplication | Copies | Why it matters |
 | --- | --- | --- |
 | Web image pull-or-build | `ci-web-image/action.yml:24-58` and `plugin-ci.yml:571-709` | One checks no attestation and tries once; the other verifies provenance and tries three times. Keep the verified one |
@@ -168,12 +174,12 @@ The review found nine pieces of CI written more than once; each becomes one shar
 
 Everything up to R ships as one release candidate, reviewed in several PRs. The refusal then never lands before the baselines it looks for, and R is not cut until its upgrade harness has run. Earlier drafts put the refusal first, which would have refused databases freshly made by the same code, since they still record `0001_initial`.
 
-1. Rulings on D1–D14 and the five inventory calls.
-2. Commit make-it-fast's inventory and CI review beside the plan, with their reviewed commit (`21e4e525`), so the deletions follow a published checklist. Then the core PRs for the 23 deletions, in groups by the table above; they need no floor.
+1. Rulings on D1–D14 and the five inventory calls. Then wait for cares-config's collector, run and emitter work to merge and its plugin adoption wave to finish; the plan starts from that main.
+2. Commit make-it-fast's inventory and CI review beside the plan, with their reviewed commit (`21e4e525`), so the deletions follow a published checklist; this is done in tap#1397 (abba46fa). Re-run both against the post-cares-config main before deleting. cares-config rewrote tap\_cares/tasks.py, tap/logging.py, tap\_plugins/validate/service.py, core-ci and product-lines, so line numbers move. The two rows I spot-checked on its branch still hold: the pre-#473 task payload and the plugins.\<slug> logger namespace. Then the core PRs for the 23 deletions, in groups by the table above; they need no floor.
 3. Core PR: the upgrade harness. That is the `upgraded` road in `tap.schema_parity`, the populated fixture and its meaning check, and the stock-versus-shallow comparison on a populated upgrade. Before R exists it runs against the pinned candidate with a representative later migration.
-4. The core candidate branch: the reset to `0001_baseline`, with every RunSQL or seed effect of the deleted chains carried over (D13), together with `COMPAT_FLOOR`, the shared boot preflight, the D3 default flip, the record and GRIFT floors, the version-link validator change and the preboot refusal, with their spec amendments. In parallel, agents prepare every plugin's reset PR against that branch, tested through the candidate-harness override.
+4. The core candidate branch: the reset to `0001_baseline`, with every RunSQL or seed effect of the deleted chains carried over (D13; cares-config's 0005–0007 add four RunPython steps, and each only restamps record versions), together with `COMPAT_FLOOR`, the shared boot preflight, the D3 default flip, the record and GRIFT floors, the version-link validator change and the preboot refusal, with their spec amendments. In parallel, agents prepare every plugin's reset PR against that branch, tested through the candidate-harness override.
 5. Candidate acceptance, observed before anything merges: both fresh-install roads (models and migrate), a restart, the refusal of an old database, a reset plugin added to an existing candidate database, and the unchanged-released-plugin row (D12).
-6. Merge core and cut R (v0.5.1). Then merge and release each plugin in dependency order, the core plugins first.
+6. Merge core and cut R (v0.6.0 recommended, D11). Then merge and release each plugin in dependency order, the core plugins first.
 7. Reload every local session stack and the CI fixtures, and mint R's populated fixture.
 8. Core PR: the CI lanes. That is the core-ci upgrade lane, the product-lines split and gate, the release-gate lanes, the plugin-ci upgrade road and floor refusal, the plugin-nightly row and the plugin-release floor check. Then remove the 360 overrides on gitlab-tap and anchore-tap.
 9. The CI merges (D9), any time after step 8.
