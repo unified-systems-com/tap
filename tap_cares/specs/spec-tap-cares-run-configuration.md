@@ -377,7 +377,7 @@ Every `CollectionJob` and `EmissionJob`, and every batch it writes, records four
 
 A node reaches the configuration it was written under the way it reaches the code version: from its spine pointers `last_changed_batch_id` or `last_observed_batch_id` (`req-grid-entity-batch-pointers`) to the batch, then to the run (`req-tap-cares-collector-version` rule 9), then to the configuration's history row by the recorded `history_id`. A run-minted node reaches it through its `run_id` (`req-tap-cares-run-id`) and the run's owner job.
 
-What is not added: no node gets a configuration field, no plugin table gets a column, and the run carries no hash of the configuration's content. The `history_id` is the pin. The three job columns, and the idempotency key column (`req-tap-cares-runconfig-concurrency`), land in core's tables in the same version record as the collector-version fields, so core 0.5.0 migrates the fleet once.
+What is not added: no node gets a configuration field, no plugin table gets a column, and the run carries no hash of the configuration's content. The `history_id` is the pin. The three job columns, and the idempotency key column (`req-tap-cares-runconfig-concurrency`), land in core's tables in the same version record as the collector-version fields, so the core release that ships run configurations migrates the fleet once.
 
 ### Acceptance Criteria
 
@@ -386,7 +386,7 @@ What is not added: no node gets a configuration field, no plugin table gets a co
 | req-tap-cares-runconfig-traceability-1 | Job Records Four Parts | In Development | After every run, of a collector or an emitter, its job yields the configuration's entity id, the `history_id` and version the task body read, the component's entity id and its code version. | |
 | req-tap-cares-runconfig-traceability-2 | Every Batch Carries Them | In Development | Every batch a run imports, and its lifecycle batch, has `metadata.run_configuration` with the entity id, `history_id` and version, and the component's identity key with its entity id and code version; a caller or a component's document that sets either key itself is refused. | Mirrors `req-tap-cares-collector-version-6`, `-7`. |
 | req-tap-cares-runconfig-traceability-3 | Reached From A Row | Proposed | From a row a run's import last changed, a query reaches the configuration's history row at the revision that run used. | |
-| req-tap-cares-runconfig-traceability-4 | Nothing On Nodes Or Plugin Tables | Proposed | No core or plugin node type gains a configuration field or column; plugin migrations are unchanged by this requirement. | Hard constraint for 0.5.0. |
+| req-tap-cares-runconfig-traceability-4 | Nothing On Nodes Or Plugin Tables | Proposed | No core or plugin node type gains a configuration field or column; plugin migrations are unchanged by this requirement. | Hard constraint for the release that ships run configurations. |
 | req-tap-cares-runconfig-traceability-5 | No Content Hash | Proposed | Neither the job nor the batch records a hash of the settings. | Owner ruling 2026-11-21, Issue# 907 - tap. |
 | req-tap-cares-runconfig-traceability-6 | Reservation Records Its Configuration | In Development | With workers held off from dequeuing, an admitted kickoff's job already carries `run_configuration_id` and no history pin; a second kickoff of the same configuration (with `OVERLAP_WITHIN_CONFIGURATION = False`) sees that reservation and is refused naming it. | |
 
