@@ -59,14 +59,14 @@ def build_socialaccount_providers(
             provider = get_provider(config.type)
         except UnknownProviderType:
             # Unknown types fail immediately (req-tap-auth-providers).
-            raise
+            raise  # TAP-SECRET-FLOW: raised before any secret resolves; it names only the provider type
         try:
             secrets = provider.resolve_secrets(config)
             entry = provider.build_allauth_settings(config, secrets)
         except ProviderError:
             if config.critical_for_boot:
                 # A critical provider that cannot be assembled is a hard error.
-                raise
+                raise  # TAP-SECRET-FLOW: ProviderError is TAP's own, naming scope:key, never a value
             # Non-critical: log loudly and skip — login via this provider is
             # unavailable, but the process still starts (req-tap-auth-providers-6).
             logger.warning(

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7f98d640db42 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/cefb8fc749fd (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/7f98d640db42 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/cefb8fc749fd (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -723,7 +723,9 @@ def _preflight_required_secrets(
         except SecretNotFoundError:
             problem = "missing"
         except SecretError as exc:
-            problem = f"unresolvable ({exc})"
+            from tap.secret_masker import mask
+
+            problem = f"unresolvable ({mask(str(exc))})"
         else:
             if secret.kind != declared.kind:
                 problem = f"kind mismatch (envelope kind '{secret.kind}', declared '{declared.kind}')"

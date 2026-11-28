@@ -603,8 +603,11 @@ def _check_envelope(secret_ref: str, secret_kinds: Any, config_id: uuid.UUID) ->
     try:
         require_secret_kind(secret, secret.kind, data_schema=secret_kinds[secret.kind])
     except Exception as exc:
+        from tap.secret_masker import mask
+
         raise RunConfigurationRefusedAtStart(
-            f"run configuration {config_id}'s envelope {secret_ref}: {exc} (req-tap-cares-runconfig-credential-2)"
+            f"run configuration {config_id}'s envelope {secret_ref}: {mask(str(exc))} "
+            "(req-tap-cares-runconfig-credential-2)"
         ) from None
 
 

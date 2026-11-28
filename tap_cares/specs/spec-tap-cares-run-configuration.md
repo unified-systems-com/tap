@@ -499,7 +499,7 @@ Status: `Proposed`
 
 Before any component code runs, the task body of either kind checks the configuration itself: it resolves, it `CONFIGURES` this component, its `configurability` agrees with the component's declaration, it is valid or migrates (`req-tap-cares-runconfig-schema-migration`), and its envelope resolves to a declared kind (`req-tap-cares-runconfig-credential`). Any failure ends the run `misconfigured` with a `RUN_CONFIGURATION_INVALID` reason and no batch: a collection job fails phase 1 by the standard failure mode (`req-tap-cares-collector-failure-mode`), and an emission closes `failed` with `failure_kind = misconfigured` before `emit` is called and with no attempt record.
 
-A collector's self-test hook becomes `self_test(cls, config)`, receiving the same `CollectorConfig` the run will get; the no-argument form is dropped, since there is always a configuration. This retires the "single ambient configuration" of `req-tap-cares-collector-self-test-15`. An emitter has no core self-test hook today (it checks itself in `emit`, `req-tap-cares-v0-emitter`); if one is added it takes the configuration the same way.
+A collector's self-test hook becomes `self_test(cls, config)`, receiving the same `CollectorConfig` the run will get; the no-argument form is dropped, since there is always a configuration. This retires the "single ambient configuration" of `req-tap-cares-collector-self-test-15`. An emitter's self-test hook (`req-tap-cares-v0-emitter-27`, added 2026-11-28) takes the configuration the same way: `self_test(cls, config)` receives the run's `EmitterConfig`.
 
 Whether a run may start beside others is `req-tap-cares-runconfig-concurrency`.
 
