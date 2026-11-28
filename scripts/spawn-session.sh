@@ -975,8 +975,8 @@ PY
 # TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS=true builds the session's new, empty database
 # from the models and records every migration as applied (req-boot-schema-from-models,
 # tap#1258): seconds instead of replaying every migration. A database that already holds
-# a schema is migrated normally. Prod/customer standups OMIT it, so the default (false)
-# keeps the real migrations there.
+# a schema is migrated normally. Since the 0.6.0 compatibility break this is also the
+# default for every install; the line stays so a dev stack says what it does.
 cat > .env.local <<EOF
 COMPOSE_PROJECT_NAME=tap_$SESSION_NAME
 WEB_PORT=$WEB_PORT

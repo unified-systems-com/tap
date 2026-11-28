@@ -92,15 +92,15 @@ def test_bool_coercion(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
 
 
 @pytest.mark.spec("req-boot-schema-from-models-2")
-def test_schema_from_models_defaults_off_and_follows_env_over_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A real install keeps its migrations unless it opts in; CI/dev opt in through the env."""
+def test_schema_from_models_defaults_on_and_follows_env_over_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every install builds an empty database from the models unless it opts out (D3); the env wins."""
     env = "TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS"
     install: dict[str, object] = {}
     monkeypatch.setattr(preboot, "_read_profile", lambda _pid: {"install": install})
     monkeypatch.setenv(env, "")  # compose's unmapped ${VAR:-} must read as unset, not as false
-    assert preboot.resolve_schema_from_models("any") == preboot.ResolvedVar(False, "default")
-    install["schema_from_models"] = True
-    assert preboot.resolve_schema_from_models("any") == preboot.ResolvedVar(True, "profile")
+    assert preboot.resolve_schema_from_models("any") == preboot.ResolvedVar(True, "default")
+    install["schema_from_models"] = False
+    assert preboot.resolve_schema_from_models("any") == preboot.ResolvedVar(False, "profile")
     monkeypatch.setenv(env, "false")
     assert preboot.resolve_schema_from_models("any") == preboot.ResolvedVar(False, "env")
     monkeypatch.setenv(env, "true")

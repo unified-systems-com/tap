@@ -32,7 +32,7 @@ def _web_env(compose: str) -> dict[str, Any]:
 @pytest.mark.spec("req-boot-schema-from-models-6")
 def test_ci_defaults_on_and_the_dev_compose_passes_it_through_empty() -> None:
     assert _web_env("docker-compose.ci.yml")[ENV] == "${" + ENV + ":-true}"
-    # Empty in the base file: an install that sets nothing keeps its real migrations.
+    # Empty in the base file: an install that sets nothing takes the default, which is on (D3).
     assert _web_env("docker-compose.yml")[ENV] == "${" + ENV + ":-}"
 
 

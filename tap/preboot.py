@@ -1353,19 +1353,20 @@ def _maybe_snapshot(profile: dict[str, Any]) -> Path | None:
 def resolve_schema_from_models(profile_id: str) -> ResolvedVar:
     """Resolve ``install.schema_from_models``: build an empty database from the models (tap#1258).
 
-    Default FALSE on absence, the opposite of the snapshot switch and for the same reason seen
-    from the other side: a real install keeps the real migrations unless its profile or
-    environment says otherwise, while CI and dev stacks opt in through the env override
-    (``TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS``, set by docker-compose.ci.yml and by
-    scripts/spawn-session.sh into .env.local). Read by the entrypoint before it builds the
-    schema and by the cold-boot gate (`req-boot-schema-from-models-2`).
+    Default TRUE on absence, for every install (D3 of the 0.6.0 compatibility break): no install
+    anywhere replays the migration history from zero, so an empty database is built from the
+    models and every other database is checked against the compatibility floor and migrated
+    normally. The profile field or the env override (``TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS``)
+    sets it false, which is how the nightly parity job replays the real migrations. Read by the
+    entrypoint before it builds the schema and by the cold-boot gate
+    (`req-boot-schema-from-models-2`).
     """
     install_section = _read_profile(profile_id).get("install") or {}
     resolved = resolve_var(
         "install",
         "schema_from_models",
         profile_section=install_section,
-        default=False,
+        default=True,
         is_bool=True,
     )
     logger.info("[a7f9] schema_from_models = %s (source: %s)", resolved.value, resolved.source)

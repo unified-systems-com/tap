@@ -417,8 +417,8 @@ fi
 "${TAP_LOCKED[@]}" uv run python manage.py createcachetable || { emit_abort migrate "createcachetable failed"; exit 1; }
 
 # Schema from the models (req-boot-schema-from-models, tap#1258). When the boot variable
-# install.schema_from_models resolves true (TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS — CI and dev
-# stacks set it; a real install keeps the default, false), an EMPTY database gets its tables
+# install.schema_from_models resolves true (TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS or the profile
+# field; the default, true, since the 0.6.0 compatibility break), an EMPTY database gets its tables
 # straight from the models and every migration recorded as applied: seconds, against ~20
 # minutes of replaying the migrations once aws_core is installed. A database that already
 # holds a schema is migrated normally by the same command, so a restart, an upgrade or a
