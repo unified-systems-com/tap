@@ -23,7 +23,7 @@ import pytest
 
 from tap import crypto_bom
 from tap.crypto_providers import FIPS_OPT_OUT, FIPS_OPT_OUTS, Boundary, Disposition
-from tap.spec_trace import code_hash_of
+from tap.spec_trace import code_hash_of, full_code_hash_of
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTIVATION_SCRIPT = REPO_ROOT / "docker" / "activate-fips-system-wide.sh"
@@ -41,8 +41,8 @@ def _digest(body: str, function: str | None = None) -> str:
     """The digest a review of `function` in `body` records (the whole module when None)."""
     tree = ast.parse(body)
     if function is None:
-        return code_hash_of(tree)
-    return code_hash_of(next(n for n in ast.walk(tree) if getattr(n, "name", None) == function))
+        return full_code_hash_of(tree)
+    return full_code_hash_of(next(n for n in ast.walk(tree) if getattr(n, "name", None) == function))
 
 
 @pytest.mark.spec("req-fips-optout-inventory-1")
@@ -214,7 +214,7 @@ def test_every_reviewed_opt_out_carries_a_reason() -> None:
         assert sep and scope and ":" not in path, f"name a file and its function, never a line: {d.artifact}"
         assert len(d.rationale.split()) >= 8, f"{d.artifact}: a reason, not a label"
         assert isinstance(d.count, int) and d.count >= 1, f"{d.artifact}: state how many opt-outs were reviewed"
-        assert d.digest and len(d.digest) == 12, f"{d.artifact}: record the digest of the code that was reviewed"
+        assert d.digest and len(d.digest) == 64, f"{d.artifact}: record the digest of the code that was reviewed"
 
 
 _REVIEWED = (
@@ -260,6 +260,14 @@ def test_an_edit_to_a_reviewed_function_re_arms_its_review(
     assert finding.is_failure is rearmed, finding.detail
     if rearmed:
         assert "reviewed code changed" in finding.detail and "digest" in finding.detail
+
+
+@pytest.mark.spec("req-fips-optout-inventory-4")
+def test_the_review_digest_is_full_length_over_the_claim_stamp_material() -> None:
+    """Full SHA-256, so a collision search is out of reach; same material, so it extends the 12-hex stamp."""
+    unit = ast.parse(_REVIEWED).body[0]
+    assert len(full_code_hash_of(unit)) == 64
+    assert full_code_hash_of(unit)[:12] == code_hash_of(unit)
 
 
 @pytest.mark.spec("req-fips-optout-inventory-4")

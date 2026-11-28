@@ -57,7 +57,7 @@ from tap.crypto_providers import (
     is_optout_propquery,
     system_openssl_boundary,
 )
-from tap.spec_trace import code_hash_of
+from tap.spec_trace import full_code_hash_of
 
 ELF_MAGIC = b"\x7fELF"
 #: Skip reading any single file larger than this (crypto libs are a few MB; a huge blob is not one).
@@ -521,7 +521,7 @@ class _OptOutVisitor(ast.NodeVisitor):
     def _add(self, node: ast.AST, how: str) -> None:
         scope = f"{self.spath}::{'.'.join(self.stack)}"
         artifact = f"{self.spath}:{getattr(node, 'lineno', 0)}"
-        self.findings.append(_optout_finding(artifact, scope, how, code_hash_of(self._unit())))
+        self.findings.append(_optout_finding(artifact, scope, how, full_code_hash_of(self._unit())))
 
     def visit_Call(self, node: ast.Call) -> None:
         for kw in node.keywords:

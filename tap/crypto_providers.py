@@ -391,7 +391,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "not a protection (assessment record §5.1).",
         OPTOUT_RID,
         count=1,
-        digest="a526ea892789",
+        digest="a526ea8927899ddfff0b00d35b2d1d8f727570b48166f17a74f6c178b343e71e",
     ),
     Disposition(
         "django/utils/cache.py::set_response_etag",
@@ -401,7 +401,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "protection. Unreached today (no ConditionalGetMiddleware).",
         OPTOUT_RID,
         count=1,
-        digest="f11a5cc56001",
+        digest="f11a5cc56001ece8806cb1d30ca8d132e0a41352ecdb84ffebafdb6417682f0d",
     ),
     Disposition(
         "django/utils/cache.py::_generate_cache_key",
@@ -411,7 +411,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no cache_page or per-site cache).",
         OPTOUT_RID,
         count=2,
-        digest="5a76288b424e",
+        digest="5a76288b424e787e03c98813cd19184d10786164944334b80230321b3d5ec76a",
     ),
     Disposition(
         "django/utils/cache.py::_generate_cache_header_key",
@@ -421,7 +421,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no cache_page or per-site cache).",
         OPTOUT_RID,
         count=1,
-        digest="140d1016e541",
+        digest="140d1016e5414d9a17bddffb8ae766b34bf39715533cbb493c017d8a2d6c4bed",
     ),
     Disposition(
         "django/core/cache/utils.py::make_template_fragment_key",
@@ -431,7 +431,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no {% cache %} tag).",
         OPTOUT_RID,
         count=1,
-        digest="12dbe3fec24f",
+        digest="12dbe3fec24f106b66a69a4a0e9bf2530ce7dafbb4878a0a461a3f36bbe20812",
     ),
     Disposition(
         "django/core/cache/backends/filebased.py::FileBasedCache._key_to_file",
@@ -441,7 +441,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (TAP uses DatabaseCache).",
         OPTOUT_RID,
         count=1,
-        digest="480e25609183",
+        digest="480e2560918310fa15d7f9949d93a11f83213b887c1b32f84345e0b0b7feadf5",
     ),
     Disposition(
         "django/contrib/staticfiles/storage.py::HashedFilesMixin.file_hash",
@@ -451,7 +451,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "nothing. Unreached today (not ManifestStaticFilesStorage).",
         OPTOUT_RID,
         count=1,
-        digest="b569ff1d6b5c",
+        digest="b569ff1d6b5c6863deff24e55420946da8f9e7c16968b97fdd4904db6b15060c",
     ),
     Disposition(
         "django/test/runner.py::Shuffler._hash_text",
@@ -460,7 +460,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "The test runner hashes test names to derive a shuffle order: test tooling, never on a serving path.",
         OPTOUT_RID,
         count=1,
-        digest="45a4d451c0e1",
+        digest="45a4d451c0e168c66ccb74f9f78dc91b3a756f399a0a0fa8023089509d24f058",
     ),
     Disposition(
         "lark/load_grammar.py::sha256_digest",
@@ -470,7 +470,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "systems as the reason for the flag. A cache key, not a protection.",
         OPTOUT_RID,
         count=1,
-        digest="e7b68b30ee36",
+        digest="e7b68b30ee36fbaca318419af6b21c06f0262f2ffa6e5a1a67c5c09c50821605",
     ),
     Disposition(
         "coverage/misc.py::Hasher.__init__",
@@ -480,7 +480,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "never on a serving path.",
         OPTOUT_RID,
         count=1,
-        digest="e8a9be6f9ca6",
+        digest="e8a9be6f9ca6994c2cf58b0d6e035b48c53326fb2a49ce3a90fb8fd2fe467b59",
     ),
     Disposition(
         "coverage/data.py::hash_for_data_file",
@@ -489,7 +489,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "coverage.py hashes a data file to tell combined runs apart: a development tool, never on a serving path.",
         OPTOUT_RID,
         count=1,
-        digest="2bbea061ac23",
+        digest="2bbea061ac23f712f196015715c56ea418ee1a8698a73f057cdefeae3bd7ded5",
     ),
     Disposition(
         "coverage/files.py::flat_rootname",
@@ -499,7 +499,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "never on a serving path.",
         OPTOUT_RID,
         count=1,
-        digest="2cc7a2d35288",
+        digest="2cc7a2d3528812904de05aa4380ef3f90d021386e54268d193452c08c001c7d3",
     ),
     Disposition(
         "coverage/lcovreport.py::line_hash",
@@ -509,7 +509,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "tool, never on a serving path.",
         OPTOUT_RID,
         count=1,
-        digest="b83788e315a5",
+        digest="b83788e315a5548ea7016f1b1438a5e53a4de9d4573bfb6c8758dea7b83872c7",
     ),
     Disposition(
         "requests/auth.py::HTTPDigestAuth.build_digest_header*",
@@ -521,7 +521,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "does (REACHED_OPT_OUT_TRIPWIRES).",
         OPTOUT_RID,
         count=5,
-        digest="e0ccadadcd5b",
+        digest="e0ccadadcd5b03d693c990df879c5d4e36628cc225ce43496be7d50dee64f172",
     ),
 )
 
