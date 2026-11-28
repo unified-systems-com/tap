@@ -32,7 +32,7 @@ from tap_cares.services.scheduler import (
     evaluate_tick,
     set_schedule_enabled,
 )
-from tap_cares.tests.fakes import BoomCollector, HappyCollector
+from tap_cares.tests.fakes import BoomCollector, HappyCollector, seed_test_configurations
 from tap_grid.models import Batch, Edge
 
 
@@ -46,6 +46,7 @@ def collector(isolate_collector_registry) -> Collector:
         description="Test fixture for scheduler tests.",
     )
     reconcile_collector_nodes()  # materialize the on-grid node (register is read-only)
+    seed_test_configurations()
     return Collector.objects.get(collector_registry="tap_cares.tests.fakes:happy")
 
 
@@ -59,6 +60,7 @@ def boom_collector(isolate_collector_registry) -> Collector:
         description="Test fixture: always-raising collector.",
     )
     reconcile_collector_nodes()  # materialize the on-grid node (register is read-only)
+    seed_test_configurations()
     return Collector.objects.get(collector_registry="tap_cares.tests.fakes:boom")
 
 

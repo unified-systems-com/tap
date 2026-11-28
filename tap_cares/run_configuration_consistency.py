@@ -147,7 +147,6 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
     written = _written_configs(touched, set(rows))
     failures.extend(_write_authority_failures(written, rows, edges_by_config))
 
-    components_touched: set[uuid.UUID] = set()
     for config_id in sorted(live_ids):
         edges = edges_by_config.get(config_id, [])
         live_targets = [to for to, live in edges if live]
@@ -171,11 +170,14 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                     "retargeted; create a new configuration for another component (req-tap-cares-runconfig-edge-3)",
                 )
             )
-        components_touched.update(live_targets)
 
     # One configuration per not-configurable component (req-tap-cares-runconfig-not-configurable-3),
     # and a configuration's configurability agrees with its component (-model-6), counted over the
-    # component's live configurations, not only the touched ones.
+    # component's live configurations. Judged only for the configurations this batch wrote: a batch
+    # that merely touches a collector (every job it runs, say) is not refused because the plugin is
+    # not loaded here or its declaration changed since; that contradiction refuses the run instead
+    # (-mode-switch-2), not every unrelated write.
+    components_touched = {to for cid in written if cid in live_ids for to, live in edges_by_config.get(cid, []) if live}
     for component_id in sorted(components_touched):
         component = _component_for_entity(component_id)
         live_configs = list(
@@ -189,12 +191,12 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
         if component is None or component.declaration is None:
             reason = component.problem if component else f"entity {component_id} is not a collector or emitter"
             for config_id, _ in live_configs:
-                if config_id in live_ids:
+                if config_id in written:
                     failures.append(ConsistencyFailure(config_id, CODE, f"cannot check run configuration: {reason}"))
             continue
         wanted = component.declaration.configurability
         for config_id, configurability in live_configs:
-            if config_id in live_ids and configurability != wanted:
+            if config_id in written and configurability != wanted:
                 failures.append(
                     ConsistencyFailure(
                         config_id,
@@ -206,7 +208,7 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                 )
         if wanted == RunConfigurationConfigurability.NOT_CONFIGURABLE and len(live_configs) > 1:
             for config_id, _ in live_configs:
-                if config_id in live_ids:
+                if config_id in written:
                     failures.append(
                         ConsistencyFailure(
                             config_id,

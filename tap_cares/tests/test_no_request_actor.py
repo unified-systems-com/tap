@@ -42,9 +42,10 @@ from tap_cares.models import (
     ScheduleFireStatus,
 )
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.run_record import configurations_of
 from tap_cares.services import create_schedule, evaluate_tick, run_collection
 from tap_cares.tasks import run_collector
-from tap_cares.tests.fakes import HappyCollector
+from tap_cares.tests.fakes import HappyCollector, seed_test_configurations
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
 from tap_grid.services import _create_node_internal
 
@@ -67,6 +68,7 @@ def _collector(*, scope: str = "tap_cares.tests.fakes", key: str = "happy") -> C
         description="Fixture collector for tap_cares.tests.test_no_request_actor.",
     )
     reconcile_collector_nodes()  # materialize the on-grid node (register is read-only)
+    seed_test_configurations()  # its one configuration, as its plugin's seed would ship it
     return Collector.objects.get(collector_registry=f"{scope}:{key}")
 
 
@@ -85,6 +87,7 @@ def _make_ready_job(collector: Collector) -> str:
             "enqueued_at": now.isoformat(),
             "manual_run": False,
             "manual_run_source": "",
+            "run_configuration_id": str(configurations_of(collector)[0].entity_id),
         },
         # Test setup names its own batch, so the helper also serves the unlabelled
         # production-realism cases (req-grid-service-batch-label-required).

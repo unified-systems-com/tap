@@ -545,6 +545,7 @@ def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
 def run_collection(
     collector: Collector,
     *,
+    run_configuration: Any = None,
     caller_context: CallerContext | None = None,
     manual_run: bool = False,
     manual_run_source: str = "",
@@ -619,6 +620,12 @@ def run_collection(
     # the on-behalf-of delegation alternative is deferred —
     # req-tap-auth-ai-placeholder.)
     from tap_auth.actors import COLLECTOR, get_builtin_actor
+    from tap_cares.run_record import select_configuration
+
+    # Every run has a configuration (req-tap-cares-runconfig-selection-2): the collector's only one,
+    # or the one named. Refused here, before any write. The job records the configuration's id now;
+    # the task body pins the revision it reads at start (-traceability).
+    configuration = select_configuration(collector, run_configuration)
 
     ctx = CallerContext(user=get_builtin_actor(COLLECTOR))
     now = datetime.now(UTC)
@@ -659,6 +666,7 @@ def run_collection(
                 "enqueued_at": now.isoformat(),
                 "manual_run": manual_run,
                 "manual_run_source": manual_run_source,
+                "run_configuration_id": str(configuration.entity_id),
             },
             caller_context=ctx,
         )
@@ -752,6 +760,7 @@ def run_collection(
 def fire_collector_and_await(
     collector: Collector,
     *,
+    run_configuration: Any = None,
     caller_context: CallerContext | None = None,
     run_mode: str = CollectionJobRunMode.FULL,
     manual_run_source: str = "boot",
@@ -773,6 +782,7 @@ def fire_collector_and_await(
     """
     job = run_collection(
         collector,
+        run_configuration=run_configuration,
         caller_context=caller_context,
         manual_run=True,
         manual_run_source=manual_run_source,

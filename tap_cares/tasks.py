@@ -39,6 +39,7 @@ edge, and persists results/summary/self_test in the terminal patch.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -569,6 +570,7 @@ def _report_edge_authority(instance: Any, scoped_batch_id: str, record: Any) -> 
             message_data=dict(claim),
         )
 
+
 def _run_collection_job(
     collector_entity_id: str,
     collection_job_entity_id: str,
@@ -583,26 +585,36 @@ def _run_collection_job(
     `_patch_job` and its GRIFT import through the collector's `submit_grift`, both
     of which inherit that actor from the contextvar.
     """
-    # Task start: RUNNING transition. Patches status + started_at; the
-    # task_result_id is set on the enqueue side in run_collection so this
-    # task body doesn't depend on backend-specific context plumbing.
-    now = datetime.now(UTC)
-    _patch_job(
-        collection_job_entity_id,
-        {
-            "status": CollectionJobStatus.RUNNING.value,
-            "started_at": now.isoformat(),
-        },
-    )
+    # Task start. Before the RUNNING write, resolve what this run is: the Collector node, its loaded
+    # class, and the configuration revision it reads now (req-tap-cares-runconfig-delivery,
+    # req-tap-cares-collector-version rule 3). The RUNNING write records all of it, so the job
+    # names the code and the revision that actually ran. The configuration's row lock is held
+    # only inside take_snapshot and released before any plugin code (-delivery-7). The
+    # task_result_id is set on the enqueue side in run_collection.
+    from tap_cares.run_record import code_identity, take_snapshot
 
-    # Resolve the CollectionJob (for run_mode) and Collector node. A missing
-    # Collector node (deleted between enqueue and pickup) fails the job via
-    # the standard failure mode before phase 1 — self_test never ran, so it
-    # is not written.
     job = CollectionJob.objects.get(entity_id=collection_job_entity_id)
+    snapshot = None
+    identity: dict[str, Any] = {}
     try:
         collector = Collector.objects.get(entity_id=collector_entity_id)
-    except Collector.DoesNotExist as exc:
+        try:
+            cls = get_collector(collector.collector_registry)
+        except Exception:
+            # Not loaded in this worker (an uninstalled plugin, a stale supervisor): the code fields stay
+            # empty and phase 1 fails it with RUNNER_UNAVAILABLE, as before (collector-version rule 3).
+            cls = None
+        if cls is not None:
+            if job.run_configuration_id is None:
+                raise RuntimeError(
+                    f"collection job {collection_job_entity_id} names no run configuration; every run has one "
+                    "(req-tap-cares-runconfig-selection-2)"
+                )
+            snapshot = take_snapshot(job.run_configuration_id, collector)
+            identity = code_identity(cls, collector.collector_registry)
+    except Exception as exc:
+        # A missing Collector node or a configuration refused at start fails the job before
+        # phase 1; self_test never ran, so it is not written.
         _patch_job(
             collection_job_entity_id,
             {
@@ -613,6 +625,25 @@ def _run_collection_job(
             },
         )
         raise
+
+    now = datetime.now(UTC)
+    _patch_job(
+        collection_job_entity_id,
+        {
+            "status": CollectionJobStatus.RUNNING.value,
+            "started_at": now.isoformat(),
+            **(
+                {
+                    "run_configuration_history_id": snapshot.history_id,
+                    "run_configuration_version": snapshot.version,
+                }
+                if snapshot is not None
+                else {}
+            ),
+            **identity,
+        },
+    )
+    job.refresh_from_db()
 
     # ------------------------------------------------------------------
     # Phase 1 — self-test. Default-on gate for every CollectionJob
@@ -674,9 +705,16 @@ def _run_collection_job(
         # Resolve the collector class and instantiate. The instance owns its
         # own accumulator state (self.results, self._produced_batches, self.summary).
         cls = get_collector(collector.collector_registry)
+        if snapshot is None:  # unreachable: phase 1 fails a run whose class is not loaded
+            raise RuntimeError("no run-configuration snapshot was taken for this run")
         config = CollectorConfig(
             collector_entity_id=collector.entity_id,
-            collection_job_entity_id=collection_job_entity_id,
+            collection_job_entity_id=uuid.UUID(str(collection_job_entity_id)),
+            run_configuration_entity_id=snapshot.entity_id,
+            run_configuration_history_id=snapshot.history_id,
+            run_configuration_version=snapshot.version,
+            settings=snapshot.settings,
+            secret_ref=snapshot.secret_ref,
         )
         instance = cls(config)
         # Run the collector. It accumulates results/_produced_batches/summary on

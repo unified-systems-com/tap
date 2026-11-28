@@ -1,28 +1,112 @@
-"""Fake CollectorBase subclasses used in tap_cares tests."""
+"""Fake CollectorBase subclasses used in tap_cares tests, and the seed a real plugin would ship.
+
+Every run has a configuration (req-tap-cares-runconfig-selection-2), so a fake that tests run is
+declared like a real collector (`NotConfigurable`) and gets its one configuration the way a
+plugin's seed delivers it (`seed_test_configurations`).
+"""
 
 from __future__ import annotations
 
-from tap_cares.collectors import CollectorBase
+import uuid
+from typing import ClassVar, cast
+
+from tap_cares import NOT_CONFIGURABLE
+from tap_cares.collectors import CollectorBase, CollectorConfig
 
 
-class HappyCollector(CollectorBase):
+class NotConfigurable:
+    """The declarations of a collector with nothing to configure and no overlapping runs."""
+
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+
+
+class HappyCollector(NotConfigurable, CollectorBase):
     """A collector whose run() always succeeds."""
 
-    runs: list[str] = []
+    runs: ClassVar[list[str]] = []
 
     def run(self) -> None:
         HappyCollector.runs.append(str(self.config.collection_job_entity_id))
 
 
-class BoomCollector(CollectorBase):
+class BoomCollector(NotConfigurable, CollectorBase):
     """A collector whose run() always raises."""
 
     def run(self) -> None:
         raise RuntimeError("boom from BoomCollector")
 
 
-class _UnregisteredCollector(CollectorBase):
+class _UnregisteredCollector(NotConfigurable, CollectorBase):
     """A collector class that is intentionally never registered."""
 
     def run(self) -> None:
         return None
+
+
+def seed_test_configurations() -> list[uuid.UUID]:
+    """Give every registered not-configurable collector without one its seeded configuration.
+
+    Written as its plugin's own seed would be (`tap_grid.seed_scope`, the registry scope as the
+    plugin), so the same rules apply as in production. Call it after `reconcile_collector_nodes()`.
+    Returns the ids written.
+    """
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.models import Collector
+    from tap_cares.registry import collector_registry
+    from tap_cares.run_configuration import check_declaration
+    from tap_cares.run_record import configurations_of
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.seed_scope import plugin_seed_scope
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    written: list[uuid.UUID] = []
+    actor = get_builtin_actor(BOOTLOADER)
+    for collector in cast("list[Collector]", list(Collector.objects.all())):
+        key = collector.collector_registry
+        try:
+            declaration = check_declaration(collector_registry.get(key))
+        except Exception:
+            continue  # unregistered in this process, or undeclared: nothing a seed would ship
+        if declaration.configurable or configurations_of(collector):
+            continue
+        config_id = uuid.uuid7()
+        ops = [
+            WriteOperation(
+                verb="create_node",
+                type_slug="run_configuration",
+                entity_id=config_id,
+                payload={"name": key, "configurability": "not_configurable", "settings": {}},
+            ),
+            WriteOperation(
+                verb="create_edge", from_target=config_id, to_target=collector.entity_id, edge_type="CONFIGURES"
+            ),
+        ]
+        with acting_as(actor), plugin_seed_scope(key.split(":", 1)[0]):
+            result = write_batch(
+                ops,
+                caller_context=CallerContext(user=actor),
+                batch_name=f"test seed: {key}",
+                batch_description="The configuration a plugin's seed would ship (tap_cares tests)",
+            )
+        if not result.success:
+            raise AssertionError(f"seeding {key}'s configuration failed: {[r.errors for r in result.results]}")
+        written.append(config_id)
+    return written
+
+
+def fake_config(
+    *, collector_entity_id: uuid.UUID | None = None, collection_job_entity_id: uuid.UUID | None = None
+) -> CollectorConfig:
+    """A CollectorConfig for a collector built by hand in a test: a not-configurable configuration."""
+    return CollectorConfig(
+        collector_entity_id=collector_entity_id or uuid.uuid7(),
+        collection_job_entity_id=collection_job_entity_id or uuid.uuid7(),
+        run_configuration_entity_id=uuid.uuid7(),
+        run_configuration_history_id=1,
+        run_configuration_version=1,
+        settings={},
+        secret_ref="",
+    )

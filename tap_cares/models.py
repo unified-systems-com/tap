@@ -224,7 +224,8 @@ class CollectionJob(BaseModel):
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
-    MODEL_VERSION: ClassVar[int] = 2
+    # 3: the run record (req-tap-cares-runconfig-traceability; req-tap-cares-collector-version).
+    MODEL_VERSION: ClassVar[int] = 3
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "collection_job"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
@@ -262,6 +263,20 @@ class CollectionJob(BaseModel):
         # task body from the CollectorSelfTestResult (sole-writer invariant,
         # req-tap-cares-collector-self-test-2). Distinct from `results`.
         "self_test": {"type": "object"},
+        # The four-part run record (req-tap-cares-runconfig-traceability). run_collection writes
+        # the configuration id and the idempotency key with the admitted job; the task body binds
+        # the revision pin and the code identity in the write that moves the run to RUNNING.
+        "run_configuration_id": {"type": ["string", "null"], "format": "uuid"},
+        "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
+        "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
+        "idempotency_key": {"type": "string", "maxLength": 255},
+        # The collector code that ran (req-tap-cares-collector-version, rules 1-5).
+        "collector_version": {"type": ["integer", "null"], "minimum": 1},
+        "plugin_slug": {"type": "string", "maxLength": 255},
+        "plugin_release": {"type": "string", "maxLength": 64},
+        "plugin_commit": {"type": "string", "maxLength": 64},
+        "source_hash": {"type": "string", "maxLength": 64},
+        "source_versions": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
 
@@ -327,8 +342,31 @@ class CollectionJob(BaseModel):
     # req-tap-cares-collector-self-test-13.
     self_test = models.JSONField(default=_empty_self_test, blank=True)
 
+    # The run record (req-tap-cares-runconfig-traceability): which configuration, which revision.
+    # A plain id, not a foreign key, like run_id on run-minted nodes: the job outlives nothing it names.
+    run_configuration_id = models.UUIDField(null=True, blank=True, db_index=True)
+    run_configuration_history_id = models.BigIntegerField(null=True, blank=True)
+    run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
+    # A manual Run request's client key; unique per configuration (-concurrency-8).
+    idempotency_key = models.CharField(max_length=255, blank=True, default="")
+    # The collector code that ran (req-tap-cares-collector-version). Empty on runs before it.
+    collector_version = models.PositiveIntegerField(null=True, blank=True)
+    plugin_slug = models.CharField(max_length=255, blank=True, default="")
+    plugin_release = models.CharField(max_length=64, blank=True, default="")
+    plugin_commit = models.CharField(max_length=64, blank=True, default="")
+    source_hash = models.CharField(max_length=64, blank=True, default="")
+    source_versions = models.JSONField(null=True, blank=True)
+
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_collection_job"
+        constraints = [
+            # One run per manual Run request: a key is unique within its configuration (-concurrency-8).
+            models.UniqueConstraint(
+                fields=["run_configuration_id", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="collection_job_idempotency_per_configuration",
+            )
+        ]
 
     def get_name(self) -> str:
         return self.name or f"Collection {self.entity_id}" if self.entity_id else (self.name or "Collection")

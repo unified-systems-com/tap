@@ -17,6 +17,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
+from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.completeness import completeness_of
 from tap_grid.models import Batch
 
@@ -27,7 +28,7 @@ def _doc() -> dict[str, Any]:
     return _minimal_doc([_batch_container(_batch_entity_id(), nodes=[_character_node(str(uuid.uuid4()))])])
 
 
-class SurfaceCollector(CollectorBase):
+class SurfaceCollector(NotConfigurable, CollectorBase):
     """Submits one GRIFT batch and says what it can about the surface it came from."""
 
     def run(self) -> None:
@@ -55,21 +56,21 @@ class SurfaceThenBoomCollector(SurfaceCollector):
         raise RuntimeError("boom after the surface was recorded")
 
 
-class NoSurfacesCollector(CollectorBase):
+class NoSurfacesCollector(NotConfigurable, CollectorBase):
     """Reads nothing and says so: a statement with zero surfaces, not no statement."""
 
     def run(self) -> None:
         self.declare_no_surfaces()
 
 
-class SilentCollector(CollectorBase):
+class SilentCollector(NotConfigurable, CollectorBase):
     """Never mentions completeness: no statement at all."""
 
     def run(self) -> None:
         return None
 
 
-class ForeignBatchCollector(CollectorBase):
+class ForeignBatchCollector(NotConfigurable, CollectorBase):
     """Cites a committed batch this run did not produce: refused, not applied."""
 
     def run(self) -> None:
@@ -94,7 +95,7 @@ class ForeignBatchCollector(CollectorBase):
         )
 
 
-class BadSurfaceCollector(CollectorBase):
+class BadSurfaceCollector(NotConfigurable, CollectorBase):
     """Authors a derived field: the recorder refuses, the run still succeeds, nothing recorded."""
 
     def run(self) -> None:
@@ -106,6 +107,7 @@ def _register(key: str, cls: type[CollectorBase]) -> Collector:
         key=key, cls=cls, scope="tap_cares.tests.completeness", name=f"{key} fixture", description="fixture"
     )
     reconcile_collector_nodes()
+    seed_test_configurations()
     collector = Collector.objects.get(collector_registry=f"tap_cares.tests.completeness:{key}")
     assert isinstance(collector, Collector)
     return collector

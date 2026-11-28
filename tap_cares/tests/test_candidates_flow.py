@@ -19,6 +19,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
+from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_cares.tests.test_completeness_flow import _lifecycle_batch
 from tap_grid.batch import batch_summary, produced_batches
 from tap_grid.candidates import ABSENT, candidates_of
@@ -50,7 +51,7 @@ def _edge(edge_id: str, from_id: str, to_id: str) -> dict[str, Any]:
     }
 
 
-class DescentCollector(CollectorBase):
+class DescentCollector(NotConfigurable, CollectorBase):
     """Lists one parent's children. Which children it sees is set on the class between runs."""
 
     PARENT: ClassVar[str] = str(uuid.uuid4())
@@ -79,7 +80,7 @@ class DescentCollector(CollectorBase):
         )
 
 
-class LocatorSubjectCollector(CollectorBase):
+class LocatorSubjectCollector(NotConfigurable, CollectorBase):
     """Names its subject as a source locator: the statement is recorded, the derivation skips it."""
 
     def run(self) -> None:
@@ -97,7 +98,7 @@ class LocatorSubjectCollector(CollectorBase):
         )
 
 
-class SilentCollector(CollectorBase):
+class SilentCollector(NotConfigurable, CollectorBase):
     def run(self) -> None:
         return None
 
@@ -107,6 +108,7 @@ def _register(key: str, cls: type[CollectorBase]) -> Collector:
         key=key, cls=cls, scope="tap_cares.tests.candidates", name=f"{key} fixture", description="fixture"
     )
     reconcile_collector_nodes()
+    seed_test_configurations()
     collector = Collector.objects.get(collector_registry=f"tap_cares.tests.candidates:{key}")
     assert isinstance(collector, Collector)
     return collector

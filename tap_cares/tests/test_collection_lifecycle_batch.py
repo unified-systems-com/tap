@@ -30,7 +30,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
-from tap_cares.tests.fakes import BoomCollector, HappyCollector
+from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, seed_test_configurations
 from tap_grid.batch import AUTO_BATCH_SOURCE
 from tap_grid.grift.upgrade import build_header
 from tap_grid.models import Batch, BatchStatus
@@ -54,6 +54,7 @@ def _register_and_fetch(key: str, cls) -> Collector:
         description="Fixture collector for the one-run-one-lifecycle-batch tests.",
     )
     reconcile_collector_nodes()
+    seed_test_configurations()
     collector: Collector = Collector.objects.get(collector_registry=f"{SCOPE}:{key}")
     return collector
 
@@ -65,7 +66,7 @@ def _batches_created_by(fn) -> list[Any]:
     return list(Batch.objects.exclude(entity_id__in=before).order_by("started_at", "entity_id"))
 
 
-class _GriftCollector(CollectorBase):
+class _GriftCollector(NotConfigurable, CollectorBase):
     """Imports one real GRIFT batch, so the separation claim is tested, not assumed."""
 
     def run(self) -> None:

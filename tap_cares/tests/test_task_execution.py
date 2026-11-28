@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import pytest
 
-from tap_cares.collectors.config import CollectorConfig
 from tap_cares.models import CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
-from tap_cares.tests.fakes import BoomCollector, HappyCollector
+from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, fake_config, seed_test_configurations
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +44,7 @@ def _register_and_fetch(key: str, cls, scope: str, *, name: str = "Test Collecto
     # register_collector is read-only at runtime (ready-readonly); the on-grid node
     # is materialized by the boot reconcile step, so tests trigger it explicitly.
     reconcile_collector_nodes()
+    seed_test_configurations()
     return Collector.objects.get(collector_registry=f"{scope}:{key}")
 
 
@@ -113,20 +113,13 @@ class TestFailurePath:
         # "uninstalled-plugin" scenario). Under the phase-1 gate this now
         # fails via the self-test service entry point (RUNNER_UNAVAILABLE),
         # not via a phase-2 get_collector raise — so the operator gets a
-        # readiness reason, not a stack-trace class name. We can't use
-        # _register_and_fetch because it would register the runner too.
-        from tap_grid.services import _create_node_internal_for_test
+        # readiness reason, not a stack-trace class name. The plugin was installed when its seed
+        # gave the collector its configuration, and is gone by the time the worker runs it.
+        from tap_cares.registry import collector_registry
 
-        result = _create_node_internal_for_test(
-            "collector",
-            {
-                "name": "Never Registered",
-                "description": "",
-                "collector_registry": "tap_cares.tests.fakes:never-registered",
-            },
-        )
-        assert result.success, result.errors
-        col = Collector.objects.get(entity_id=result.entity_id)
+        col = _register_and_fetch("never-registered", HappyCollector, scope="tap_cares.tests.fakes")
+        scope, key = col.collector_registry.split(":", 1)
+        del collector_registry._data[scope][key]  # the plugin is uninstalled
         job = run_collection(col)
         job.refresh_from_db()
         assert job.status == CollectionJobStatus.FAILED
@@ -146,7 +139,7 @@ class TestFailurePath:
     def test_summary_capped_at_2048(self, isolate_collector_registry):
         from tap_cares.collectors import CollectorBase
 
-        class LongBoom(CollectorBase):
+        class LongBoom(NotConfigurable, CollectorBase):
             def run(self) -> None:
                 raise RuntimeError("X" * 5000)
 
@@ -197,15 +190,14 @@ class TestLifecycleTimestamps:
 
 
 class TestTaskInputContract:
-    def test_collector_config_is_two_uuids(self):
-        from uuid import uuid4
+    def test_collector_config_round_trips_through_json(self):
+        """The two ids plus the run configuration read at start (req-tap-cares-runconfig-delivery-1)."""
+        import json
 
-        cfg = CollectorConfig(collector_entity_id=uuid4(), collection_job_entity_id=uuid4())
-        # Must be reducible to JSON-safe data.
-        import dataclasses
+        from tap_cares.collectors import CollectorConfig
 
-        as_dict = dataclasses.asdict(cfg)
-        assert set(as_dict.keys()) == {"collector_entity_id", "collection_job_entity_id"}
+        cfg = fake_config()
+        assert CollectorConfig.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +214,7 @@ from tap_cares.collectors.readiness import (  # noqa: E402
 from tap_cares.models import CollectionJobRunMode  # noqa: E402
 
 
-class _RunCountingCollector(CollectorBase):
+class _RunCountingCollector(NotConfigurable, CollectorBase):
     """Tracks whether run() was invoked, to prove phase gating."""
 
     run_calls: list[str] = []

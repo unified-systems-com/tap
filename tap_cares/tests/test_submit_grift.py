@@ -10,13 +10,11 @@ explicit partial-success opt-out.
 
 from __future__ import annotations
 
-import uuid
-
 import pytest
 
 from tap_cares.collectors.base import CollectorBase
-from tap_cares.collectors.config import CollectorConfig
 from tap_cares.exceptions import GriftRejectedError
+from tap_cares.tests.fakes import fake_config
 
 
 class _Collector(CollectorBase):
@@ -25,12 +23,7 @@ class _Collector(CollectorBase):
 
 
 def _make() -> _Collector:
-    return _Collector(
-        CollectorConfig(
-            collector_entity_id=uuid.uuid7(),
-            collection_job_entity_id=uuid.uuid7(),
-        )
-    )
+    return _Collector(fake_config())
 
 
 class _Issue:

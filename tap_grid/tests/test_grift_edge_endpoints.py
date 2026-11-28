@@ -367,13 +367,13 @@ class TestTheRunRecord:
     @SPEC[8]
     def test_a_collector_run_names_each_skip_by_event_id(self) -> None:
         from tap_cares.collectors.base import CollectorBase
-        from tap_cares.collectors.config import CollectorConfig
+        from tap_cares.tests.fakes import fake_config
 
         class _Collector(CollectorBase):
             def run(self) -> None:  # pragma: no cover - submit_grift is called directly
                 raise NotImplementedError
 
-        collector = _Collector(CollectorConfig(collector_entity_id=uuid.uuid7(), collection_job_entity_id=uuid.uuid7()))
+        collector = _Collector(fake_config())
         ids = _seed("target")
         result = collector.submit_grift(
             _doc(edges=[_edge(from_key=_key("nobody"), to_entity_id=ids["target"])]), dangling_edge_mode="permissive"

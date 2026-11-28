@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from uuid import uuid4
 
 import pytest
 
-from tap_cares.collectors import CollectorBase, CollectorConfig
+from tap_cares.collectors import CollectorBase
 from tap_cares.collectors.readiness import (
     CollectorReadinessStatus,
     CollectorSelfTestResult,
@@ -18,6 +17,7 @@ from tap_cares.collectors.readiness import (
 )
 from tap_cares.models import Collector
 from tap_cares.services import self_test_collector
+from tap_cares.tests.fakes import fake_config
 
 
 class BasicCollector(CollectorBase):
@@ -136,9 +136,6 @@ def test_service_self_test_reports_missing_runner():
 
 
 def test_collector_config_import_kept_for_abstract_contract():
-    cfg = CollectorConfig(
-        collector_entity_id=uuid4(),
-        collection_job_entity_id=uuid4(),
-    )
+    cfg = fake_config()
 
     assert cfg.collector_entity_id != cfg.collection_job_entity_id

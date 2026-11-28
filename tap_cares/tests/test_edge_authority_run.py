@@ -17,6 +17,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
+from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.grift import grift_import
 from tap_grid.models import BatchEvent, BatchEventType
 from tap_grid.tests.test_grift import _batch_container, _minimal_doc
@@ -38,7 +39,7 @@ def _edge(edge_id: str, source: str, target: str) -> dict[str, Any]:
     }
 
 
-class ClaimsTheHub(CollectorBase):
+class ClaimsTheHub(NotConfigurable, CollectorBase):
     """Re-sends hub -> b and claims hub's outbound LINK edges are total, so hub -> c is proposed."""
 
     IDS: ClassVar[dict[str, str]] = {}
@@ -79,6 +80,7 @@ class TestAClaimInARun:
             key="claims-hub", cls=ClaimsTheHub, scope="tap_cares.tests.authority", name="fixture", description="fixture"
         )
         reconcile_collector_nodes()
+        seed_test_configurations()
         collector = Collector.objects.get(collector_registry="tap_cares.tests.authority:claims-hub")
         assert isinstance(collector, Collector)
 
@@ -94,7 +96,7 @@ class TestAClaimInARun:
         assert (str(proposal.entity_id), proposal.metadata["outcome"]) == (ids["hub_c"], "proposed")
 
 
-class DeclaresAndClaims(CollectorBase):
+class DeclaresAndClaims(NotConfigurable, CollectorBase):
     """Declares no listing surface, as aws_core does, so the run reaches its reconcile phase; re-sends
     the edges named in ``KEEP`` and claims hub's outbound LINK edges are total."""
 
@@ -150,6 +152,7 @@ def _collect(ids: dict[str, str], keep: list[str], monkeypatch: pytest.MonkeyPat
         description="fixture",
     )
     reconcile_collector_nodes()
+    seed_test_configurations()
     if armed:
         arm_reconcile(REGISTRY, authority=True)
     job = run_collection(Collector.objects.get(collector_registry=REGISTRY))

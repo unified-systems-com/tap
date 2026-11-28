@@ -568,6 +568,359 @@
         },
         "fingerprint": "244d4f4ba0bab0212786fec23b4a788dc8353a77192d19805055e44368352558",
         "version": 2
+      },
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "idempotency_key",
+                      ""
+                    ]
+                  ],
+                  "negated": true,
+                  "q": "AND"
+                },
+                "fields": [
+                  "run_configuration_id",
+                  "idempotency_key"
+                ],
+                "name": "collection_job_idempotency_per_configuration"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_COLLECTION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collector"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              }
+            ],
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "collector_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "enqueued_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "finished_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "idempotency_key": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "manual_run": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "manual_run_source": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_commit": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_release": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_slug": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "results": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "run_configuration_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "run_configuration_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "run_configuration_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "run_mode": {
+              "choices": [
+                "full",
+                "self_test_only"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "self_test": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "source_hash": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "source_versions": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "FAILED",
+                "READY",
+                "RUNNING",
+                "SUCCESSFUL"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "summary": {
+              "max_length": 2048,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_result_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "collector_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enqueued_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "finished_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "idempotency_key": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "manual_run": {
+                "type": "boolean"
+              },
+              "manual_run_source": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "plugin_commit": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_release": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_slug": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "results": {
+                "type": "object"
+              },
+              "run_configuration_history_id": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_configuration_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_configuration_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_mode": {
+                "enum": [
+                  "full",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
+              "self_test": {
+                "type": "object"
+              },
+              "source_hash": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "source_versions": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "READY",
+                  "RUNNING",
+                  "FAILED",
+                  "SUCCESSFUL"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "task_result_id": {
+                "type": "string"
+              }
+            },
+            "validation": {
+              "manual_run_source": {
+                "schema": {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "run_mode": {
+                "schema": {
+                  "enum": [
+                    "full",
+                    "self_test_only"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "READY",
+                    "RUNNING",
+                    "FAILED",
+                    "SUCCESSFUL"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "summary": {
+                "schema": {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "task_result_id": {
+                "schema": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "1969808cffadfa176236d923dc039300cfc65b73fdd0072362e9beb1f5340bbd",
+        "version": 3
       }
     ],
     "collector": [

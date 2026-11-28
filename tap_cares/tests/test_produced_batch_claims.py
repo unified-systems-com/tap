@@ -20,6 +20,7 @@ from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
 from tap_cares.tasks import _collapse_claims, _link_produced_batches
+from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.batch import imported_by, produced_batches
 from tap_grid.models import Edge
 
@@ -37,7 +38,7 @@ def _document(batch_id: str) -> dict[str, Any]:
     return _minimal_doc([_batch_container(batch_id, nodes=[node])])
 
 
-class SubmitsTwice(CollectorBase):
+class SubmitsTwice(NotConfigurable, CollectorBase):
     """Submits one document twice in one run: imported, then skipped."""
 
     BATCH: ClassVar[str] = ""
@@ -47,14 +48,14 @@ class SubmitsTwice(CollectorBase):
         self.submit_grift(_document(self.BATCH))
 
 
-class SubmitsOnce(CollectorBase):
+class SubmitsOnce(NotConfigurable, CollectorBase):
     BATCH: ClassVar[str] = ""
 
     def run(self) -> None:
         self.submit_grift(_document(self.BATCH))
 
 
-class ClaimsAnothersBatch(CollectorBase):
+class ClaimsAnothersBatch(NotConfigurable, CollectorBase):
     """Claims to have imported a batch another job already holds as imported."""
 
     BATCH: ClassVar[str] = ""
@@ -66,14 +67,14 @@ class ClaimsAnothersBatch(CollectorBase):
             raise RuntimeError("fixture: the collector fails after its claims")
 
 
-class ClaimsAMissingBatch(CollectorBase):
+class ClaimsAMissingBatch(NotConfigurable, CollectorBase):
     """Reports a batch that does not exist, so its claim cannot become an edge."""
 
     def run(self) -> None:
         self._produced_batches.append((str(uuid.uuid4()), "skipped"))
 
 
-class Silent(CollectorBase):
+class Silent(NotConfigurable, CollectorBase):
     def run(self) -> None:
         return None
 
@@ -81,6 +82,7 @@ class Silent(CollectorBase):
 def _register(key: str, cls: type[CollectorBase]) -> Collector:
     register_collector(key=key, cls=cls, scope="tap_cares.tests.claims", name=f"{key} fixture", description="fixture")
     reconcile_collector_nodes()
+    seed_test_configurations()
     collector = Collector.objects.get(collector_registry=f"tap_cares.tests.claims:{key}")
     assert isinstance(collector, Collector)
     return collector

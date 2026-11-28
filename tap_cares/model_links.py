@@ -28,7 +28,8 @@ LINKS: dict[str, TypeLinks] = {
     # 1 to 2: NATURAL_KEY (collector_registry,) where it was KEYLESS, and the inbound CONFIGURES edge
     # (req-tap-cares-runconfig-edge). No field changes.
     "collector": TypeLinks({2: Step(upgrade=_unchanged, key=_collector_key)}),
-    "collection_job": TypeLinks({2: Step(upgrade=_unchanged)}),
+    # 3 adds the run record's columns, all empty on earlier runs (req-tap-cares-collector-version-9).
+    "collection_job": TypeLinks({2: Step(upgrade=_unchanged), 3: Step(upgrade=_unchanged)}),
     "schedule": TypeLinks({2: Step(upgrade=_unchanged)}),
     "schedule_fire": TypeLinks({2: Step(upgrade=_unchanged)}),
 }

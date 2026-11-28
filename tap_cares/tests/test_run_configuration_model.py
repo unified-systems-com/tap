@@ -12,6 +12,7 @@ from typing import Any, ClassVar, cast
 import pytest
 
 from tap_cares import NOT_CONFIGURABLE
+from tap_cares.collectors import CollectorBase
 from tap_cares.models import Collector, RunConfiguration
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.tests.fakes import HappyCollector
@@ -29,7 +30,10 @@ SCHEMA: dict[str, Any] = {
 }
 
 
-class ConfigurableCollector(HappyCollector):
+class ConfigurableCollector(CollectorBase):
+    def run(self) -> None:
+        return None
+
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
     CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
