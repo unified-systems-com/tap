@@ -144,6 +144,7 @@ def seed_problems(
         )
 
     seeded_for: dict[str, list[str]] = {}  # registry key -> config ids its seeds configure
+    emitter_configs: set[str] = set()  # seeded configurations that CONFIGURE an emitter
     target_of: dict[str, str] = {}
     for config_id, endpoint, where in picture.configures:
         key = None
@@ -166,6 +167,8 @@ def seed_problems(
             continue
         seeded_for.setdefault(key, []).append(config_id)
         target_of[config_id] = key
+        if kind == "emitter":
+            emitter_configs.add(config_id)
 
     for key in sorted(owned):
         try:
@@ -195,6 +198,11 @@ def seed_problems(
             problems.append(
                 f"{where}: SCHEDULED_TARGET {target} is not a run configuration a plugin bundle seeds or a boot "
                 "profile declares (req-tap-cares-runconfig-seed-guard-1)"
+            )
+        elif target in emitter_configs:
+            problems.append(
+                f"{where}: SCHEDULED_TARGET {target} is an emitter's run configuration; no plugin bundle schedules "
+                "an emitter, an operator does under cares.schedule_emitters (req-tap-cares-runconfig-seed-guard-1)"
             )
         elif target in picture.configurations and target not in target_of:
             problems.append(

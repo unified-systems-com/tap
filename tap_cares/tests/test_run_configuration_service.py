@@ -101,12 +101,23 @@ class TestArmingWrite:
         cfg = _make()
         stored = RunConfiguration.objects.get(entity_id=cfg.entity_id)
         stored.armed_version = 3
-        with arming_write():
+        with arming_write(cfg.entity_id):
             stored.validate()
 
     def test_scope_closes(self, collectors):
         from tap_cares.models import _arming_write_allowed
 
-        with arming_write():
-            assert _arming_write_allowed()
-        assert not _arming_write_allowed()
+        cid = uuid.uuid7()
+        with arming_write(cid):
+            assert _arming_write_allowed(cid)
+        assert not _arming_write_allowed(cid)
+
+    def test_the_scope_opens_only_the_configuration_it_names(self, collectors):
+        """PR# 1401 - tap review: the arming scope cannot be borrowed to write another configuration."""
+        from django.core.exceptions import ValidationError
+
+        armed, other = _make(), _make()
+        stored = RunConfiguration.objects.get(entity_id=other.entity_id)
+        stored.armed_version = 3
+        with arming_write(armed.entity_id), pytest.raises(ValidationError, match="written only by arm_emitter"):
+            stored.validate()

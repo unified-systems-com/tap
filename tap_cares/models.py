@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, ClassVar, cast
@@ -905,7 +906,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/89a63b97e9b9 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/648ae718eaea (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1075,7 +1076,7 @@ class RunConfiguration(BaseModel):
 
         # Arming fields are written only by arm_emitter (-validation-3, -emitter-arming-3).
         stored = self._stored()
-        if not _arming_write_allowed():
+        if not _arming_write_allowed(self.entity_id or getattr(self, "_pending_entity_id", None)):
             for name in self.ARMING_FIELDS:
                 before = (
                     stored[name]
@@ -1137,23 +1138,26 @@ def _secret_ref_problem(secret_ref: str, secret_kinds: Any) -> str:
     return ""
 
 
-def _arming_write_allowed() -> bool:
-    """True only inside `arming_write()`, the arm_emitter command's scope."""
-    return _ARMING_WRITE.get()
+def _arming_write_allowed(config_id: Any) -> bool:
+    """True only inside `arming_write(config_id)`, for that one configuration: arm_emitter's scope."""
+    scoped = _ARMING_WRITE.get()
+    return scoped is not None and config_id is not None and str(scoped) == str(config_id)
 
 
-_ARMING_WRITE: contextvars.ContextVar[bool] = contextvars.ContextVar("tap_cares_arming_write", default=False)
+_ARMING_WRITE: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar("tap_cares_arming_write", default=None)
 
 
 @contextlib.contextmanager
-def arming_write() -> Iterator[None]:
-    """Open the arming fields to the writes in this scope (req-tap-cares-runconfig-emitter-arming-3).
+def arming_write(config_id: uuid.UUID) -> Iterator[None]:
+    """Open one configuration's arming fields to the writes in this scope (req-tap-cares-runconfig-emitter-arming-3).
 
     The one writer is `arm_emitter` (P4, tap#1357), which opens this around its own audit batch
     after authorizing `cares.arm_emitters`. Nothing else may: the configuration service and every
-    seed import write with it closed, so an arming field they change is refused per field.
+    seed import write with it closed, so an arming field they change is refused per field. The
+    scope names the configuration being armed, and every other configuration's writes in it are
+    authorized as usual, so it cannot be borrowed to write another one (PR# 1401 - tap review).
     """
-    token = _ARMING_WRITE.set(True)
+    token = _ARMING_WRITE.set(config_id)
     try:
         yield
     finally:

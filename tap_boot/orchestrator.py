@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b71d0dcc63c4 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/82558da8c1a8 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/b71d0dcc63c4 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/82558da8c1a8 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -865,13 +865,20 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
         list(seeded.values()), bundles=selected, profile_configurations=[e.entity_id for e in entries]
     )
     # The profile's own configurations, offline, before any grid write (req-tap-cares-runconfig-boot-1).
-    problems += _configuration_problems(profile)
+    entry_problems = _configuration_problems(profile)
+    sections = []
     if problems:
-        raise BootError(
+        sections.append(
             "seed-plugin: the profile's configuration seeds break the seed rules "
-            "(req-tap-cares-runconfig-seed-guard-3); aborting before any population step runs:\n"
-            + "\n".join(f"  {p}" for p in problems)
+            "(req-tap-cares-runconfig-seed-guard-3):\n" + "\n".join(f"  {p}" for p in problems)
         )
+    if entry_problems:
+        sections.append(
+            "configurations: the profile's run configuration entries are refused "
+            "(req-tap-cares-runconfig-boot-1):\n" + "\n".join(f"  {p}" for p in entry_problems)
+        )
+    if sections:
+        raise BootError("\n".join(sections) + "\nAborting before any population step runs.")
 
     skipped = len(profile.steps) - len(profile.enabled_steps)
     plan = list(profile.enabled_steps)

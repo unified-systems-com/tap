@@ -220,9 +220,21 @@ SESSION_NAME=""
 # Desktop maps ownership on the bind mount.
 make_logs_dir() {
   mkdir -p "$1/logs/boot"
-  if [[ "$(uname)" != "Darwin" ]]; then
-    chmod 0777 "$1/logs/boot"
-  fi
+  [[ "$(uname)" == "Darwin" ]] && return 0
+  # Writable by any uid only when some directory above it admits no one but its owner, so no other
+  # local account can reach it (PR# 1401 - tap review). Otherwise boot writes no record; say so.
+  local dir mode
+  dir="$(cd "$1" && pwd -P)"
+  while [[ "$dir" != "/" ]]; do
+    mode="$(stat -c '%a' "$dir")"
+    if [[ "${mode: -2}" == "00" ]]; then
+      chmod 0777 "$1/logs/boot"
+      return 0
+    fi
+    dir="$(dirname "$dir")"
+  done
+  warn "logs/boot left unwritable by the container: no directory above $1 is closed to other users, so"
+  warn "making it world-writable would expose it. Boot will write no boot record for this stack."
 }
 
 on_failure() {
@@ -552,7 +564,9 @@ info "Toolchain OK: docker + compose v2 + lsof + host Python via scripts/py (eng
 # throwaway consumer (gate-lean) is not part of the durable layout.
 CANONICAL_MAIN="$HOME/tap-sessions/main"
 if [[ -z "${WORKTREE_BASE:-}" ]]; then
-  PRIMARY_CLONE="$(git -C "$REPO" worktree list --porcelain | head -n 1 | cut -d' ' -f2-)"
+  # sed reads git's whole output: `head -n 1` closes the pipe early, git takes SIGPIPE, and under
+  # pipefail every spawn on a machine with many worktrees died here with exit 141.
+  PRIMARY_CLONE="$(git -C "$REPO" worktree list --porcelain | sed -n '1s/^[^ ]* //p')"
   PRIMARY_PHYS="$(cd "$PRIMARY_CLONE" 2>/dev/null && pwd -P || echo "$PRIMARY_CLONE")"
   CANONICAL_PHYS="$(cd "$CANONICAL_MAIN" 2>/dev/null && pwd -P || echo "$CANONICAL_MAIN")"
   if [[ "$PRIMARY_PHYS" != "$CANONICAL_PHYS" ]]; then

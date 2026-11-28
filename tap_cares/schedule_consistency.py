@@ -37,8 +37,22 @@ def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
     schedule_ids = set(
         Schedule.all_objects.filter(entity_id__in=touched.node_ids).values_list("entity_id", flat=True)
     )
-    if not schedule_ids or seeding_plugin() is not None:
+    if not schedule_ids:
         return []
+    if seeding_plugin() is not None:
+        # A plugin seed may schedule a collector; it never schedules an emitter, so an install never
+        # schedules a send (req-tap-cares-runconfig-seed-guard-1, req-tap-cares-v0-emitter-4; PR# 1401 - tap
+        # review). An emitter schedule is an operator write under cares.schedule_emitters.
+        return [
+            ConsistencyFailure(
+                schedule_id,
+                CODE,
+                f"schedule {schedule_id} targets an emitter's run configuration; a plugin seed never schedules an "
+                "emitter, an operator does under cares.schedule_emitters (req-tap-cares-runconfig-seed-guard-1)",
+            )
+            for schedule_id in sorted(schedule_ids)
+            if targets_an_emitter(schedule_id)
+        ]
     needs: dict[uuid.UUID, set[str]] = {}
     for edge_id, (edge_type, from_id, _to) in touched.edges.items():
         if edge_type == "SCHEDULED_TARGET" and edge_id in touched.written_ids and from_id in schedule_ids:

@@ -260,7 +260,7 @@ def _write_authority_failures(
     from tap_cares.models import _arming_write_allowed
 
     for config_id in sorted(written):
-        if _arming_write_allowed():
+        if _arming_write_allowed(config_id):
             # arm_emitter's own audit write of the arming fields, under cares.arm_emitters
             # (req-tap-cares-runconfig-emitter-arming-3): an operator arms a not-configurable
             # emitter's seeded configuration the same way as a configurable one's.
