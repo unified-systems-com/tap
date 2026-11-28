@@ -270,8 +270,6 @@ RID: `req-dev-multisession-host-readiness`
 
 Status: `Implemented`
 
-Trace: `non-python` — scripts/spawn-session.sh
-
 Spawn's Step 0.1 verifies, on **every** run, that the host can actually carry a spawn — the first-run gate for a fresh machine and the every-run seatbelt against drift. Absorbed from the retired `scripts/stand-up.sh` so there is exactly one entry point and one implementation of the checks (the copy-drift between the two scripts — stand-up had silently lost the health gate — is the motivating scar).
 
 #### Implementation

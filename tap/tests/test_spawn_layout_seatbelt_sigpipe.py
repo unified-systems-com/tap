@@ -28,9 +28,16 @@ done
 """
 
 
+def _bash(script: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the script is built only from this module's constants (the script's own pipeline literal and a fixed stand-in list); running it under bash IS the test; argv list  # nosec B603 B607  # noqa: S603 S607
+        ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30
+    )
+
+
 def _seatbelt(reader: str) -> subprocess.CompletedProcess[str]:
-    script = f'set -euo pipefail\nproducer() {{ {PRODUCER} }}\nPRIMARY_CLONE="$(producer | {reader})"\nprintf "%s" "$PRIMARY_CLONE"\n'
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30)
+    return _bash(
+        f'set -euo pipefail\nproducer() {{ {PRODUCER} }}\nPRIMARY_CLONE="$(producer | {reader})"\nprintf "%s" "$PRIMARY_CLONE"\n'
+    )
 
 
 def test_the_script_runs_exactly_this_filter() -> None:
@@ -59,6 +66,6 @@ def test_a_path_with_spaces_survives() -> None:
         f"PRIMARY_CLONE=\"$(printf 'worktree /home/a dev/tap-sessions/main\\nHEAD 0\\n' | {FILTER})\"\n"
         'printf "%s" "$PRIMARY_CLONE"\n'
     )
-    run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, timeout=30)
+    run = _bash(script)
     assert run.returncode == 0, run.stderr
     assert run.stdout == "/home/a dev/tap-sessions/main"
