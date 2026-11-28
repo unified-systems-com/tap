@@ -5,10 +5,12 @@
 import django.db.models.deletion
 import simple_history.models
 from django.conf import settings
+from typing import Any
+
 from django.db import migrations, models
 
 
-def collector_to_version_2(apps, schema_editor):
+def collector_to_version_2(apps: Any, schema_editor: Any) -> None:
     """Collector 1 -> 2: the natural key on collector_registry and the inbound CONFIGURES edge."""
     from tap_grid.version_migration import apply_version
 

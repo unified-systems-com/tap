@@ -7,7 +7,7 @@ Spec: tap_cares/specs/spec-tap-cares-run-configuration.md (req-tap-cares-runconf
 from __future__ import annotations
 
 import uuid
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -30,7 +30,7 @@ SCHEMA: dict[str, Any] = {
 
 
 class ConfigurableCollector(HappyCollector):
-    CONFIG_SCHEMA: ClassVar[dict] = SCHEMA
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
     CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
@@ -50,9 +50,8 @@ def collectors(isolate_collector_registry) -> dict[str, Collector]:
     for key, cls in (("conf", ConfigurableCollector), ("other", ConfigurableCollector), ("fixed", FixedCollector)):
         register_collector(key=key, cls=cls, scope=SCOPE, name=f"rc {key}", description="run-configuration test")
     reconcile_collector_nodes()
-    return {
-        c.collector_registry.split(":")[1]: c for c in Collector.objects.filter(collector_registry__startswith=SCOPE)
-    }
+    rows = cast("list[Collector]", list(Collector.objects.filter(collector_registry__startswith=SCOPE)))
+    return {c.collector_registry.split(":")[1]: c for c in rows}
 
 
 def _write(ops: list[WriteOperation]):

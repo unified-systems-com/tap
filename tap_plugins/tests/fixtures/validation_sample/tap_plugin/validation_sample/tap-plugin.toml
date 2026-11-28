@@ -17,3 +17,5 @@ SAMPLE_LINK__validation_sample = "edges/SAMPLE_LINK.edge.json"
 # Declares tap.fixture, the key SAMPLE_LINK stamps: dimensions are declared, never minted (aws-build Q48a).
 dimension = "grift/dimension.grift.json"
 seed = "grift/seed.grift.json"
+# The sample collector's not-configurable run configuration (req-tap-cares-runconfig-not-configurable-1).
+run_configuration = "grift/run_configuration.grift.json"

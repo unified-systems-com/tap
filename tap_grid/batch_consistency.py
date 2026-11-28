@@ -104,7 +104,7 @@ def collect_touched(operations: Iterable[object], result_entity_ids: Iterable[uu
     ids |= written
     edges: dict[uuid.UUID, tuple[str, uuid.UUID, uuid.UUID]] = {}
     if ids:
-        rows = Edge.all_objects.filter(Q(entity_id__in=ids)).values_list(
+        rows = Edge.all_objects.filter(Q(entity_id__in=ids)).values_list(  # type: ignore[misc]  # django-stubs types all_objects as the history manager
             "entity_id", "edge_type", "from_entity_id", "to_entity_id"
         )
         for eid, edge_type, from_id, to_id in rows:

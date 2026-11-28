@@ -51,7 +51,6 @@ req-grid-flip-default
 req-grid-flip-map
 req-grid-flip-separation
 req-grid-gryphon-compat
-req-grid-history-version
 req-grid-hotlink-deferred
 req-grid-hotlink-edge-data
 req-grid-hotlink-selector

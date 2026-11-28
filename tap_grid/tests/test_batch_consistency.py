@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from tap_grid import batch_consistency as bc
@@ -22,7 +24,7 @@ def _schedule(name: str) -> WriteOperation:
     )
 
 
-def _write(ops):
+def _write(ops: list[WriteOperation]) -> Any:
     return write_batch(ops, caller_context=CallerContext(), batch_name="bc test", batch_description="batch check test")
 
 
@@ -38,7 +40,8 @@ def test_failing_check_rolls_back_and_attributes(isolated_checks):
     bc.register_batch_check("test.refuse_bad", refuse_named_bad)
     result = _write([_schedule("good"), _schedule("bad")])
     assert not result.success
-    assert [e.code for e in result.results[1].errors] == ["test_inconsistent"]
+    [error] = result.results[1].errors
+    assert (error.code, error.detail) == ("constraint_violation", {"consistency_check": "test_inconsistent"})
     assert result.results[0].errors == []
     assert not Entity.objects.filter(name__in=["good", "bad"]).exists()  # all-or-nothing
     assert seen and len(seen[0].node_ids) == 2

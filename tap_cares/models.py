@@ -22,9 +22,11 @@ states extend the local TextChoices rather than the upstream Django enum.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from croniter import croniter
 from django.core.exceptions import ValidationError
@@ -615,7 +617,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/9ef2db3ca871 (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -722,7 +724,7 @@ class RunConfiguration(BaseModel):
                 .first()
             )
             self._stored_row = cached
-        return cached
+        return cast("dict[str, Any] | None", cached)
 
     def _settings_written(self) -> bool:
         stored = self._stored()
@@ -776,7 +778,11 @@ class RunConfiguration(BaseModel):
         stored = self._stored()
         if not _arming_write_allowed():
             for name in self.ARMING_FIELDS:
-                before = stored[name] if stored is not None else RunConfiguration._meta.get_field(name).get_default()
+                before = (
+                    stored[name]
+                    if stored is not None
+                    else cast("models.Field[Any, Any]", RunConfiguration._meta.get_field(name)).get_default()
+                )
                 if getattr(self, name) != before:
                     errors.setdefault(name, []).append(f"{name} is written only by arm_emitter")
 
@@ -809,3 +815,18 @@ def _arming_write_allowed() -> bool:
 
 
 _ARMING_WRITE: contextvars.ContextVar[bool] = contextvars.ContextVar("tap_cares_arming_write", default=False)
+
+
+@contextlib.contextmanager
+def arming_write() -> Iterator[None]:
+    """Open the arming fields to the writes in this scope (req-tap-cares-runconfig-emitter-arming-3).
+
+    The one writer is `arm_emitter` (P4, tap#1357), which opens this around its own audit batch
+    after authorizing `cares.arm_emitters`. Nothing else may: the configuration service and every
+    seed import write with it closed, so an arming field they change is refused per field.
+    """
+    token = _ARMING_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _ARMING_WRITE.reset(token)

@@ -1582,7 +1582,13 @@ def _run_registered_batch_checks_into_results(operations: list[Any], results: li
             if value is not None and str(value) not in result_by_eid:
                 result_by_eid[str(value)] = r
     for failure in failures:
-        error = ServiceError(code=failure.code, message=failure.message, field=failure.field)
+        # ServiceError's code is a closed set; the check's own code rides in `detail`.
+        error = ServiceError(
+            code="constraint_violation",
+            message=failure.message,
+            field=failure.field,
+            detail={"consistency_check": failure.code},
+        )
         target = result_by_eid.get(str(failure.entity_id))
         if target is None and results:
             target = results[-1]

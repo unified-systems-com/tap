@@ -72,6 +72,10 @@ __all__ = [
     "run_collection",
     "self_test_collector",
     "fire_collector_and_await",
+    # Configuration service (defined in services/run_configuration.py, re-exported below)
+    "create_run_configuration",
+    "update_run_configuration",
+    "delete_run_configuration",
     # Scheduler ops (defined in services/scheduler.py, re-exported below)
     "create_schedule",
     "set_schedule_enabled",
@@ -793,6 +797,11 @@ def fire_collector_and_await(
 # from one place and callers use `from tap_cares.services import evaluate_tick`. Imported at
 # the bottom, after the collector ops above are defined, so scheduler.py's own lazy
 # `run_collection` import resolves against a fully-initialized package.
+from tap_cares.services.run_configuration import (  # noqa: E402
+    create_run_configuration,
+    delete_run_configuration,
+    update_run_configuration,
+)
 from tap_cares.services.scheduler import (  # noqa: E402
     create_schedule,
     evaluate_tick,

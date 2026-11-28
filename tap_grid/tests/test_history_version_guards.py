@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.core.management import call_command
@@ -57,7 +58,7 @@ def test_no_code_sets_a_history_date() -> None:
 class TestHistoryDrift:
     """req-grid-history-version-4 and -8, on a core type (a panel)."""
 
-    def _schedule(self):
+    def _schedule(self) -> tuple[type[Any], Any]:
         import uuid
 
         from tap_grid.services import create_node

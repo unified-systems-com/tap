@@ -66,7 +66,7 @@ def _live_configures_targets(config_entity_id: uuid.UUID) -> list[uuid.UUID]:
     from tap_grid.models import Edge
 
     return list(
-        Edge.objects.filter(
+        Edge.objects.filter(  # type: ignore[misc]
             from_entity_id=config_entity_id,
             edge_type=CONFIGURES,
             entity__deleted_at__isnull=True,
@@ -79,7 +79,7 @@ def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False
     from tap_cares.registry import collector_registry
 
     manager = Collector.all_objects if include_retired else Collector.objects
-    row = manager.filter(entity_id=entity_id).values_list("collector_registry", "entity__deleted_at").first()
+    row = manager.filter(entity_id=entity_id).values_list("collector_registry", "entity__deleted_at").first()  # type: ignore[misc]
     if row is None:
         return None
     key, deleted_at = row
@@ -123,7 +123,7 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
     config_ids = set(
         RunConfiguration.all_objects.filter(entity_id__in=touched.node_ids).values_list("entity_id", flat=True)
     ) | set(
-        Edge.all_objects.filter(to_entity_id__in=touched.node_ids, edge_type=CONFIGURES).values_list(
+        Edge.all_objects.filter(to_entity_id__in=touched.node_ids, edge_type=CONFIGURES).values_list(  # type: ignore[misc]
             "from_entity_id", flat=True
         )
     )
@@ -132,14 +132,14 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
 
     rows = {
         eid: (configurability, deleted_at is None)
-        for eid, configurability, deleted_at in RunConfiguration.all_objects.filter(
+        for eid, configurability, deleted_at in RunConfiguration.all_objects.filter(  # type: ignore[misc]
             entity_id__in=config_ids
         ).values_list("entity_id", "configurability", "entity__deleted_at")
     }
     live_ids = {eid for eid, (_, live) in rows.items() if live}
     failures: list[ConsistencyFailure] = []
     edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]] = {}
-    for from_id, to_id, deleted_at in Edge.all_objects.filter(
+    for from_id, to_id, deleted_at in Edge.all_objects.filter(  # type: ignore[misc]
         from_entity_id__in=set(rows), edge_type=CONFIGURES
     ).values_list("from_entity_id", "to_entity_id", "entity__deleted_at"):
         edges_by_config.setdefault(from_id, []).append((to_id, deleted_at is None))
@@ -179,9 +179,9 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
     for component_id in sorted(components_touched):
         component = _component_for_entity(component_id)
         live_configs = list(
-            RunConfiguration.objects.filter(
+            RunConfiguration.objects.filter(  # type: ignore[misc]
                 entity__deleted_at__isnull=True,
-                entity_id__in=Edge.objects.filter(
+                entity_id__in=Edge.objects.filter(  # type: ignore[misc]
                     to_entity_id=component_id, edge_type=CONFIGURES, entity__deleted_at__isnull=True
                 ).values("from_entity_id"),
             ).values_list("entity_id", "configurability")

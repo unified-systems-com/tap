@@ -4,5 +4,12 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 21 |
+| mapped | 1 |
+| unbuilt | 20 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-cares-runconfig-model` | Proposed | Implemented | `RunConfiguration` | — |

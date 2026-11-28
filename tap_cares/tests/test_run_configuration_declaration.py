@@ -41,7 +41,7 @@ class _Overlap:
 
 
 class Configurable(_Overlap):
-    CONFIG_SCHEMA: ClassVar[dict] = SCHEMA
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
     CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
 
 
@@ -134,14 +134,14 @@ def test_invalid_json_schema_refused() -> None:
         {"type": "object", "dependentSchemas": {"a": {"required": ["b"]}}},
     ],
 )
-def test_forbidden_keyword_refused_nested(fragment: dict) -> None:
+def test_forbidden_keyword_refused_nested(fragment: dict[str, Any]) -> None:
     schema = {**SCHEMA, "properties": {"outer": {"type": "object", "properties": {"inner": fragment}}}}
     problems = form_safe_violations(schema)
     assert problems and all("outside the form-safe subset" in p for p in problems)
     assert any("$.properties.outer.properties.inner" in p for p in problems)
 
 
-def _choice(kind: str, extra: dict | None = None) -> dict:
+def _choice(kind: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "type": "object",
         "required": ["kind"],
@@ -171,13 +171,13 @@ def test_const_discriminated_one_of_accepted_with_hints() -> None:
         [_choice("only")],  # not a choice
     ],
 )
-def test_undiscriminated_one_of_refused(options: list) -> None:
+def test_undiscriminated_one_of_refused(options: list[Any]) -> None:
     schema = {**SCHEMA, "properties": {"scope": {"oneOf": options}}}
     assert any("oneOf" in p for p in form_safe_violations(schema))
 
 
 @pytest.mark.parametrize("secret", [{"type": "string", "writeOnly": True}, {"type": "string", "format": "password"}])
-def test_secret_typed_field_refused(secret: dict) -> None:
+def test_secret_typed_field_refused(secret: dict[str, Any]) -> None:
     cls = type(
         "Secret",
         (_Overlap,),
@@ -216,7 +216,7 @@ def test_overlap_must_be_bool_not_truthy() -> None:
 # req-tap-cares-runconfig-schema-migration-6
 
 
-def _v3(steps: dict) -> type:
+def _v3(steps: dict[int, Any]) -> type:
     return type("V3", (_Overlap,), {"CONFIG_SCHEMA": SCHEMA, "CONFIG_SCHEMA_VERSION": 3, "CONFIG_MIGRATIONS": steps})
 
 
@@ -234,7 +234,7 @@ def test_step_outside_range_refused() -> None:
 
 def test_migrations_on_not_configurable_refused() -> None:
     class Odd(NotConfigurable):
-        CONFIG_MIGRATIONS: ClassVar[dict] = {}
+        CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {}
 
     _refused(Odd, "CONFIG_MIGRATIONS is declared on a NOT_CONFIGURABLE class")
 
@@ -256,15 +256,15 @@ def test_not_configurable_accepts_only_empty() -> None:
     assert validation_errors(decl, {"a": 1})
 
 
-def _renamed_region(settings: dict) -> dict:
+def _renamed_region(settings: dict[str, Any]) -> dict[str, Any]:
     settings["regions"] = [settings.pop("region")]
     return settings
 
 
 class V2(_Overlap):
-    CONFIG_SCHEMA: ClassVar[dict] = SCHEMA
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
     CONFIG_SCHEMA_VERSION: ClassVar[int] = 2
-    CONFIG_MIGRATIONS: ClassVar[dict] = {2: _renamed_region}
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _renamed_region}
 
 
 def test_migration_applies_steps_and_does_not_mutate_input() -> None:

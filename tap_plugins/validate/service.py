@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/824c4ba19b07 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/8b6f176290b4 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -534,7 +534,7 @@ def _accessor_callers(package_root: Path) -> list[str]:
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError, UnicodeDecodeError):
+        except OSError, SyntaxError, UnicodeDecodeError:
             continue
         imported = {
             alias.asname or alias.name
@@ -667,9 +667,7 @@ def _check_edge_files(manifest: Any, result: ValidationResult) -> None:
 
     check = CheckResult(id="edge-files", name="Edge definition files valid")
     for edge in manifest.edges:
-        check.info(
-            f"Edge {edge.slug}: {edge.name} " f"(sources={edge.sources or 'any'}, targets={edge.targets or 'any'})"
-        )
+        check.info(f"Edge {edge.slug}: {edge.name} (sources={edge.sources or 'any'}, targets={edge.targets or 'any'})")
         # Author time sees what boot would refuse: the same parse the registry runs
         # (req-tap-plugin-manifest-v0-edge-identity-1, -2).
         if edge.identity is not None:
@@ -1678,7 +1676,7 @@ def _check_model_classes(manifest: Any, result: ValidationResult) -> None:
         entity_type = getattr(cls, "ENTITY_TYPE", None)
         if entity_type != entry.slug:
             check.fail(
-                f"'{entry.class_path}' ENTITY_TYPE='{entity_type}' " f"does not match manifest slug='{entry.slug}'",
+                f"'{entry.class_path}' ENTITY_TYPE='{entity_type}' does not match manifest slug='{entry.slug}'",
                 path=entry.class_path,
             )
             continue
@@ -2099,7 +2097,7 @@ def _check_create_edges(manifest: Any, result: ValidationResult, *, caller_conte
             check.info(f"create_edge('{source_type}' -> '{target_type}', '{edge.slug}') OK")
         except Exception as exc:
             check.fail(
-                f"create_edge('{source_type}' -> '{target_type}', '{edge.slug}') " f"raised: {exc}",
+                f"create_edge('{source_type}' -> '{target_type}', '{edge.slug}') raised: {exc}",
                 path=edge.slug,
             )
 
@@ -2116,19 +2114,34 @@ def _check_grift_import(manifest: Any, result: ValidationResult) -> None:
 
     try:
         from tap_grid.grift import grift_import
+        from tap_grid.seed_scope import plugin_seed_scope
     except ImportError:
         check.fail("tap_grid.grift not available")
         result.checks.append(check)
         return
+
+    # Boot materializes every registered collector's node before the first seed step, so a seed may
+    # name one by natural key (a run configuration's CONFIGURES edge,
+    # req-tap-cares-runconfig-not-configurable-1). Do the same here; the runs level rolls it back.
+    try:
+        from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+        from tap_cares.registry import reconcile_collector_nodes
+    except ImportError:
+        pass
+    else:
+        with acting_as(get_builtin_actor(BOOTLOADER)):
+            reconcile_collector_nodes()
 
     for entry in manifest.grift:
         grift_path = manifest.plugin_root / entry.path
         try:
             with open(grift_path) as fh:
                 document = json_mod.load(fh)
-            import_result = grift_import(  # TAP-AUTHZ-COV: validate_plugin CLI conformance dry-run (actor=None); not request-reachable
-                document, dangling_edge_mode="warn", actor=None
-            )
+            # The plugin's own bundle, read from its package: its seed (tap_grid.seed_scope).
+            with plugin_seed_scope(manifest.slug):
+                import_result = grift_import(  # TAP-AUTHZ-COV: validate_plugin CLI conformance dry-run (actor=None); not request-reachable
+                    document, dangling_edge_mode="warn", actor=None
+                )
         except Exception as exc:
             check.fail(
                 f"GRIFT bundle '{entry.name}' import raised: {exc}",
@@ -2138,7 +2151,7 @@ def _check_grift_import(manifest: Any, result: ValidationResult) -> None:
 
         if import_result.success:
             counts = import_result.counts
-            check.info(f"Bundle '{entry.name}': {counts.nodes_imported} node(s), " f"{counts.edges_imported} edge(s)")
+            check.info(f"Bundle '{entry.name}': {counts.nodes_imported} node(s), {counts.edges_imported} edge(s)")
             for w in import_result.warnings:
                 check.warn(
                     f"Bundle '{entry.name}' [{w.phase}]: {w.message}",

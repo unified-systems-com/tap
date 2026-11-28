@@ -1,0 +1,67 @@
+{
+  "metadata": {
+    "grift_version": "1",
+    "spine_version": 1,
+    "type_versions": {
+      "CONFIGURES": 1,
+      "batch": 1,
+      "collector": 2,
+      "run_configuration": 1
+    }
+  },
+  "_reserved": {},
+  "batches": [
+    {
+      "batch_entity": {
+        "entity_id": "01a21f8c-7505-70b1-b312-97c0e79e0411",
+        "entity_type": "batch",
+        "name": "Validation Sample Run Configuration v0.0.1",
+        "dimensions": {}
+      },
+      "batch_node": {
+        "source": "plugins.validation_sample.grift.run_configuration",
+        "name": "Validation Sample Run Configuration v0.0.1",
+        "description": "The sample collector's one not-configurable run configuration (req-tap-cares-runconfig-not-configurable-1), so core's suite exercises a plugin's configuration seed."
+      },
+      "nodes": [
+        {
+          "entity": {
+            "entity_id": "01a21f8c-7505-70b1-b312-97c1b020e214",
+            "entity_type": "run_configuration",
+            "name": "Validation sample",
+            "dimensions": {
+              "tap_cares": "run_configuration"
+            }
+          },
+          "node": {
+            "name": "Validation sample",
+            "description": "The sample collector's only configuration; it has nothing to configure.",
+            "configurability": "not_configurable",
+            "settings": {},
+            "seeded_by": "plugin:validation_sample"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "entity": {
+            "entity_id": "01a21f8c-7505-70b1-b312-97c28fd84dcf",
+            "entity_type": "edge",
+            "dimensions": {}
+          },
+          "edge": {
+            "edge_type": "CONFIGURES",
+            "properties": {},
+            "from_entity_id": "01a21f8c-7505-70b1-b312-97c1b020e214",
+            "to_key": {
+              "entity_type": "collector",
+              "key": {
+                "collector_registry": "validation_sample:sample"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
