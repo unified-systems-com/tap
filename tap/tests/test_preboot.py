@@ -20,6 +20,7 @@ import pytest
 
 from tap import preboot
 from tap.boot_naming import RECORD_SUFFIX
+from tap.compat_floor import COMPAT_FLOOR
 from tap.jsonfiles import instance_id
 from tap.plugin_identity import dist_names_for_slug
 
@@ -440,42 +441,70 @@ def _compat_entries() -> list[dict[str, object]]:
     return [{"slug": "genericom", "source": {"type": "path", "path": "p"}}]
 
 
-def test_requires_tap_gate_satisfied(monkeypatch: pytest.MonkeyPatch) -> None:
+def _floor(monkeypatch: pytest.MonkeyPatch, requires_tap: str | None, core: str = "0.6.0") -> None:
     monkeypatch.setattr(preboot, "_installed_distribution", lambda name: object())
     monkeypatch.setattr(preboot, "_manifest_path_for", lambda entry, dist: "unused")
-    monkeypatch.setattr(preboot, "_read_manifest_requires_tap", lambda path: ">=0.1,<0.2")
-    monkeypatch.setattr("tap.core_version.core_tap_version", lambda: "0.1.0")
+    monkeypatch.setattr(preboot, "_read_manifest_requires_tap", lambda path: requires_tap)
+    monkeypatch.setattr("tap.core_version.core_tap_version", lambda: core)
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-compat-floor-2")
+def test_requires_tap_gate_satisfied(monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor(monkeypatch, ">=0.6,<0.7", core="0.6.1")
     preboot._requires_tap_gate(_compat_entries())  # no raise
 
 
+@pytest.mark.spec("req-tap-plugin-extdev-compat-floor-2")
 def test_requires_tap_gate_violated_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(preboot, "_installed_distribution", lambda name: object())
-    monkeypatch.setattr(preboot, "_manifest_path_for", lambda entry, dist: "unused")
-    monkeypatch.setattr(preboot, "_read_manifest_requires_tap", lambda path: ">=0.5")
-    monkeypatch.setattr("tap.core_version.core_tap_version", lambda: "0.1.0")
-    with pytest.raises(preboot.PrebootError, match="requires TAP >=0.5 but the running core is 0.1.0"):
+    _floor(monkeypatch, ">=0.7", core="0.6.0")
+    with pytest.raises(preboot.PrebootError, match="requires TAP >=0.7 but the running core is 0.6.0"):
         preboot._requires_tap_gate(_compat_entries())
 
 
-def test_requires_tap_gate_absent_is_allowed_and_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(preboot, "_installed_distribution", lambda name: object())
-    monkeypatch.setattr(preboot, "_manifest_path_for", lambda entry, dist: "unused")
-    monkeypatch.setattr(preboot, "_read_manifest_requires_tap", lambda path: None)
+@pytest.mark.spec("req-tap-plugin-extdev-compat-floor-4")
+def test_requires_tap_gate_refuses_a_plugin_that_declares_no_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor(monkeypatch, None)
 
-    # A floor-less profile must never even resolve the core version — prove laziness.
     def _boom() -> str:
-        raise AssertionError("core_tap_version must not be called when no plugin declares a floor")
+        raise AssertionError("the refusal comes before the core version is resolved")
 
     monkeypatch.setattr("tap.core_version.core_tap_version", _boom)
-    preboot._requires_tap_gate(_compat_entries())  # no raise, no core-version resolution
+    with pytest.raises(preboot.PrebootError, match="genericom' declares no requires_tap") as refused:
+        preboot._requires_tap_gate(_compat_entries())
+    assert f'">={COMPAT_FLOOR}"' in str(refused.value), "the refusal names what to declare"
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-compat-floor-4")
+@pytest.mark.parametrize("requires_tap", [">=0.5.1", ">=0.5,<0.7", "~=0.5", "==0.1.0", ">=0.6.0rc1"])
+def test_requires_tap_gate_refuses_a_floor_below_the_compatibility_floor(
+    monkeypatch: pytest.MonkeyPatch, requires_tap: str
+) -> None:
+    # The running core satisfies some of these ranges; the floor refuses them all the same.
+    _floor(monkeypatch, requires_tap, core="0.6.0")
+    with pytest.raises(preboot.PrebootError, match=f"below TAP's compatibility floor {COMPAT_FLOOR}"):
+        preboot._requires_tap_gate(_compat_entries())
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-compat-floor-4")
+def test_requires_tap_gate_refuses_a_range_with_no_lower_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor(monkeypatch, "<0.7")
+    with pytest.raises(preboot.PrebootError, match="declares no lower bound"):
+        preboot._requires_tap_gate(_compat_entries())
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-compat-floor-4")
+@pytest.mark.parametrize("requires_tap", [">=0.6.0", "~=0.6", ">=0.6,<0.7"])
+def test_requires_tap_gate_admits_a_floor_at_the_compatibility_floor(
+    monkeypatch: pytest.MonkeyPatch, requires_tap: str
+) -> None:
+    _floor(monkeypatch, requires_tap, core="0.6.0")
+    preboot._requires_tap_gate(_compat_entries())
 
 
 def test_requires_tap_gate_unresolvable_core_with_floor_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     from tap.core_version import CoreVersionError
 
-    monkeypatch.setattr(preboot, "_installed_distribution", lambda name: object())
-    monkeypatch.setattr(preboot, "_manifest_path_for", lambda entry, dist: "unused")
-    monkeypatch.setattr(preboot, "_read_manifest_requires_tap", lambda path: ">=0.1")
+    _floor(monkeypatch, f">={COMPAT_FLOOR}")
 
     def _unresolvable() -> str:
         raise CoreVersionError("no version")

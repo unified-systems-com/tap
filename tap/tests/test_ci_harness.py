@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 
 from tap.ci_harness import HarnessResolutionError, floor_of, main, resolve
+from tap.compat_floor import COMPAT_FLOOR
 
-_TAGS = {"v0.1.5": "a" * 40, "v0.1.4": "b" * 40, "main": "c" * 40}
+_TAGS = {"v0.6.5": "a" * 40, "v0.6.4": "b" * 40, "v0.5.1": "d" * 40, "main": "c" * 40}
 
 
 def _fake_resolver(repo_url: str, ref: str) -> str | None:
@@ -44,12 +45,12 @@ class TestFloorOf:
 
 class TestResolve:
     def test_floor_resolves_to_the_release_tag_sha(self, tmp_path: Path) -> None:
-        out = resolve(_manifest(tmp_path, ">=0.1.5,<0.2"), repo="unified-systems-com/tap", resolver=_fake_resolver)
-        assert out == {"ref": "a" * 40, "source": "floor", "floor": "0.1.5"}
+        out = resolve(_manifest(tmp_path, ">=0.6.5,<0.7"), repo="unified-systems-com/tap", resolver=_fake_resolver)
+        assert out == {"ref": "a" * 40, "source": "floor", "floor": "0.6.5"}
 
     def test_unreleased_floor_fails_naming_the_tag(self, tmp_path: Path) -> None:
-        with pytest.raises(HarnessResolutionError, match="not a released core: no tag v0.1.9"):
-            resolve(_manifest(tmp_path, ">=0.1.9"), repo="unified-systems-com/tap", resolver=_fake_resolver)
+        with pytest.raises(HarnessResolutionError, match="not a released core: no tag v0.6.9"):
+            resolve(_manifest(tmp_path, ">=0.6.9"), repo="unified-systems-com/tap", resolver=_fake_resolver)
 
     def test_no_floor_fails_closed(self, tmp_path: Path) -> None:
         with pytest.raises(HarnessResolutionError, match="declares no requires_tap"):
@@ -60,6 +61,25 @@ class TestResolve:
             _manifest(tmp_path, None), repo="unified-systems-com/tap", override="main", resolver=_fake_resolver
         )
         assert out == {"ref": "c" * 40, "source": "override", "floor": ""}
+
+    @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-7")
+    @pytest.mark.parametrize("requires_tap", [">=0.5.1", ">=0.1.4,<0.7", "~=0.5"])
+    def test_a_floor_below_the_compatibility_floor_is_refused(self, tmp_path: Path, requires_tap: str) -> None:
+        # v0.5.1 is a released tag here: the floor refuses it before it is looked up.
+        with pytest.raises(HarnessResolutionError, match=f"below TAP's compatibility floor {COMPAT_FLOOR}"):
+            resolve(_manifest(tmp_path, requires_tap), repo="unified-systems-com/tap", resolver=_fake_resolver)
+
+    @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-7")
+    def test_a_release_override_below_the_compatibility_floor_is_refused(self, tmp_path: Path) -> None:
+        """The nightly's release row (``latest_ref``) reaches here as an override and is held to the floor."""
+        with pytest.raises(HarnessResolutionError, match=f"harness release 0.5.1 is below .* {COMPAT_FLOOR}"):
+            resolve(
+                _manifest(tmp_path, None), repo="unified-systems-com/tap", override="v0.5.1", resolver=_fake_resolver
+            )
+        out = resolve(
+            _manifest(tmp_path, None), repo="unified-systems-com/tap", override="v0.6.5", resolver=_fake_resolver
+        )
+        assert out == {"ref": "a" * 40, "source": "override", "floor": ""}
 
     def test_unresolvable_override_fails(self, tmp_path: Path) -> None:
         with pytest.raises(HarnessResolutionError, match="does not resolve"):
@@ -73,7 +93,7 @@ class TestCli:
         monkeypatch.setattr(mod, "ls_remote", _fake_resolver)
         out_file = tmp_path / "out"
         monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
-        manifest = _manifest(tmp_path, ">=0.1.4")
+        manifest = _manifest(tmp_path, ">=0.6.4")
         assert main(["--manifest", str(manifest), "--repo", "unified-systems-com/tap"]) == 0
         assert "ref=" + "b" * 40 in out_file.read_text()
         assert "source=floor" in capsys.readouterr().out
@@ -93,7 +113,7 @@ class TestInputHygiene:
 
     def test_repo_must_be_owner_name(self, tmp_path: Path) -> None:
         with pytest.raises(HarnessResolutionError, match="owner/name"):
-            resolve(_manifest(tmp_path, ">=0.1.5"), repo="-x", resolver=_fake_resolver)
+            resolve(_manifest(tmp_path, ">=0.6.5"), repo="-x", resolver=_fake_resolver)
 
     def test_manifest_must_be_a_plugin_manifest(self, tmp_path: Path) -> None:
         other = tmp_path / "pyproject.toml"

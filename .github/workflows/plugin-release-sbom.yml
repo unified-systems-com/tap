@@ -192,6 +192,23 @@ jobs:
           # identical regardless of where the project lives in the caller repo.
           uv build --wheel --no-sources --out-dir dist "$PROJECT_DIR"
           ls dist/
+      # The compatibility floor (req-tap-plugin-extdev-compat-floor-4): a plugin release whose
+      # wheel ships a manifest with no requires_tap, or with one whose lower bound is below core's
+      # COMPAT_FLOOR (tap/compat_floor.py), is refused here, before anything is generated or
+      # signed. Read from the manifest inside the built wheel, the bytes that are released. Grid
+      # plugins only: a non-plugin dist (dist_name) carries no plugin manifest.
+      - name: Refuse a plugin floor below core's compatibility floor
+        if: inputs.plugin_slug != ''
+        env:
+          PLUGIN_SLUG: ${{ inputs.plugin_slug }}
+          PYTHONPATH: ${{ github.workspace }}/_core
+        run: |
+          set -euo pipefail
+          count="$(find dist -maxdepth 1 -name '*.whl' | wc -l)"
+          [ "$count" -eq 1 ] || { echo "::error::expected exactly 1 wheel in dist/, found ${count}"; exit 1; }
+          wheel="$(find dist -maxdepth 1 -name '*.whl')"
+          uv run --project _core --frozen --no-sync --no-build python -m tap.compat_floor \
+            --wheel "$wheel" --slug "$PLUGIN_SLUG"
       - name: Generate + gate the plugin SBOM
         id: sbom
         env:

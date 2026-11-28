@@ -1087,16 +1087,18 @@ def _conformance_gate(entries: list[dict[str, Any]], discovered: dict[str, str])
 
 
 def _requires_tap_gate(entries: list[dict[str, Any]]) -> None:
-    """Fail closed unless the running core satisfies every plugin's ``requires_tap``.
+    """Fail closed unless every plugin declares a ``requires_tap`` at or above the floor, satisfied by this core.
 
-    A plugin's manifest may declare ``requires_tap`` — a PEP 440 range of core (``tap``)
-    versions it supports. This gate reads each shipped manifest (import-free) and refuses
-    to proceed when the running core version falls outside a declared range — the VS Code
-    ``engines.vscode`` model: reject at boot with a legible message, never load-then-crash
-    deep in operation. Plugins that declare no floor are skipped (allowed in v0). The core
-    version is resolved lazily and only when a plugin actually declares a floor, so a
-    profile of floor-less plugins never depends on it. See ``spec-tap-plugin-external-development.md``.
+    A plugin's manifest declares ``requires_tap`` — a PEP 440 range of core (``tap``) versions it
+    supports. This gate reads each shipped manifest (import-free) and refuses to proceed, naming
+    what to declare, when a plugin declares no range, when its range's lower bound is below TAP's
+    compatibility floor (``tap.compat_floor.COMPAT_FLOOR``), or when the running core falls outside
+    it — the VS Code ``engines.vscode`` model: reject at boot with a legible message, never
+    load-then-crash deep in operation. Nothing is inferred from an absent floor. The core version
+    is resolved once, for the first plugin whose floor passes. See
+    ``spec-tap-plugin-external-development.md`` ``req-tap-plugin-extdev-compat-floor``.
     """
+    from tap.compat_floor import requires_tap_problem
     from tap.core_version import CoreVersionError, core_satisfies_requires_tap, core_tap_version
 
     checked = 0
@@ -1109,8 +1111,9 @@ def _requires_tap_gate(entries: list[dict[str, Any]]) -> None:
             # distribution; nothing to add here.
             continue
         requires_tap = _read_manifest_requires_tap(_manifest_path_for(entry, dist))
-        if requires_tap is None:
-            continue
+        problem = requires_tap_problem(requires_tap)
+        if requires_tap is None or problem is not None:  # an absent floor always has a problem
+            raise PrebootError(f"compatibility gate: plugin '{slug}' {problem} — not loading.")
 
         if core_version is None:
             try:
@@ -1135,7 +1138,7 @@ def _requires_tap_gate(entries: list[dict[str, Any]]) -> None:
             )
         checked += 1
 
-    logger.info("[c96b] pre-boot compatibility gate passed: %d plugin(s) with a requires_tap floor satisfied", checked)
+    logger.info("[c96b] pre-boot compatibility gate passed: %d plugin(s), each requires_tap floor satisfied", checked)
 
 
 # =============================================================================
