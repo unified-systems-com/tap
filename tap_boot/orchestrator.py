@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/261573040a0a (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b9e7066d0943 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/261573040a0a (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/b9e7066d0943 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from types import FrameType
 from typing import Any
 
@@ -510,14 +510,25 @@ def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: 
 
     _reconcile_collectors(say)
 
+    # The profile's run configurations are seeded after the offline secret check and before the
+    # live self-tests (req-tap-cares-runconfig-seed-guard-6, owner ruling 2026-11-28 cares-config
+    # Q16): a collector cannot run, even to self-test, without its configuration. The bundles they
+    # live in are seeded once, here, and skipped by their steps below.
+    failures: list[str] = []
+    seeded_early: set[tuple[str, str]] = set()
+
+    def seed_configurations() -> None:
+        done, failed = _seed_configurations(profile, plan, bootloader, say, rec)
+        seeded_early.update(done)
+        failures.extend(failed)
+
     # Readiness preflight (req-boot-obs-preflight): self-test every collector the
-    # profile will fire, before the first seed-plugin step mutates the grid. Under
-    # abort semantics this raises with a batch verdict; under continue semantics it
+    # profile will fire, before any seed-plugin step but the configurations mutates the grid.
+    # Under abort semantics this raises with a batch verdict; under continue semantics it
     # returns the keys whose fire steps must be skipped (firing a collector that
     # just proved unready is wasted minutes, req-boot-obs-preflight-5).
-    unready_keys = _preflight_collectors(profile, plan, say, rec)
+    unready_keys = _preflight_collectors(profile, plan, say, rec, before_live=seed_configurations)
 
-    failures: list[str] = []
     for step in plan:
         label = _step_label(step)
         if isinstance(step, FireCollectorStep) and step.key in unready_keys:
@@ -528,8 +539,22 @@ def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: 
             )
             failures.append(label)
             continue
+        if isinstance(step, SeedPluginStep):
+            slug = _seed_slug(step)
+            if step.bundle is not None and (slug, step.bundle) in seeded_early:
+                say(f"  [seed-plugin] {step.plugin}/{step.bundle}: seeded with the run configurations, before preflight.")
+                rec.record_step(
+                    {
+                        "type": "seed-plugin",
+                        "plugin": step.plugin,
+                        "bundle": step.bundle,
+                        "status": "ok",
+                        "note": "seeded with the run configurations, before preflight",
+                    }
+                )
+                continue
         t0 = time.monotonic()
-        ok, detail = _apply_step(step, bootloader, say)
+        ok, detail = _apply_step(step, bootloader, say, exclude=seeded_early)
         detail["status"] = "ok" if ok else "failed"
         detail["duration_seconds"] = round(time.monotonic() - t0, 3)
         rec.record_step(detail)
@@ -552,8 +577,17 @@ def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: 
     logger.info("[cc13] boot population phase complete: %d step(s)", len(plan))
 
 
-def _preflight_collectors(profile: BootProfile, plan: list[PopulationStep], say: Echo, rec: NullBootRecord) -> set[str]:
-    """Preflight every enabled fire-collector before any seed mutates: two lanes.
+def _preflight_collectors(
+    profile: BootProfile,
+    plan: list[PopulationStep],
+    say: Echo,
+    rec: NullBootRecord,
+    before_live: Callable[[], None] = lambda: None,
+) -> set[str]:
+    """Preflight every enabled fire-collector before any seed but the configurations: two lanes.
+
+    `before_live` runs between the offline and the live lane, and runs exactly once whether or
+    not either lane runs: boot seeds the run configurations there (req-tap-cares-runconfig-seed-guard-6).
 
     **Offline lane first** (req-boot-obs-preflight-6): presence + kind of every
     declared required secret (req-boot-required-secrets-5) — no network, read from
@@ -580,6 +614,7 @@ def _preflight_collectors(profile: BootProfile, plan: list[PopulationStep], say:
                 fire_keys.append(step.key)
             fire_steps.setdefault(step.key, []).append(step)
     if not fire_keys:
+        before_live()
         return set()
 
     profile_section = (
@@ -597,6 +632,7 @@ def _preflight_collectors(profile: BootProfile, plan: list[PopulationStep], say:
         )
         say(f"Population preflight: DISABLED (source: {resolved.source}) — collectors fire without readiness checks.")
         rec.record_step({"type": "preflight", "status": "skipped", "note": f"disabled (source: {resolved.source})"})
+        before_live()
         return set()
 
     # ---- Offline lane: declared secret presence + kind (req-boot-obs-preflight-6,
@@ -606,6 +642,7 @@ def _preflight_collectors(profile: BootProfile, plan: list[PopulationStep], say:
     # (a liveness gap: rotate it). Coherence at load guarantees every ref resolves
     # to a declared entry.
     missing_secrets, blocked = _preflight_required_secrets(profile, fire_keys, fire_steps, say, rec)
+    before_live()
 
     from tap_cares.models import Collector
     from tap_cares.services import fire_collector_and_await
@@ -671,7 +708,7 @@ def _preflight_collectors(profile: BootProfile, plan: list[PopulationStep], say:
         if missing_secrets:
             detail["missing_secrets"] = missing_secrets
         raise BootError(
-            "; ".join(parts) + "; on_failure=abort — stopping before any seed step ran.",
+            "; ".join(parts) + "; on_failure=abort — stopping before any seed step but the run configurations ran.",
             detail=detail,
         )
     return set(failing_keys)
@@ -829,23 +866,100 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     return plan
 
 
-def _apply_step(step: object, bootloader: object, say: Echo) -> tuple[bool, dict[str, Any]]:
-    """Apply one population step; returns (ok, boot-record entry detail)."""
+def _seed_slug(step: SeedPluginStep) -> str:
+    from tap_plugins.seeding import resolve_tap_plugin
+
+    config = resolve_tap_plugin(step.plugin)
+    return config.manifest.slug if config.manifest is not None else step.plugin
+
+
+def _seed_configurations(
+    profile: BootProfile, plan: list[PopulationStep], bootloader: object, say: Echo, rec: NullBootRecord
+) -> tuple[set[tuple[str, str]], list[str]]:
+    """Seed the run-configuration bundles the profile's steps name, in step order, each once.
+
+    req-tap-cares-runconfig-seed-guard-6: after the offline secret check, before the live
+    preflight. Returns the ``(slug, bundle)`` pairs seeded and the labels of any that failed; with
+    ``on_failure=abort`` a failure raises.
+    """
+    from tap_cares.seed_guard import configuration_bundles
+    from tap_plugins.seeding import import_failure_detail, resolve_tap_plugin, seed_plugin
+
+    wanted: list[tuple[str, str, Any]] = []
+    for step in plan:
+        if not isinstance(step, SeedPluginStep):
+            continue
+        config = resolve_tap_plugin(step.plugin)
+        slug = config.manifest.slug if config.manifest is not None else step.plugin
+        for name in configuration_bundles(config):
+            if (step.bundle is None or step.bundle == name) and (slug, name) not in {(s, n) for s, n, _ in wanted}:
+                wanted.append((slug, name, config))
+    if not wanted:
+        return set(), []
+
+    say(f"Seeding {len(wanted)} run-configuration bundle(s) before the collector preflight ...")
+    logger.info("[3c6e] boot: seeding %d run-configuration bundle(s) before preflight", len(wanted))
+    done: set[tuple[str, str]] = set()
+    failed: list[str] = []
+    for slug, name, config in wanted:
+        label = f"seed-plugin:{slug}/{name}"
+        outcomes = seed_plugin(config, actor=bootloader, bundle_name=name)
+        bad = [o for o in outcomes if not o.ok]
+        entry: dict[str, Any] = {
+            "type": "seed-plugin",
+            "plugin": slug,
+            "bundle": name,
+            "phase": "run-configurations",
+            "status": "failed" if bad else "ok",
+        }
+        rec.record_step(entry)
+        done.add((slug, name))
+        if not bad:
+            logger.info("[7a41] seeded %s/%s (run configurations)", slug, name)
+            say(f"  [seed-plugin] {slug}/{name} OK (run configurations)")
+            continue
+        for o in bad:
+            detail = o.read_error if o.read_error is not None else import_failure_detail(o.result)
+            logger.error("[c52d] run-configuration seed failed %s/%s: %s", o.slug, o.bundle_name, detail)
+            say(f"    seed failed {o.slug}/{o.bundle_name}: {detail}")
+        failed.append(label)
+        if profile.on_failure == "abort":
+            raise BootError(
+                f"Population step failed: {label}; on_failure=abort — stopping before the collector preflight.",
+                detail={"failed_step": label},
+            )
+    return done, failed
+
+
+def _apply_step(
+    step: object, bootloader: object, say: Echo, *, exclude: Collection[tuple[str, str]] = ()
+) -> tuple[bool, dict[str, Any]]:
+    """Apply one population step; returns (ok, boot-record entry detail).
+
+    `exclude` holds the ``(slug, bundle)`` pairs already seeded, which a seed step skips.
+    """
     if isinstance(step, SeedPluginStep):
-        return _apply_seed_plugin(step, bootloader, say)
+        return _apply_seed_plugin(step, bootloader, say, exclude=exclude)
     if isinstance(step, FireCollectorStep):
         return _apply_fire_collector(step, say)
     return False, {}  # pragma: no cover
 
 
-def _apply_seed_plugin(step: SeedPluginStep, bootloader: object, say: Echo) -> tuple[bool, dict[str, Any]]:
+def _apply_seed_plugin(
+    step: SeedPluginStep, bootloader: object, say: Echo, *, exclude: Collection[tuple[str, str]] = ()
+) -> tuple[bool, dict[str, Any]]:
     from tap_plugins.seeding import import_failure_detail, resolve_tap_plugin, seed_plugin
 
     say(f"  [seed-plugin] {step.plugin} ...")
     config = resolve_tap_plugin(step.plugin)  # validated in _resolve_steps; cheap in-memory lookup
-    outcomes = seed_plugin(config, actor=bootloader, bundle_name=step.bundle)
+    slug = config.manifest.slug if config.manifest is not None else step.plugin
+    skip = {bundle for s, bundle in exclude if s == slug}
+    outcomes = seed_plugin(config, actor=bootloader, bundle_name=step.bundle, exclude=skip)
     entry: dict[str, Any] = {"type": "seed-plugin", "plugin": step.plugin}
 
+    if not outcomes and skip:
+        say(f"    OK — {step.plugin}: its bundles were seeded with the run configurations, before preflight.")
+        return True, entry | {"bundles_seeded": 0, "note": "seeded with the run configurations, before preflight"}
     if not outcomes:
         # No bundles imported. A bad bundle name was already rejected in
         # pre-resolution, so this only happens for a plugin that declares no GRIFT

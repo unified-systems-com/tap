@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,13 +86,14 @@ def seed_plugin(
     *,
     actor: Any,
     bundle_name: str | None = None,
+    exclude: Collection[str] = (),
     force_batches: tuple[str, ...] = (),
     sweep_strict: bool = False,
     purge: bool = False,
 ) -> list[BundleOutcome]:
     """Import a plugin's declared GRIFT bundles in manifest order as `actor`.
 
-    Returns one `BundleOutcome` per attempted bundle. A bundle that fails to read
+    `exclude` names bundles to skip. Returns one `BundleOutcome` per attempted bundle. A bundle that fails to read
     yields a `read_error` outcome and does not stop the rest — the caller decides
     how a failure aborts (boot honors the profile's `on_failure`). Strict upsert
     semantics and the DEBUG-gated force/sweep/purge flags are passed straight
@@ -115,6 +117,9 @@ def seed_plugin(
     bundles = manifest.grift
     if bundle_name is not None:
         bundles = [b for b in bundles if b.name == bundle_name]
+    # Bundles the caller has already imported (boot seeds a profile's run configurations first,
+    # req-tap-cares-runconfig-seed-guard-6).
+    bundles = [b for b in bundles if b.name not in exclude]
 
     outcomes: list[BundleOutcome] = []
     for bundle in bundles:

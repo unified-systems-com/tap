@@ -708,3 +708,90 @@ def test_seed_guard_judges_each_plugin_once_on_the_bundles_its_steps_name(monkey
     assert resolve("run_configuration", "schedule") == (["twostep"], {"twostep": {"run_configuration", "schedule"}})
     assert resolve("schedule", "schedule") == (["twostep"], {"twostep": {"schedule"}})
     assert resolve("schedule", None) == (["twostep"], {"twostep": None})
+
+
+def _plugin_with_a_configuration_bundle(tmp_path: Path) -> Any:
+    """A fake plugin whose `run_configuration` bundle seeds a configuration and whose `rest` does not."""
+    import json
+    from types import SimpleNamespace
+
+    config_node = {"entity": {"entity_type": "run_configuration", "entity_id": "c"}, "node": {}}
+    for name, nodes in (("rest", []), ("run_configuration", [config_node])):
+        doc = {"batches": [{"nodes": nodes, "edges": []}]}
+        (tmp_path / f"{name}.grift.json").write_text(json.dumps(doc))
+    grift = [SimpleNamespace(name=n, path=f"{n}.grift.json") for n in ("rest", "run_configuration")]
+    return SimpleNamespace(slug="cfgfirst", manifest=SimpleNamespace(slug="cfgfirst", plugin_root=tmp_path, grift=grift))
+
+
+def _seed_order_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Any]:
+    from tap_cares import seed_guard
+    from tap_plugins import seeding
+
+    plugin = _plugin_with_a_configuration_bundle(tmp_path)
+    monkeypatch.setattr(seeding, "resolve_tap_plugin", lambda name: plugin)
+    monkeypatch.setattr(seed_guard, "seed_problems", lambda *a, **k: [])
+    events: list[Any] = []
+
+    def fake_seed(config: Any, **kw: Any) -> list[Any]:
+        events.append(("seed", kw.get("bundle_name"), sorted(kw.get("exclude", ()))))
+        return []
+
+    monkeypatch.setattr(seeding, "seed_plugin", fake_seed)
+    return events
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-6")
+def test_run_configurations_seed_before_the_live_preflight_and_once(monkeypatch, tmp_path):
+    """Owner ruling 2026-11-28 (cares-config Q16a): a collector needs its configuration to self-test."""
+    events = _seed_order_harness(monkeypatch, tmp_path)
+    fake_fire, calls = _mode_aware_fire()
+
+    def fire(*a: Any, **kw: Any) -> Any:
+        events.append(("fire", kw["run_mode"]))
+        return fake_fire(*a, **kw)
+
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fire)
+    run_boot(
+        _profile(
+            SeedPluginStep(plugin="cfgfirst", enabled=True),
+            FireCollectorStep(key=_TEST_COLLECTOR, enabled=True),
+        )
+    )
+    assert events == [
+        ("seed", "run_configuration", []),
+        ("fire", "self_test_only"),
+        ("seed", None, ["run_configuration"]),
+        ("fire", "full"),
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-6")
+def test_a_preflight_abort_leaves_only_the_configurations_seeded(monkeypatch, tmp_path):
+    events = _seed_order_harness(monkeypatch, tmp_path)
+    fake_fire, calls = _mode_aware_fire(self_test_ok=False)
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    with pytest.raises(BootError, match="Collector preflight failed"):
+        run_boot(
+            _profile(
+                SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="rest"),
+                SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="run_configuration"),
+                FireCollectorStep(key=_TEST_COLLECTOR, enabled=True),
+                on_failure="abort",
+            )
+        )
+    assert events == [("seed", "run_configuration", [])]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-6")
+def test_a_named_configuration_step_is_not_seeded_twice(monkeypatch, tmp_path):
+    events = _seed_order_harness(monkeypatch, tmp_path)
+    run_boot(
+        _profile(
+            SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="run_configuration"),
+            SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="rest"),
+        )
+    )
+    assert events == [("seed", "run_configuration", []), ("seed", "rest", ["run_configuration"])]

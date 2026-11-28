@@ -50,6 +50,27 @@ class SeedPicture:
     schedule_targets: list[tuple[str, str]] = field(default_factory=list)  # (target id, where)
 
 
+def configuration_bundles(config: Any) -> list[str]:
+    """The names, in manifest order, of a plugin's bundles that seed a run configuration.
+
+    Boot seeds these before its live collector preflight (req-tap-cares-runconfig-seed-guard-6): a
+    collector cannot run, even to self-test, without its configuration.
+    """
+    manifest = getattr(config, "manifest", None)
+    if manifest is None:
+        return []
+    names: list[str] = []
+    for bundle in manifest.grift:
+        doc = json.loads((manifest.plugin_root / bundle.path).read_text())
+        if any(
+            node.get("entity", {}).get("entity_type") == "run_configuration"
+            for batch in doc.get("batches", [])
+            for node in batch.get("nodes", [])
+        ):
+            names.append(bundle.name)
+    return names
+
+
 def read_bundles(plugins: Iterable[Any], bundles: Mapping[str, Collection[str] | None] | None = None) -> SeedPicture:
     """Read the GRIFT bundles the given plugin configs declare, each plugin once.
 
