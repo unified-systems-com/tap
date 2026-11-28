@@ -7,7 +7,7 @@ read AGENTS.md and none of them can use what is below.
 
 ## Skills
 
-TAP ships 32 repo skills. Each is a packaged procedure for work this repo does often, and invoking
+TAP ships 34 repo skills. Each is a packaged procedure for work this repo does often, and invoking
 one is cheaper and more correct than re-deriving the steps. Canonical location is `<app>/skills/`;
 `wire-skills` symlinks them into `.claude/skills/` at spawn (only `get-started` is committed there,
 so the rest are per-clone).
@@ -31,6 +31,7 @@ so the rest are per-clone).
 | Starting work on a view, table, bundle, spec or plugin — the guard rails per module, and the review step that proposes additions | `tap-best-practices` |
 | Auditing main for anything weird that has been built — hidden ID maps, bespoke builds, hardcoded values | `tap-conformance-audit` — read-only; ends by proposing updates to itself |
 | Touching OpenSSL / FIPS pins | `bump-openssl-fips` |
+| Asked how big TAP is — running code excluding tests per module, figures for a talk, size change between commits | `code-profile` — reads git at a commit, so one commit always gives the same numbers |
 | Rebuilding Tailwind after a template class change | `tailwind-rebuild` |
 | Verifying rendered behavior in a real browser | `drive-browser` |
 
