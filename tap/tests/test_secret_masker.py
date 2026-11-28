@@ -373,3 +373,38 @@ class TestQ15Fixes:
         assert mask(f"github.com x-access-token {TOKEN}") == (
             f"github.com x-access-token {masked(GITHUB_PAT_KIND + '.token')}"
         )
+
+
+class TestLiveHandlersScrubbedAtBoot:
+    """req-tap-cares-secrets-masker-7 (owner ruling 2026-11-28, cares-config Q17a)."""
+
+    def test_a_library_handler_keeps_its_format_and_is_scrubbed(self):
+        from tap.secret_masker import scrub_live_handlers, unscrubbed_handlers
+
+        _envelope({"token": TOKEN})
+
+        class LibraryFormatter(logging.Formatter):
+            def format(self, record: logging.LogRecord) -> str:
+                return f"lib| {super().format(record)}"
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(LibraryFormatter("%(levelname)s %(message)s"))
+        logger = logging.getLogger("tap.tests.secret_masker.library")
+        logger.handlers = [handler]
+        logger.propagate = False
+        try:
+            assert "tap.tests.secret_masker.library: StreamHandler" in scrub_live_handlers()
+            assert "tap.tests.secret_masker.library: StreamHandler" not in unscrubbed_handlers()
+            assert "tap.tests.secret_masker.library: StreamHandler" not in scrub_live_handlers()  # once
+            logger.warning("[0000] sent %s", TOKEN)
+            assert stream.getvalue() == f"lib| WARNING [0000] sent {masked('test_kind.token')}\n"
+        finally:
+            logger.handlers = []
+
+    def test_the_boot_names_no_handler_left_unscrubbed(self):
+        """After Django's setup (which ran tap_cares' ready), no live handler writes unscrubbed."""
+        from tap.secret_masker import unscrubbed_handlers
+
+        leftover = [h for h in unscrubbed_handlers() if not h.startswith("tap.tests.")]
+        assert not [h for h in leftover if h.split(":")[0] in {"lark", "pyasn1", "root"}]

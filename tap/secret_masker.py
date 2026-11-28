@@ -425,28 +425,69 @@ class ScrubbingFormatter(logging.Formatter):
             )
 
 
+class _ScrubbedFormatter(ScrubbingFormatter):
+    """A handler's own formatter, its output scrubbed: what `scrub_handlers` gives a library's handler."""
+
+    def __init__(self, inner: logging.Formatter) -> None:
+        super().__init__(inner._fmt, inner.datefmt)  # noqa: SLF001 - keep the handler's own format visible
+        self.inner = inner
+
+    def format(self, record: logging.LogRecord) -> str:
+        try:
+            return mask(self.inner.format(record))
+        except Exception as exc:  # noqa: BLE001 - any formatting failure, reported scrubbed
+            return mask(
+                f"[unformattable log record] {record.name} {record.levelname} "
+                f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
+                f"error={type(exc).__name__}"
+            )
+
+
+def _live_loggers() -> list[tuple[str, logging.Logger]]:
+    loggers: list[tuple[str, logging.Logger]] = [("root", logging.getLogger())]
+    loggers += [
+        (name, logger) for name, logger in logging.Logger.manager.loggerDict.items() if isinstance(logger, logging.Logger)
+    ]
+    return loggers
+
+
+def _scrub(handler: logging.Handler) -> bool:
+    """Give `handler` a scrubbing formatter, keeping its own; False when it already scrubs."""
+    current = handler.formatter
+    if isinstance(current, ScrubbingFormatter):
+        return False
+    handler.setFormatter(_ScrubbedFormatter(current) if current is not None else ScrubbingFormatter())
+    return True
+
+
 def scrub_handlers(logger: logging.Logger | None = None) -> None:
-    """Give every handler on `logger` (the root by default) a scrubbing formatter with its own format.
+    """Give every handler on `logger` (the root by default) a scrubbing formatter, keeping its own format.
 
     For a script that configures logging with `logging.basicConfig` before Django does, or without it.
     """
     for handler in (logger or logging.getLogger()).handlers:
-        current = handler.formatter
-        if isinstance(current, ScrubbingFormatter):
-            continue
-        fmt = current._fmt if current is not None else None  # noqa: SLF001 - copy the handler's own format
-        datefmt = current.datefmt if current is not None else None
-        handler.setFormatter(ScrubbingFormatter(fmt, datefmt))
+        _scrub(handler)
+
+
+def scrub_live_handlers() -> list[str]:
+    """Give every live handler, on the root or any named logger, a scrubbing formatter; name each changed.
+
+    Run at boot (`TapCaresConfig.ready`, req-tap-cares-secrets-masker-7): a library that attaches its
+    own handler at import (lark, pyasn1) writes its lines scrubbed, in its own format. A handler
+    attached later is named by the `tap_cares.W002` check instead.
+    """
+    changed: list[str] = []
+    for name, logger in _live_loggers():
+        for handler in logger.handlers:
+            if not isinstance(handler, logging.NullHandler) and _scrub(handler):
+                changed.append(f"{name}: {type(handler).__name__}")
+    return sorted(changed)
 
 
 def unscrubbed_handlers() -> list[str]:
     """Every live handler, on the root or a named logger, whose formatter does not scrub; named, not changed."""
     found: list[str] = []
-    loggers: list[tuple[str, logging.Logger]] = [("root", logging.getLogger())]
-    loggers += [
-        (name, logger) for name, logger in logging.Logger.manager.loggerDict.items() if isinstance(logger, logging.Logger)
-    ]
-    for name, logger in loggers:
+    for name, logger in _live_loggers():
         for handler in logger.handlers:
             if isinstance(handler, logging.NullHandler):
                 continue

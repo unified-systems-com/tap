@@ -531,7 +531,8 @@ and to the encoded forms a library prints.
   logging through `tap.logging.configure_script_logging`, which uses the same formatter. An uncaught
   exception, in the main thread or another, prints its traceback scrubbed
   (`tap.secret_masker.install_excepthooks`, installed by settings and by those entry points). A
-  live handler without the formatter (one a library adds) is named at boot, as a warning. A run record stores exception text only through
+  live handler without the formatter (one a library adds) gets it at boot, around its own, and is
+  named; one added after boot is named by a system check, as a warning. A run record stores exception text only through
   `safe_exception_text`, and a task body hands the queue a scrubbed exception `from None`, since the
   queue stores the text in its own table.
 - **Not covered**, by design and documented for plugin authors (`manage-secret`): a value
@@ -550,7 +551,7 @@ and to the encoded forms a library prints.
 | req-tap-cares-secrets-masker-4 | Secret-Flow Ratchet | In Development | A static guard flags, in functions holding secret material or calling plugin code, a raw re-raise, a logged traceback and exception text used without a sanitizer, and a secret-named dataclass field that prints; the flagged set equals its baseline, which ratchets toward zero. | `tap/guards/secret_flow.py` |
 | req-tap-cares-secrets-masker-6 | Short Values Warned, Still Masked | In Development | A registered value shorter than 8 characters that its kind has not marked `"x-tap-secret": false` is still masked, and is warned about once per kind and field, naming its envelope (`scope:key`), kind and field and never the value. | Owner ruling 2026-11-28 (cares-config Q14): a short value is most likely an unmarked setting whose masking rewrites every log line. |
 | req-tap-cares-secrets-masker-5 | Scrubbed Run Failures | In Development | A collector, emitter or clean-up task that fails stores only scrubbed exception text on its record and raises only a scrubbed exception to the queue, with no chained original. | |
-| req-tap-cares-secrets-masker-7 | Unscrubbed Handlers Named | In Development | At boot, every live log handler, on the root or a named logger, whose formatter is not the scrubbing formatter is named in a `tap_cares.W002` system check and a boot log warning; neither stops the boot. | Owner ruling 2026-11-28 (cares-config Q15d): a warning, so a library's handler does not break boot. |
+| req-tap-cares-secrets-masker-7 | Live Handlers Scrubbed | In Development | At boot, every live log handler, on the root or a named logger, whose formatter is not the scrubbing formatter gets one around its own (its format kept) and is named in the boot log; a handler without it after boot is named in a `tap_cares.W002` system check, a warning that does not stop the boot. | Owner rulings 2026-11-28: cares-config Q15d (warn) and Q17a (scrub at boot, keep the warning for a later handler). |
 | req-tap-cares-secrets-masker-8 | Runtime Output Scanned In CI | In Development | The `core_ci` line runs gitleaks, in the gate profile, over what the booted instance wrote (the web container's log and a dump of its database), after the test lane, and fails on a finding. | Q15c. The tree scan (`secret-scan`) and this scan share one pinned install (`.github/actions/install-gitleaks`). |
 | req-tap-cares-secrets-masker-9 | Labelled Masks | In Development | A mask names the kind and field of the value it hid, `runtime` for a value passed to `mask_value`, or the credential shape's name, and never any part of the value; overlapping matches become one mask. | Q15e. |
 

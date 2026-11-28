@@ -1,11 +1,8 @@
 """tap_cares application configuration."""
 
-import logging
 from typing import Any
 
 from django.apps import AppConfig
-
-logger = logging.getLogger(__name__)
 
 
 class TapCaresConfig(AppConfig):
@@ -198,10 +195,3 @@ class TapCaresConfig(AppConfig):
         backend_path = settings.TASKS.get("default", {}).get("BACKEND", "")
         if backend_path == "steady_queue.backend.SteadyQueueBackend":
             from tap_cares import task_backend  # noqa: F401
-
-        # A handler set up outside settings.LOGGING writes unmasked lines; name each at boot
-        # (req-tap-cares-secrets-masker-7). A warning: a library's handler must not stop the boot.
-        from tap.secret_masker import unscrubbed_handlers
-
-        for handler in unscrubbed_handlers():
-            logger.warning("[b5d3] log handler without the scrubbing formatter: %s; its lines are not masked", handler)

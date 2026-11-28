@@ -482,6 +482,9 @@ INSTALLED_APPS = [
     # and the once-per-minute scheduler tick (via @recurring). See
     # tap_cares/specs/spec-tap-cares-task-backend.md.
     "steady_queue",
+    # Last, so its ready() runs after every other app's: it gives each log handler a library
+    # attached the scrubbing formatter (req-tap-cares-secrets-masker-7).
+    "tap_cares.logscrub.apps.LogScrubConfig",
 ]
 
 # =============================================================================
