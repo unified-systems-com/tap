@@ -485,6 +485,15 @@ class DryRunReason(models.TextChoices):
     REQUESTED = "requested", "Requested"
     UNARMED = "unarmed", "Unarmed"
     ARM_STALE = "arm_stale", "Arming stale"
+    SELF_TEST_ONLY = "self_test_only", "Self-test only"
+
+
+class EmissionRunMode(models.TextChoices):
+    """`full` runs the self-test then, if runnable, the emitter; `self_test_only` stops after it
+    (req-tap-cares-v0-emitter-27, the twin of `CollectionJobRunMode`)."""
+
+    FULL = "full", "Full"
+    SELF_TEST_ONLY = "self_test_only", "Self-test only"
 
 
 class EmissionJob(BaseModel, RunMixin):
@@ -551,12 +560,15 @@ class EmissionJob(BaseModel, RunMixin):
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
         "task_started_at": {"type": ["string", "null"], "format": "date-time"},
         "account_identity": {"type": ["string", "null"]},
+        "run_mode": {"type": "string", "enum": [m.value for m in EmissionRunMode]},
+        "self_test": {"type": "object"},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_VALIDATION_SCHEMA,
         "outcome": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["outcome"]},
         "dry_run_reason": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["dry_run_reason"]},
+        "run_mode": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["run_mode"]},
     }
 
     name = models.CharField(max_length=255, blank=True, default="")
@@ -593,6 +605,10 @@ class EmissionJob(BaseModel, RunMixin):
     # The account this run's credential reached, as the destination reported it to
     # `ctx.confirm_account`; null when the emitter did not say (req-tap-cares-runconfig-credential-5, -6).
     account_identity = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not reported", "" is not a value
+    # The self-test (req-tap-cares-v0-emitter-27): which phases this run does, and phase 1's result,
+    # a CollectorSelfTestResult.to_dict(); {} when the emitter declares NO_SELF_TEST or phase 1 never ran.
+    run_mode = models.CharField(max_length=16, choices=EmissionRunMode.choices, default=EmissionRunMode.FULL)
+    self_test = models.JSONField(default=dict, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_emission_job"

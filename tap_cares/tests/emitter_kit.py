@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from tap_cares import NOT_CONFIGURABLE
-from tap_cares.emitters import EmitterBase
+from tap_cares.emitters import NO_SELF_TEST, EmitterBase
 from tap_cares.tests.fakes import FAKE_EMITTER_SECRET_KIND, FAKE_EMITTER_SECRET_SCHEMA
 
 SCOPE = "emitter_kit"
@@ -62,6 +62,8 @@ CLEANUPS: list[dict[str, Any]] = []
 GATES: dict[str, threading.Event] = {}
 # Set by a run when it reaches a `wait` step, so a test knows it is parked there.
 PARKED: dict[str, threading.Event] = {}
+# Every self-test a scripted emitter ran: (configuration id, verdict).
+SELF_TESTS: list[tuple[str, str]] = []
 # Every credential value `load_envelopes` has loaded, rotations included: what no record or log may hold.
 LOADED_TOKENS: set[str] = set()
 
@@ -76,6 +78,7 @@ def parked(name: str) -> threading.Event:
 
 def reset_world_state() -> None:
     WIRE.clear()
+    SELF_TESTS.clear()
     CLEANUPS.clear()
     for event in GATES.values():
         event.set()  # release anything left waiting
@@ -128,6 +131,8 @@ class ScriptedBase(EmitterBase):
             elif "answer_previous" in step:
                 assert last_permit is not None, "answer_previous needs a proceeding send before it"
                 ctx.record_outcome(last_permit, step["answer_previous"], response_status=step.get("status"))
+            elif "self_test" in step:
+                continue  # phase 1's verdict; core ran it before emit
             elif "account" in step:
                 try:
                     ctx.confirm_account(step["account"])
@@ -162,7 +167,38 @@ class ScriptedBase(EmitterBase):
         )
 
 
-class ScriptedEmitter(ScriptedBase):
+class SelfTestingScript:
+    """The scripted emitters' liveness check, a mixin so the not-configurable one can declare none."""
+
+    @classmethod
+    def self_test(cls, config: Any) -> Any:
+        """Phase 1: the script's `{"self_test": "pass" | "warn" | "fail" | "raise" | "leak"}` step, else pass.
+
+        "leak" raises with the credential in its message, as a client library's auth error can.
+        """
+        from tap_cares.collectors.readiness import CollectorSelfTestResult as Result
+        from tap_cares.collectors.readiness import CollectorReadinessStatus, check_fail, check_pass, check_warn
+
+        steps = [s for s in config.settings.get("script", ScriptedBase.FIXED_SCRIPT) if "self_test" in s]
+        verdict = steps[0]["self_test"] if steps else "pass"
+        SELF_TESTS.append((str(config.run_configuration_entity_id), verdict))
+        if verdict == "raise":
+            raise RuntimeError("scripted self-test failure")
+        if verdict == "leak":
+            raise RuntimeError(f"401 for token {config.secret_data.get('token')}")
+        check = {
+            "pass": lambda: check_pass("CREDENTIAL_ALIVE", "the destination accepted the credential"),
+            "warn": lambda: check_warn("CREDENTIAL_ALIVE", "the credential expires soon"),
+            "fail": lambda: check_fail(
+                "CREDENTIAL_ALIVE",
+                "the destination refused the credential",
+                readiness_status=CollectorReadinessStatus.MISCONFIGURED,
+            ),
+        }[verdict]()
+        return Result.from_checks([check])
+
+
+class ScriptedEmitter(SelfTestingScript, ScriptedBase):
     """Configurable; no overlap within one configuration, overlap allowed across them."""
 
     EMITTER_VERSION: ClassVar[int] = 1
@@ -172,7 +208,7 @@ class ScriptedEmitter(ScriptedBase):
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
 
 
-class SerialEmitter(ScriptedBase):
+class SerialEmitter(SelfTestingScript, ScriptedBase):
     """Configurable; no overlap at all, within or across configurations."""
 
     EMITTER_VERSION: ClassVar[int] = 1
@@ -182,7 +218,7 @@ class SerialEmitter(ScriptedBase):
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
 
 
-class ParallelEmitter(ScriptedBase):
+class ParallelEmitter(SelfTestingScript, ScriptedBase):
     """Configurable; overlap allowed within a configuration (a cap may be set) and across them."""
 
     EMITTER_VERSION: ClassVar[int] = 1
@@ -199,6 +235,7 @@ class FixedScriptEmitter(ScriptedBase):
     RUN_CONFIGURATION = NOT_CONFIGURABLE
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+    SELF_TEST: ClassVar[Any] = NO_SELF_TEST  # the kit's emitter with no liveness check
 
 
 EMITTERS: dict[str, type[ScriptedBase]] = {

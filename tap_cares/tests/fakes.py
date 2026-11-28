@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import CollectorBase, CollectorConfig
+from tap_cares.emitters import NO_SELF_TEST
 
 
 class NotConfigurable:
@@ -128,6 +129,7 @@ class FakeEmitterDeclarations:
     SECRET_SCHEMA: ClassVar[str] = FAKE_EMITTER_SECRET_SCHEMA
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+    SELF_TEST: ClassVar[Any] = NO_SELF_TEST
 
 
 EMITTER_CONFIG_SCHEMA = {

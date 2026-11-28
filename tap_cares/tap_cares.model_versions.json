@@ -1407,6 +1407,7 @@
                 "",
                 "arm_stale",
                 "requested",
+                "self_test_only",
                 "unarmed"
               ],
               "max_length": 16,
@@ -1517,10 +1518,23 @@
               "null": true,
               "type": "PositiveIntegerField"
             },
+            "run_mode": {
+              "choices": [
+                "full",
+                "self_test_only"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
             "secret_ref": {
               "max_length": 512,
               "null": false,
               "type": "CharField"
+            },
+            "self_test": {
+              "null": false,
+              "type": "JSONField"
             },
             "sends": {
               "null": false,
@@ -1631,7 +1645,8 @@
                   "",
                   "requested",
                   "unarmed",
-                  "arm_stale"
+                  "arm_stale",
+                  "self_test_only"
                 ],
                 "type": "string"
               },
@@ -1740,8 +1755,18 @@
                   "null"
                 ]
               },
+              "run_mode": {
+                "enum": [
+                  "full",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
               "secret_ref": {
                 "type": "string"
+              },
+              "self_test": {
+                "type": "object"
               },
               "sends": {
                 "items": {
@@ -1813,7 +1838,8 @@
                     "",
                     "requested",
                     "unarmed",
-                    "arm_stale"
+                    "arm_stale",
+                    "self_test_only"
                   ],
                   "type": "string"
                 },
@@ -1827,6 +1853,16 @@
                     "refused",
                     "partial",
                     "unknown"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "run_mode": {
+                "schema": {
+                  "enum": [
+                    "full",
+                    "self_test_only"
                   ],
                   "type": "string"
                 },
@@ -1847,7 +1883,7 @@
             }
           }
         },
-        "fingerprint": "649f20e5499851904c780b0b2d1f5391f00157fe016d61a883016d80d24dbf3f",
+        "fingerprint": "cf0fff41190390e51936ebdba029db5053b571b0a9cc43d48acb1987cfabe80b",
         "version": 1
       }
     ],

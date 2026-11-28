@@ -31,6 +31,11 @@ class Command(BaseCommand):
         parser.add_argument("--configuration", default=None, help="The run configuration to use, by entity id.")
         parser.add_argument("--send", action="store_true", help="Send, if the configuration is armed and not stale.")
         parser.add_argument(
+            "--self-test",
+            action="store_true",
+            help="Run only the emitter's self-test against this configuration's credential; send nothing.",
+        )
+        parser.add_argument(
             "--as", dest="operator", required=True, help="Username of the operator (must hold cares.run_emitters)."
         )
 
@@ -42,6 +47,8 @@ class Command(BaseCommand):
             raise CommandError(f"no user {options['operator']!r}") from exc
         try:
             emitter = _emitter_for(options["emitter_registry"])
+            if options["self_test"] and options["send"]:
+                raise CommandError("--self-test sends nothing; it cannot be combined with --send")
             with acting_as(operator):
                 job = run_emission(
                     emitter,
@@ -49,11 +56,16 @@ class Command(BaseCommand):
                     run_configuration=options["configuration"],
                     manual_run=True,
                     manual_run_source="shell",
+                    self_test_only=options["self_test"],
                 )
         except AuthzError as exc:
             raise CommandError(f"refused: {exc}") from exc
-        except (EmitterNotFoundError, RunConfigurationSelectionError) as exc:
+        except (EmitterNotFoundError, RunConfigurationSelectionError, ValueError) as exc:
             raise CommandError(str(exc)) from exc
+        if job.run_mode == "self_test_only":
+            status = (job.self_test or {}).get("status", "not run")
+            self.stdout.write(f"emission {job.entity_id}: self-test {status}; {job.status}")
+            return
         reason = f" ({job.dry_run_reason})" if job.dry_run else ""
         self.stdout.write(
             f"emission {job.entity_id}: {job.status}, outcome {job.outcome}, "

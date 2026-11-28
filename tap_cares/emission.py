@@ -21,6 +21,7 @@ abandoned whatever its thread does later.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import Iterator, Mapping
@@ -32,7 +33,7 @@ from typing import Any, cast
 from django.db import transaction
 from django.tasks import task
 
-from tap_cares.models import EmissionJob, EmissionOutcome, RunConfiguration
+from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunConfiguration
 from tap_cares.runs import (
     FAILURE_CANCELLED,
     FAILURE_ERROR,
@@ -557,6 +558,52 @@ def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_b
             seal_emission_batch(scoped or "", emission_job_entity_id)
 
 
+def _self_test_passes(cls: Any, emitter: Any, job_id: str, config: Any, secret_data: Mapping[str, Any]) -> bool:
+    """Run phase 1 and record it; False when the run was closed because the check is not runnable.
+
+    An emitter that declares NO_SELF_TEST has no phase 1, and its run goes on. An exception from
+    the hook is a failed check, stored as scrubbed text (req-tap-cares-secrets-masker-5).
+    """
+    from tap.secret_masker import mask, safe_exception_text
+    from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
+    from tap_cares.registry import has_self_test
+
+    if not has_self_test(cls):
+        return True
+    registry = emitter.emitter_registry
+    problem: str | None = None
+    try:
+        result = cls.self_test(config)
+    except Exception as exc:
+        problem = f"Emitter self-test failed with {safe_exception_text(exc, [secret_data])}"
+    else:
+        if not isinstance(result, CollectorSelfTestResult):
+            problem = f"self_test returned {type(result).__name__}, not a CollectorSelfTestResult"
+    if problem is not None:
+        result = CollectorSelfTestResult.from_checks(
+            [
+                check_fail(
+                    "SELF_TEST_EXCEPTION",
+                    problem,
+                    readiness_status=CollectorReadinessStatus.ERROR,
+                    context={"emitter_registry": registry},
+                )
+            ],
+        )
+    result = result.with_collector_registry(registry).with_checked_at(datetime.now(UTC))
+    # The result's text is the emitter's; scrub it as stored, like any text a run keeps.
+    _patch(job_id, {"self_test": json.loads(mask(json.dumps(result.to_dict(), default=str)))})
+    if result.runnable:
+        return True
+    close_run(
+        job_id,
+        RunStatus.FAILED.value,
+        failure_kind=FAILURE_MISCONFIGURED,
+        failure=mask(f"self-test {result.status.value}: {result.summary}"),
+    )
+    return False
+
+
 def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     from tap.secret_masker import safe_exception_text
     from tap_cares.emitters.base import EmitterConfig
@@ -620,24 +667,14 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
         )
         return
 
-    # 3. Arming against the present.
-    config = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=snapshot.entity_id))
-    verdict = arming_verdict(config, emitter_version=identity["emitter_version"], source_hash=identity["source_hash"])
-    dry_run = job.dry_run or bool(verdict)
-    reason = job.dry_run_reason if job.dry_run else verdict
     _patch(
         job_id,
         {
             "run_configuration_history_id": snapshot.history_id,
             "run_configuration_version": snapshot.version,
             "secret_ref": snapshot.secret_ref,
-            "dry_run": dry_run,
-            "dry_run_reason": reason,
         },
     )
-
-    # 4. The plugin's work, and the close.
-    ctx = EmissionContext(job_id, dry_run=dry_run, deadline_at=deadline_at)
     emitter_config = EmitterConfig(
         emitter_entity_id=emitter.entity_id,
         emission_job_entity_id=uuid.UUID(job_id),
@@ -648,6 +685,24 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
         secret_ref=snapshot.secret_ref,
         secret_data=secret_data,
     )
+
+    # 3. Phase 1, the self-test (req-tap-cares-v0-emitter-27): the credential is checked before
+    # arming is read or anything is sent; a self_test_only run stops here.
+    if not _self_test_passes(cls, emitter, job_id, emitter_config, secret_data):
+        return
+    if job.run_mode == EmissionRunMode.SELF_TEST_ONLY.value:
+        close_run(job_id, RunStatus.COMPLETE.value)
+        return
+
+    # 4. Arming against the present.
+    config = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=snapshot.entity_id))
+    verdict = arming_verdict(config, emitter_version=identity["emitter_version"], source_hash=identity["source_hash"])
+    dry_run = job.dry_run or bool(verdict)
+    reason = job.dry_run_reason if job.dry_run else verdict
+    _patch(job_id, {"dry_run": dry_run, "dry_run_reason": reason})
+
+    # 5. The plugin's work, and the close.
+    ctx = EmissionContext(job_id, dry_run=dry_run, deadline_at=deadline_at)
     failure: str | None = None
     failure_kind = FAILURE_ERROR
     try:

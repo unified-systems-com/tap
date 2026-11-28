@@ -98,6 +98,29 @@ class TestRegistration:
 
         assert any("declares neither" in p for p in emitter_class_problems(Neither))
 
+    def test_a_self_test_or_its_declared_absence_is_required(self):
+        """req-tap-cares-v0-emitter-27: the choice is stated, never inferred from absence."""
+        silent = type("Silent", (ConfigurableEmitter,), {"EMITTER_VERSION": 1, "SELF_TEST": None})
+        assert any("neither implements self_test" in p for p in emitter_class_problems(silent))
+
+    def test_implementing_a_self_test_and_declaring_none_is_refused(self):
+        def self_test(cls: Any, config: Any) -> Any:
+            return None
+
+        both = type("Both", (ConfigurableEmitter,), {"EMITTER_VERSION": 1, "self_test": classmethod(self_test)})
+        assert any("choose one" in p for p in emitter_class_problems(both))
+
+    def test_implementing_a_self_test_is_accepted(self):
+        def self_test(cls: Any, config: Any) -> Any:
+            return None
+
+        checked = type(
+            "Checked",
+            (ConfigurableEmitter,),
+            {"EMITTER_VERSION": 1, "SELF_TEST": None, "self_test": classmethod(self_test)},
+        )
+        assert emitter_class_problems(checked) == []
+
     def test_not_an_emitter(self):
         assert emitter_class_problems(int) == [f"{int!r} must be a subclass of EmitterBase"]
 

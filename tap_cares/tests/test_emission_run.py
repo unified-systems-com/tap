@@ -357,6 +357,20 @@ class TestCommands:
         )
         assert len(WIRE) == 1
 
+    def test_run_emitter_self_test(self, world):
+        import io
+
+        from django.core.management import call_command
+
+        from tap_cares.tests.test_run_configuration_model import _operator
+
+        config = world.configure("scripted", [{"self_test": "pass"}, *SEND])
+        out = io.StringIO()
+        user = _operator("cares.run_emitters")
+        args = ["run_emitter", world.key("scripted"), "--configuration", str(config.entity_id)]
+        call_command(*args, "--self-test", "--as", user.username, stdout=out)
+        assert "self-test ready; complete" in out.getvalue() and WIRE == []
+
     def test_arm_emitter_command(self, world):
         from django.core.management import call_command
 
@@ -418,3 +432,52 @@ class TestAccountConfirmation:
         job = world.run(_armed(world, [*SEND, {"account": "acct-1"}]))
         assert job.status == "failed" and "before the first send" in job.failure
         assert job.account_identity is None
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSelfTest:
+    """req-tap-cares-v0-emitter-27: phase 1 of every run, and the whole of a self_test_only run."""
+
+    def test_a_passing_self_test_is_recorded_and_the_run_goes_on(self, world):
+        job = world.run(_armed(world, [{"self_test": "pass"}, *SEND]))
+        assert (job.status, job.outcome, job.run_mode) == ("complete", "delivered", "full")
+        assert job.self_test["status"] == "ready" and job.self_test["runnable"] is True
+        assert job.self_test["collector_registry"] == world.key("scripted")
+
+    def test_a_warning_still_runs(self, world):
+        assert world.run(_armed(world, [{"self_test": "warn"}, *SEND])).status == "complete"
+
+    @pytest.mark.parametrize("verdict", ["fail", "raise"])
+    def test_a_failing_self_test_ends_the_run_misconfigured_before_any_send(self, world, verdict):
+        job = world.run(_armed(world, [{"self_test": verdict}, *SEND]))
+        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+        assert job.self_test["runnable"] is False and job.sends == [] and WIRE == []
+
+    def test_a_credential_in_the_hooks_error_is_never_stored(self, world):
+        job = world.run(_armed(world, [{"self_test": "leak"}, *SEND]))
+        assert job.status == "failed"
+        assert kit.TOKEN not in json.dumps(job.self_test) and kit.TOKEN not in (job.failure or "")
+
+    def test_self_test_only_sends_nothing_and_reads_no_arming(self, world):
+        config = world.configure("scripted", [{"self_test": "pass"}, *SEND])  # never armed
+        job = world.run(config, self_test_only=True)
+        assert (job.status, job.run_mode, job.dry_run, job.dry_run_reason) == (
+            "complete",
+            "self_test_only",
+            True,
+            "self_test_only",
+        )
+        assert job.self_test["runnable"] is True and job.sends == [] and WIRE == []
+
+    def test_self_test_only_fails_when_not_runnable(self, world):
+        config = world.configure("scripted", [{"self_test": "fail"}, *SEND])
+        job = world.run(config, self_test_only=True)
+        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+
+    def test_an_emitter_with_no_self_test_runs_without_phase_one(self, world):
+        job = world.run(world.seeded("fixed"), short="fixed")
+        assert job.self_test == {}
+
+    def test_self_test_only_is_refused_for_an_emitter_with_none(self, world):
+        with pytest.raises(ValueError, match="NO_SELF_TEST"):
+            world.run(world.seeded("fixed"), short="fixed", self_test_only=True)

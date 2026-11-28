@@ -16,6 +16,8 @@ A concrete emitter declares, in its own class body:
 - ``SECRET_KIND`` and ``SECRET_SCHEMA``: the envelope kind its configurations name, and the
   package path (``"package:relative/path.schema.json"``) of that kind's data JSON Schema
   (req-tap-cares-v0-emitter-7);
+- its self-test: ``self_test(cls, config)``, the envelope-only liveness check, or
+  ``SELF_TEST = NO_SELF_TEST`` (req-tap-cares-v0-emitter-27);
 - its run-configuration choice, ``CONFIG_SCHEMA`` + ``CONFIG_SCHEMA_VERSION`` or
   ``RUN_CONFIGURATION = NOT_CONFIGURABLE``, and both overlap declarations
   (req-tap-cares-runconfig-schema-4, -concurrency-1).
@@ -32,8 +34,19 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from tap_cares.collectors.readiness import CollectorSelfTestResult
     from tap_cares.emission import EmissionContext
     from tap_cares.models import EmissionJob
+
+
+class _NoSelfTest:
+    """The declaration an emitter makes when it has no liveness check: ``SELF_TEST = NO_SELF_TEST``."""
+
+    def __repr__(self) -> str:
+        return "NO_SELF_TEST"
+
+
+NO_SELF_TEST: Any = _NoSelfTest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +84,17 @@ class EmitterBase(ABC):
         """Gather the payload, call ``ctx.record_send`` before each request attempt, make the
         request only when the permit proceeds, and report each outcome with ``ctx.record_outcome``.
         """
+
+    @classmethod
+    def self_test(cls, config: EmitterConfig) -> CollectorSelfTestResult:
+        """Check, without sending anything, that this configuration's credential reaches its destination.
+
+        Phase 1 of every run, and the whole of a ``self_test_only`` run (req-tap-cares-v0-emitter-27).
+        Takes the run's `EmitterConfig`; returns a `CollectorSelfTestResult`, whose `runnable` decides
+        whether the run goes on. An emitter with no check declares ``SELF_TEST = NO_SELF_TEST`` instead,
+        and registration refuses a class that does neither.
+        """
+        raise NotImplementedError(f"{cls.__name__} implements no self_test and must declare SELF_TEST = NO_SELF_TEST")
 
     def on_abort(self, run: EmissionJob) -> None:  # noqa: B027 - optional hook, default no-op
         """Optional clean-up after the run was ended from outside (req-tap-cares-run-abort-cleanup).

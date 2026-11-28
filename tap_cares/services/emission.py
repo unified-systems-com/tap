@@ -59,8 +59,13 @@ def run_emission(
     manual_run: bool = False,
     manual_run_source: str = "",
     idempotency_key: str = "",
+    self_test_only: bool = False,
 ) -> EmissionJob:
     """Start one emitter run. `dry_run=True` is a requested dry run; otherwise arming decides.
+
+    `self_test_only=True` runs only the emitter's self-test, phase 1, and sends nothing: the job is a
+    dry run with `dry_run_reason = self_test_only` and reads no arming (req-tap-cares-v0-emitter-27).
+    An emitter that declares `SELF_TEST = NO_SELF_TEST` has nothing to run, so it is refused.
 
     The configuration is chosen per req-tap-cares-runconfig-selection: the emitter's only one, or
     the one named. A start at a declared overlap limit is recorded as a `failed` job naming the run
@@ -71,6 +76,14 @@ def run_emission(
     from tap_cares.run_record import OVERLAP_REFUSED, check_admission, select_configuration
 
     del caller_context  # the trigger was authorized above; the run executes as the emitter actor
+    if self_test_only:
+        from tap_cares.registry import get_emitter, has_self_test
+
+        if not has_self_test(get_emitter(emitter.emitter_registry)):
+            raise ValueError(
+                f"emitter {emitter.emitter_registry} declares SELF_TEST = NO_SELF_TEST; it has no self-test to run"
+            )
+        dry_run = True
     actor = get_builtin_actor(EMITTER)
     # Every read and write from here is the emitter actor's, whoever triggered the run: the trigger
     # needs cares.run_emitters only (req-tap-cares-runconfig-capabilities-2).
@@ -88,7 +101,7 @@ def run_emission(
     ctx = CallerContext(user=actor)
     now = datetime.now(UTC)
     label = emitter.name or emitter.emitter_registry
-    kind = "Dry run" if dry_run else "Run"
+    kind = "Self-test" if self_test_only else ("Dry run" if dry_run else "Run")
     description = (
         f"{kind} of emitter {label!r} with configuration {configuration.entity_id}"
         + (f", triggered from {manual_run_source}" if manual_run and manual_run_source else "")
@@ -118,7 +131,8 @@ def run_emission(
                 "owner_job_id": str(job_id),  # its own owner, in the same write (req-tap-cares-run-node-5)
                 "enqueued_at": now.isoformat(),
                 "dry_run": dry_run,
-                "dry_run_reason": "requested" if dry_run else "",
+                "dry_run_reason": "self_test_only" if self_test_only else ("requested" if dry_run else ""),
+                "run_mode": "self_test_only" if self_test_only else "full",
                 "manual_run": manual_run,
                 "manual_run_source": manual_run_source,
                 "run_configuration_id": str(configuration.entity_id),

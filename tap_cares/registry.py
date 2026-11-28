@@ -309,11 +309,29 @@ def emitter_class_problems(cls: type) -> list[str]:
     for attr in ("SECRET_KIND", "SECRET_SCHEMA"):
         if not hasattr(cls, attr):
             problems.append(f"{attr} is not declared")
+    problems.extend(_self_test_problems(cls))
     try:
         check_declaration(cls)
     except ConfigurationDeclarationError as exc:
         problems.append(str(exc))
     return problems
+
+
+def has_self_test(cls: type) -> bool:
+    """True when `cls` implements `self_test` itself rather than inheriting EmitterBase's refusal."""
+    return getattr(cls.self_test, "__func__", None) is not EmitterBase.self_test.__func__  # type: ignore[attr-defined]
+
+
+def _self_test_problems(cls: type) -> list[str]:
+    """req-tap-cares-v0-emitter-27: the self-test is implemented or its absence declared, never inferred."""
+    from tap_cares.emitters.base import NO_SELF_TEST
+
+    declared_none = getattr(cls, "SELF_TEST", None) is NO_SELF_TEST
+    if has_self_test(cls) and declared_none:
+        return ["it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one"]
+    if not has_self_test(cls) and not declared_none:
+        return ["it neither implements self_test(cls, config) nor declares SELF_TEST = NO_SELF_TEST"]
+    return []
 
 
 def register_emitter(
