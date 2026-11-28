@@ -36,6 +36,7 @@ class Regional(CollectorBase):
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
     COLLECTOR_VERSION: ClassVar[int] = 4
+    SECRET_KINDS: ClassVar[dict[str, Any]] = {"test_token": {"type": "object", "required": ["token"]}}
 
     def run(self) -> None:
         SEEN.append(self.config)
@@ -46,8 +47,41 @@ class Fixed(NotConfigurable, CollectorBase):
         SEEN.append(self.config)
 
 
+class NoKinds(CollectorBase):
+    """Configurable, and names no envelope kind."""
+
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+    def run(self) -> None:
+        return None
+
+
 class InheritsAVersion(Regional):
     """Declares no COLLECTOR_VERSION of its own: rule 1 does not count the parent's."""
+
+
+@pytest.fixture
+def envelopes() -> Any:
+    """Two loaded envelopes of the kind Regional declares, and one of another kind."""
+    from pathlib import Path
+
+    from tap_cares.secrets.models import Secret, SecretRef
+    from tap_cares.secrets.registry import secret_registry
+
+    saved = secret_registry.all()
+    for key, kind, data in (
+        ("account_a", "test_token", {"token": "a"}),
+        ("account_b", "test_token", {"token": "b"}),
+        ("wrong_kind", "other_kind", {"token": "c"}),
+        ("bad_data", "test_token", {"nope": 1}),
+    ):
+        ref = SecretRef(scope=SCOPE, key=key)
+        secret_registry.register(key, Secret(ref, kind, "test", data, {}, Path("/dev/null")), scope=SCOPE)
+    yield
+    secret_registry._reset_for_testing(saved)
 
 
 @pytest.fixture
@@ -357,10 +391,11 @@ class TestSeries:
         assert self._previous(collectors["regional"], a2) == a1.entity_id  # not b1, which finished later
         assert self._previous(collectors["regional"], b1) is None
 
-    def test_a_new_secret_ref_starts_a_new_series(self, collectors):
+    def test_a_new_secret_ref_starts_a_new_series(self, collectors, envelopes):
         cfg = _config("regional", ["a"])
+        update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:account_a")
         first = run_collection(collectors["regional"])
-        update_run_configuration(cfg.entity_id, secret_ref="aws_core:other_account")
+        update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:account_b")
         second = run_collection(collectors["regional"])
         assert second.status == CollectionJobStatus.SUCCESSFUL, second.summary
         assert self._previous(collectors["regional"], second) is None
@@ -512,3 +547,85 @@ class TestReadinessTakesTheConfiguration:
         assert job.status == CollectionJobStatus.FAILED and job.summary.startswith("misconfigured")
         assert job.self_test["checks"][0]["code"] == "RUN_CONFIGURATION_INVALID"
         assert SEEN_SELF_TEST == []
+
+
+@pytest.mark.django_db(transaction=True)
+class TestCredential:
+    """req-tap-cares-runconfig-credential-1, -2."""
+
+    def test_a_loaded_envelope_of_an_undeclared_kind_is_refused_at_save(self, collectors, envelopes):
+        from tap_cares.services.run_configuration import RunConfigurationRefused
+
+        with pytest.raises(RunConfigurationRefused, match="other_kind"):
+            create_run_configuration(
+                component=f"{SCOPE}:regional", name="x", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:wrong_kind"
+            )
+
+    def test_a_component_with_no_kinds_takes_no_secret_ref(self, collectors, envelopes):
+        from tap_cares.services.run_configuration import RunConfigurationRefused
+
+        register_collector(key="nokinds", cls=NoKinds, scope=SCOPE, name="rr nokinds", description="no kinds")
+        reconcile_collector_nodes()
+        with pytest.raises(RunConfigurationRefused, match="declares no SECRET_KINDS"):
+            create_run_configuration(
+                component=f"{SCOPE}:nokinds", name="x", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
+            )
+
+    def test_an_envelope_not_loaded_saves_and_is_refused_at_run_start(self, collectors, envelopes):
+        cfg = _config("regional", ["a"])
+        update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:not_provisioned")
+        job = run_collection(collectors["regional"])
+        assert job.status == CollectionJobStatus.FAILED and "not loaded" in job.summary
+        assert job.self_test["checks"][0]["code"] == "RUN_CONFIGURATION_INVALID" and SEEN == []
+
+    def test_an_envelope_failing_its_kinds_schema_is_refused_at_run_start(self, collectors, envelopes):
+        cfg = _config("regional", ["a"])
+        update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:bad_data")
+        job = run_collection(collectors["regional"])
+        assert job.status == CollectionJobStatus.FAILED and "schema" in job.summary
+
+    def test_two_configurations_run_with_their_own_envelopes(self, collectors, envelopes):
+        """-credential-3."""
+        a = create_run_configuration(
+            component=f"{SCOPE}:regional", name="a", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
+        )
+        b = create_run_configuration(
+            component=f"{SCOPE}:regional", name="b", settings={"regions": ["b"]}, secret_ref=f"{SCOPE}:account_b"
+        )
+        run_collection(collectors["regional"], run_configuration=a)
+        run_collection(collectors["regional"], run_configuration=b)
+        assert [c.secret_ref for c in SEEN] == [f"{SCOPE}:account_a", f"{SCOPE}:account_b"]
+
+
+ACCOUNT: dict[str, str] = {}
+
+
+class VerifiesAccount(Regional):
+    def run(self) -> None:
+        self.confirm_account(ACCOUNT["reached"])
+        SEEN.append(self.config)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAccountIdentity:
+    """req-tap-cares-runconfig-credential-5, -6."""
+
+    def test_the_same_account_runs_and_another_is_misconfigured(self, collectors, envelopes):
+        from tap_grid.models import Batch
+
+        register_collector(key="verifies", cls=VerifiesAccount, scope=SCOPE, name="rr verifies", description="acct")
+        reconcile_collector_nodes()
+        collector = cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:verifies"))
+        create_run_configuration(
+            component=f"{SCOPE}:verifies", name="v", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
+        )
+        ACCOUNT["reached"] = "123456789012"
+        first = run_collection(collector)
+        assert first.status == CollectionJobStatus.SUCCESSFUL, first.summary
+        lifecycle = Batch.objects.get(entity_id=first.entity.last_changed_batch_id)
+        assert lifecycle.metadata["run_configuration"]["account_identity"] == "123456789012"
+        assert run_collection(collector).status == CollectionJobStatus.SUCCESSFUL  # rotated, same account
+        ACCOUNT["reached"] = "999999999999"
+        moved = run_collection(collector)
+        assert moved.status == CollectionJobStatus.FAILED and "misconfigured" in moved.summary
+        assert "123456789012" in moved.summary

@@ -109,6 +109,8 @@ class CollectorBase(ABC):
     #: The `scope:key` the task body loaded this class under; it stamps the batches this run writes
     #: (req-tap-cares-collector-version-6). Empty for a collector built outside a run.
     _loaded_registry_key: str = ""
+    #: The account this run's credential reached, once `confirm_account` accepted it.
+    _account_identity: str | None = None
 
     def __init__(self, config: CollectorConfig) -> None:
         self.config = config
@@ -282,6 +284,31 @@ class CollectorBase(ABC):
     # accumulates (batch_entity_id, disposition) on self._produced_batches.
     # ------------------------------------------------------------------
 
+    def confirm_account(self, identity: str) -> None:
+        """Say which account this run's credential reached; refuse a run that reached another.
+
+        For a component that can learn from its vendor which account a credential authenticates as
+        (req-tap-cares-runconfig-credential-5, -6). Call it before submitting any GRIFT. It raises
+        `AccountMismatchError` (the run ends misconfigured, before any batch) when the identity
+        differs from the one this configuration's previous run recorded; otherwise every batch this
+        run writes records it under `metadata.run_configuration.account_identity`. Replacing the
+        credential at the same secret_ref keeps the series, so the account must stay the same; another
+        account is another secret_ref, which starts a new series.
+        """
+        from tap_cares.run_record import AccountMismatchError, previous_account_identity
+
+        identity = str(identity)
+        if not identity:
+            raise ValueError("confirm_account needs the account identity the vendor reported")
+        previous = previous_account_identity(self.config)
+        if previous is not None and previous != identity:
+            raise AccountMismatchError(
+                f"misconfigured: this run's credential reached account {identity!r}, and the configuration's "
+                f"previous run observed {previous!r}; a different account is a different secret_ref "
+                "(req-tap-cares-runconfig-credential-5)"
+            )
+        self._account_identity = identity
+
     def _registry_key(self) -> str:
         """This class's `scope:key` in the collector registry; "" for a class registered nowhere.
 
@@ -361,7 +388,10 @@ class CollectorBase(ABC):
         from tap_cares.run_record import batch_stamp, stamp_document
         from tap_grid.grift import collector_derivation_scope, grift_import
 
-        document = stamp_document(document, batch_stamp(self.config, type(self), self._registry_key()))
+        stamp = batch_stamp(self.config, type(self), self._registry_key())
+        if self._account_identity is not None:
+            stamp["run_configuration"]["account_identity"] = self._account_identity
+        document = stamp_document(document, stamp)
 
         with collector_derivation_scope():
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector

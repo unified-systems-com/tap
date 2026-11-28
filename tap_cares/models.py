@@ -662,7 +662,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/2c3af0657d5c (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/744d8c6030fc (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -850,11 +850,40 @@ class RunConfiguration(BaseModel):
                 errors.setdefault("max_concurrent_runs", []).append(
                     "a cap is allowed only where the component declares OVERLAP_WITHIN_CONFIGURATION = True"
                 )
+            if self.secret_ref and "secret_ref" not in errors:
+                problem = _secret_ref_problem(self.secret_ref, declaration.secret_kinds)
+                if problem:
+                    errors.setdefault("secret_ref", []).append(problem)
         if errors:
             raise ValidationError(errors)
 
 
 _UNSET: Any = object()
+
+
+def _secret_ref_problem(secret_ref: str, secret_kinds: Any) -> str:
+    """Why `secret_ref` may not be saved on a configuration of a component declaring `secret_kinds`.
+
+    req-tap-cares-runconfig-credential-1: a component that declares no kind takes no secret_ref; a
+    ref to a loaded envelope of an undeclared kind is refused. An envelope not loaded here is not
+    refused at save: secrets are provisioned off-grid, and the run checks it again at start.
+    """
+    if not secret_kinds:
+        return "the component declares no SECRET_KINDS, so its configurations name no secret_ref"
+    from tap_cares.secrets.models import SecretRef
+    from tap_cares.secrets.registry import resolve_secret
+
+    scope, key = secret_ref.split(":", 1)
+    try:
+        secret = resolve_secret(SecretRef(scope=scope, key=key))
+    except Exception:
+        return ""  # not loaded here: checked again at run start (-credential-2)
+    if secret.kind not in secret_kinds:
+        return (
+            f"envelope {secret_ref} is of kind {secret.kind!r}; the component declares "
+            f"{', '.join(sorted(secret_kinds))} (req-tap-cares-runconfig-credential-1)"
+        )
+    return ""
 
 
 def _arming_write_allowed() -> bool:

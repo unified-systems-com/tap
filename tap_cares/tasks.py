@@ -41,7 +41,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from django.tasks import task
 
@@ -428,44 +428,12 @@ def _previous_run(collector_entity_id: str, job_entity_id: str) -> tuple[Any, se
     (`_is_lifecycle_batch_of`), so a job whose batch pointer does not check out yields
     no previous run rather than a foreign one. ``(None, set())`` when there is none.
     """
-    from tap_cares.models import RunConfiguration
+    from tap_cares.run_record import previous_series_job
     from tap_cares.services import _is_lifecycle_batch_of
     from tap_grid.batch import produced_batches
-    from tap_grid.models import Batch, Edge
+    from tap_grid.models import Batch
 
-    # The series is the configuration, and within it the credential (req-tap-cares-runconfig-series-1,
-    # -3): only a run of this run's configuration whose pinned revision named the same secret_ref.
-    this = (
-        CollectionJob.objects.filter(entity_id=job_entity_id)
-        .values_list("run_configuration_id", "run_configuration_history_id")  # type: ignore[misc]  # django-stubs
-        .first()
-    )
-    if this is None or this[0] is None or this[1] is None:
-        return None, set()
-    history = RunConfiguration.history.model.objects
-    secret_ref = history.filter(history_id=this[1]).values_list("secret_ref", flat=True).first()
-    job_ids = Edge.objects.filter(from_entity_id=collector_entity_id, edge_type="HAS_COLLECTION_JOB").values_list(
-        "to_entity_id", flat=True
-    )  # type: ignore[misc]  # django-stubs sees the BaseModel manager
-    candidates = cast(
-        "list[CollectionJob]",
-        list(
-            CollectionJob.objects.filter(
-                entity_id__in=list(job_ids),
-                status=CollectionJobStatus.SUCCESSFUL.value,
-                run_configuration_id=this[0],
-                run_configuration_history_id__isnull=False,
-            )
-            .exclude(entity_id=job_entity_id)
-            .order_by("-finished_at", "-entity_id")
-        ),
-    )
-    previous = None
-    for candidate in candidates:
-        pinned = history.filter(history_id=candidate.run_configuration_history_id)
-        if pinned.values_list("secret_ref", flat=True).first() == secret_ref:
-            previous = candidate
-            break
+    previous = previous_series_job(collector_entity_id, job_entity_id)
     if previous is None:
         return None, set()
     # The batch that last changed the job: its lifecycle batch (the typed batch_id it replaced was
@@ -848,6 +816,14 @@ def _run_collection_job(
         # Re-raise so Django Tasks' own failure machinery sees the failure
         # (req-tap-cares-collector-failure-mode-5).
         raise
+
+    # The account the credential reached, where the collector confirmed one, goes on the lifecycle
+    # batch too: the next run of this series compares against it (req-tap-cares-runconfig-credential-5).
+    if instance._account_identity is not None and scoped_batch_id:
+        from tap_cares.run_record import record_account_identity
+
+        with _bookkeeping_scope("tap_cares.collector.record_account_identity"):
+            record_account_identity(scoped_batch_id, instance._account_identity)
 
     # The completeness statement lands on the lifecycle batch first, while it is
     # still open (req-grid-reconcile-evidence; the seal in `run_collector` closes it),

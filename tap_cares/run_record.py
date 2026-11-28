@@ -153,6 +153,8 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Collector) -> Ru
                     f"run configuration {config_id}'s settings do not validate: "
                     + "; ".join(f"settings.{p}: {m}" if p else m for p, m in problems)
                 )
+        if config.secret_ref:
+            _check_envelope(config.secret_ref, declaration.secret_kinds, config_id)
         history = RunConfiguration.history.model.objects.filter(entity_id=config_id).order_by("-history_id")
         row = history.values_list("history_id", flat=True).first()
         if row is None:
@@ -522,3 +524,111 @@ def _migrate_at_start(
             "(req-tap-cares-runconfig-schema-migration-5)"
         )
     return migrated
+
+
+def _check_envelope(secret_ref: str, secret_kinds: Any, config_id: uuid.UUID) -> None:
+    """At run start the envelope must resolve, be of a declared kind and validate (-credential-2)."""
+    from tap_cares.secrets.models import SecretRef
+    from tap_cares.secrets.registry import resolve_secret
+    from tap_cares.secrets.validation import require_secret_kind
+
+    scope, key = secret_ref.split(":", 1)
+    try:
+        secret = resolve_secret(SecretRef(scope=scope, key=key))
+    except Exception as exc:
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config_id}'s envelope {secret_ref} is not loaded: {type(exc).__name__} "
+            "(req-tap-cares-runconfig-credential-2)"
+        ) from None
+    if secret.kind not in (secret_kinds or {}):
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config_id}'s envelope {secret_ref} is of kind {secret.kind!r}, which the component "
+            "does not declare (req-tap-cares-runconfig-credential-2)"
+        )
+    try:
+        require_secret_kind(secret, secret.kind, data_schema=secret_kinds[secret.kind])
+    except Exception as exc:
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config_id}'s envelope {secret_ref}: {exc} (req-tap-cares-runconfig-credential-2)"
+        ) from None
+
+
+# ---------------------------------------------------------------------------
+# The series' previous run and the account it reached (req-tap-cares-runconfig-series,
+# -credential-5, -6)
+# ---------------------------------------------------------------------------
+
+ACCOUNT_IDENTITY_KEY = "account_identity"
+
+
+def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
+    """The latest successful run of this run's series, other than it: same configuration, same secret_ref.
+
+    The series is the run configuration, and within it the `secret_ref` its pinned revision named
+    (req-tap-cares-runconfig-series-1, -3). None when there is none.
+    """
+    from tap_cares.models import CollectionJob, CollectionJobStatus, RunConfiguration
+    from tap_grid.models import Edge
+
+    this = (
+        CollectionJob.objects.filter(entity_id=job_entity_id)
+        .values_list("run_configuration_id", "run_configuration_history_id")  # type: ignore[misc]  # django-stubs
+        .first()
+    )
+    if this is None or this[0] is None or this[1] is None:
+        return None
+    history = RunConfiguration.history.model.objects
+    secret_ref = history.filter(history_id=this[1]).values_list("secret_ref", flat=True).first()
+    job_ids = Edge.objects.filter(from_entity_id=collector_entity_id, edge_type="HAS_COLLECTION_JOB").values_list(
+        "to_entity_id", flat=True
+    )  # type: ignore[misc]  # django-stubs sees the BaseModel manager
+    candidates = cast(
+        "list[CollectionJob]",
+        list(
+            CollectionJob.objects.filter(
+                entity_id__in=list(job_ids),
+                status=CollectionJobStatus.SUCCESSFUL.value,
+                run_configuration_id=this[0],
+                run_configuration_history_id__isnull=False,
+            )
+            .exclude(entity_id=job_entity_id)
+            .order_by("-finished_at", "-entity_id")
+        ),
+    )
+    for candidate in candidates:
+        pinned = history.filter(history_id=candidate.run_configuration_history_id)
+        if pinned.values_list("secret_ref", flat=True).first() == secret_ref:
+            return candidate
+    return None
+
+
+class AccountMismatchError(RuntimeError):
+    """The account a credential reached is not the one this configuration's series observed."""
+
+
+def previous_account_identity(config: Any) -> str | None:
+    """The account identity the series' previous run recorded on its lifecycle batch, if any."""
+    from tap_grid.models import Batch
+
+    previous = previous_series_job(config.collector_entity_id, config.collection_job_entity_id)
+    if previous is None:
+        return None
+    batch = cast("Batch | None", Batch.objects.filter(entity_id=previous.entity.last_changed_batch_id).first())
+    recorded = ((batch.metadata or {}).get(RUN_CONFIGURATION_KEY) or {}) if batch is not None else {}
+    value = recorded.get(ACCOUNT_IDENTITY_KEY)
+    return str(value) if value is not None else None
+
+
+def record_account_identity(batch_entity_id: str, identity: str) -> None:
+    """Record the confirmed account under the open lifecycle batch's `metadata.run_configuration`."""
+    from tap_grid.models import Batch, BatchStatus
+    from tap_grid.write_guard import below_pipeline_write
+
+    batch = Batch.objects.get(entity_id=batch_entity_id)
+    if batch.status != BatchStatus.OPEN:
+        raise RuntimeError(f"lifecycle batch {batch_entity_id} is {batch.status}, not open")
+    metadata = dict(batch.metadata or {})
+    metadata[RUN_CONFIGURATION_KEY] = {**(metadata.get(RUN_CONFIGURATION_KEY) or {}), ACCOUNT_IDENTITY_KEY: identity}
+    batch.metadata = metadata
+    with below_pipeline_write("bookkeeping"):
+        batch.save(update_fields=["metadata"])

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from django.core.exceptions import ImproperlyConfigured
@@ -109,6 +109,9 @@ class Declaration:
     migrations: Mapping[int, Callable[[dict[str, Any]], dict[str, Any]]]
     overlap_within_configuration: bool
     overlap_across_configurations: bool
+    # The envelope kinds a configuration may name, each with the JSON Schema of its data, or None
+    # for no data schema (req-tap-cares-runconfig-credential). Empty: no secret_ref is allowed.
+    secret_kinds: Mapping[str, dict[str, Any] | None] = field(default_factory=dict)
 
     @property
     def configurable(self) -> bool:
@@ -273,6 +276,17 @@ def check_declaration(cls: type) -> Declaration:
                     f"CONFIG_MIGRATIONS[{k}] is outside 2..{version}, the versions a step can arrive at" for k in extra
                 )
 
+    raw_kinds = getattr(cls, "SECRET_KINDS", {})
+    secret_kinds: dict[str, dict[str, Any] | None] = {}
+    if not isinstance(raw_kinds, Mapping):
+        problems.append("SECRET_KINDS must map each envelope kind to its data JSON Schema (or None)")
+    else:
+        for kind, kind_schema in raw_kinds.items():
+            if not isinstance(kind, str) or not kind or (kind_schema is not None and not isinstance(kind_schema, dict)):
+                problems.append(f"SECRET_KINDS[{kind!r}] must name a kind and map it to a JSON Schema object or None")
+            else:
+                secret_kinds[kind] = kind_schema
+
     if problems:
         raise ConfigurationDeclarationError(f"{name}: run-configuration declaration refused: " + "; ".join(problems))
 
@@ -284,6 +298,7 @@ def check_declaration(cls: type) -> Declaration:
         migrations=migrations,
         overlap_within_configuration=cls.OVERLAP_WITHIN_CONFIGURATION,  # type: ignore[attr-defined]
         overlap_across_configurations=cls.OVERLAP_ACROSS_CONFIGURATIONS,  # type: ignore[attr-defined]
+        secret_kinds=secret_kinds,
     )
 
 
