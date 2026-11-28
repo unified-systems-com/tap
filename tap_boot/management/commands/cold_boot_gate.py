@@ -1,10 +1,10 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@8e68368296ad/a2f17070e10b (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@4b60e0b8713c/45ffde6a5711 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
-TAP-IMPLEMENTS: req-dev-validation-real-backend@02c4a054f62f/a2f17070e10b (enforcement) — the
+TAP-IMPLEMENTS: req-dev-validation-real-backend@02c4a054f62f/45ffde6a5711 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
-TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/a2f17070e10b (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/45ffde6a5711 (derivation) — the
     known-broken manifest's semantics (expected-fail vs must-pass) are applied here.
 
 The ordered, halt-on-failure check that a freshly-built environment can boot from

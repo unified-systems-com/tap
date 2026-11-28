@@ -945,7 +945,7 @@ CORE_DOCUMENTS = sorted(
 )
 
 
-@HV[8]
+@pytest.mark.spec("req-grift-header-versions-8")
 @pytest.mark.parametrize("path", CORE_DOCUMENTS, ids=lambda p: str(p.relative_to(REPO)))
 def test_every_committed_core_document_states_format_1(path: Path) -> None:
     metadata = json.loads(path.read_text(encoding="utf-8"))["metadata"]
