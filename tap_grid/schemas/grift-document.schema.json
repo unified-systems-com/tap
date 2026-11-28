@@ -15,7 +15,7 @@
         "grift_version": {
           "type": "string",
           "minLength": 1,
-          "description": "The format of the file. \"1\" states the versions that wrote the document; \"0\" is the earlier form, which states none (req-grift-header-versions)."
+          "description": "The format of the file. \"1\", the one format read, states the versions that wrote the document; any other value is refused by the importer, naming it (req-grift-header-versions)."
         },
         "spine_version": {
           "type": "integer",
@@ -29,13 +29,6 @@
         }
       },
       "allOf": [
-        {
-          "if": { "properties": { "grift_version": { "const": "0" } }, "required": ["grift_version"] },
-          "then": {
-            "description": "The unversioned form states no versions.",
-            "properties": { "spine_version": false, "type_versions": false }
-          }
-        },
         {
           "if": { "properties": { "grift_version": { "const": "1" } }, "required": ["grift_version"] },
           "then": {

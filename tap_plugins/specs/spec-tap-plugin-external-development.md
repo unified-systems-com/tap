@@ -61,7 +61,7 @@ The five requirements below are the machine-enforced edges of that loop.
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-tap-plugin-extdev-compat-floor | [Compatibility Floor (`requires_tap`)](#compatibility-floor-requires_tap) | In Development | #1 — plugin declares a PEP 440 core-version range; boot refuses on mismatch. Build now. |
+| req-tap-plugin-extdev-compat-floor | [Compatibility Floor (`requires_tap`)](#compatibility-floor-requires_tap) | In Development | #1 — plugin declares a PEP 440 core-version range at or above TAP's compatibility floor (`COMPAT_FLOOR`, 0.6.0); boot, plugin CI and plugin release refuse an absent floor, a floor below it, or a mismatch. |
 | req-tap-plugin-extdev-conformance | [Shippable Conformance Gate](#shippable-conformance-gate) | In Development | #3 — the existing `validate_plugin` checker is the admission gate the dev runs locally + in CI; add the compat check + release-gate framing. Build now. |
 | req-tap-plugin-extdev-repo-ci | [Reusable Per-Repo CI](#reusable-per-repo-ci) | In Development | #4 — a `workflow_call` workflow in the core repo, pinned harness, scoped validation on free GH runners. Build now. |
 | req-tap-plugin-extdev-protocol | [Grid-Plugin Protocol Version](#grid-plugin-protocol-version) | Proposed (Deferred) | #2 — a coarse wire-contract integer negotiated at boot, decoupled from product semver. **Pinned to the GitHub-org refactor** (CI/CD hardening); defining the contract surface rides that wave. |
@@ -75,15 +75,20 @@ Status: `In Development`
 
 A plugin declares the range of core (`tap`) versions it supports, and boot refuses
 to load a plugin whose declared range excludes the running core — before Django
-starts the app, not deep in operation.
+starts the app, not deep in operation. The range's lower bound is at or above TAP's
+compatibility floor: the oldest release TAP supports, declared once as `COMPAT_FLOOR`
+in `tap/compat_floor.py` (0.6.0, the reset release of the 0.6.0 compatibility break).
+A plugin that declares no range, or one whose lower bound is below the floor, is
+refused at boot, by plugin CI and at plugin release, each naming what to declare.
 
 #### Implementation
 
 - **Declaration.** A new optional top-level manifest field `requires_tap` is a
   PEP 440 version specifier string (e.g. `">=0.1,<0.2"`), parsed with
   `packaging.specifiers.SpecifierSet`. It joins the manifest under
-  `req-tap-plugin-manifest-v0-top`; an absent field means "no declared floor" (allowed
-  in v0, nudged by the conformance check). This is the VS Code `engines.vscode`
+  `req-tap-plugin-manifest-v0-top`. The manifest schema still parses a manifest without
+  it, and every road that loads, tests or releases a plugin refuses that manifest: nothing
+  is inferred from an absent floor. This is the VS Code `engines.vscode`
   model. When the protocol version (`req-tap-plugin-extdev-protocol`) lands it joins
   `requires_tap` as a sibling top-level field, or both promote to a `[compat]`
   table at that time.
@@ -98,8 +103,18 @@ starts the app, not deep in operation.
   same import-free way (`_manifest_path_for` / raw `tomllib`) — parses each
   declared `requires_tap` and raises `PrebootError` (fail-closed, the TAP-ABORT
   path) if the running core version is not contained in the range. A malformed
-  specifier is itself a hard failure. An absent field is skipped (advisory only in
-  v0).
+  specifier is itself a hard failure. So is an absent field, a range with no single
+  lower bound, and a lower bound below `COMPAT_FLOOR`
+  (`tap.compat_floor.requires_tap_problem`, the one rule all three roads ask), each
+  refusal naming the floor and what to declare.
+- **The floor in CI and at release.** Plugin CI's harness resolution
+  (`tap.ci_harness`, `req-tap-plugin-extdev-repo-ci-7`) refuses a `requires_tap` floor
+  below `COMPAT_FLOOR`, and an override naming a release tag (`vX.Y.Z`, the nightly's
+  release row `latest_ref`) below it; a branch or SHA override names no release and is
+  not compared, which is how a plugin candidate is tested before the floor's release
+  exists. The plugin release lane (`.github/workflows/plugin-release-sbom.yml`) runs
+  `python -m tap.compat_floor --wheel <wheel> --slug <slug>` on the built wheel before it
+  generates or signs anything, reading the manifest the wheel ships.
 - **Author-time surface.** The conformance checker gains a `requires_tap` structure
   check (see `req-tap-plugin-extdev-conformance` / `req-tap-plugin-validate-compat`): absent
   → **info** (recommend declaring it — non-fatal, since `requires_tap` is optional in
@@ -113,7 +128,7 @@ starts the app, not deep in operation.
 | req-tap-plugin-extdev-compat-floor-1 | Manifest Field | In Development | `requires_tap` is an optional top-level PEP 440 specifier string; malformed values are rejected at parse time. | Extends `req-tap-plugin-manifest-v0-top`. |
 | req-tap-plugin-extdev-compat-floor-2 | Boot Refuses On Mismatch | In Development | A pre-boot gate raises `PrebootError` when the running core version is outside a plugin's declared `requires_tap`. | Fail-closed, not run-then-crash. |
 | req-tap-plugin-extdev-compat-floor-3 | Core Version Resolved Robustly | In Development | Core version resolves from installed metadata, falling back to `pyproject.toml` in the cloned-core harness. | |
-| req-tap-plugin-extdev-compat-floor-4 | Absent Is Allowed In v0 | In Development | A plugin with no `requires_tap` boots; the conformance check notes it informationally (non-fatal, not even under `--strict`) to encourage declaring it. | Tighten to a warning/failure in a later version once all TAP-owned plugins declare it. |
+| req-tap-plugin-extdev-compat-floor-4 | Absent Or Below The Floor Is Refused | In Development | A plugin with no `requires_tap`, with a range that has no single lower bound, or with a lower bound below `COMPAT_FLOOR` is refused by the pre-boot gate (`PrebootError`), by plugin CI's harness resolution and by the plugin release lane, each naming `COMPAT_FLOOR` and what to declare. | `tap/compat_floor.py` (`tap/tests/test_compat_floor.py`), `tap/preboot.py` `_requires_tap_gate` (`tap/tests/test_preboot.py`), `tap/ci_harness.py`, `plugin-release-sbom.yml`. Was "Absent Is Allowed In v0" until the 0.6.0 compatibility break. Not yet moved: the conformance checker's `requires-tap` check still reports an absent floor as info (`req-tap-plugin-validate-compat`). |
 
 ### Shippable Conformance Gate
 ----
@@ -266,7 +281,7 @@ generic runners — the same validation entrypoint that runs locally.
 | req-tap-plugin-extdev-repo-ci-4 | Conformance Step | Implemented | The workflow runs `validate_plugin --strict` as a step. | `.github/workflows/plugin-ci.yml` `conformance` job; observed green on every plugin repo's CI (e.g. PR# 87 - tap-plugin-github-core, 2026-09-09). |
 | req-tap-plugin-extdev-repo-ci-5 | Local Parity | In Development | The same validation entrypoint runs locally. | |
 | req-tap-plugin-extdev-repo-ci-6 | Fails Closed Without A CI Record | Implemented | A plugin that ships no `tap_plugin/<slug>/boot/ci.boot.json` (and names no deprecated `boot_profile`) fails the conformance step with a message naming the record path and `req-boot-bootstrap-ci-record`; boot-and-test is never silently skipped. | `tap_plugins.validate.service._check_ci_record` (warning; `--strict` → failure), `tap_plugins/tests/test_validate_ci_record.py`; the workflow passes `--strict` and routes `boot_profile` to `--ci-record`. |
-| req-tap-plugin-extdev-repo-ci-7 | The Floor Decides The Harness | In Development | A plugin PR's harness is core at the SHA of tag `v<lower bound of requires_tap>`; no floor or an unreleased floor fails with the reason; `harness_ref` is an override for the nightly (`main`) and debugging only. | `tap/ci_harness.py` (`tap/tests/test_ci_harness.py`); the workflow resolves it in the conformance job and both jobs check core out at that SHA. Observation on a plugin PR pending — no TAP plugin declares `requires_tap` yet (tap#365 sub-issues). |
+| req-tap-plugin-extdev-repo-ci-7 | The Floor Decides The Harness | In Development | A plugin PR's harness is core at the SHA of tag `v<lower bound of requires_tap>`; no floor, a floor below `COMPAT_FLOOR`, or an unreleased floor fails with the reason; `harness_ref` is an override for the nightly (`main`, and the release row) and debugging only, and a release-tag override below `COMPAT_FLOOR` fails too. | `tap/ci_harness.py` (`tap/tests/test_ci_harness.py`); the workflow resolves it in the conformance job and both jobs check core out at that SHA. Observation on a plugin PR pending — no TAP plugin declares `requires_tap` yet (tap#365 sub-issues). |
 | req-tap-plugin-extdev-repo-ci-8 | The Summary Is The Evidence | In Development | Every run's job summary records the resolved core SHA and its source, the plugin SHA and the executed test count; a boot-and-test run with zero executed tests is red. | Workflow summary steps; observation pending the first plugin PR on the new workflow. |
 | req-tap-plugin-extdev-repo-ci-9 | Two Pins, Independent | In Development | The workflow pin (`plugin-ci.yml@<sha>`) and the harness pin (`requires_tap`) move independently; the workflow's own tooling is checked out at `job.workflow_sha`. | Documented above; observed when the first caller bumps one without the other. |
 | req-tap-plugin-extdev-repo-ci-10 | Own-Closure Vulnerability Gate | In Development | boot-and-test walks the plugin's own dependency closure (stopping at sibling plugins) from the booted venv into a CycloneDX document using the workflow's own walker; a job with no write scope scans it with Trivy and fails the run on ANY HIGH/CRITICAL — with or without a fix available — that the plugin repository's root `.trivyignore` does not waive, on every event including a pull request. Every waiver sits directly under a reason comment, or the run fails. Every finding, at every severity, is written to the job summary. A scan that did not complete fails the run (NOT OBSERVABLE), never passes it. | `tap/dependency_snapshot.py` (`--format cyclonedx`), `scripts/release_cve_gate.py` (`--gate plugin-closure`, `--check-waivers`, `--markdown`); `tap/tests/test_dependency_snapshot.py`, `tap/tests/test_release_cve_gate.py`, `tap/tests/test_plugin_ci_workflow.py`. DIVERGES from the release road, deliberately: that gate keeps `--ignore-unfixed` because a base-image closure is OS packages we do not pick and cannot patch, where no fix available means no lever exists (zlib CVE-2026-85091, tap#491, `req-cicd-base-image-lifecycle-2`, ruling 2026-09-17, unchanged). A plugin's own Python closure is packages we chose, where an unfixable HIGH almost always still has a lever — pin around it, drop it, swap it — and the flag is what stops anyone considering one. Ruling George 2026-09-26 (Q94d/Q94e), replacing the inherited default this row previously recorded as awaiting confirmation. tap#772. |

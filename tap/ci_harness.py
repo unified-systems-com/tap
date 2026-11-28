@@ -8,8 +8,13 @@ reproducible and the summary can say which core it was. ``--override`` is the on
 the nightly's ``main`` (a compatibility forecast, a different question) and debugging — never a
 PR default.
 
+TAP's compatibility floor (``tap.compat_floor.COMPAT_FLOOR``) holds both roads: a ``requires_tap``
+floor below it is refused with the reason, and so is an override that names a release tag
+(``vX.Y.Z``, the nightly's release row) below it. A branch or SHA override, such as ``main`` or a
+candidate branch tested before the floor's release exists, names no release and is not compared.
+
 Stdlib + ``packaging`` only: it runs on a bare runner before core is on the path (the same
-constraint as ``tap.core_version``, whose specifier parser this reuses).
+constraint as ``tap.core_version`` and ``tap.compat_floor``, whose parsers this reuses).
 
 Usage:
     python -m tap.ci_harness --manifest tap_plugin/<slug>/tap-plugin.toml --repo owner/tap
@@ -17,7 +22,8 @@ Usage:
 
 Prints ``key=value`` lines (``ref``, ``source``, ``floor``) to stdout and, when
 ``$GITHUB_OUTPUT`` is set, appends them there. Exit 1 with the reason on stderr when no floor
-is declared, the floor is not a released core, or the override does not resolve.
+is declared, the floor or a release override is below the compatibility floor, the floor is not a
+released core, or the override does not resolve.
 """
 
 from __future__ import annotations
@@ -30,10 +36,11 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
-from tap.core_version import parse_requires_tap
+from tap.compat_floor import COMPAT_FLOOR, FloorError, is_below_floor, lower_bound
 from tap.git_invocation import run_git
 
-_FLOOR_OPERATORS = (">=", "==", "~=", "===")
+# A release tag as an override names a core release, which the floor holds to the same minimum.
+_RELEASE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
 # A git ref we are willing to hand to `git ls-remote`: tag / branch / SHA characters only,
 # never leading `-` (an option) and never `..` / control characters. Anything else is an
 # injection attempt or a typo; both are refused with the value printed.
@@ -50,20 +57,29 @@ class HarnessResolutionError(Exception):
 def floor_of(requires_tap: str) -> str:
     """Return the lower-bound version named by a ``requires_tap`` specifier.
 
-    The floor is the version of the ``>=`` (or ``==`` / ``~=``) clause. A range with no lower
-    bound (``<0.2``) names no core to test against and is refused; so is a range with two
-    (``>=0.1.2,>=0.1.4`` is a contradiction the author should resolve, not the lane).
+    The floor is the version of the ``>=`` (or ``==`` / ``~=``) clause, read by
+    ``tap.compat_floor.lower_bound``. A range with no lower bound (``<0.2``) names no core to test
+    against and is refused; so is a range with two (``>=0.1.2,>=0.1.4`` is a contradiction the
+    author should resolve, not the lane).
     """
-    spec = parse_requires_tap(requires_tap)
-    floors = [s.version for s in spec if s.operator in _FLOOR_OPERATORS]
-    if not floors:
+    try:
+        return lower_bound(requires_tap)
+    except FloorError as exc:
+        raise HarnessResolutionError(str(exc)) from exc
+
+
+def _refuse_below_floor(version: str, *, what: str) -> None:
+    """Refuse a harness release below TAP's compatibility floor, naming the floor (``COMPAT_FLOOR``)."""
+    try:
+        below = is_below_floor(version)
+    except FloorError as exc:
+        raise HarnessResolutionError(f"{what} {version!r}: {exc}") from exc
+    if below:
         raise HarnessResolutionError(
-            f"requires_tap = {requires_tap!r} declares no lower bound — the PR run tests the floor, so the range "
-            f'needs a ">=<released core version>" clause'
+            f"{what} {version} is below TAP's compatibility floor {COMPAT_FLOOR}: releases before {COMPAT_FLOOR} "
+            f'are not supported. Raise requires_tap to ">={COMPAT_FLOOR}" or later (or name a release at or '
+            f"above it), and test against that core"
         )
-    if len(floors) > 1:
-        raise HarnessResolutionError(f"requires_tap = {requires_tap!r} declares more than one lower bound: {floors}")
-    return floors[0]
 
 
 def _checked_ref(ref: str, *, what: str) -> str:
@@ -135,6 +151,9 @@ def resolve(
     repo_url = remote or f"https://github.com/{repo}.git"
     if override:
         override = _checked_ref(override, what="harness override")
+        release = _RELEASE_TAG_RE.match(override)
+        if release:
+            _refuse_below_floor(release.group(1), what="harness release")
         sha = look_up(repo_url, override)
         if sha is None:
             raise HarnessResolutionError(f"harness override {override!r} does not resolve on {repo_url}")
@@ -148,6 +167,7 @@ def resolve(
             f"(a tap release tag v<version>), or pass harness_ref for a one-off run against another core"
         )
     floor = floor_of(requires_tap)
+    _refuse_below_floor(floor, what=f"requires_tap floor (from {requires_tap!r})")
     tag = _checked_ref(f"v{floor}", what="floor tag")
     sha = look_up(repo_url, tag)
     if sha is None:

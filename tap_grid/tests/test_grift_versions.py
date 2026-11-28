@@ -17,6 +17,8 @@ import copy
 import json
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,6 +37,7 @@ from tap_grid.models import Batch, Edge, Entity
 from tap_grid.services import create_node
 from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
 from tap_grid.version_links import Break, RecordRefused, Step
+from tap_plugins.base import TapPluginConfig
 from tap_web.models import Panel
 
 pytestmark = pytest.mark.django_db
@@ -97,8 +100,8 @@ def _edge(from_id: str, to_id: str, edge_type: str = LINK, **properties: Any) ->
     }
 
 
-def _unversioned(document: dict[str, Any]) -> dict[str, Any]:
-    """The document at format "0", which states no versions."""
+def _format_0(document: dict[str, Any]) -> dict[str, Any]:
+    """The document at format "0", which states no versions and is no longer read."""
     document["metadata"] = {"grift_version": "0"}
     return document
 
@@ -205,11 +208,7 @@ class TestHeader:
         assert validate_grift_document(wrong_type), bad
 
     @HV[2]
-    def test_the_schema_holds_each_format_to_its_own_header(self) -> None:
-        unversioned = _unversioned(_minimal_doc())
-        assert validate_grift_document(unversioned) == []
-        unversioned["metadata"]["spine_version"] = 1
-        assert validate_grift_document(unversioned), "format 0 states no versions"
+    def test_the_schema_holds_format_1_to_its_header(self) -> None:
         versioned = _document()
         del versioned["metadata"]["type_versions"]
         assert validate_grift_document(versioned), "format 1 requires both"
@@ -263,23 +262,20 @@ class TestHeader:
     @HV[6]
     @HV[7]
     @HV[8]
-    def test_the_two_formats_and_what_refuses_each(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Format "0" is refused with no switch set, naming what is read; ``=0`` reads it again (rule 12)."""
-        monkeypatch.delenv(grift_upgrade.REQUIRE_VERSIONS_ENV, raising=False)
-        assert grift_upgrade.formats_read() == ("1",)
-        refused = grift_import(_unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("refused form")])])))
-        assert not refused.success and _codes(refused) == ["unsupported_grift_version"]
-        assert "'0'" in refused.errors[0].message and "'1'" in refused.errors[0].message
-        assert not Entity.objects.filter(name="refused form").exists()
+    def test_format_0_is_refused_whatever_the_environment_says(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Format "0" is refused, naming what is read (rule 12); the old ``=0`` switch no longer exists."""
+        assert grift_upgrade.FORMATS_READ == ("1",)
+        for setting in (None, "0", "1"):
+            if setting is None:
+                monkeypatch.delenv("TAP_REQUIRE_GRIFT_VERSIONS", raising=False)
+            else:
+                monkeypatch.setenv("TAP_REQUIRE_GRIFT_VERSIONS", setting)
+            name = f"refused form {setting}"
+            refused = grift_import(_format_0(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node(name)])])))
+            assert not refused.success and _codes(refused) == ["unsupported_grift_version"], setting
+            assert "'0'" in refused.errors[0].message and "'1'" in refused.errors[0].message
+            assert not Entity.objects.filter(name=name).exists()
         assert grift_import(_document(nodes=[_node("new form")])).success
-
-        for other in ("1", "yes", ""):
-            monkeypatch.setenv(grift_upgrade.REQUIRE_VERSIONS_ENV, other)
-            assert grift_upgrade.formats_read() == ("1",), other
-
-        monkeypatch.setenv(grift_upgrade.REQUIRE_VERSIONS_ENV, "0")
-        assert grift_upgrade.formats_read() == ("0", "1")
-        assert grift_import(_unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("old form")])]))).success
 
     @HV[5]
     def test_stated_versions_reach_no_row(self) -> None:
@@ -314,10 +310,9 @@ class TestNothingToUpgrade:
         assert outcome.upgraded == {} and outcome.dropped == {}
         assert len(queries) == 0
 
-    def test_an_unversioned_document_is_returned_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Read under ``TAP_REQUIRE_GRIFT_VERSIONS=0``, a "0" document comes back as it was, with no query."""
-        monkeypatch.setenv(grift_upgrade.REQUIRE_VERSIONS_ENV, "0")
-        document = _unversioned(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("as before")])]))
+    def test_a_format_it_does_not_read_is_left_for_the_importer_to_refuse(self) -> None:
+        """A "0" document comes back as it was, with no query; the importer's preflight refuses it by name."""
+        document = _format_0(_minimal_doc([_batch_container(_batch_entity_id(), nodes=[_node("as before")])]))
         with CaptureQueriesContext(connection) as queries:
             outcome = grift_upgrade.upgrade_document(document)
         assert outcome.document is document and not outcome.refused and len(queries) == 0
@@ -405,7 +400,7 @@ class TestOlderRecords:
 
     def test_a_record_older_than_the_oldest_imported_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(PgNode, "MODEL_VERSION", 3)
-        version_links.declare(NODE, {2: RENAME, 3: Step(lambda fields: fields)}, oldest=2)
+        version_links.declare(NODE, {3: Step(lambda fields: fields)}, oldest=2)
         result = grift_import(_document(nodes=[_node("too old")]))
         assert _codes(result) == ["version_too_old"]
         assert "version 1" in result.errors[0].message and "is 2" in result.errors[0].message
@@ -619,6 +614,31 @@ class TestTheGuardBetweenVersions:
         assert len(problems) == 1 and "version 2 to 3" in problems[0] and "no link" in problems[0]
         version_links.declare("synthetic", {2: Step(lambda fields: fields), 3: Break("a new unit")})
         assert definition.link_problems(third, []) == []
+
+    @MV[6]
+    @pytest.mark.parametrize("kind", [mv.NODE, mv.EDGE])
+    def test_the_chain_starts_at_the_type_s_floor(self, kind: str) -> None:
+        """A type whose oldest imported version is 2 needs links from 2 on, node types and edge types alike."""
+        if kind == mv.NODE:
+            third = _state(3, {"name": TEXT})
+        else:
+            body = definition.edge_definition(
+                sources=None, targets=None, property_schema={"type": "object"}, event_time=None, identity=None
+            )
+            third = definition.TypeState(kind=mv.EDGE, slug="synthetic", version=3, definition=body)
+        version_links.declare("synthetic", {3: Step(lambda fields: fields)}, oldest=2)
+        assert definition.link_problems(third, []) == []
+
+        version_links.declare("synthetic", {3: Step(lambda fields: fields)})
+        problems = definition.link_problems(third, [])
+        assert len(problems) == 1 and "version 1 to 2" in problems[0] and "floor (version 1" in problems[0]
+
+        version_links.declare("synthetic", {2: Step(lambda fields: fields), 3: Step(lambda fields: fields)}, oldest=2)
+        problems = definition.link_problems(third, [])
+        assert len(problems) == 1 and "arriving at version 2, at or below the type's floor" in problems[0]
+
+        version_links.declare("synthetic", {}, oldest=3)
+        assert definition.link_problems(third, []) == [], "a type at its floor needs no link at all"
 
     @MV[6]
     def test_plugin_validation_fails_a_type_whose_chain_is_missing_a_link(
@@ -909,3 +929,68 @@ class TestDeclarationsThatNameNoField:
         assert any("'nonexistent' derived from" in problem for problem in problems)
         version_links.declare("SYNTHETIC_EDGE", {2: Step(lambda fields: fields, drops=("legacy",))})
         assert definition.link_problems(second, entries) == []
+
+
+# ---------------------------------------------------------------------------
+# The fleet states its versions (rule 12)
+# ---------------------------------------------------------------------------
+
+REPO = Path(__file__).resolve().parents[2]
+#: Every committed GRIFT batch document in core. ``tap_web/data/entity-*.grift.json`` are synthetic-page
+#: subgraph descriptors (no ``batches``), read by ``tap_web.synthetic.load_subgraph`` and no importer.
+CORE_DOCUMENTS = sorted(
+    path
+    for path in REPO.glob("tap_*/**/*.grift.json")
+    if isinstance(json.loads(path.read_text(encoding="utf-8")).get("batches"), list)
+)
+
+
+@pytest.mark.spec("req-grift-header-versions-8")
+@pytest.mark.parametrize("path", CORE_DOCUMENTS, ids=lambda p: str(p.relative_to(REPO)))
+def test_every_committed_core_document_states_format_1(path: Path) -> None:
+    metadata = json.loads(path.read_text(encoding="utf-8"))["metadata"]
+    assert metadata["grift_version"] == "1"
+    assert "spine_version" in metadata and "type_versions" in metadata
+
+
+def test_the_core_documents_are_found() -> None:
+    names = {path.relative_to(REPO).as_posix() for path in CORE_DOCUMENTS}
+    assert {"tap_grid/data/dimensions.grift.json", "tap_grid/tests/data/test_dimensions.grift.json"} <= names
+
+
+@pytest.fixture
+def restored_edge_declarations() -> Iterator[None]:
+    declared, versions = set(mv._edge_types), dict(mv._edge_versions)
+    try:
+        yield
+    finally:
+        mv._edge_types.clear()
+        mv._edge_types.update(declared)
+        mv._edge_versions.clear()
+        mv._edge_versions.update(versions)
+
+
+def _manifest_edge(slug: str, version: int | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        slug=slug,
+        sources=None,
+        targets=None,
+        property_schema=None,
+        default_dimensions=None,
+        identity=None,
+        internal_only=False,
+        event_time=None,
+        version=version,
+    )
+
+
+@MV[15]
+def test_a_manifest_edge_with_no_endpoints_is_installed_at_its_declared_version(
+    restored_edge_declarations: None,
+) -> None:
+    """A wildcard edge registers no constraint and is still an installed type the import can version."""
+    assert grift_upgrade.installed_version("WILD_PLAIN_VERSIONS") is None
+    edges = [_manifest_edge("WILD_PLAIN_VERSIONS", None), _manifest_edge("WILD_V2_VERSIONS", 2)]
+    TapPluginConfig._register_edges_from_manifest(SimpleNamespace(_manifest=SimpleNamespace(edges=edges)))  # type: ignore[arg-type]
+    assert grift_upgrade.installed_version("WILD_PLAIN_VERSIONS") == 1
+    assert grift_upgrade.installed_version("WILD_V2_VERSIONS") == 2

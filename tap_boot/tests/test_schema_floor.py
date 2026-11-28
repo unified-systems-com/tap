@@ -1,0 +1,147 @@
+"""The boot's schema preflight: a database from before the compatibility floor is refused (req-boot-schema-floor).
+
+The decisions are tested against stand-in ``django_migrations`` rows and stand-in migration files,
+because no ``0001_baseline`` exists yet: the reset that generates them lands with this preflight,
+in the same release. Two tests read this suite's own test database, which records the
+pre-reset chains (``0001_initial`` and on) and is therefore refused today.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
+
+from tap.compat_floor import COMPAT_FLOOR
+from tap_boot import schema_floor
+from tap_boot.management.commands import cold_boot_gate
+
+
+def _disk(*entries: tuple[str, str] | tuple[str, str, list[tuple[str, str]]]) -> dict[tuple[str, str], Any]:
+    """Stand-in migration files: (app, name) or (app, name, replaces)."""
+    disk: dict[tuple[str, str], Any] = {}
+    for entry in entries:
+        app, name = entry[0], entry[1]
+        replaces = entry[2] if len(entry) == 3 else []
+        disk[(app, name)] = SimpleNamespace(replaces=replaces)
+    return disk
+
+
+BASELINED = _disk(("tap_grid", "0001_baseline"), ("tap_grid", "0002_after"), ("tap_web", "0001_baseline"))
+
+
+@pytest.mark.spec("req-boot-schema-floor-1")
+def test_an_app_recording_only_pre_floor_names_is_refused() -> None:
+    recorded = [("tap_grid", "0001_initial"), ("tap_grid", "0024_spine_copies"), ("tap_web", "0001_baseline")]
+    found = schema_floor.pre_floor_apps(recorded, BASELINED, {"tap_grid", "tap_web"})
+    assert found == [schema_floor.PreFloorApp("tap_grid", ("0001_initial", "0024_spine_copies"))]
+
+
+@pytest.mark.spec("req-boot-schema-floor-1")
+def test_an_app_recording_its_baseline_migrates_normally() -> None:
+    recorded = [("tap_grid", "0001_baseline"), ("tap_grid", "0002_after"), ("tap_web", "0001_baseline")]
+    assert schema_floor.pre_floor_apps(recorded, BASELINED, {"tap_grid", "tap_web"}) == []
+
+
+@pytest.mark.spec("req-boot-schema-floor-1")
+def test_a_squash_that_replaces_the_baseline_is_in_its_lineage() -> None:
+    """A later squash keeps its ``replaces`` (D5), and a database that records only the squash is at the floor."""
+    disk = _disk(
+        ("tap_grid", "0001_baseline"),
+        ("tap_grid", "0002_x"),
+        ("tap_grid", "0001_squashed_0002", [("tap_grid", "0001_baseline"), ("tap_grid", "0002_x")]),
+        ("tap_grid", "0001_squashed_0005", [("tap_grid", "0001_squashed_0002"), ("tap_grid", "0005_y")]),
+        ("tap_grid", "0001_initial_elsewhere", [("tap_grid", "0001_initial")]),
+    )
+    assert schema_floor.baseline_lineage("tap_grid", disk) == {
+        "0001_baseline",
+        "0001_squashed_0002",
+        "0001_squashed_0005",
+    }
+    assert schema_floor.pre_floor_apps([("tap_grid", "0001_squashed_0005")], disk, {"tap_grid"}) == []
+    # A migration that replaces a pre-floor name is not in the lineage.
+    assert schema_floor.pre_floor_apps([("tap_grid", "0001_initial_elsewhere")], disk, {"tap_grid"})
+
+
+@pytest.mark.spec("req-boot-schema-floor-2")
+def test_an_app_with_no_rows_is_a_fresh_install_of_that_app() -> None:
+    """A plugin added to a database already at the floor records nothing yet, and migrates."""
+    recorded = [("tap_grid", "0001_baseline")]
+    covered = {"tap_grid", "grid_fixtures"}
+    assert schema_floor.pre_floor_apps(recorded, BASELINED, covered) == []
+    assert schema_floor.pre_floor_apps([], BASELINED, covered) == []
+
+
+@pytest.mark.spec("req-boot-schema-floor-3")
+def test_third_party_apps_are_never_checked() -> None:
+    recorded = [("auth", "0001_initial"), ("contenttypes", "0001_initial"), ("account", "0001_initial")]
+    assert schema_floor.pre_floor_apps(recorded, BASELINED, {"tap_grid", "tap_web"}) == []
+
+
+@pytest.mark.spec("req-boot-schema-floor-3")
+def test_coverage_is_core_s_apps_and_the_plugins() -> None:
+    root = Path(schema_floor.__file__).resolve().parent.parent
+    assert schema_floor.is_tap_owned("tap_grid", root / "tap_grid")
+    assert schema_floor.is_tap_owned("tap_plugin.grid_fixtures", "/anywhere/tap_plugin/grid_fixtures")
+    assert not schema_floor.is_tap_owned("django.contrib.auth", "/venv/django/contrib/auth")
+    assert not schema_floor.is_tap_owned("allauth.account", "/venv/allauth/account")
+    assert not schema_floor.is_tap_owned("tap_lookalike", "/venv/site-packages/tap_lookalike")
+    assert not schema_floor.is_tap_owned("tap_plugins_lookalike.x", root / "x")
+
+    covered = schema_floor.covered_app_labels()
+    assert {"tap_auth", "tap_grid", "tap_web", "tap_viz", "tap_cares", "tap_files"} <= covered
+    assert not covered & {"auth", "contenttypes", "admin", "sessions", "sites", "account", "socialaccount"}
+
+
+@pytest.mark.spec("req-boot-schema-floor-4")
+def test_the_refusal_names_the_app_the_floor_and_the_reload_command() -> None:
+    message = schema_floor.refusal_message([schema_floor.PreFloorApp("tap_grid", ("0001_initial", "0024_x"))])
+    assert "tap_grid (2 recorded: 0001_initial … 0024_x)" in message
+    assert f"TAP {COMPAT_FLOOR}" in message and schema_floor.BASELINE in message
+    assert "scripts/dc down -v" in message
+
+
+@pytest.mark.spec("req-boot-schema-floor-1")
+@pytest.mark.django_db
+def test_this_suite_s_pre_reset_database_is_refused() -> None:
+    """The test database records the pre-reset chains, so the preflight refuses it until the baselines land.
+
+    When the reset generates ``0001_baseline`` for every app this test flips: the same database,
+    rebuilt from the reset's models, records the baselines and passes.
+    """
+    with pytest.raises(schema_floor.SchemaFloorRefused, match="tap_grid"):
+        schema_floor.check_schema_floor()
+    with pytest.raises(CommandError, match=f"predates TAP {COMPAT_FLOOR}"):
+        call_command("check_schema_floor")
+
+
+@pytest.mark.spec("req-boot-schema-floor-1")
+@pytest.mark.django_db
+def test_a_database_recording_baselines_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    covered = schema_floor.covered_app_labels()
+    monkeypatch.setattr(schema_floor, "_recorded", lambda using: [(label, schema_floor.BASELINE) for label in covered])
+    schema_floor.check_schema_floor()
+    monkeypatch.setattr(schema_floor, "_recorded", lambda using: [])
+    schema_floor.check_schema_floor()
+
+
+@pytest.mark.spec("req-boot-schema-floor-5")
+def test_the_cold_boot_gate_runs_the_preflight_before_it_chooses_a_road(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
+
+    def refuse(using: str = "default") -> None:
+        ran.append("preflight")
+        raise schema_floor.SchemaFloorRefused("pre-floor")
+
+    monkeypatch.setattr(schema_floor, "check_schema_floor", refuse)
+    monkeypatch.setattr(cold_boot_gate, "call_command", lambda *a, **k: ran.append(a[0]))
+    monkeypatch.setattr("tap.preboot.resolve_schema_from_models", lambda _p: ran.append("resolve"))
+    gate = cold_boot_gate.Command()
+    gate._profile_id = "core_ci"
+    with pytest.raises(cold_boot_gate.GateStepFailed, match="pre-floor"):
+        gate._step_migrate(gate)
+    assert ran == ["preflight"], "nothing is built, cached or resolved on a refused database"

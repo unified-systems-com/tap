@@ -32,7 +32,7 @@ def _web_env(compose: str) -> dict[str, Any]:
 @pytest.mark.spec("req-boot-schema-from-models-6")
 def test_ci_defaults_on_and_the_dev_compose_passes_it_through_empty() -> None:
     assert _web_env("docker-compose.ci.yml")[ENV] == "${" + ENV + ":-true}"
-    # Empty in the base file: an install that sets nothing keeps its real migrations.
+    # Empty in the base file: an install that sets nothing takes the default, which is on (D3).
     assert _web_env("docker-compose.yml")[ENV] == "${" + ENV + ":-}"
 
 
@@ -59,6 +59,19 @@ def test_the_entrypoint_builds_after_createcachetable_and_before_the_workers() -
     assert "manage.py migrate --noinput" not in text, "a second, unconditional migrate would undo the choice"
 
 
+@pytest.mark.spec("req-boot-schema-floor-5")
+def test_the_entrypoint_runs_the_schema_preflight_before_it_chooses_a_road() -> None:
+    lines = _code_lines("docker/entrypoint.sh")
+
+    def first(pattern: str) -> int:
+        return next(i for i, line in enumerate(lines) if re.search(pattern, line))
+
+    preflight = first(r"manage\.py check_schema_floor \|\| \{ emit_abort")
+    assert preflight < first(r"manage\.py createcachetable")
+    assert preflight < first(r"python -m tap\.preboot --profile \"\$BOOT_PROFILE_ID\" --schema-from-models")
+    assert preflight < first(r'manage\.py "\$MIGRATE_COMMAND" --noinput')
+
+
 @pytest.mark.spec("req-boot-schema-from-models-4")
 def test_the_test_template_is_built_from_the_models() -> None:
     text = "\n".join(_code_lines("scripts/build-test-template"))
@@ -81,7 +94,7 @@ def test_one_nightly_job_replays_the_real_migrations_and_proves_parity() -> None
     assert "migrations" in gate["needs"]
     verdict = "\n".join(str(step.get("run", "")) for step in gate["steps"])
     arm = verdict[verdict.index('case "$R_MIGRATIONS" in') :]
-    arm = arm[: arm.index("*) die \"migrations finished")]
+    arm = arm[: arm.index('*) die "migrations finished')]
     assert "schedule | workflow_dispatch) die" in arm, "a skip on the nightly must not read green"
     assert 'if [ "$MIGRATIONS_CHANGED" = "true" ]; then die' in arm, "a skip on a migration diff must not read green"
     pick = "\n".join(str(step.get("run", "")) for step in workflow["jobs"]["setup"]["steps"])
