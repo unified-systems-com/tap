@@ -46,10 +46,13 @@ class TapCaresConfig(AppConfig):
             "identity": {"discriminators": []},
         },
         {
-            # Scheduler edges — req-tap-cares-scheduler-edges.
+            # Scheduler edges — req-tap-cares-scheduler-edges. A schedule targets one run
+            # configuration, never a collector (req-tap-cares-runconfig-selection-1): the scheduler
+            # runs the component the configuration CONFIGURES, with it.
             "slug": "SCHEDULED_TARGET",
+            "version": 2,
             "sources": [{"type": "schedule"}],
-            "targets": [{"type": "collector"}],
+            "targets": [{"type": "run_configuration"}],
             "identity": {"discriminators": []},
         },
         {

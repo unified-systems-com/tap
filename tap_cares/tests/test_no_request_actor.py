@@ -38,6 +38,7 @@ from tap_cares.models import (
     CollectionJobRunMode,
     CollectionJobStatus,
     Collector,
+    RunConfiguration,
     Schedule,
     ScheduleFireStatus,
 )
@@ -50,6 +51,14 @@ from tap_grid.caller_context import CallerContext, get_caller_context, set_calle
 from tap_grid.services import _create_node_internal
 
 User = get_user_model()
+
+
+def _only_configuration(collector: Collector) -> RunConfiguration:
+    """The one configuration a test collector's seed gave it; a schedule targets it."""
+    from tap_cares.run_record import configurations_of
+
+    [config] = configurations_of(collector)
+    return config
 
 
 @pytest.fixture(autouse=True)
@@ -152,7 +161,7 @@ class TestNoAmbientActorSelfBinds:
     def test_scheduler_tick_runs_as_bound_scheduler(self, isolate_collector_registry):
         col = _collector()
         slot = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         _pin_enabled_at_before(schedule, slot)
 
         # Option X (spec-service-layer-boundary): the tick task declares its identity
@@ -179,7 +188,7 @@ class TestNoAmbientActorSelfBinds:
         """
         col = _collector()
         slot = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         _pin_enabled_at_before(schedule, slot)
 
         set_caller_context(None)  # bare background thread: no ambient actor
@@ -210,7 +219,7 @@ class TestProductionCallersLabelTheirOwnBatches:
         from tap_grid.batch import get_entity_batches
 
         col = _collector()
-        schedule = create_schedule(name="labelled", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="labelled", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         set_schedule_enabled(schedule, False)
 
         names = [b.name for b in get_entity_batches(schedule.entity_id)]
@@ -220,7 +229,7 @@ class TestProductionCallersLabelTheirOwnBatches:
     def test_scheduler_tick_commits_unlabelled(self, isolate_collector_registry):
         col = _collector()
         slot = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         _pin_enabled_at_before(schedule, slot)
 
         with acting_as(get_builtin_actor(SCHEDULER)):

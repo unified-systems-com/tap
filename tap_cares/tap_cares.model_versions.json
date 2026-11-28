@@ -86,6 +86,25 @@
         },
         "fingerprint": "f351ebfc91057b892b5ecf52a07d7f1e321300cbad72497e188c0e2eb4137627",
         "version": 1
+      },
+      {
+        "definition": {
+          "endpoint_rules": {
+            "sources": [
+              "schedule"
+            ],
+            "targets": [
+              "run_configuration"
+            ]
+          },
+          "event_time": null,
+          "identity": {
+            "discriminators": []
+          },
+          "property_rules": null
+        },
+        "fingerprint": "9d88b43b0e46d97d7ecd002f37d03d9ef84bcb9c997601ff003f80b209dff6ca",
+        "version": 2
       }
     ],
     "TRIGGERED_JOB": [
@@ -1086,18 +1105,6 @@
                     "type": "run_configuration"
                   }
                 ]
-              },
-              {
-                "edges": [
-                  {
-                    "type": "SCHEDULED_TARGET"
-                  }
-                ],
-                "nodes": [
-                  {
-                    "type": "schedule"
-                  }
-                ]
               }
             ],
             "outbound": [
@@ -1203,7 +1210,7 @@
             }
           }
         },
-        "fingerprint": "067bdaf0bc240dac1bcf8458f432d42bd3b12a511b71330abf905852ab4c9daf",
+        "fingerprint": "3a7813c7501a5537586808c711a30b28fcec333bf140ec118d2a3793a9dc1be6",
         "version": 2
       }
     ],
@@ -1212,7 +1219,20 @@
         "definition": {
           "constraints": [],
           "edge_rules": {
-            "inbound": null,
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "SCHEDULED_TARGET"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule"
+                  }
+                ]
+              }
+            ],
             "outbound": [
               {
                 "edges": [
@@ -1403,7 +1423,7 @@
             }
           }
         },
-        "fingerprint": "73d1137f9dbf53cfdf6f191ffe5b910c689eac9039e669a4e0d8216db4ff4de9",
+        "fingerprint": "a5613f29dbe7e9e812c102645fb9c0e07aab601c89abb3c333c39fd8d1c363a8",
         "version": 1
       }
     ],
@@ -1657,6 +1677,132 @@
         },
         "fingerprint": "779280082ccd1e453064c55e641e7bf9a68e7ba6365497006b9eed79eaa07cec",
         "version": 2
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_FIRED"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "SCHEDULED_TARGET"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "run_configuration"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "cron_expression": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "enabled": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "enabled_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "last_schedule_fired": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "max_active_runs": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "cron_expression",
+              "name"
+            ],
+            "fields": {
+              "cron_expression": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "max_active_runs": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "validation": {
+              "cron_expression": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "max_active_runs": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "c8878624fe4971145b56f9405e470bd96cba91d103d8b8b7be509ced6ba144e7",
+        "version": 3
       }
     ],
     "schedule_fire": [

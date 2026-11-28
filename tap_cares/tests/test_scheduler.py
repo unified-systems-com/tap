@@ -20,6 +20,7 @@ from tap_cares.models import (
     CollectionJob,
     CollectionJobStatus,
     Collector,
+    RunConfiguration,
     Schedule,
     ScheduleFire,
     ScheduleFireStatus,
@@ -34,6 +35,14 @@ from tap_cares.services.scheduler import (
 )
 from tap_cares.tests.fakes import BoomCollector, HappyCollector, seed_test_configurations
 from tap_grid.models import Batch, Edge
+
+
+def _only_configuration(collector: Collector) -> RunConfiguration:
+    """The one configuration a test collector's seed gave it; a schedule targets it."""
+    from tap_cares.run_record import configurations_of
+
+    [config] = configurations_of(collector)
+    return config
 
 
 @pytest.fixture
@@ -131,30 +140,33 @@ class TestCreateSchedule:
         schedule = create_schedule(
             name="daily",
             cron_expression="0 6 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         assert schedule.enabled is True
         assert schedule.enabled_at is not None
 
     def test_create_schedule_creates_scheduled_target_edge(self, collector):
-        """req-tap-cares-scheduler-edges-1: SCHEDULED_TARGET edge wired up."""
+        """req-tap-cares-scheduler-edges-1, req-tap-cares-runconfig-selection-1: the edge targets the configuration."""
+        config = _only_configuration(collector)
+        schedule = create_schedule(name="daily", cron_expression="0 6 * * *", run_configuration=config)
+        edges = Edge.objects.filter(from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET")
+        assert list(edges.values_list("to_entity_id", flat=True)) == [config.entity_id]  # type: ignore[misc]
+
+    def test_a_schedule_cannot_target_a_collector(self, collector):
+        """req-tap-cares-runconfig-selection-1: a SCHEDULED_TARGET straight to a Collector is refused."""
+        from tap_grid.services import create_edge
+
         schedule = create_schedule(
-            name="daily",
-            cron_expression="0 6 * * *",
-            collector=collector,
+            name="daily", cron_expression="0 6 * * *", run_configuration=_only_configuration(collector)
         )
-        edges = Edge.objects.filter(
-            from_entity_id=schedule.entity_id,
-            edge_type="SCHEDULED_TARGET",
-            to_entity_id=collector.entity_id,
-        )
-        assert edges.count() == 1
+        with pytest.raises(Exception, match="SCHEDULED_TARGET|target|collector"):
+            create_edge(from_entity=schedule.entity, to_entity=collector.entity, edge_type="SCHEDULED_TARGET")
 
     def test_create_schedule_disabled_leaves_enabled_at_null(self, collector):
         schedule = create_schedule(
             name="parked",
             cron_expression="0 6 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
             enabled=False,
         )
         assert schedule.enabled is False
@@ -171,7 +183,7 @@ class TestCreateSchedule:
             create_schedule(
                 name="bad",
                 cron_expression="60 * * * *",  # minute=60 is out of range
-                collector=collector,
+                run_configuration=_only_configuration(collector),
             )
 
     def test_create_schedule_rejects_six_field_cron(self, collector):
@@ -185,7 +197,7 @@ class TestCreateSchedule:
             create_schedule(
                 name="six-field",
                 cron_expression="0 0 0 * * *",  # six fields (with seconds)
-                collector=collector,
+                run_configuration=_only_configuration(collector),
             )
 
     def test_create_schedule_rejects_seven_field_cron(self, collector):
@@ -194,7 +206,7 @@ class TestCreateSchedule:
             create_schedule(
                 name="seven-field",
                 cron_expression="0 0 0 * * * 2026",  # seven fields (with year)
-                collector=collector,
+                run_configuration=_only_configuration(collector),
             )
 
     def test_create_schedule_payload_omits_cursor_fields(self, collector):
@@ -237,7 +249,7 @@ class TestScheduleSaveStampsEnabledAt:
         schedule = create_schedule(
             name="grift-style",
             cron_expression="0 0 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         # Simulate the GRIFT path: force enabled_at back to None and re-save
         # so the model-level safety net is the only thing stamping it.
@@ -253,7 +265,7 @@ class TestScheduleSaveStampsEnabledAt:
         schedule = create_schedule(
             name="disabled grift-style",
             cron_expression="0 0 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
             enabled=False,
         )
         assert schedule.enabled_at is None
@@ -266,7 +278,7 @@ class TestScheduleSaveStampsEnabledAt:
         schedule = create_schedule(
             name="preserve",
             cron_expression="0 0 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         original = schedule.enabled_at
         assert original is not None
@@ -282,7 +294,7 @@ class TestSetScheduleEnabled:
         schedule = create_schedule(
             name="toggle",
             cron_expression="0 6 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         first_enabled_at = schedule.enabled_at
 
@@ -313,7 +325,7 @@ class TestEvaluateTickTriggered:
         schedule = create_schedule(
             name="every minute",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         _pin_enabled_at_before(schedule, slot)
         fires = evaluate_tick(now=slot)
@@ -348,13 +360,32 @@ class TestEvaluateTickTriggered:
         )
         assert live.success, live.errors
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
         [fire] = evaluate_tick(now=slot)
         fire.refresh_from_db()
         assert fire.status == ScheduleFireStatus.SKIPPED
         assert str(live.entity_id) in fire.summary and "overlap_refused" in fire.summary
         assert CollectionJob.objects.filter(refusal_reason="overlap_refused").count() == 1
+
+    def test_a_removed_configuration_fails_every_due_slot_naming_it(self, collector):
+        """req-tap-cares-runconfig-mode-switch-3: never retargeted, never silent."""
+        from tap_grid.seed_scope import plugin_seed_scope
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        config = _only_configuration(collector)
+        schedule = create_schedule(name="orphaned", cron_expression="* * * * *", run_configuration=config)
+        _pin_enabled_at_before(schedule, datetime(2099, 1, 1, 12, 0, tzinfo=UTC))
+        with plugin_seed_scope(collector.collector_registry.split(":", 1)[0]):  # its plugin's seed removes it
+            removed = write_batch([WriteOperation(verb="delete_node", target=config.entity_id)])
+        assert removed.success, removed
+        for minute in (0, 1):
+            [fire] = evaluate_tick(now=datetime(2099, 1, 1, 12, minute, tzinfo=UTC))
+            fire.refresh_from_db()
+            assert fire.status == ScheduleFireStatus.FAILED
+            assert str(config.entity_id) in fire.summary and "never retargeted" in fire.summary
+        assert not CollectionJob.objects.filter(run_configuration_id=config.entity_id).exists()
 
     def test_non_matching_slot_creates_no_fire(self, collector):
         """req-tap-cares-scheduler-fire-model-8: non-matching ticks produce no rows.
@@ -365,7 +396,7 @@ class TestEvaluateTickTriggered:
         create_schedule(
             name="6am daily",
             cron_expression="0 6 * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)  # 12:00, cron wants 06:00
         fires = evaluate_tick(now=slot)
@@ -378,7 +409,7 @@ class TestEvaluateTickTriggered:
         schedule = create_schedule(
             name="every minute",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         _pin_enabled_at_before(schedule, slot)
         first = evaluate_tick(now=slot)
@@ -392,7 +423,7 @@ class TestEvaluateTickTriggered:
         create_schedule(
             name="disabled",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
             enabled=False,
         )
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
@@ -418,7 +449,7 @@ class TestEvaluateTickSkipped:
         schedule = create_schedule(
             name="cap=1",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
             max_active_runs=1,
         )
         _pin_enabled_at_before(schedule, slot)
@@ -446,7 +477,7 @@ class TestEvaluateTickFailed:
         schedule = create_schedule(
             name="will fail",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         _pin_enabled_at_before(schedule, slot)
         with patch(
@@ -477,7 +508,7 @@ class TestEvaluateTickMissedCount:
         schedule = create_schedule(
             name="fresh",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         _pin_enabled_at_before(schedule, slot)
         fires = evaluate_tick(now=slot)
@@ -490,7 +521,7 @@ class TestEvaluateTickMissedCount:
         schedule = create_schedule(
             name="every minute",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         # Pin enabled_at just before the first slot so it doesn't gate the lower bound.
         slot_a = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
@@ -521,7 +552,7 @@ class TestSchedulerErrors:
         schedule = create_schedule(
             name="orphan",
             cron_expression="* * * * *",
-            collector=collector,
+            run_configuration=_only_configuration(collector),
         )
         _pin_enabled_at_before(schedule, slot)
         Edge.objects.filter(from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET").delete()
@@ -560,7 +591,7 @@ class TestFireBatchScope:
 
     def test_triggered_fire_rides_exactly_one_batch(self, collector):
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         fires = evaluate_tick(now=slot)
@@ -574,7 +605,7 @@ class TestFireBatchScope:
         from tap_grid.models import BatchStatus
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         fires = evaluate_tick(now=slot)
@@ -588,7 +619,7 @@ class TestFireBatchScope:
         from tap_cares.services.scheduler import FIRE_BATCH_SOURCE
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         fires = evaluate_tick(now=slot)
@@ -603,7 +634,7 @@ class TestFireBatchScope:
         from tap_grid.models import BatchStatus
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="cap=1", cron_expression="* * * * *", collector=collector, max_active_runs=1)
+        schedule = create_schedule(name="cap=1", cron_expression="* * * * *", run_configuration=_only_configuration(collector), max_active_runs=1)
         _pin_enabled_at_before(schedule, slot)
 
         with patch("tap_cares.services.scheduler._active_run_count", return_value=1):
@@ -628,7 +659,7 @@ class TestFireBatchScope:
         from tap_grid.models import BatchStatus
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="will fail", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="will fail", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         with patch(
@@ -650,7 +681,7 @@ class TestFireBatchScope:
         from tap_grid.models import BatchStatus
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="boom", cron_expression="* * * * *", collector=boom_collector)
+        schedule = create_schedule(name="boom", cron_expression="* * * * *", run_configuration=_only_configuration(boom_collector))
         _pin_enabled_at_before(schedule, slot)
 
         fires = evaluate_tick(now=slot)
@@ -665,7 +696,7 @@ class TestFireBatchScope:
         from tap_grid.models import Batch
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         evaluate_tick(now=slot)
@@ -689,7 +720,7 @@ class TestFireBatchNameLength:
     def test_a_maximum_length_schedule_name_still_fires(self, collector):
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
         long_name = "L" * 255
-        schedule = create_schedule(name=long_name, cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name=long_name, cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         fires = evaluate_tick(now=slot)
@@ -701,7 +732,7 @@ class TestFireBatchNameLength:
         from tap_grid.models import Batch, BatchEvent
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="N" * 255, cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="N" * 255, cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         fires = evaluate_tick(now=slot)
@@ -727,7 +758,7 @@ class TestFireStrandedPending:
         from tap_grid.models import Batch, BatchEvent, BatchStatus
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="stranded", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="stranded", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         with (
@@ -767,7 +798,7 @@ class TestFireStrandedPending:
         from tap_grid.models import Batch, BatchEvent, BatchStatus
 
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="unverifiable", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="unverifiable", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
 
         # Only the verification read fails; sealing itself still works.
@@ -794,7 +825,7 @@ class TestTheLifecycleEdgesAreInternalOnly:
 
     def _fired(self, collector: Collector) -> tuple[Schedule, ScheduleFire, CollectionJob]:
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="every minute", cron_expression="* * * * *", collector=collector)
+        schedule = create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=_only_configuration(collector))
         _pin_enabled_at_before(schedule, slot)
         (fire,) = evaluate_tick(now=slot)
         job_id = Edge.objects.get(from_entity_id=fire.entity_id, edge_type="TRIGGERED_JOB").to_entity_id

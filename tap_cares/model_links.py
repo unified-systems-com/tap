@@ -27,9 +27,43 @@ def _collector_key(record: dict[str, Any]) -> dict[str, Any]:
 LINKS: dict[str, TypeLinks] = {
     # 1 to 2: NATURAL_KEY (collector_registry,) where it was KEYLESS, and the inbound CONFIGURES edge
     # (req-tap-cares-runconfig-edge). No field changes.
-    "collector": TypeLinks({2: Step(upgrade=_unchanged, key=_collector_key)}),
+    "collector": TypeLinks(
+        {
+            2: Step(
+                upgrade=_unchanged,
+                key=_collector_key,
+                tightens_edges=(
+                    "a schedule targets a run configuration, not the collector (req-tap-cares-runconfig-selection-1)"
+                ),
+            )
+        }
+    ),
     # 3 adds the run record's columns, all empty on earlier runs (req-tap-cares-collector-version-9).
     "collection_job": TypeLinks({2: Step(upgrade=_unchanged), 3: Step(upgrade=_unchanged)}),
-    "schedule": TypeLinks({2: Step(upgrade=_unchanged)}),
+    # 3: SCHEDULED_TARGET targets a run configuration (req-tap-cares-runconfig-selection-1). A stored
+    # edge to a collector is left as it is and fails loudly at its next slot (-mode-switch-3).
+    "schedule": TypeLinks(
+        {
+            2: Step(upgrade=_unchanged),
+            3: Step(
+                upgrade=_unchanged,
+                tightens_edges=(
+                    "a schedule targets one run configuration, never a collector: the configuration names the "
+                    "settings and credential a run uses (req-tap-cares-runconfig-selection-1, owner ruling 2026-11-25)"
+                ),
+            ),
+        }
+    ),
+    # 2: the target is a run configuration (req-tap-cares-runconfig-selection-1). Pre-users: no grid
+    # holds a schedule edge worth converting (pre-users-reload-ok); a stored one to a collector fails
+    # loudly at its next slot.
+    "SCHEDULED_TARGET": TypeLinks(
+        {
+            2: Step(
+                upgrade=_unchanged,
+                tightens_edges="the target is a run configuration, never a collector (req-tap-cares-runconfig-selection-1)",
+            )
+        }
+    ),
     "schedule_fire": TypeLinks({2: Step(upgrade=_unchanged)}),
 }

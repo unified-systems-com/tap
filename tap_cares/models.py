@@ -70,7 +70,6 @@ class Collector(BaseModel):
         {"nodes": [{"type": "collection_job"}], "edges": [{"type": "HAS_COLLECTION_JOB"}]},
     ]
     INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
-        {"nodes": [{"type": "schedule"}], "edges": [{"type": "SCHEDULED_TARGET"}]},
         {"nodes": [{"type": "run_configuration"}], "edges": [{"type": "CONFIGURES"}]},
     ]
 
@@ -394,7 +393,7 @@ class CollectionJob(BaseModel):
 class Schedule(BaseModel):
     """An on-grid recurring policy that says "run this collector when cron matches."
 
-    TAP-IMPLEMENTS: req-tap-cares-scheduler-model@da4d5cabb307/ccda84f53548 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-cares-scheduler-model@da4d5cabb307/734c9e06f91e (derivation) — the
         on-grid recurring-policy node.
 
     `Schedule` is user-creatable: writes flow through the tap_cares scheduler
@@ -416,11 +415,13 @@ class Schedule(BaseModel):
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
-    MODEL_VERSION: ClassVar[int] = 2
+    # Version 3: SCHEDULED_TARGET points at a run configuration, not a collector
+    # (req-tap-cares-runconfig-selection-1). No stored value changes.
+    MODEL_VERSION: ClassVar[int] = 3
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "schedule"}
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
-        {"nodes": [{"type": "collector"}], "edges": [{"type": "SCHEDULED_TARGET"}]},
+        {"nodes": [{"type": "run_configuration"}], "edges": [{"type": "SCHEDULED_TARGET"}]},
         {"nodes": [{"type": "schedule_fire"}], "edges": [{"type": "HAS_FIRED"}]},
     ]
 
@@ -661,7 +662,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/9ef2db3ca871 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/2c3af0657d5c (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -691,6 +692,9 @@ class RunConfiguration(BaseModel):
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "collector"}], "edges": [{"type": "CONFIGURES"}]},
+    ]
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "schedule"}], "edges": [{"type": "SCHEDULED_TARGET"}]},
     ]
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {

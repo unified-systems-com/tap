@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7bc706bb7909 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/02c465471f09 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/7bc706bb7909 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/02c465471f09 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -786,6 +786,20 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
                 ) from exc
         else:  # pragma: no cover - schema guards the type set
             raise BootError(f"Unknown population step type: {step!r}")
+
+    # Configuration seeds checked before any grid write (req-tap-cares-runconfig-seed-guard-3): the
+    # plugins this profile seeds must give each not-configurable collector exactly one configuration,
+    # name collectors by natural key, and target only seeded configurations with their schedules.
+    from tap_cares.seed_guard import seed_problems
+
+    seeded = [resolve_tap_plugin(s.plugin) for s in profile.enabled_steps if isinstance(s, SeedPluginStep)]
+    problems = seed_problems(seeded)
+    if problems:
+        raise BootError(
+            "seed-plugin: the profile's configuration seeds break the seed rules "
+            "(req-tap-cares-runconfig-seed-guard-3); aborting before any population step runs:\n"
+            + "\n".join(f"  {p}" for p in problems)
+        )
 
     skipped = len(profile.steps) - len(profile.enabled_steps)
     plan = list(profile.enabled_steps)

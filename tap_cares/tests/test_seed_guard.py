@@ -1,0 +1,83 @@
+"""The configuration seed check (req-tap-cares-runconfig-seed-guard-1, -2, -5)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tap_cares.registry import register_collector
+from tap_cares.seed_guard import seed_problems
+from tap_cares.tests.fakes import HappyCollector
+
+SLUG = "seedguard"
+KEY = f"{SLUG}:fixed"
+
+
+def _plugin(tmp_path: Path, *, nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> Any:
+    doc = {"metadata": {}, "_reserved": {}, "batches": [{"nodes": nodes, "edges": edges}]}
+    (tmp_path / "seed.grift.json").write_text(json.dumps(doc))
+    manifest = SimpleNamespace(
+        slug=SLUG, plugin_root=tmp_path, grift=[SimpleNamespace(name="seed", path="seed.grift.json")]
+    )
+    return SimpleNamespace(manifest=manifest)
+
+
+def _config(config_id: str, configurability: str = "not_configurable") -> dict[str, Any]:
+    return {
+        "entity": {"entity_id": config_id, "entity_type": "run_configuration"},
+        "node": {"configurability": configurability},
+    }
+
+
+def _configures(config_id: str, **endpoint: Any) -> dict[str, Any]:
+    endpoint = endpoint or {"to_key": {"entity_type": "collector", "key": {"collector_registry": KEY}}}
+    return {"edge": {"edge_type": "CONFIGURES", "from_entity_id": config_id, **endpoint}}
+
+
+def _schedule(target: str) -> dict[str, Any]:
+    return {"edge": {"edge_type": "SCHEDULED_TARGET", "from_entity_id": str(uuid.uuid7()), "to_entity_id": target}}
+
+
+@pytest.fixture
+def fixed(isolate_collector_registry) -> None:
+    register_collector(key="fixed", cls=HappyCollector, scope=SLUG, name="sg", description="seed guard")
+
+
+class TestSeedGuard:
+    def test_one_seed_by_natural_key_and_a_schedule_on_it_pass(self, fixed, tmp_path):
+        cid = str(uuid.uuid7())
+        plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid), _schedule(cid)])
+        assert seed_problems([plugin]) == []
+
+    @pytest.mark.spec("req-tap-cares-runconfig-seed-guard-2")
+    def test_a_not_configurable_collector_without_its_seed_fails(self, fixed, tmp_path):
+        [problem] = seed_problems([_plugin(tmp_path, nodes=[], edges=[])])
+        assert KEY in problem and "exactly one" in problem
+
+    @pytest.mark.spec("req-tap-cares-runconfig-seed-guard-2")
+    def test_two_seeds_fail(self, fixed, tmp_path):
+        a, b = str(uuid.uuid7()), str(uuid.uuid7())
+        plugin = _plugin(tmp_path, nodes=[_config(a), _config(b)], edges=[_configures(a), _configures(b)])
+        assert any("seed 2" in p for p in seed_problems([plugin]))
+
+    @pytest.mark.spec("req-tap-cares-runconfig-seed-guard-5")
+    def test_a_seed_naming_its_collector_by_id_fails(self, fixed, tmp_path):
+        cid = str(uuid.uuid7())
+        plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid, to_entity_id=str(uuid.uuid4()))])
+        assert any("natural key" in p for p in seed_problems([plugin]))
+
+    @pytest.mark.spec("req-tap-cares-runconfig-seed-guard-1")
+    def test_a_schedule_on_something_unseeded_fails(self, fixed, tmp_path):
+        cid = str(uuid.uuid7())
+        plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid), _schedule(str(uuid.uuid7()))])
+        assert any("seed-guard-1" in p for p in seed_problems([plugin]))
+
+    def test_a_profile_entry_is_a_valid_schedule_target(self, fixed, tmp_path):
+        cid, entry = str(uuid.uuid7()), str(uuid.uuid7())
+        plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid), _schedule(entry)])
+        assert seed_problems([plugin], profile_configurations=[entry]) == []

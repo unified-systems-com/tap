@@ -183,11 +183,11 @@ The rule "exactly one `not_configurable` configuration per not-configurable comp
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-seed-guard-1 | Schedule Targets Resolve | Proposed | The guard fails a bundle `SCHEDULED_TARGET` whose uuid is not a `RunConfiguration` seeded in a plugin bundle or a boot profile entry, or whose configuration does not `CONFIGURES` a registered collector or emitter, or whose configuration `CONFIGURES` an emitter: no plugin bundle schedules an emitter, so an install never schedules a send (`req-tap-cares-v0-emitter-4`); an emitter schedule is an operator write under `cares.schedule_emitters`. | Replaces the derived-id check. |
-| req-tap-cares-runconfig-seed-guard-2 | One Not-Configurable Seed | Proposed | The guard fails a `NOT_CONFIGURABLE` component with no seeded `not_configurable` configuration or with two, and a configurable component with any. | |
-| req-tap-cares-runconfig-seed-guard-3 | Boot Refuses | Proposed | A profile whose enabled seeds break either rule aborts in preflight before any grid write, naming the component. | |
-| req-tap-cares-runconfig-seed-guard-4 | Run Refuses | Proposed | A run of a component whose configurations contradict its declaration is refused before any write, naming the component and configuration. | |
-| req-tap-cares-runconfig-seed-guard-5 | CONFIGURES Keys Resolve | Proposed | The guard fails a seed whose `CONFIGURES` endpoint is not a natural key, or whose `collector_registry` / `emitter_registry` names no registered collector or emitter. | |
+| req-tap-cares-runconfig-seed-guard-1 | Schedule Targets Resolve | In Development | The guard fails a bundle `SCHEDULED_TARGET` whose uuid is not a `RunConfiguration` seeded in a plugin bundle or a boot profile entry, or whose configuration does not `CONFIGURES` a registered collector or emitter, or whose configuration `CONFIGURES` an emitter: no plugin bundle schedules an emitter, so an install never schedules a send (`req-tap-cares-v0-emitter-4`); an emitter schedule is an operator write under `cares.schedule_emitters`. | Replaces the derived-id check. |
+| req-tap-cares-runconfig-seed-guard-2 | One Not-Configurable Seed | In Development | The guard fails a `NOT_CONFIGURABLE` component with no seeded `not_configurable` configuration or with two, and a configurable component with any. | |
+| req-tap-cares-runconfig-seed-guard-3 | Boot Refuses | In Development | A profile whose enabled seeds break either rule aborts in preflight before any grid write, naming the component. | |
+| req-tap-cares-runconfig-seed-guard-4 | Run Refuses | In Development | A run of a component whose configurations contradict its declaration is refused before any write, naming the component and configuration. | |
+| req-tap-cares-runconfig-seed-guard-5 | CONFIGURES Keys Resolve | In Development | The guard fails a seed whose `CONFIGURES` endpoint is not a natural key, or whose `collector_registry` / `emitter_registry` names no registered collector or emitter. | |
 
 ## Switching Modes
 ----
@@ -202,8 +202,8 @@ A component moves from `NOT_CONFIGURABLE` to a `CONFIG_SCHEMA`, or back, in a pl
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-runconfig-mode-switch-1 | The Release Swaps The Seed | Proposed | A plugin release that changes a component's declaration removes the old `not_configurable` seed or ships the new one, and the guard (`req-tap-cares-runconfig-seed-guard-2`) passes on it. | |
-| req-tap-cares-runconfig-mode-switch-2 | Contradiction Refuses To Run | Proposed | A `configurable` configuration of a component now `NOT_CONFIGURABLE`, or the reverse, refuses to run, naming itself and the declaration. | |
-| req-tap-cares-runconfig-mode-switch-3 | Schedules Fail Loudly | Proposed | A schedule targeting a contradictory or removed configuration records a `failed` fire naming it at every due slot, starts no run, and is not retargeted by core. | |
+| req-tap-cares-runconfig-mode-switch-2 | Contradiction Refuses To Run | In Development | A `configurable` configuration of a component now `NOT_CONFIGURABLE`, or the reverse, refuses to run, naming itself and the declaration. | |
+| req-tap-cares-runconfig-mode-switch-3 | Schedules Fail Loudly | In Development | A schedule targeting a contradictory or removed configuration records a `failed` fire naming it at every due slot, starts no run, and is not retargeted by core. | |
 
 ## Validation At Save
 ----
@@ -310,7 +310,7 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-selection-1 | Schedule Targets A Configuration | Proposed | A schedule whose `SCHEDULED_TARGET` is a `RunConfiguration` fires a run of the collector or emitter it configures, with it; a `SCHEDULED_TARGET` to a `Collector` or `Emitter` is refused; the `Schedule` has no settings, revision or version field. | |
+| req-tap-cares-runconfig-selection-1 | Schedule Targets A Configuration | In Development | A schedule whose `SCHEDULED_TARGET` is a `RunConfiguration` fires a run of the collector or emitter it configures, with it; a `SCHEDULED_TARGET` to a `Collector` or `Emitter` is refused; the `Schedule` has no settings, revision or version field. | |
 | req-tap-cares-runconfig-selection-2 | One Configuration, No Choice | In Development | `run_collection` and `run_emission` on a component with exactly one configuration (including a not-configurable one) use it; on a component with two and none named, or with none at all, they are refused before any write; a configuration of another component is refused. | |
 | req-tap-cares-runconfig-selection-3 | No Overrides | Proposed | `run_collection`, `run_emission` and the scheduler accept no settings argument; a run's settings are exactly its recorded revision's. | |
 | req-tap-cares-runconfig-selection-4 | No Replay | Proposed | No entry point accepts a revision number; a run started after an edit uses the edited revision. | |

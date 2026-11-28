@@ -628,7 +628,15 @@ class TestCoreTypes:
         }
         nodes_at = EntityType.objects.filter(kind=EntityTypeKind.NODE).values_list("slug", "model_version")
         assert dict(nodes_at) == declared
-        assert set(EntityType.objects.filter(kind=EntityTypeKind.EDGE).values_list("model_version", flat=True)) == {1}
+        # Each core edge at the version its definition states (SCHEDULED_TARGET is at 2, its target a run
+        # configuration: req-tap-cares-runconfig-selection-1), or 1 where the grid already held rows of it.
+        edges_declared = {
+            slug: 1 if mv._holds_rows(slug, mv.EDGE, "default") else mv.declared_edge_version(slug)
+            for slug in mv.core_edge_types()
+        }
+        assert dict(EntityType.objects.filter(kind=EntityTypeKind.EDGE).values_list("slug", "model_version")) == (
+            edges_declared
+        )
         # The owning app's dotted name, which icon resolution compares (req-grid-entity-core-type-catalog).
         assert EntityType.objects.get(slug="page").plugin_name == "tap_web"
         # The one row core wrote before this keeps the name and icon it had.

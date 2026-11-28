@@ -14,6 +14,15 @@ def collection_job_to_version_3(apps: Any, schema_editor: Any) -> None:
     apply_version(apps, schema_editor, "collection_job", to_version=3)
 
 
+def schedules_target_configurations(apps: Any, schema_editor: Any) -> None:
+    """Schedule 2 -> 3 and SCHEDULED_TARGET 1 -> 2: a schedule targets a run configuration
+    (req-tap-cares-runconfig-selection-1). No stored value changes."""
+    from tap_grid.version_migration import apply_version
+
+    apply_version(apps, schema_editor, "schedule", to_version=3)
+    apply_version(apps, schema_editor, "SCHEDULED_TARGET", to_version=2)
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ("tap_cares", "0005_run_configuration"),
@@ -150,4 +159,5 @@ class Migration(migrations.Migration):
             ),
         ),
         migrations.RunPython(collection_job_to_version_3, migrations.RunPython.noop),
+        migrations.RunPython(schedules_target_configurations, migrations.RunPython.noop),
     ]

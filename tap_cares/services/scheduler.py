@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from croniter import croniter
 from django.db import transaction
@@ -32,6 +32,7 @@ from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.models import (
     CollectionJob,
     Collector,
+    RunConfiguration,
     Schedule,
     ScheduleFire,
     ScheduleFireStatus,
@@ -223,11 +224,12 @@ def _missed_count(
     return count
 
 
-def _target_collector(schedule: Schedule) -> Collector:
-    """Resolve the single Collector linked via SCHEDULED_TARGET.
+def _target_configuration(schedule: Schedule) -> tuple[Collector, RunConfiguration]:
+    """Resolve the one run configuration a schedule targets, and the collector it configures.
 
-    v0 requires exactly one SCHEDULED_TARGET edge per Schedule
-    (req-tap-cares-scheduler-edges-2). Raises if zero or more than one.
+    v0 requires exactly one SCHEDULED_TARGET edge per Schedule (req-tap-cares-scheduler-edges-2).
+    A target that is not a live run configuration, or one that configures no collector, fails
+    loudly at every due slot and is never retargeted (req-tap-cares-runconfig-mode-switch-3).
     """
     edges = list(
         Edge.objects.filter(
@@ -236,12 +238,40 @@ def _target_collector(schedule: Schedule) -> Collector:
         )
     )
     if not edges:
+        # Its configuration was removed (which ends the edge): name what it targeted, never retarget.
+        ended = (
+            Edge.all_objects.filter(from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET")  # type: ignore[misc]
+            .order_by("-entity__updated_at")
+            .values_list("to_entity_id", flat=True)
+            .first()
+        )
+        if ended is not None:
+            raise SchedulerError(
+                f"Schedule {schedule.entity_id}'s run configuration {ended} was removed; a schedule is never "
+                "retargeted by core, so retarget or retire it (req-tap-cares-runconfig-mode-switch-3)"
+            )
         raise SchedulerError(f"Schedule {schedule.entity_id} has no SCHEDULED_TARGET edge")
     if len(edges) > 1:
         raise SchedulerError(
             f"Schedule {schedule.entity_id} has {len(edges)} SCHEDULED_TARGET " "edges; v0 requires exactly one"
         )
-    return Collector.objects.get(entity_id=edges[0].to_entity_id)
+    from tap_cares.run_configuration_consistency import component_of
+
+    target = edges[0].to_entity_id
+    config = RunConfiguration.objects.filter(entity_id=target).first()
+    if config is None:
+        raise SchedulerError(
+            f"Schedule {schedule.entity_id} targets {target}, which is not a live run configuration; a schedule "
+            "targets one run configuration and is never retargeted by core (req-tap-cares-runconfig-mode-switch-3)"
+        )
+    component = component_of(cast("RunConfiguration", config))
+    collector = Collector.objects.filter(entity_id=component.entity_id).first() if component else None
+    if collector is None:
+        raise SchedulerError(
+            f"Schedule {schedule.entity_id}'s run configuration {target} configures no collector "
+            "(req-tap-cares-runconfig-mode-switch-3)"
+        )
+    return cast("Collector", collector), cast("RunConfiguration", config)
 
 
 def _active_run_count(schedule: Schedule) -> int:
@@ -275,13 +305,16 @@ def create_schedule(
     *,
     name: str,
     cron_expression: str,
-    collector: Collector,
+    run_configuration: RunConfiguration,
     description: str = "",
     enabled: bool = True,
     max_active_runs: int = 1,
     caller_context: CallerContext | None = None,
 ) -> Schedule:
-    """Create a Schedule and its SCHEDULED_TARGET edge.
+    """Create a Schedule and its SCHEDULED_TARGET edge to one run configuration.
+
+    A schedule names only the configuration (req-tap-cares-runconfig-selection-1): no revision, no
+    code version, no settings. The scheduler runs the component the configuration CONFIGURES, with it.
 
     Cron validation happens at write time (Schedule.validate() runs croniter
     on every save — req-tap-cares-scheduler-model-7). `enabled_at` is stamped
@@ -310,7 +343,7 @@ def create_schedule(
             ctx,
             batch_name=f"Create schedule: {name}",
             batch_description=f"Scheduler: create schedule {name!r} ({cron_expression}) "
-            f"targeting collector {collector.entity.name!r}.",
+            f"targeting run configuration {run_configuration.entity.name!r}.",
         ),
     )
     if not result.success:
@@ -319,7 +352,7 @@ def create_schedule(
     schedule = Schedule.objects.get(entity_id=result.entity_id)
     create_edge(
         from_entity=schedule.entity,
-        to_entity=collector.entity,
+        to_entity=run_configuration.entity,
         edge_type="SCHEDULED_TARGET",
         caller_context=replace(ctx, batch_id=result.batch_id),
     )
@@ -596,7 +629,7 @@ def evaluate_tick(
                 )
                 continue
 
-            collector = _target_collector(schedule)
+            collector, configuration = _target_configuration(schedule)
             try:
                 # Local import: scheduler.py lives inside the tap_cares.services package
                 # now, and run_collection is defined in the package __init__ — a top-level
@@ -607,7 +640,7 @@ def evaluate_tick(
                 # `ctx`, not `fire_context`: the collection run is its own unit of
                 # work and owns its own batches. Only the scheduler's decision
                 # belongs in the fire's batch.
-                job = run_collection(collector, caller_context=ctx)
+                job = run_collection(collector, run_configuration=configuration, caller_context=ctx)
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "[48df] scheduler: run_collection raised for schedule %s",
