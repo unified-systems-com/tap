@@ -544,7 +544,7 @@ def upgraded(
 ) -> int:
     """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
 
-    TAP-IMPLEMENTS: req-boot-upgrade-parity@5d5471d39188/229bc19d229e (enforcement) — the one check
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@afddacd49373/229bc19d229e (enforcement) — the one check
         that a populated database survives an upgrade: schema against a fresh head, every row kept
         outside the declared transforms, the fixture verified, stock against shallow.
 

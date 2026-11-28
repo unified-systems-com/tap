@@ -134,7 +134,7 @@ def fill_history_row(sender: Any, *, instance: Any, history_instance: Any, **kwa
     and the batch from the caller's context. Never from the typed row object's own copies. The event
     time is set only on a history model that has its columns (``req-grid-history-event-time``).
 
-    TAP-IMPLEMENTS: req-grid-history-event-time@4049995dd4c7/f5159ae40bbf (derivation) — rules 2 to 4: the one
+    TAP-IMPLEMENTS: req-grid-history-event-time@f17c6fdefa3d/f5159ae40bbf (derivation) — rules 2 to 4: the one
         place a history row's event time is set, from the write's stash or from the entity row.
     """
     if not hasattr(history_instance, "spine_dimensions"):
@@ -399,7 +399,7 @@ def missing_columns(*, using: str = DEFAULT_DB_ALIAS) -> list[MissingColumns]:
     ``migrations`` and ``grid.tables`` probes report. Changes nothing; empty on a database that is
     not PostgreSQL, which keeps no copies (rule 18).
 
-    TAP-IMPLEMENTS: req-grid-history-event-time@4049995dd4c7/2444d54b7454 (enforcement) — rule 9: the one
+    TAP-IMPLEMENTS: req-grid-history-event-time@f17c6fdefa3d/2444d54b7454 (enforcement) — rule 9: the one
         check that finds a history table without the event-time columns, which boot refuses.
     """
     connection = connections[using]
@@ -508,7 +508,7 @@ def install(*, using: str = DEFAULT_DB_ALIAS) -> InstallReport:
     table no longer has, and every insert and update of the table would fail. Rows are filled after
     the triggers are in place, so a row written after this commits is kept by them.
 
-    TAP-IMPLEMENTS: req-grid-entity-spine-copies@1532f51b3e15/57d7c7d318ff (derivation) — rules 8 and 9: the
+    TAP-IMPLEMENTS: req-grid-entity-spine-copies@9ca87b59b0dd/57d7c7d318ff (derivation) — rules 8 and 9: the
         one installer of the triggers and the type map, for core's and every plugin's tables.
     """
     connection = connections[using]
