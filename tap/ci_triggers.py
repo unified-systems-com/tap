@@ -35,12 +35,14 @@ shape), then one ``reason:`` line per trigger that fired. Exit 0 whatever it dec
 from __future__ import annotations
 
 import argparse
+import os
 import re
-import subprocess  # nosec B404 — fixed git argv only, never a shell
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from tap.git_invocation import run_git
 
 MIGRATION_FILE = re.compile(r"(^|/)migrations/(?!__init__\.py$)[^/]+\.py$")
 
@@ -132,21 +134,30 @@ def _revision(ref: str) -> str:
 _OPTIONS = {"show": (), "merge-base": (), "diff": ("--name-only",), "ls-tree": ("--name-only",)}
 
 
-def _git(repo: Path, subcommand: str, *revisions: str) -> subprocess.CompletedProcess[str]:
+class _GitFailed(RuntimeError):
+    """A git subcommand exited non-zero; the caller turns that into a fail-closed reason."""
+
+
+@dataclass(frozen=True)
+class _GitResult:
+    returncode: int
+    stdout: str
+
+
+def _git(repo: Path, subcommand: str, *revisions: str) -> _GitResult:
     """Run one read-only git subcommand on validated revisions only.
 
     Every revision passes ``_revision`` here, at the sink, and ``--end-of-options`` ends option
-    parsing before them, so no argument can become a flag."""
+    parsing before them, so no argument can become a flag. The call goes through the house
+    ``tap.git_invocation.run_git`` (list-form argv, captured output, no shell), as
+    ``tap.ci_harness`` does."""
     checked = [_revision(r.split(":", 1)[0]) + (":" + r.split(":", 1)[1] if ":" in r else "") for r in revisions]
-    # NOSONAR (S8705) / nosemgrep — the argv is a list literal of fixed tokens plus revisions that
-    # _revision validated just above; shell=False, and --end-of-options stops option parsing.
-    return subprocess.run(  # nosec B603 B607  # NOSONAR (S8705: revisions validated by _revision)
-        ["git", "-C", str(repo), subcommand, *_OPTIONS[subcommand], "--end-of-options", *checked],
-        capture_output=True,
-        text=True,
-        check=False,
-        shell=False,
-    )
+    argv = ["-C", str(repo), subcommand, *_OPTIONS[subcommand], "--end-of-options", *checked]
+    try:
+        done = run_git(argv, dict(os.environ), error_cls=_GitFailed)  # NOSONAR (S8705: argv validated above)
+    except _GitFailed:
+        return _GitResult(returncode=1, stdout="")
+    return _GitResult(returncode=0, stdout=done.stdout.decode(errors="replace"))
 
 
 def _show(repo: Path, ref: str, path: str) -> str | None:
