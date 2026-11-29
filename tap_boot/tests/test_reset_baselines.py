@@ -59,6 +59,7 @@ def test_only_a_classified_run_python_passes() -> None:
 
 
 @pytest.mark.spec("req-boot-reset-baselines-1")
+@pytest.mark.django_db  # the fresh process checks against this test database, never the stack's own
 def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry() -> None:
     targets = reset_baselines.targets()
     assert {"tap_auth", "tap_cares", "tap_files", "tap_grid", "tap_viz", "tap_web", "validation_sample"} <= {

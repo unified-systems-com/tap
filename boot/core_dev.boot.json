@@ -1,7 +1,7 @@
 {
   "version": 1,
   "profile_kind": "dev_local",
-  "description": "Core dev/test tier \u2014 the minimal baseline (core.boot.json) plus grid_fixtures, and nothing else. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; installing just it is enough to run the core tier without dragging in any domain plugin. Sibling of the gryphon profile, which adds gryphon_playground on top of the same core+grid_fixtures floor for the Gryphon suites. Reaches out to nothing; grid_fixtures carries no GRIFT seed so population is empty. NOT for running plugin tests \u2014 each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails.",
+  "description": "Core dev/test tier \u2014 the minimal baseline (core.boot.json) plus grid_fixtures, and nothing else. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; installing just it is enough to run the core tier without dragging in any domain plugin. Sibling of the gryphon profile, which adds gryphon_playground on top of the same core+grid_fixtures floor for the Gryphon suites. Reaches out to nothing; Population seeds only the cold-boot canary's run configuration. NOT for running plugin tests \u2014 each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails.",
   "install": {
     "plugins": [
       {
@@ -13,12 +13,20 @@
           "rev": "b9618c0107a8bc42ecf20c17e782d75582b5f4b6",
           "commit": "b9618c0107a8bc42ecf20c17e782d75582b5f4b6"
         },
-        "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed, no cross-plugin deps. The only thing above the core baseline in this tier."
+        "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed beyond the canary's run configuration, no cross-plugin deps. The only thing above the core baseline in this tier."
       }
     ]
   },
   "population": {
     "on_failure": "abort",
-    "steps": []
+    "steps": [
+      {
+        "type": "seed-plugin",
+        "plugin": "grid_fixtures",
+        "bundle": "run_configuration",
+        "enabled": true,
+        "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures is pinned to its run-configuration cut-over commit until a release carries it, as core_ci is."
+      }
+    ]
   }
 }

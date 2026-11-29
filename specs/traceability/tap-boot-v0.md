@@ -27,7 +27,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | `req-boot-profile` | Implemented | Verified | `<module>` | `req-boot-profile-6` |
 | `req-boot-required-secrets` | Implemented | Verified | `<module>` | `req-boot-required-secrets-3`, `req-boot-required-secrets-4` |
 | `req-boot-reset-baselines` | In Development | Tested | — | `req-boot-reset-baselines-1`, `req-boot-reset-baselines-2`, `req-boot-reset-baselines-3` |
-| `req-boot-schema-floor` | In Development | Tested | — | `req-boot-schema-floor-1`, `req-boot-schema-floor-2`, `req-boot-schema-floor-3`, `req-boot-schema-floor-4`, `req-boot-schema-floor-5` |
+| `req-boot-schema-floor` | In Development | Tested | — | `req-boot-schema-floor-1`, `req-boot-schema-floor-2`, `req-boot-schema-floor-3`, `req-boot-schema-floor-4`, `req-boot-schema-floor-5`, `req-boot-schema-floor-6` |
 | `req-boot-schema-from-models` | Implemented | Verified | `<module>`, `<module>` | `req-boot-schema-from-models-1`, `req-boot-schema-from-models-2`, `req-boot-schema-from-models-3`, `req-boot-schema-from-models-4`, `req-boot-schema-from-models-5`, `req-boot-schema-from-models-6` |
 | `req-boot-search-role` | Implemented | Implemented | `<module>` | — |
 | `req-boot-shallow-reload` | Implemented | Verified | `_reload_model` | `req-boot-shallow-reload-1`, `req-boot-shallow-reload-2`, `req-boot-shallow-reload-3`, `req-boot-shallow-reload-4`, `req-boot-shallow-reload-5`, `req-boot-shallow-reload-6` |

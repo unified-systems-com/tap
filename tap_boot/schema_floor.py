@@ -27,6 +27,13 @@ What it decides, per covered app:
   ``replaces`` names a member of the lineage, so a later squash of the baseline still counts;
 * rows recorded and none in the lineage: the database predates the floor, and the boot refuses.
 
+And per covered app, before any of that, what it carries on disk: an app with migrations on disk
+and none of them in its baseline lineage ships a chain from before the floor, and the boot refuses
+it whatever the database records. Without this a plugin that declares the floor but was never
+reset (``0001_initial`` and on) would pass as a fresh app, migrate and write, and only be refused
+on the next boot, when the cure is a reload (``req-boot-schema-floor-6``, PR# 1409 - tap review).
+An app with no migrations on disk carries no chain and passes.
+
 It refuses nothing else. A database written by a newer core than this code is refused at start
 by ``tap_grid.spine_version.refuse_newer_database`` (``req-grid-entity-spine-version`` rule 2),
 which this preflight leaves as it is. It reads the database and writes nothing.
@@ -139,6 +146,41 @@ def pre_floor_apps(
     return found
 
 
+@dataclass(frozen=True)
+class UnresetApp:
+    """One covered app whose migrations on disk hold nothing from its baseline lineage."""
+
+    app_label: str
+    on_disk: tuple[str, ...]
+
+    def describe(self) -> str:
+        names = self.on_disk
+        shown = names[0] if len(names) == 1 else f"{names[0]} … {names[-1]}"
+        return f"{self.app_label} ({len(names)} on disk: {shown})"
+
+
+def unreset_apps(disk_migrations: Mapping[tuple[str, str], Any], covered: Iterable[str]) -> list[UnresetApp]:
+    """The covered apps that carry migrations on disk, none of them in their baseline lineage, by label."""
+    found: list[UnresetApp] = []
+    for app_label in sorted(set(covered)):
+        names = {name for (app, name) in disk_migrations if app == app_label}
+        if not names or names & baseline_lineage(app_label, disk_migrations):
+            continue
+        found.append(UnresetApp(app_label, tuple(sorted(names))))
+    return found
+
+
+def unreset_message(found: list[UnresetApp]) -> str:
+    """The refusal of code that carries a pre-floor chain: which apps, the floor, and what to install."""
+    apps_named = "; ".join(app.describe() for app in found)
+    return (
+        f"Installed code carries a migration chain from before TAP {COMPAT_FLOOR}: {apps_named} — none of "
+        f"them is {BASELINE} or a migration that replaces it. Refused before anything migrates, so nothing "
+        f"is written: install a release of each that resets its chain to {BASELINE} at {COMPAT_FLOOR} "
+        "(req-boot-schema-floor)."
+    )
+
+
 def refusal_message(found: list[PreFloorApp]) -> str:
     """The refusal: which apps, the floor, and the reload command."""
     apps_named = "; ".join(app.describe() for app in found)
@@ -173,7 +215,12 @@ def check_schema_floor(using: str = DEFAULT_DB_ALIAS) -> None:
     non-empty database normally (``req-boot-schema-from-models-2``). Reads ``django_migrations``
     and writes nothing; a database with no migration table records nothing and passes.
     """
-    found = pre_floor_apps(_recorded(using), _disk_migrations(), covered_app_labels())
+    disk = _disk_migrations()
+    covered = covered_app_labels()
+    unreset = unreset_apps(disk, covered)
+    if unreset:
+        raise SchemaFloorRefused(unreset_message(unreset))
+    found = pre_floor_apps(_recorded(using), disk, covered)
     if found:
         raise SchemaFloorRefused(refusal_message(found))
     logger.info("[ea1e] schema floor: %s holds no TAP-owned migration history from before %s", using, COMPAT_FLOOR)

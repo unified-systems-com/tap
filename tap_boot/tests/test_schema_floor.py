@@ -175,3 +175,45 @@ def test_the_cold_boot_gate_runs_the_preflight_before_it_chooses_a_road(monkeypa
     with pytest.raises(cold_boot_gate.GateStepFailed, match="pre-floor"):
         gate._step_migrate(gate)
     assert ran == ["preflight"], "nothing is built, cached or resolved on a refused database"
+
+
+# --- the code side: a chain on disk from before the floor (req-boot-schema-floor-6) ------------
+
+UNRESET_PLUGIN = _disk(("tap_grid", "0001_baseline"), ("stale_plugin", "0001_initial"), ("stale_plugin", "0002_more"))
+
+
+@pytest.mark.spec("req-boot-schema-floor-6")
+def test_an_app_carrying_only_a_pre_floor_chain_is_refused_whatever_is_recorded() -> None:
+    found = schema_floor.unreset_apps(UNRESET_PLUGIN, {"tap_grid", "stale_plugin"})
+    assert found == [schema_floor.UnresetApp("stale_plugin", ("0001_initial", "0002_more"))]
+    message = schema_floor.unreset_message(found)
+    for part in ("stale_plugin (2 on disk: 0001_initial … 0002_more)", COMPAT_FLOOR, schema_floor.BASELINE):
+        assert part in message
+
+
+@pytest.mark.spec("req-boot-schema-floor-6")
+def test_a_baseline_a_squash_of_it_or_no_migrations_at_all_passes() -> None:
+    squashed = _disk(("app", "0001_squashed"), ("app", "0001_baseline"))
+    squashed[("app", "0001_squashed")] = SimpleNamespace(replaces=[("app", schema_floor.BASELINE)])
+    assert schema_floor.unreset_apps(BASELINED, {"tap_grid", "tap_web"}) == []
+    assert schema_floor.unreset_apps(squashed, {"app"}) == []
+    assert schema_floor.unreset_apps(BASELINED, {"empty_migrations_package"}) == []
+
+
+@pytest.mark.spec("req-boot-schema-floor-6")
+@pytest.mark.django_db
+def test_an_unreset_plugin_is_refused_on_its_first_boot_before_it_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The case the code check exists for: no row recorded, so the history check alone would pass it,
+    it would migrate and write, and the next boot would refuse a database that then needs a reload."""
+    disk = {**schema_floor._disk_migrations(), **_disk(("stale_plugin", "0001_initial"))}
+    covered = schema_floor.covered_app_labels() | {"stale_plugin"}
+    monkeypatch.setattr(schema_floor, "_disk_migrations", lambda: disk)
+    monkeypatch.setattr(schema_floor, "covered_app_labels", lambda: covered)
+    assert schema_floor.pre_floor_apps(schema_floor._recorded("default"), disk, covered) == []
+    with pytest.raises(schema_floor.SchemaFloorRefused, match=r"stale_plugin \(1 on disk: 0001_initial\)"):
+        schema_floor.check_schema_floor()
+
+
+@pytest.mark.spec("req-boot-schema-floor-6")
+def test_every_app_this_suite_installs_carries_a_reset_chain() -> None:
+    assert schema_floor.unreset_apps(schema_floor._disk_migrations(), schema_floor.covered_app_labels()) == []
