@@ -97,10 +97,16 @@ jobs:
       # it. Fail-closed: empty/unknown diffs are `full` (so a dispatch on a ref
       # equal to main runs everything — "prove the world green" stays honest).
       tier: ${{ steps.pick.outputs.tier }}
-      # "true" when the diff vs origin/main adds or changes a migration file: such a PR also
-      # runs the migrations-from-zero parity job (req-boot-schema-from-models-5), because
-      # every other CI lane now builds its schema from the models.
-      migrations_changed: ${{ steps.pick.outputs.migrations_changed }}
+      # Which migration checks the diff vs origin/main triggers (tap.ci_triggers, tap#1420):
+      # "true" or "false" each, fail-closed to "true" when the diff cannot be measured. Every
+      # other CI lane builds its schema from the models, so these two jobs are the only ones that
+      # run the migrations, and each runs where a change could break what it proves.
+      #   from_zero  a migration file, the Django version (uv.lock, pyproject.toml), or the code
+      #              that replays or builds a schema: the `from-zero` job.
+      #   upgrade    all of those, and the populated fixture's code: the `upgrade` job, which
+      #              also runs nightly and on dispatch.
+      from_zero: ${{ steps.triggers.outputs.from_zero }}
+      upgrade: ${{ steps.triggers.outputs.upgrade }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -119,18 +125,18 @@ jobs:
           tier="$(scripts/change-tier origin/main)"
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           echo "change tier: $tier"
-          base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
-          if [ -z "$base" ] || git diff --name-only "$base" HEAD | grep -qE '(^|/)migrations/[^/]+\.py$'; then
-            migrations_changed=true
-          else
-            migrations_changed=false
-          fi
-          echo "migrations_changed=$migrations_changed" >> "$GITHUB_OUTPUT"
-          echo "migrations changed: $migrations_changed"
           # One line runs on every non-docs tier: core_ci (core + the three fixture plugins;
           # tap#366/#374, tap#638), defined in core-ci.yml and shared with the release gate.
           # The union PR line was eliminated 2026-09-10 (tap#369), the `samsite` product line
           # left with tap#638, and the union lane itself was retired with tap#638.
+      # tap.ci_triggers reads pyproject.toml with tomllib, so it gets the interpreter the codebase
+      # is written for, as the rids job does; change-tier above keeps the runner's own python3.
+      - uses: ./.github/actions/setup-repo-python
+      - id: triggers
+        run: |
+          set -euo pipefail
+          python3 -m tap.ci_triggers --base origin/main --head HEAD | tee triggers.txt
+          grep -E '^(from_zero|upgrade)=(true|false)$' triggers.txt >> "$GITHUB_OUTPUT"
 
   # Broad credential scan — the complement to the in-repo `secret-pattern` guard
   # (req-tap-cares-secrets-credential-patterns). The guard is exact and always-on over six
@@ -349,62 +355,33 @@ jobs:
           TAP_DEV_ADMIN_PASSWORD: ci-throwaway
         run: scripts/gate-lean
 
-  # The real migrations, replayed from zero (req-boot-schema-from-models-5, tap#1258). Every
-  # other CI database, the dev stacks and the test databases are built from the MODELS
-  # (manage.py migrate_from_models), so nothing else runs the migrations any more: this job is
-  # what notices a migration that no longer applies from zero, or a history whose end state has
-  # drifted from the models. Nightly and on dispatch only — on a PR it would cost what tap#1258
-  # removed. It boots core_ci with the switch OFF (the entrypoint migrates `tap` from zero), then
-  # tap.schema_parity builds three scratch databases (migrate with Django's reload, migrate with
-  # the shallow reload, req-boot-shallow-reload-5, and built from the models) and fails on any
-  # difference in schema, rows or recorded migrations. A red reaches `gate`, so the nightly owner
-  # issue carries it.
-  migrations:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.setup.outputs.migrations_changed == 'true'
+  # The real migrations, replayed from zero (req-boot-schema-from-models-5, tap#1258), on a
+  # from-zero trigger only (tap#1420): a migration file, the Django version, or the code that
+  # replays or builds a schema (tap.ci_triggers). Not nightly: since the 0.6.0 break every install
+  # builds a new database from the models (D3), so the replay proves only what a trigger can
+  # change. The body is core-ci.yml's `from-zero` lane, which the release gate runs too.
+  from-zero:
+    if: needs.setup.outputs.from_zero == 'true'
     needs: [setup, secret-scan]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
-      TAP_BOOT_PROFILE: core_ci
-      TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
-      # The one place CI keeps the real migrations (docker-compose.ci.yml defaults this true).
-      TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS: "false"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Provide empty secrets root
-        uses: ./.github/actions/ci-secrets-root
-        with:
-          mode: create
-      # The container writes into the bind-mounted checkout as the runner's uid, never as root
-      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
-      - name: Align the container uid with the runner (built image runs as nonroot)
-        uses: ./.github/actions/ci-container-uid
-      - name: Provide web image (pull published when inputs unchanged, else build)
-        uses: ./.github/actions/ci-web-image
-        with:
-          # One attempt: this lane's count before D9 (tap#1421), kept as is.
-          build-attempts: "1"
-      - name: Boot core_ci with the real migrations from zero
-        uses: ./.github/actions/ci-boot-wait
-        with:
-          up: "true"
-          until: readiness
-          # 30 minutes polled every 3 s (600 polls): this job's bound before D9 (tap#1421).
-          timeout-minutes: "30"
-          interval-seconds: "3"
-          failure-log-lines: "150"
-          abort-hint: "a migration no longer applies from zero?"
-          ready-note: "(migrated from zero)"
-      - name: Show which schema road the boot took
-        run: docker compose --env-file .env logs web | grep -E 'schema_from_models = |Running database migrations' || true
-      - name: Parity — model-built and shallow-reload migrated databases equal a stock-migrated one
-        run: docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python -m tap.schema_parity'
-      - name: Dump web logs on failure
-        if: failure()
-        run: docker compose --env-file .env logs web | tail -200
+    permissions:
+      contents: read
+    uses: ./.github/workflows/core-ci.yml
+    with:
+      lane: from-zero
+
+  # An upgrade from the supported release (req-boot-upgrade-parity-7, tap#1420): nightly, on
+  # dispatch, and on any diff that fires an upgrade trigger (every from-zero trigger, and the
+  # populated fixture's code). It starts from GitHub's latest release; the release gate starts
+  # from the release before the one it gates. The body is core-ci.yml's `upgrade` lane.
+  upgrade:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.setup.outputs.upgrade == 'true'
+    needs: [setup, secret-scan]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/core-ci.yml
+    with:
+      lane: upgrade
+      upgrade_from: latest-release
 
   # REQUIRED gate: the api-fuzz reusable workflow (.github/workflows/api-fuzz.yml)
   # in DETERMINISTIC posture — pinned seed, small example budget, findings FAIL. The
@@ -431,7 +408,7 @@ jobs:
   # it demands `success` specifically, so skipped/cancelled upstream jobs FAIL the
   # gate.
   gate:
-    needs: [setup, secret-scan, dco, rids, pins, pr-title, line, cold-boot, lean-boot, api-fuzz, migrations]
+    needs: [setup, secret-scan, dco, rids, pins, pr-title, line, cold-boot, lean-boot, api-fuzz, from-zero, upgrade]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -456,10 +433,12 @@ jobs:
           R_COLD: ${{ needs.cold-boot.result }}
           R_LEAN: ${{ needs.lean-boot.result }}
           R_FUZZ: ${{ needs.api-fuzz.result }}
-          R_MIGRATIONS: ${{ needs.migrations.result }}
-          MIGRATIONS_CHANGED: ${{ needs.setup.outputs.migrations_changed }}
+          R_FROM_ZERO: ${{ needs.from-zero.result }}
+          R_UPGRADE: ${{ needs.upgrade.result }}
+          FROM_ZERO: ${{ needs.setup.outputs.from_zero }}
+          UPGRADE: ${{ needs.setup.outputs.upgrade }}
         run: |
-          echo "tier=$TIER event=$EVENT_NAME setup=$R_SETUP secret-scan=$R_SECRET dco=$R_DCO rids=$R_RIDS pins=$R_PINS pr-title=$R_PRTITLE line=$R_LINE cold-boot=$R_COLD lean-boot=$R_LEAN api-fuzz=$R_FUZZ migrations=$R_MIGRATIONS"
+          echo "tier=$TIER event=$EVENT_NAME setup=$R_SETUP secret-scan=$R_SECRET dco=$R_DCO rids=$R_RIDS pins=$R_PINS pr-title=$R_PRTITLE line=$R_LINE cold-boot=$R_COLD lean-boot=$R_LEAN api-fuzz=$R_FUZZ from-zero=$R_FROM_ZERO upgrade=$R_UPGRADE (triggers: from_zero=$FROM_ZERO upgrade=$UPGRADE)"
           die() { echo "::error::$1"; exit 1; }
           [ "$R_SETUP" = "success" ] || die "setup finished '$R_SETUP'"
           [ "$R_SECRET" = "success" ] || die "secret-scan finished '$R_SECRET' (always required)"
@@ -517,17 +496,26 @@ jobs:
             skipped) { [ "$TIER" = "docs" ] || [ "$TIER" = "specs" ]; } || die "api-fuzz skipped on a full-tier diff" ;;
             *) die "api-fuzz finished '$R_FUZZ'" ;;
           esac
-          # The migrations-from-zero parity job runs nightly, on dispatch, and on any diff that
-          # changes a migration file (req-boot-schema-from-models-5); where it runs it is required.
-          case "$R_MIGRATIONS" in
+          # One rule per migration job, keyed to the trigger that runs it (tap#1420). Each is
+          # required wherever it runs, and a skip passes only where its trigger did not fire.
+          # from-zero runs on its trigger alone (req-boot-schema-from-models-5): any event may
+          # skip it when the trigger is "false", and none may when it is anything else.
+          case "$R_FROM_ZERO" in
+            success) : ;;
+            skipped) [ "$FROM_ZERO" = "false" ] || die "from-zero skipped where its trigger fired (from_zero='$FROM_ZERO')" ;;
+            *) die "from-zero finished '$R_FROM_ZERO'" ;;
+          esac
+          # upgrade runs nightly, on dispatch and on its trigger (req-boot-upgrade-parity-7): a
+          # skip passes only on another event with the trigger "false".
+          case "$R_UPGRADE" in
             success) : ;;
             skipped)
               case "$EVENT_NAME" in
-                schedule | workflow_dispatch) die "migrations skipped on '$EVENT_NAME', where it must run" ;;
-                *) if [ "$MIGRATIONS_CHANGED" = "true" ]; then die "migrations skipped on a diff that changes a migration"; fi ;;
+                schedule | workflow_dispatch) die "upgrade skipped on '$EVENT_NAME', where it must run" ;;
+                *) [ "$UPGRADE" = "false" ] || die "upgrade skipped where its trigger fired (upgrade='$UPGRADE')" ;;
               esac
               ;;
-            *) die "migrations finished '$R_MIGRATIONS'" ;;
+            *) die "upgrade finished '$R_UPGRADE'" ;;
           esac
           echo "gate GREEN (tier: $TIER)"
 

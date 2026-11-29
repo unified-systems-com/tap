@@ -307,7 +307,7 @@ def shallow_reload(state: ProjectState, chosen: Plan) -> None:
 def _reload_model(self: ProjectState, app_label: str, model_name: str, delay: bool = False) -> None:
     """``ProjectState.reload_model`` while installed: shallow on a marked state when the plan allows, else Django's.
 
-    TAP-IMPLEMENTS: req-boot-shallow-reload@6d92de3f32dd/d05ad83ddd1d (derivation) — the one place a
+    TAP-IMPLEMENTS: req-boot-shallow-reload@ae63b3d32b8f/d05ad83ddd1d (derivation) — the one place a
         migrate's reload chooses between the shallow road and Django's own.
     """
     if self.__dict__.get(_MARK) and "apps" in self.__dict__:

@@ -3,7 +3,7 @@
 Most of these run operations against small migration states built here, so each fallback and each
 repoint is seen on its own. One replays the installed migration graph of every app that is not a
 plugin twice in memory, once per road, and requires the same schema-editor SQL migration by
-migration and the same rendered models; the nightly parity job (``tap.schema_parity``) does the
+migration and the same rendered models; the from-zero parity lane (``tap.schema_parity``) does the
 same for real databases with the plugins in. The last pins the Django code the reload rests on.
 """
 

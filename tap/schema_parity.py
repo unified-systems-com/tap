@@ -1,9 +1,9 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@b68d04348c45/1ade108c1a20 (enforcement) — the nightly
-    check that the real migrations still run from zero and still produce exactly the schema the
-    models build.
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/1ade108c1a20 (enforcement) — the CI
+    check, on every from-zero trigger and every release, that the real migrations still run from
+    zero and still produce exactly the schema the models build.
 
 CI, dev stacks and test databases build their schema from the models (``manage.py
 migrate_from_models``) and no longer replay the migrations. Two things could then rot unseen:
@@ -548,7 +548,7 @@ def upgraded(
 ) -> int:
     """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
 
-    TAP-IMPLEMENTS: req-boot-upgrade-parity@afddacd49373/229bc19d229e (enforcement) — the one check
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@97cc432efd7e/229bc19d229e (enforcement) — the one check
         that a populated database survives an upgrade: schema against a fresh head, every row kept
         outside the declared transforms, the fixture verified, stock against shallow.
 

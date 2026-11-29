@@ -155,7 +155,12 @@ def test_core_ci_is_the_only_line_in_tap_checks(workflow: dict[str, Any]) -> Non
     could be added back into without it showing up here.
     """
     calls = _core_ci_calls(workflow)
-    assert {job_id: job["with"]["lane"] for job_id, job in calls.items()} == {"line": "line", "cold-boot": "cold-boot"}
+    assert {job_id: job["with"]["lane"] for job_id, job in calls.items()} == {
+        "line": "line",
+        "cold-boot": "cold-boot",
+        "from-zero": "from-zero",
+        "upgrade": "upgrade",
+    }
     assert "strategy" not in workflow["jobs"]["line"]
     assert "matrix" not in workflow["jobs"]["setup"].get("outputs", {})
     assert not (_triggers(workflow)["workflow_dispatch"] or {}).get("inputs"), "one line: nothing to choose"
@@ -169,10 +174,19 @@ def test_core_ci_is_defined_once_and_fails_closed_on_an_unknown_lane() -> None:
     jobs = core["jobs"]
     assert jobs["line"]["if"] == "inputs.lane == 'line'"
     assert jobs["cold-boot"]["if"] == "inputs.lane == 'cold-boot'"
+    assert jobs["from-zero"]["if"] == "inputs.lane == 'from-zero'"
+    # upgrade runs only with a declared source release; anything else is lane-check's refusal.
+    assert jobs["upgrade"]["if"] == (
+        "inputs.lane == 'upgrade' && (inputs.upgrade_from == 'latest-release' || inputs.upgrade_from == 'previous-release')"
+    )
     check = jobs["lane-check"]
-    assert check["if"] == "inputs.lane != 'line' && inputs.lane != 'cold-boot'"
+    assert " ".join(check["if"].split()) == (
+        "(inputs.lane != 'line' && inputs.lane != 'cold-boot' && inputs.lane != 'from-zero' && inputs.lane != 'upgrade')"
+        " || (inputs.lane == 'upgrade' && inputs.upgrade_from != 'latest-release' && inputs.upgrade_from != 'previous-release')"
+        " || (inputs.lane != 'upgrade' && inputs.upgrade_from != '')"
+    )
     assert "exit 1" in "\n".join(step.get("run", "") for step in check["steps"])
-    for job_id in ("line", "cold-boot"):
+    for job_id in ("line", "cold-boot", "from-zero", "upgrade"):
         checkout = jobs[job_id]["steps"][0]
         assert checkout["uses"].startswith("actions/checkout@")
         assert (
@@ -185,14 +199,23 @@ def test_core_ci_is_defined_once_and_fails_closed_on_an_unknown_lane() -> None:
         for step in job.get("steps") or []
     ]
     assert not [r for r in runs if "tap.lane_run" in r or re.search(r"scripts/gate(?!-lean)", r)]
+    assert not [
+        r for r in runs if "tap.schema_parity" in r
+    ], "the migration lanes' bodies live in core-ci.yml (tap#1420)"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-11")
 def test_a_release_gates_on_core_ci_not_on_the_union() -> None:
-    """publish-release-tags.yml runs both core_ci lanes on the tag's commit, and retag needs them."""
+    """publish-release-tags.yml runs every core_ci lane on the tag's commit, and retag needs them.
+
+    The from-zero and upgrade lanes since tap#1420: before it a release never migrated. The upgrade
+    starts from the release BEFORE the candidate, since "latest" already names the candidate.
+    """
     release = _load("publish-release-tags.yml")
     calls = _core_ci_calls(release)
-    assert sorted(job["with"]["lane"] for job in calls.values()) == ["cold-boot", "line"]
+    assert sorted(job["with"]["lane"] for job in calls.values()) == ["cold-boot", "from-zero", "line", "upgrade"]
+    upgrade = next(job for job in calls.values() if job["with"]["lane"] == "upgrade")
+    assert upgrade["with"]["upgrade_from"] == "previous-release"
     for job in calls.values():
         assert job["with"]["ref"] == "${{ github.ref }}", "the release candidate is the tag's own commit"
         assert job["permissions"] == {"contents": "read"}

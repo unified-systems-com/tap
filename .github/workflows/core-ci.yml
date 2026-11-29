@@ -1,9 +1,14 @@
 # core_ci validation, defined ONCE (req-dev-validation-product-line-lanes-8, -11; tap#638).
 #
-# Two lanes over `boot/core_ci.boot.json` (core + the fixture plugins, no product):
+# Four lanes over `boot/core_ci.boot.json` (core + the fixture plugins, no product):
 #   line       boots core_ci and runs the core walk + each fixture plugin's suite by owner
 #              through tap.lane_run, with the Gryphon corpus required to execute;
-#   cold-boot  boots core_ci and runs scripts/gate (fresh scratch-DB boot cycle).
+#   cold-boot  boots core_ci and runs scripts/gate (fresh scratch-DB boot cycle);
+#   from-zero  boots core_ci with the real migrations replayed from zero and runs
+#              tap.schema_parity's three from-zero roads (req-boot-schema-from-models-5);
+#   upgrade    mints a populated database with the SUPPORTED release's own code on its own
+#              images, boots head, and runs tap.schema_parity --upgraded over it
+#              (req-boot-upgrade-parity-7, tap#1420).
 #
 # `plugin_suites_on_cold_boot` moves the fixture plugins' suites, the corpus with them, from
 # `line` to `cold-boot`. `line` is the PR's critical path (about 9.5 min) and `cold-boot` ends
@@ -11,17 +16,19 @@
 # exactly when it also runs `cold-boot`; a call that set it without running cold-boot would
 # run the suites nowhere, and the corpus `--require` is what would notice.
 #
-# Callers, and why this is one file: product-lines.yml runs both on every PR (tier-gated
-# there, where the tier is known), and publish-release-tags.yml runs both on the exact tag
-# commit before a version is promoted. A tap release gates on core only — never on a
-# product or a plugin union (ruling George 2026-09-19, restated 2026-09-25). Two
-# copies of these job bodies would drift; the release would then be gated on something
-# other than what every PR was gated on.
+# Callers, and why this is one file: product-lines.yml runs every lane on a PR (each gated
+# there on its tier or its trigger, where those are known), and publish-release-tags.yml runs
+# all four on the exact tag commit before a version is promoted. A tap release gates on core
+# only — never on a product or a plugin union (ruling George 2026-09-19, restated
+# 2026-09-25). Two copies of these job bodies would drift; the release would then be gated on
+# something other than what every PR was gated on. Until tap#1420 the from-zero body lived in
+# product-lines.yml alone, so the release gate could not run it and never migrated at all.
 #
 # `lane` selects ONE job per call, so each caller keeps a separate result per lane (the
-# `gate` aggregator reads `line` and `cold-boot` separately, with different skip rules).
-# An unknown value fails in `lane-check` rather than skipping both jobs: a reusable-workflow
-# call whose every job skipped reports success, which would be a false green.
+# `gate` aggregator reads each lane separately, with different skip rules).
+# An unknown value fails in `lane-check` rather than skipping every job: a reusable-workflow
+# call whose every job skipped reports success, which would be a false green. So does an
+# `upgrade` call that does not say which release it upgrades from.
 
 name: core-ci
 
@@ -34,9 +41,18 @@ on:
         type: string
         default: ""
       lane:
-        description: "Which lane this call runs: 'line' or 'cold-boot'."
+        description: "Which lane this call runs: 'line', 'cold-boot', 'from-zero' or 'upgrade'."
         required: true
         type: string
+      upgrade_from:
+        description: >-
+          upgrade only, and required there: which release the upgrade starts from, as
+          .github/actions/ci-release-images resolves it — 'latest-release' (GitHub's latest
+          release: PRs, the nightly, dispatch) or 'previous-release' (the newest vX.Y.Z tag
+          behind the ref: the release gate, where the latest release is the one being gated).
+        required: false
+        type: string
+        default: ""
       plugin_suites_on_cold_boot:
         description: "Run the fixture plugins' suites on cold-boot instead of line (set on BOTH calls, or neither)."
         required: false
@@ -53,15 +69,19 @@ permissions:
 
 jobs:
   lane-check:
-    if: inputs.lane != 'line' && inputs.lane != 'cold-boot'
+    if: >-
+      (inputs.lane != 'line' && inputs.lane != 'cold-boot' && inputs.lane != 'from-zero' && inputs.lane != 'upgrade')
+      || (inputs.lane == 'upgrade' && inputs.upgrade_from != 'latest-release' && inputs.upgrade_from != 'previous-release')
+      || (inputs.lane != 'upgrade' && inputs.upgrade_from != '')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Refuse an unknown lane
+      - name: Refuse an unknown lane, or an upgrade that does not say where it starts
         env:
           LANE: ${{ inputs.lane }}
+          UPGRADE_FROM: ${{ inputs.upgrade_from }}
         run: |
-          echo "::error::core-ci.yml: unknown lane '${LANE}' (expected 'line' or 'cold-boot')"
+          echo "::error::core-ci.yml: lane '${LANE}' with upgrade_from '${UPGRADE_FROM}' (expected a lane of 'line', 'cold-boot', 'from-zero' or 'upgrade'; upgrade_from 'latest-release' or 'previous-release' on 'upgrade', and empty on every other lane)"
           exit 1
 
   line:
@@ -243,6 +263,202 @@ jobs:
               --summary /app/lane-summary.md -- -n auto --dist worksteal --durations=40
           '
           docker compose --env-file .env exec -T web cat /app/lane-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Dump web logs on failure
+        if: failure()
+        run: docker compose --env-file .env logs web | tail -200
+
+  # The real migrations, replayed from zero (req-boot-schema-from-models-5, tap#1258). Every
+  # other CI database, the dev stacks and the test databases are built from the MODELS
+  # (manage.py migrate_from_models), so this lane is what notices a migration that no longer
+  # applies from zero, or a history whose end state has drifted from the models. It boots core_ci
+  # with the switch OFF (the entrypoint migrates `tap` from zero), then tap.schema_parity builds
+  # three scratch databases (migrate with Django's reload, migrate with the shallow reload,
+  # req-boot-shallow-reload-5, and built from the models) and fails on any difference in schema,
+  # rows or recorded migrations. Which events run it is the caller's (product-lines.yml: a
+  # from-zero trigger, tap.ci_triggers; publish-release-tags.yml: every release). Moved here from
+  # product-lines.yml's `migrations` job unchanged, limits included, so the release gate can call it.
+  from-zero:
+    name: core_ci from-zero
+    if: inputs.lane == 'from-zero'
+    runs-on: ubuntu-latest
+    # 45: the product-lines `migrations` job's limit, which this body was (tap#1420).
+    timeout-minutes: 45
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+      TAP_BOOT_PROFILE: core_ci
+      TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
+      # The one place CI keeps the real migrations (docker-compose.ci.yml defaults this true).
+      TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Provide empty secrets root
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
+      - name: Align the container uid with the runner (built image runs as nonroot)
+        uses: ./.github/actions/ci-container-uid
+      - name: Provide web image (pull published when inputs unchanged, else build)
+        uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: the migrations job's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
+      - name: Boot core_ci with the real migrations from zero
+        uses: ./.github/actions/ci-boot-wait
+        with:
+          up: "true"
+          until: readiness
+          # 30 minutes polled every 3 s (600 polls): the migrations job's bound before D9 (tap#1421).
+          timeout-minutes: "30"
+          interval-seconds: "3"
+          failure-log-lines: "150"
+          abort-hint: "a migration no longer applies from zero?"
+          ready-note: "(migrated from zero)"
+      - name: Show which schema road the boot took
+        run: docker compose --env-file .env logs web | grep -E 'schema_from_models = |Running database migrations' || true
+      - name: Parity — model-built and shallow-reload migrated databases equal a stock-migrated one
+        run: docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python -m tap.schema_parity'
+      - name: Dump web logs on failure
+        if: failure()
+        run: docker compose --env-file .env logs web | tail -200
+
+  # An upgrade from the SUPPORTED release (req-boot-upgrade-parity-7, tap#1420; the 0.6.0 plan's
+  # step 8). No baseline database is kept anywhere, so each run mints one, in three acts:
+  #
+  #   1. The release. ci-release-images resolves the release (`upgrade_from`, declared by the
+  #      caller) and pulls its tap-web and tap-db images by provenance-verified digest. The
+  #      release's own tree is checked out beside this one, under `upgrade-from/`, and booted
+  #      there on ITS docker-compose.yml with those two images: the release's code, on the
+  #      release's images, building core_ci the way a real install of that release does (from
+  #      the models, D3). No CI overlay: the release's overlay names this job's head image.
+  #   2. The fixture. The release's own `tap.schema_parity --mint-fixture` writes the populated
+  #      fixture through the release's service and GRIFT surface (req-boot-upgrade-parity-4) and
+  #      dumps it with its manifest. The release stack is then removed, volumes and all, and its
+  #      tree with it, so nothing of it is left under head's /app but the dump.
+  #   3. Head. core_ci boots as on every lane, and `tap.schema_parity --upgraded --source-dump`
+  #      restores the dump, upgrades it twice (stock and shallow reload) beside a fresh model-built
+  #      head, and fails on a schema difference, a lost or changed row outside the declared
+  #      transforms, a fixture that no longer verifies, or stock and shallow disagreeing.
+  #
+  # The release's database reaches head as a pg_dump, not as the release's data volume under a
+  # swapped image: the head stack's Postgres is the CI overlay's (tmpfs, tap-db:latest), and the
+  # road's clones need a source database on it. What is upgraded is exactly what the release wrote.
+  upgrade:
+    name: core_ci upgrade
+    if: inputs.lane == 'upgrade' && (inputs.upgrade_from == 'latest-release' || inputs.upgrade_from == 'previous-release')
+    runs-on: ubuntu-latest
+    # 30: cold-boot's limit, copied (tap#1420). Its own length is unmeasured until its first run.
+    timeout-minutes: 30
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+      TAP_BOOT_PROFILE: core_ci
+      TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          # previous-release reads the tags behind this commit (git describe).
+          fetch-depth: 0
+      - name: Provide empty secrets root
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
+      # TAP_USER holds for both stacks: the release's compose file reads it the same way.
+      - name: Align the container uid with the runner (built image runs as nonroot)
+        uses: ./.github/actions/ci-container-uid
+      # Before the release's tree is checked out, so a build's context never carries it.
+      - name: Provide web image (pull published when inputs unchanged, else build)
+        uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: cold-boot's count, copied (tap#1420).
+          build-attempts: "1"
+
+      - name: Resolve the supported release and pull its images (provenance-verified)
+        id: release
+        uses: ./.github/actions/ci-release-images
+        with:
+          from: ${{ inputs.upgrade_from }}
+      - name: Checkout the release (${{ steps.release.outputs.tag }})
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: unified-systems-com/tap
+          # The commit the verified images attest, not the tag name: the tree and the images agree.
+          ref: ${{ steps.release.outputs.commit }}
+          persist-credentials: false
+          path: upgrade-from
+      - name: Provide the release's empty secrets root
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+          working-directory: upgrade-from
+      - name: Boot core_ci on the release (${{ steps.release.outputs.tag }}, its own images)
+        uses: ./.github/actions/ci-boot-wait
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        with:
+          working-directory: upgrade-from
+          up: "true"
+          until: readiness
+          # 15 minutes polled every 3 s (300 polls): cold-boot's bound, copied (tap#1420).
+          timeout-minutes: "15"
+          interval-seconds: "3"
+          failure-log-lines: "150"
+          ready-note: "(the release)"
+      - name: Mint the populated fixture with the release's own code
+        working-directory: upgrade-from
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env exec -T web sh -c \
+            'cd /app && uv run --no-sync python -m tap.schema_parity --mint-fixture /app/.upgrade-source'
+          cat .upgrade-source/upgrade-fixture.json
+      - name: Dump the release's web logs on failure
+        if: failure()
+        working-directory: upgrade-from
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        run: docker compose --env-file .env logs web 2>/dev/null | tail -200 || true
+      - name: Remove the release's stack and tree, keeping only the dump
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        run: |
+          set -euo pipefail
+          (cd upgrade-from && docker compose --env-file .env down -v --remove-orphans)
+          mv upgrade-from/.upgrade-source .upgrade-source
+          rm -rf upgrade-from
+
+      - name: Boot core_ci on head
+        uses: ./.github/actions/ci-boot-wait
+        with:
+          up: "true"
+          until: readiness
+          # 15 minutes polled every 3 s (300 polls): cold-boot's bound, copied (tap#1420).
+          timeout-minutes: "15"
+          interval-seconds: "3"
+          failure-log-lines: "150"
+      - name: Upgrade parity — the release's populated database upgraded to head
+        env:
+          RELEASE: ${{ steps.release.outputs.tag }}
+        run: |
+          echo "upgrading from $RELEASE" >> "$GITHUB_STEP_SUMMARY"
+          docker compose --env-file .env exec -T web sh -c \
+            'cd /app && uv run --no-sync python -m tap.schema_parity --upgraded --source-dump /app/.upgrade-source'
       - name: Dump web logs on failure
         if: failure()
         run: docker compose --env-file .env logs web | tail -200

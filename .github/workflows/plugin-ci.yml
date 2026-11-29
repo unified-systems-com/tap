@@ -163,10 +163,27 @@ on:
           fails on any difference between a migrated and a model-built database. The fast set,
           the test-DB template, the suite and the after-tests command do not run: every other
           road builds from the models, so this one exists only to replay the migrations.
-          plugin-nightly.yml's `migrations` row passes it; a pull request never does.
+          plugin-nightly.yml's `from-zero` row passes it; a pull request never does.
         required: false
         type: boolean
         default: false
+      upgrade:
+        description: >-
+          The upgrade road (tap#1420, req-tap-plugin-extdev-repo-ci-19; the 0.6.0 plan's D12).
+          Empty (the default) runs no upgrade. Otherwise the job first mints a populated database
+          on a PINNED PRODUCT COMPOSITION — core's supported release (GitHub's latest), on that
+          release's own images and code, with this plugin at ITS latest release and that release's
+          ci record (so its dependency pins) — then boots the harness model-built and runs
+          `tap.schema_parity --upgraded` over the minted dump. Which plugin runs on the harness:
+            plugin-head      the plugin's head (the caller's ref), with its own ci record;
+            released-plugin  the SAME released plugin, unchanged, on the newer core: a shared
+                             field moved by core must arrive with core's own upgrade (D12).
+          Like schema_parity, it runs no fast set, template, suite or after-tests command, and
+          the two are exclusive. A plugin with no release cannot take this road and fails with
+          the reason. plugin-nightly.yml's `upgrade` and `released-plugin` rows pass it.
+        required: false
+        type: string
+        default: ""
     secrets:
       plugins_ro_pat:
         description: "Read-only GitHub PAT for git-installing private sibling plugins during boot."
@@ -198,7 +215,29 @@ jobs:
       harness_sha: ${{ steps.harness.outputs.ref }}
       harness_source: ${{ steps.harness.outputs.source }}
       harness_floor: ${{ steps.harness.outputs.floor }}
+      # The upgrade road's plugin release (tap#1420): empty unless `upgrade` is set.
+      plugin_release_tag: ${{ steps.plugin_release.outputs.tag }}
+      plugin_release_commit: ${{ steps.plugin_release.outputs.commit }}
     steps:
+      # Declared roads only (the explicit-over-silent rule): an unknown `upgrade` value, or both
+      # migration roads at once, stops here, before anything is checked out or built.
+      - name: Check the migration road inputs
+        env:
+          UPGRADE: ${{ inputs.upgrade }}
+          SCHEMA_PARITY: ${{ inputs.schema_parity }}
+          BOOT_PROFILE_PATH: ${{ inputs.boot_profile }}
+        run: |
+          case "$UPGRADE" in
+            "" | plugin-head | released-plugin) ;;
+            *) echo "::error::upgrade must be empty, plugin-head or released-plugin, got '$UPGRADE'"; exit 1 ;;
+          esac
+          if [ -n "$UPGRADE" ] && [ "$SCHEMA_PARITY" = true ]; then
+            echo "::error::schema_parity (from zero) and upgrade are two roads; a call takes one"; exit 1
+          fi
+          if [ -n "$UPGRADE" ] && [ -n "$BOOT_PROFILE_PATH" ]; then
+            echo "::error::the upgrade road needs the in-package ci record; the deprecated boot_profile cannot take it"; exit 1
+          fi
+
       - name: Checkout plugin (${{ inputs.plugin_repo || github.repository }})
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -329,6 +368,40 @@ jobs:
             echo "::notice::no tap_plugin/$PLUGIN_SLUG/boot/ci.boot.json — the validator above only lets this pass on the deprecated boot_profile road (req-boot-bootstrap-ci-record-6)"
           fi
 
+      # The upgrade road's source plugin (tap#1420): the plugin's latest GitHub release, read from
+      # the API and held to vX.Y.Z before anything uses it, and the commit it names, from the
+      # forge (peeled, as an annotated tag is). No release is a stop with the reason, not a
+      # silent from-zero: there is nothing yet to upgrade from.
+      - name: Resolve the plugin's latest release (upgrade road)
+        id: plugin_release
+        if: ${{ inputs.upgrade != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_REPOSITORY: ${{ inputs.plugin_repo || github.repository }}
+        run: |
+          set -uo pipefail
+          tag="$(gh api "repos/$PLUGIN_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null)" || tag=""
+          if [ -z "$tag" ]; then
+            echo "::error::$PLUGIN_REPOSITORY has no release: the upgrade road starts from the plugin's latest release, so it cannot run until one exists"
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the plugin's latest release tag is not vX.Y.Z; refusing to use it"
+            exit 1
+          fi
+          refs="$(git ls-remote "https://github.com/$PLUGIN_REPOSITORY" "refs/tags/${tag}" "refs/tags/${tag}^{}")" \
+            || { echo "::error::the forge could not be asked which commit ${tag} names"; exit 1; }
+          commit="$(printf '%s\n' "$refs" | awk -v peeled="refs/tags/${tag}^{}" '$2 == peeled { print $1 }')"
+          [ -n "$commit" ] || commit="$(printf '%s\n' "$refs" | awk -v direct="refs/tags/${tag}" '$2 == direct { print $1 }')"
+          if ! printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "::error::${tag} does not name a commit at $PLUGIN_REPOSITORY"
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
       # The summary is the evidence (req-tap-plugin-extdev-repo-ci-8): which core, from
       # where, which plugin commit — legible without opening a log.
       - name: Summary
@@ -338,6 +411,8 @@ jobs:
           HARNESS_FLOOR: ${{ steps.harness.outputs.floor }}
           PLUGIN_SLUG: ${{ inputs.plugin_slug }}
           HAS_RECORD: ${{ steps.ci_record.outputs.present }}
+          UPGRADE: ${{ inputs.upgrade }}
+          PLUGIN_RELEASE: ${{ steps.plugin_release.outputs.tag }}
         run: |
           plugin_sha=$(git -C plugin rev-parse HEAD)
           {
@@ -347,6 +422,7 @@ jobs:
             echo "| core harness | \`$HARNESS_SHA\` (${HARNESS_SOURCE}${HARNESS_FLOOR:+, floor $HARNESS_FLOOR}) |"
             echo "| plugin | \`$plugin_sha\` |"
             echo "| in-package ci record | $HAS_RECORD |"
+            if [ -n "$UPGRADE" ]; then echo "| upgrade road | $UPGRADE, from plugin \`$PLUGIN_RELEASE\` |"; fi
             # The FIPS posture the validator derived with the boot gate's own classifier
             # (req-fips-crypto-bom-conformance-6): what it found, what the ci record waives,
             # what it could not observe here, and whether the ci stack boots or aborts.
@@ -476,10 +552,13 @@ jobs:
       # derivation below finds an existing checkout and reuses it (`clone_editable`
       # returns early), so CI and a developer's `spawn --dev-plugins` reach an
       # identical tree by the identical mechanism.
+      # The released-plugin upgrade row (D12) runs the plugin's release, unchanged, on this
+      # harness; every other road runs the caller's ref (an empty `ref` is checkout's default).
       - name: Checkout plugin into the harness tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ inputs.plugin_repo || github.repository }}
+          ref: ${{ inputs.upgrade == 'released-plugin' && needs.conformance.outputs.plugin_release_commit || '' }}
           persist-credentials: false
           path: _dev-plugins/${{ inputs.plugin_slug }}
 
@@ -636,6 +715,109 @@ jobs:
       - name: Align the container uid with the runner (built image runs as nonroot)
         uses: ./.tap-ci-actions/.github/actions/ci-container-uid
 
+      # ---- The upgrade road's source (tap#1420, D12). The same three acts as core-ci.yml's
+      # `upgrade` lane: core's supported release, on its own provenance-verified images, with the
+      # plugin's latest release and THAT release's ci record (its dependency pins), booted in
+      # `_upgrade-from/` on the release's own docker-compose.yml; the release's own
+      # `tap.schema_parity --mint-fixture` writes and dumps the populated fixture; then that
+      # stack and tree are removed, leaving only the dump for the harness to upgrade. After the
+      # harness image exists, so no build context carries the release's tree.
+      - name: Resolve core's supported release and pull its images (upgrade road)
+        id: release
+        if: ${{ inputs.upgrade != '' }}
+        uses: ./.tap-ci-actions/.github/actions/ci-release-images
+        with:
+          from: latest-release
+      - name: Checkout core's supported release (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: unified-systems-com/tap
+          ref: ${{ steps.release.outputs.commit }}
+          persist-credentials: false
+          path: _upgrade-from
+      - name: Checkout the plugin's latest release into it (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.plugin_repo || github.repository }}
+          ref: ${{ needs.conformance.outputs.plugin_release_commit }}
+          persist-credentials: false
+          path: _upgrade-from/_dev-plugins/${{ inputs.plugin_slug }}
+      - name: Provide the release's secrets root (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        uses: ./.tap-ci-actions/.github/actions/ci-secrets-root
+        with:
+          mode: create
+          subdir: tap_plugins
+          working-directory: _upgrade-from
+      # The release's own ci record, flipped to the release checkout by the release's own
+      # tap.dev_workspace, exactly as the harness side does below; the plugins PAT, when one was
+      # wired, is copied in, since that composition may git-install the same private siblings.
+      - name: Stage the release composition (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        working-directory: _upgrade-from
+        env:
+          PLUGIN_SLUG: ${{ inputs.plugin_slug }}
+          PLUGIN_SUBDIR: ${{ inputs.plugin_subdir }}
+        run: |
+          set -euo pipefail
+          src="_dev-plugins/$PLUGIN_SLUG/$PLUGIN_SUBDIR/tap_plugin/$PLUGIN_SLUG/boot/ci.boot.json"
+          [ -f "$src" ] || { echo "::error::the plugin's release ships no in-package ci record at $src"; exit 1; }
+          mkdir -p boot
+          cp "$src" boot/_ext_ci.boot.json
+          python3 -m tap.dev_workspace --base-profile _ext_ci --dev-plugins "$PLUGIN_SLUG" --worktree .
+          if [ -d ../tap_secrets/tap_plugins ]; then cp -R ../tap_secrets/tap_plugins/. tap_secrets/tap_plugins/; fi
+      - name: Boot the release composition (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        uses: ./.tap-ci-actions/.github/actions/ci-boot-wait
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+          TAP_BOOT_PROFILE: _ext_ci__dev
+          TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
+        with:
+          working-directory: _upgrade-from
+          up: "true"
+          until: readiness
+          # The job's own timeout, polled every 10 s: this job's other waits' bound (tap#1420).
+          timeout-minutes: ${{ inputs.boot_and_test_timeout_minutes }}
+          interval-seconds: "10"
+          failure-log-lines: "150"
+          ready-note: "(the release composition)"
+      - name: Mint the populated fixture with the release's own code (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        working-directory: _upgrade-from
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env exec -T web sh -c \
+            'cd /app && uv run --no-sync python -m tap.schema_parity --mint-fixture /app/.upgrade-source'
+          cat .upgrade-source/upgrade-fixture.json
+      - name: Dump the release composition's web logs on failure (upgrade road)
+        if: ${{ failure() && inputs.upgrade != '' }}
+        working-directory: _upgrade-from
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        run: docker compose --env-file .env logs web 2>/dev/null | tail -200 || true
+      - name: Remove the release composition, keeping only the dump (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          TAP_WEB_IMAGE: ${{ steps.release.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.release.outputs.db-image }}
+        run: |
+          set -euo pipefail
+          (cd _upgrade-from && docker compose --env-file .env down -v --remove-orphans)
+          mv _upgrade-from/.upgrade-source .upgrade-source
+          rm -rf _upgrade-from
+
       - name: Boot the plugin profile
         env:
           # The DERIVED profile (`<base>__dev`) — the plugin under test swapped for the
@@ -679,7 +861,7 @@ jobs:
       # `test_workers: "0"` for a suite that is not xdist-safe, runs serially exactly as before.
       - name: Decide whether the suite runs in parallel
         id: template
-        if: ${{ !inputs.schema_parity }}
+        if: ${{ !inputs.schema_parity && inputs.upgrade == '' }}
         env:
           TEST_WORKERS: ${{ inputs.test_workers }}
         run: |
@@ -699,7 +881,7 @@ jobs:
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
       # /app is this harness tree, so the status file is readable here on the runner.
       - name: Start the test-DB template build (background)
-        if: ${{ !inputs.schema_parity && steps.template.outputs.mode == 'parallel' }}
+        if: ${{ !inputs.schema_parity && inputs.upgrade == '' && steps.template.outputs.mode == 'parallel' }}
         uses: ./.tap-ci-actions/.github/actions/ci-test-template
         with:
           background: "true"
@@ -716,7 +898,7 @@ jobs:
       # suite runs them again; the zero-executed guard below counts the suite alone.
       - name: Fast set (ci_fast) — fail early
         id: fast
-        if: ${{ !inputs.schema_parity }}
+        if: ${{ !inputs.schema_parity && inputs.upgrade == '' }}
         env:
           PLUGIN_SLUG: ${{ inputs.plugin_slug }}
         run: |
@@ -747,7 +929,7 @@ jobs:
 
       # Models and migrations agree (req-tap-plugin-extdev-repo-ci-18; base-model release,
       # Issue# 1288 - tap; ruled Q57a on Issue# 1284 - tap). Every road but the
-      # nightly's `migrations` row builds its databases from the MODELS, so a plugin whose
+      # nightly's `from-zero` row builds its databases from the MODELS, so a plugin whose
       # models moved — or whose BaseModel moved under it, as when core adds spine_deleted_at /
       # spine_dimensions and drops the typed batch_id — passes its whole suite with no migration
       # for the change, and the field's `migrate` is the first thing to find out. This asks
@@ -824,6 +1006,22 @@ jobs:
           fi
           docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python -m tap.schema_parity' | tee parity.log
 
+      # The upgrade road (tap#1420): the release composition's dump, restored and upgraded to this
+      # harness twice (stock and shallow reload) beside a fresh model-built head; core-ci.yml's
+      # `upgrade` lane over the plugin's tables too. A harness older than the upgraded road
+      # (tap#1397) cannot take it and fails closed.
+      - name: Upgrade parity — the release composition's database upgraded to this harness
+        id: upgrade_parity
+        if: ${{ inputs.upgrade != '' }}
+        run: |
+          set -o pipefail
+          if ! grep -q -- '--source-dump' tap/schema_parity.py 2>/dev/null; then
+            echo "::error::this harness's tap.schema_parity has no --upgraded --source-dump road (it predates tap#1397): the upgrade road cannot run on it"
+            exit 1
+          fi
+          docker compose --env-file .env exec -T web sh -c \
+            'cd /app && uv run --no-sync python -m tap.schema_parity --upgraded --source-dump /app/.upgrade-source' | tee upgrade-parity.log
+
       # The plugin's OWN dependency closure, read from the venv this boot actually resolved
       # (tap#664). A plugin repo has no lockfile — `uv lock` cannot resolve there, and the
       # `[tool.uv.sources]` table that would make it resolve is honoured by `uv pip install`
@@ -881,7 +1079,7 @@ jobs:
       # suite across xdist workers that each clone it. A template that failed to build fails
       # here with its log: the serial road would have failed the same migration, more slowly.
       - name: Run the plugin's in-package tests
-        if: ${{ !inputs.schema_parity }}
+        if: ${{ !inputs.schema_parity && inputs.upgrade == '' }}
         env:
           PLUGIN_SLUG: ${{ inputs.plugin_slug }}
           TEST_WORKERS: ${{ inputs.test_workers }}
@@ -926,7 +1124,7 @@ jobs:
       # cannot ask for them itself).
       - name: After-tests command (caller-supplied)
         id: after_tests
-        if: ${{ inputs.after_tests_command != '' && !inputs.schema_parity }}
+        if: ${{ inputs.after_tests_command != '' && !inputs.schema_parity && inputs.upgrade == '' }}
         env:
           AFTER_TESTS_COMMAND: ${{ inputs.after_tests_command }}
           HARNESS_SHA: ${{ needs.conformance.outputs.harness_sha }}
@@ -1037,6 +1235,10 @@ jobs:
           TEST_WORKERS: ${{ inputs.test_workers }}
           SCHEMA_PARITY: ${{ inputs.schema_parity }}
           PARITY_OUTCOME: ${{ steps.parity.outcome || 'not reached' }}
+          UPGRADE: ${{ inputs.upgrade }}
+          UPGRADE_OUTCOME: ${{ steps.upgrade_parity.outcome || 'not reached' }}
+          CORE_RELEASE: ${{ steps.release.outputs.tag }}
+          PLUGIN_RELEASE: ${{ needs.conformance.outputs.plugin_release_tag }}
           MAKEMIGRATIONS_OUTCOME: ${{ steps.makemigrations.outcome || 'not reached' }}
           MAKEMIGRATIONS_LABELS: ${{ steps.makemigrations.outputs.labels || '' }}
         run: |
@@ -1059,6 +1261,10 @@ jobs:
               echo "| road | migrations from zero, then \`tap.schema_parity\` (no suite) |"
               echo "| parity | $PARITY_OUTCOME |"
             fi
+            if [ -n "$UPGRADE" ]; then
+              echo "| road | upgrade ($UPGRADE) from core \`$CORE_RELEASE\` + plugin \`$PLUGIN_RELEASE\`, then \`tap.schema_parity --upgraded\` (no suite) |"
+              echo "| upgrade parity | $UPGRADE_OUTCOME |"
+            fi
             echo "| migrations match models | $MAKEMIGRATIONS_OUTCOME${MAKEMIGRATIONS_LABELS:+ (\`$MAKEMIGRATIONS_LABELS\`)} |"
             echo "| fast set (ci_fast) | $FAST_RESULT |"
             echo "| suite mode | $TEST_MODE$([ "$TEST_MODE" = parallel ] && echo " (-n $TEST_WORKERS)") |"
@@ -1074,6 +1280,14 @@ jobs:
           if [ "$SCHEMA_PARITY" = true ]; then
             if [ "$PARITY_OUTCOME" != success ]; then
               echo "::error::the migrations road's parity check is '$PARITY_OUTCOME', not success"
+              exit 1
+            fi
+            exit 0
+          fi
+          # The upgrade road likewise: its evidence is the upgrade parity step.
+          if [ -n "$UPGRADE" ]; then
+            if [ "$UPGRADE_OUTCOME" != success ]; then
+              echo "::error::the upgrade road's parity check is '$UPGRADE_OUTCOME', not success"
               exit 1
             fi
             exit 0
