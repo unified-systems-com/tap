@@ -183,3 +183,77 @@ def test_a_bad_input_fails_before_anything_runs(tmp_path: Path, inputs: dict[str
 def test_every_wait_command_is_no_sync() -> None:
     body = _body("ci-boot-wait")
     assert "uv run " not in body.replace("uv run --no-sync ", "")
+
+
+# --------------------------------------------------------------------------- #
+# ci-container-uid and ci-secrets-root
+# --------------------------------------------------------------------------- #
+
+
+def test_every_stack_lane_aligns_the_uid_through_the_one_action() -> None:
+    callers = {(workflow, job) for workflow, job, _ in _calls("ci-container-uid")}
+    assert callers == {
+        ("core-ci.yml", "line"),
+        ("core-ci.yml", "cold-boot"),
+        ("product-lines.yml", "migrations"),
+        ("api-fuzz.yml", "api-fuzz"),
+        ("plugin-ci.yml", "boot-and-test"),
+        ("product-health.yml", "boot-and-check"),
+    }
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job in (_load(path).get("jobs") or {}).values():
+            for step in job.get("steps") or []:
+                assert "TAP_USER=" not in str(step.get("run", "")), f"{path.name}: a copy of the uid block"
+
+
+@pytest.mark.parametrize(("uid", "code", "written"), [("1001", 0, "TAP_USER=1001:0\n"), ("0", 1, "")])
+def test_the_uid_action_exports_the_runner_uid_and_refuses_root(
+    tmp_path: Path, uid: str, code: int, written: str
+) -> None:
+    env_file = tmp_path / "env"
+    env_file.write_text("")
+    done = _run(_body("ci-container-uid"), tmp_path, {"id": f"#!/bin/sh\necho {uid}\n"}, {"GITHUB_ENV": str(env_file)})
+    assert done.returncode == code
+    assert env_file.read_text() == written
+    if code:
+        assert "Refusing" in done.stdout
+
+
+def _secrets(tmp_path: Path, mode: str, subdir: str = "") -> subprocess.CompletedProcess[str]:
+    return _run(_body("ci-secrets-root"), tmp_path, {}, {"MODE": mode, "SUBDIR": subdir})
+
+
+def test_create_makes_an_empty_root_and_replaces_a_stray_link(tmp_path: Path) -> None:
+    (tmp_path / "tap_secrets").symlink_to(tmp_path / "elsewhere")
+    done = _secrets(tmp_path, "create", "tap_plugins")
+    assert done.returncode == 0, done.stdout + done.stderr
+    root = tmp_path / "tap_secrets"
+    assert root.is_dir() and not root.is_symlink() and [p.name for p in root.iterdir()] == ["tap_plugins"]
+
+
+def test_clear_removes_a_stray_file_and_refuses_a_directory(tmp_path: Path) -> None:
+    (tmp_path / "tap_secrets").write_text("stray")
+    assert _secrets(tmp_path, "clear").returncode == 0
+    assert not (tmp_path / "tap_secrets").exists()
+    (tmp_path / "tap_secrets").mkdir()
+    done = _secrets(tmp_path, "clear")
+    assert done.returncode == 1 and "refusing to build with it in the context" in done.stdout
+
+
+@pytest.mark.parametrize(("mode", "subdir"), [("make", ""), ("create", "../out"), ("create", "/etc"), ("clear", "x")])
+def test_a_bad_secrets_root_input_fails(tmp_path: Path, mode: str, subdir: str) -> None:
+    done = _secrets(tmp_path, mode, subdir)
+    assert done.returncode == 1 and "::error::ci-secrets-root:" in done.stdout
+    assert not (tmp_path / "out").exists()
+
+
+def test_every_secrets_root_caller_states_its_mode() -> None:
+    modes = sorted((workflow, job, step["with"]["mode"]) for workflow, job, step in _calls("ci-secrets-root"))
+    assert modes == [
+        ("api-fuzz.yml", "api-fuzz", "create"),
+        ("core-ci.yml", "cold-boot", "create"),
+        ("core-ci.yml", "line", "create"),
+        ("plugin-ci.yml", "boot-and-test", "clear"),
+        ("plugin-ci.yml", "boot-and-test", "create"),
+        ("product-lines.yml", "migrations", "create"),
+    ]

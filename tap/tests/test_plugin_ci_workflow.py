@@ -930,8 +930,9 @@ def test_the_secrets_root_is_cleared_before_the_image_and_filled_after() -> None
     image = _web_image_call(steps)
     prepare = names.index("Prepare secrets root")
     assert clear < image < prepare
-    run = steps[clear]["run"]
-    assert "rm -f tap_secrets" in run and "exit 1" in run
+    assert steps[clear]["uses"] == "./.tap-ci-actions/.github/actions/ci-secrets-root"
+    assert steps[clear]["with"] == {"mode": "clear"}
+    assert steps[prepare]["with"] == {"mode": "create", "subdir": "tap_plugins"}
 
 
 # The migrations road (tap#1262). Every other database plugin CI makes is built from the models

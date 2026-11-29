@@ -385,18 +385,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Provide empty secrets root
-        run: |
-          rm -f tap_secrets
-          mkdir -p tap_secrets
-      # Same reason and same refusal as core-ci.yml's lanes (req-tap-serving-unprivileged).
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
       - name: Align the container uid with the runner (built image runs as nonroot)
-        run: |
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ci-container-uid
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
         with:

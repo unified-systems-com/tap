@@ -1,0 +1,58 @@
+# The CI stack's secrets root, `tap_secrets/` — written once (tap#1421, D9; five copies before).
+#
+# Compose mounts ./tap_secrets read-only into the web container. A CI lane holds no secrets, so
+# it boots with an empty root; `rm -f` first, because the path may be a stray file or symlink in
+# the checkout (a symlink would point the mount somewhere else).
+#
+# `mode`:
+#   create  remove a stray file or link, then create the root (and `subdir` inside it). The
+#           core lanes, before the image step; plugin-ci after it.
+#   clear   remove a stray file or link and refuse to go on if anything is still there. For a
+#           job about to build an image with `.` as its context: old harness tags' .dockerignore
+#           does not exclude tap_secrets/, so anything at that path during the build could land
+#           in a layer and in the GHA cache. plugin-ci clears before the image and creates after.
+name: ci-secrets-root
+description: "Create an empty tap_secrets/ (create), or make sure none exists before an image build (clear)."
+
+inputs:
+  mode:
+    description: "'create' or 'clear' (see the header)."
+    required: true
+  subdir:
+    description: "create only: a directory to make inside the root, e.g. tap_plugins."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Secrets root (${{ inputs.mode }})
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        SUBDIR: ${{ inputs.subdir }}
+      run: |
+        set -euo pipefail
+        case "$MODE" in
+          create)
+            case "$SUBDIR" in
+              */..|../*|*/../*|..|/*) echo "::error::ci-secrets-root: subdir must stay inside tap_secrets, got '$SUBDIR'"; exit 1 ;;
+            esac
+            rm -f tap_secrets
+            mkdir -p "tap_secrets${SUBDIR:+/$SUBDIR}"
+            ;;
+          clear)
+            [ -z "$SUBDIR" ] || { echo "::error::ci-secrets-root: subdir is for mode create only"; exit 1; }
+            # A stray file or link is removed; anything else there (a directory) stops the job.
+            if [ ! -L tap_secrets ] && [ -d tap_secrets ]; then
+              echo "::error::tap_secrets exists before the image build; refusing to build with it in the context"
+              exit 1
+            fi
+            rm -f tap_secrets
+            if [ -e tap_secrets ] || [ -L tap_secrets ]; then
+              echo "::error::tap_secrets exists before the image build; refusing to build with it in the context"
+              exit 1
+            fi
+            ;;
+          *) echo "::error::ci-secrets-root: mode must be create or clear, got '$MODE'"; exit 1 ;;
+        esac

@@ -579,12 +579,9 @@ jobs:
       # removed; a stray directory stops the job, exactly as the old pre-build step did. The root is
       # created and populated only after the image exists ("Prepare secrets root", below).
       - name: Clear the secrets root before the image
-        run: |
-          rm -f tap_secrets
-          if [ -e tap_secrets ]; then
-            echo "::error::tap_secrets exists before the image build; refusing to build with it in the context"
-            exit 1
-          fi
+        uses: ./.tap-ci-actions/.github/actions/ci-secrets-root
+        with:
+          mode: clear
 
       - name: Pull the published web image for the harness SHA (provenance-verified), else build
         uses: ./.tap-ci-actions/.github/actions/ci-web-image
@@ -599,9 +596,10 @@ jobs:
       # exclude tap_secrets/: a PAT written before the build would be baked into an image layer
       # and exported to the repository's GitHub Actions cache by `cache-to: type=gha,mode=max`.
       - name: Prepare secrets root
-        run: |
-          rm -f tap_secrets
-          mkdir -p tap_secrets/tap_plugins
+        uses: ./.tap-ci-actions/.github/actions/ci-secrets-root
+        with:
+          mode: create
+          subdir: tap_plugins
 
       # If the profile git-installs private sibling plugins, wire the read-only PAT
       # inline (github_pat kind, data.token) — the free-runner path, distinct from the
@@ -635,26 +633,10 @@ jobs:
           JSON
 
 
-      # This lane builds (or pulls, for its harness SHA) the web image, so it is running the one
-      # that declares `USER nonroot`. The container writes into the `.:/app` bind mount and the uv-cache
-      # host bind, and on Linux those writes are refused unless the container uid owns the
-      # path. Compose defaults the override to EMPTY on purpose, so stacks pulling the older
-      # published image still work; a lane on a freshly-built image has to opt in.
-      # See req-tap-serving-unprivileged.
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
       - name: Align the container uid with the runner (built image runs as nonroot)
-        run: |
-          # Fail closed if the runner is uid 0. Compose `user:` overrides the image
-          # USER, so TAP_USER=0:0 would hand the web container back the root this
-          # PR removes — and these lanes call compose directly, not through
-          # scripts/dc, so its refusal never sees them. GitHub-hosted ubuntu-*
-          # runners are uid 1001 (verified), but that is a property of the runner
-          # image, not of this file. Raised by the Grok seat on PR# 759 - tap.
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+        uses: ./.tap-ci-actions/.github/actions/ci-container-uid
 
       - name: Boot the plugin profile
         env:
