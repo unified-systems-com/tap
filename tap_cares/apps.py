@@ -177,6 +177,14 @@ class TapCaresConfig(AppConfig):
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
         register_batch_check("tap_cares.schedules", check_schedule_writes)
 
+        # The one typed editor for every component's run configurations, drawn from its
+        # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers
+        # its editor, as a plugin registers editors for its own types.
+        from tap_cares.config_form import RunConfigurationEditorDescriptor
+        from tap_web.registry import register_editor
+
+        register_editor(RunConfigurationEditorDescriptor())
+
         # Import the Steady Queue task module so its @recurring scheduler
         # tick is registered with steady_queue at startup. Steady Queue's
         # Configuration.RecurringTask.discover() picks up @recurring
