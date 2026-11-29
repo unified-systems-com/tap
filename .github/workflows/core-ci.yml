@@ -345,7 +345,7 @@ jobs:
   #      transforms, a fixture that no longer verifies, or stock and shallow disagreeing.
   #
   # The release's database reaches head as a pg_dump, not as the release's data volume under a
-  # swapped image: the head stack's Postgres is the CI overlay's (tmpfs, tap-db:latest), and the
+  # swapped image: the head stack's Postgres is the CI overlay's (tmpfs, tap-db:ci), and the
   # road's clones need a source database on it. What is upgraded is exactly what the release wrote.
   upgrade:
     name: core_ci upgrade
