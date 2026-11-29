@@ -214,7 +214,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9c338ba88e71/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@a6d3bce54635/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left

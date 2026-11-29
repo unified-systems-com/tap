@@ -423,6 +423,10 @@ class TestTypedForm:
             schema = {"type": "object", "additionalProperties": False, "required": ["p"], "properties": {"p": prop}}
             with pytest.raises(NotDrawable, match="p"):
                 plan(schema)
+        undiscriminated = {"type": "object", "additionalProperties": False, "properties": {"x": {"type": "string"}}}
+        for one_of in ([undiscriminated], [undiscriminated, undiscriminated], []):
+            with pytest.raises(NotDrawable, match="oneOf"):
+                plan({"oneOf": one_of})
 
     def test_service_refusals_map_to_fields(self):
         form = _post(self._form_class(), **_TYPED)

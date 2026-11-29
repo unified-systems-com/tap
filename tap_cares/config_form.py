@@ -196,7 +196,15 @@ def _object(schema: Mapping[str, Any], path: tuple[str, ...], name_prefix: tuple
 
 
 def _choice(schema: Mapping[str, Any], path: tuple[str, ...]) -> Choice:
+    # Registration refuses any other oneOf (req-tap-cares-runconfig-schema-2); a shape it let through
+    # anyway is still a fallback here, never a crash.
     options = schema["oneOf"]
+    if (
+        not isinstance(options, list)
+        or len(options) < 2
+        or not all(isinstance(o, Mapping) and isinstance(o.get("properties"), Mapping) for o in options)
+    ):
+        raise NotDrawable(f"{_where(path)}: a oneOf that is not a choice of two or more objects is not drawn")
     shared = set.intersection(
         *(
             {k for k, v in o["properties"].items() if isinstance(v, Mapping) and "const" in v}
@@ -205,8 +213,13 @@ def _choice(schema: Mapping[str, Any], path: tuple[str, ...]) -> Choice:
         )
     )
     discriminator = next(
-        k for k in sorted(shared) if len({repr(o["properties"][k]["const"]) for o in options}) == len(options)
+        (k for k in sorted(shared) if len({repr(o["properties"][k]["const"]) for o in options}) == len(options)),
+        None,
     )
+    if discriminator is None:
+        raise NotDrawable(
+            f"{_where(path)}: a oneOf with no required const discriminator distinct per option is not drawn"
+        )
     built = []
     for option in options:
         const = option["properties"][discriminator]["const"]
@@ -560,11 +573,9 @@ def _declaration_of(registry_key: str) -> Declaration:
     from tap_cares.run_configuration import check_declaration
 
     for registry in (collector_registry, emitter_registry):
-        try:
-            cls = registry.get(registry_key)
-        except Exception:  # not in this registry; try the other
-            continue
-        return check_declaration(cls)
+        cls = registry.get_optional(registry_key)
+        if cls is not None:
+            return check_declaration(cls)
     raise LookupError(f"no collector or emitter is registered as {registry_key!r} in this process")
 
 
@@ -573,7 +584,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9c338ba88e71/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@a6d3bce54635/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
