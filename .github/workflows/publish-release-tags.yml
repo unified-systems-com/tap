@@ -287,8 +287,14 @@ jobs:
           blocked=0
           verify() {   # <digest> <predicate-type> <what>
             local digest="$1" predicate="$2" what="$3" out rc
-            out="$(gh attestation verify "oci://${ref}@${digest}" --owner "${OWNER}" --predicate-type "${predicate}" 2>&1)"
-            rc=$?
+            # `if` keeps a failed verify from ending the step: the runner's default shell is `bash -e`,
+            # which `set -uo pipefail` does not turn off, so a bare `out="$(…)"` exited before the
+            # MISSING / NOT OBSERVABLE diagnostics below could print (v0.6.0 and v0.6.1 retags).
+            if out="$(gh attestation verify "oci://${ref}@${digest}" --owner "${OWNER}" --predicate-type "${predicate}" 2>&1)"; then
+              rc=0
+            else
+              rc=$?
+            fi
             if [ "$rc" -eq 0 ]; then
               echo "  ok             ${what} ${digest}"
               return 0
