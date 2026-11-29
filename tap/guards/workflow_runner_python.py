@@ -209,7 +209,7 @@ def _step_label(step: dict[str, Any], index: int) -> str:
 def scan_workflow(path: Path, raw: str, data: dict[str, Any], actions_dir: Path = ACTIONS_DIR) -> list[str]:
     """Return violation messages for one parsed workflow file.
 
-    TAP-IMPLEMENTS: req-dev-localexec-runner-interpreter@eb7a2c1e2bc9/751803df980b (enforcement) — the one
+    TAP-IMPLEMENTS: req-dev-localexec-runner-interpreter@8f522c38f5a9/1f0c4be98cc6 (enforcement) — the one
         predicate deciding whether a workflow job runs repo Python on an interpreter derived from
         requires-python.
     """
