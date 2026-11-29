@@ -9,7 +9,7 @@ import pytest
 from tap.ci_harness import HarnessResolutionError, floor_of, main, resolve
 from tap.compat_floor import COMPAT_FLOOR
 
-_TAGS = {"v0.6.5": "a" * 40, "v0.6.4": "b" * 40, "v0.5.1": "d" * 40, "main": "c" * 40}
+_TAGS = {"v0.6.5": "a" * 40, "v0.6.4": "b" * 40, "v0.6.0": "e" * 40, "v0.5.1": "d" * 40, "main": "c" * 40}
 
 
 def _fake_resolver(repo_url: str, ref: str) -> str | None:
@@ -47,6 +47,11 @@ class TestResolve:
     def test_floor_resolves_to_the_release_tag_sha(self, tmp_path: Path) -> None:
         out = resolve(_manifest(tmp_path, ">=0.6.5,<0.7"), repo="unified-systems-com/tap", resolver=_fake_resolver)
         assert out == {"ref": "a" * 40, "source": "floor", "floor": "0.6.5"}
+
+    def test_a_short_floor_resolves_to_its_three_part_release_tag(self, tmp_path: Path) -> None:
+        """``~=0.6`` names v0.6.0, which the boot and release gates accept too (PR# 1409 - tap review)."""
+        out = resolve(_manifest(tmp_path, "~=0.6"), repo="unified-systems-com/tap", resolver=_fake_resolver)
+        assert out == {"ref": "e" * 40, "source": "floor", "floor": "0.6.0"}
 
     def test_unreleased_floor_fails_naming_the_tag(self, tmp_path: Path) -> None:
         with pytest.raises(HarnessResolutionError, match="not a released core: no tag v0.6.9"):

@@ -155,6 +155,22 @@ def test_main_routes_the_upgraded_road(monkeypatch: pytest.MonkeyPatch, tmp_path
         schema_parity.main(["--source-dump", str(tmp_path)])
 
 
+@pytest.mark.parametrize("flag", ["--mint-fixture", "--source-dump"])
+def test_a_fixture_directory_outside_the_checkout_and_temp_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """Neither road takes an arbitrary host path from argv (S8707, PR# 1409 - tap review)."""
+    monkeypatch.setattr(schema_parity, "upgraded", lambda *a, **k: pytest.fail("ran"))
+    monkeypatch.setattr(schema_parity, "mint", lambda *a, **k: pytest.fail("ran"))
+    outside = schema_parity.REPO_ROOT.parent / "not-the-checkout"
+    argv = [flag, str(outside)] if flag == "--mint-fixture" else ["--upgraded", flag, str(outside)]
+    with pytest.raises(SystemExit):
+        schema_parity.main(argv)
+    assert "must be inside this checkout" in capsys.readouterr().err
+    assert schema_parity.contained_dir(schema_parity.REPO_ROOT / ".." / "x") is None
+    assert schema_parity.contained_dir(schema_parity.REPO_ROOT / "fixtures") == schema_parity.REPO_ROOT / "fixtures"
+
+
 # --- the road itself, in pre-R mode -----------------------------------------------------------
 
 _PROBE = {"DJANGO_SETTINGS_MODULE": upgrade_probe.SETTINGS}

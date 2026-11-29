@@ -183,13 +183,14 @@ def effects(migrations: Iterable[tuple[str, str, Any]]) -> list[Effect]:
     return sorted(found, key=lambda e: e.key)
 
 
-def unaudited(found: Iterable[Effect], audited: Mapping[tuple[str, str, str, str], str] = AUDITED) -> list[Effect]:
-    """The effects with no fresh-install treatment named in ``audited``.
+def unaudited(found: Iterable[Effect], audited: Mapping[tuple[str, str, str, str], str] | None = None) -> list[Effect]:
+    """The effects with no fresh-install treatment named in ``audited`` (default :data:`AUDITED`).
 
     ``RunSQL`` and ``CreateExtension`` are always returned: the baseline would have to carry
     them as an explicit operation, which this reset does not write by itself.
     """
-    return [e for e in found if e.operation != "RunPython" or e.key not in audited]
+    known = AUDITED if audited is None else audited
+    return [e for e in found if e.operation != "RunPython" or e.key not in known]
 
 
 def _chain_migrations(labels: set[str]) -> list[tuple[str, str, Any]]:

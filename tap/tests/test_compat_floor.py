@@ -49,6 +49,15 @@ def test_what_is_refused_and_why(requires_tap: str | None, says: str) -> None:
     assert problem is not None and says in problem
 
 
+@FLOOR
+@pytest.mark.parametrize(
+    ("requires_tap", "floor"), [("~=0.6", "0.6.0"), (">=0.7", "0.7.0"), (">=0.6.2,<0.7", "0.6.2"), (">=1", "1.0.0")]
+)
+def test_a_short_floor_is_spelled_as_its_release_tag(requires_tap: str, floor: str) -> None:
+    """A ``~=0.6`` floor names release v0.6.0, the tag plugin CI resolves (PR# 1409 - tap review)."""
+    assert lower_bound(requires_tap) == floor
+
+
 def test_lower_bound_refuses_a_malformed_range() -> None:
     with pytest.raises(FloorError):
         lower_bound("=>0.6")

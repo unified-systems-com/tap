@@ -62,6 +62,7 @@ import re
 import shutil
 import subprocess  # nosec B404 — fixed argv only (this interpreter + manage.py, pg_dump), never a shell
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -490,7 +491,10 @@ def _clone(source: str, target: str) -> None:
 
 def _manage(database: str, env: dict[str, str], *argv: str) -> subprocess.CompletedProcess[str]:
     """One ``manage.py`` command against a scratch database, stdout and stderr kept apart."""
-    return subprocess.run(  # nosec B603  # nosemgrep — fixed argv: this interpreter + manage.py + harness constants, no shell
+    # argv is this interpreter + manage.py + harness constants, and env is the operator's own environment
+    # with harness constants over it; there is no shell.
+    return subprocess.run(  # nosec B603  # nosemgrep
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
         [sys.executable, "manage.py", *argv],
         cwd=REPO_ROOT,
         env={**os.environ, **env, "DATABASE_URL": _url_for(database)},
@@ -634,7 +638,8 @@ def mint(prefix: str, out: Path, *, env: dict[str, str] | None = None) -> int:
     try:
         if not _populated_source(database, env or {}, None):
             return 2
-        out.mkdir(parents=True, exist_ok=True)
+        # NOSONAR (S8707) — main() admits only a DIR inside the checkout or the temp directory (contained_dir).
+        out.mkdir(parents=True, exist_ok=True)  # NOSONAR (S8707)
         dump = out / f"upgrade-fixture-v{FIXTURE_VERSION}.dump"
         pg_dump = shutil.which("pg_dump")
         if pg_dump is None:
@@ -655,6 +660,23 @@ def mint(prefix: str, out: Path, *, env: dict[str, str] | None = None) -> int:
     (out / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"minted upgrade fixture v{FIXTURE_VERSION} at tap {version}: {dump}")
     return 0
+
+
+def contained_dir(path: Path) -> Path | None:
+    """The resolved directory, or None when it is outside the checkout and the temp directory.
+
+    ``--mint-fixture`` writes a dump and ``--source-dump`` restores one. A path taken from argv
+    as it stands would let a caller point either at any directory on the host (SonarCloud
+    ``pythonsecurity:S8707``, PR# 1409 - tap review), so allow by exception instead, as
+    ``scripts/release_cve_gate.contained`` does: resolved, and inside this checkout or the
+    system temp directory, where scratch mints and the tests put them.
+    """
+    try:
+        resolved = path.resolve()
+    except OSError, RuntimeError:
+        return None
+    roots = (REPO_ROOT, Path(tempfile.gettempdir()).resolve())
+    return resolved if any(resolved.is_relative_to(root) for root in roots) else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -682,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.source_dump is not None and not args.upgraded:
         parser.error("--source-dump needs --upgraded")
+    for flag, given in (("--mint-fixture", args.mint_fixture), ("--source-dump", args.source_dump)):
+        if given is not None and contained_dir(given) is None:
+            parser.error(f"{flag} {given}: the directory must be inside this checkout or {tempfile.gettempdir()}")
     if args.mint_fixture is not None:
         return mint(args.prefix, args.mint_fixture)
     if args.upgraded:

@@ -65,7 +65,25 @@ def lower_bound(requires_tap: str) -> str:
         )
     if len(floors) > 1:
         raise FloorError(f"requires_tap = {requires_tap!r} declares more than one lower bound: {floors}")
-    return floors[0]
+    return _release_form(floors[0])
+
+
+def _release_form(version: str) -> str:
+    """Spell a floor as TAP's release tags are (``v0.6.0``), so every gate names the same release.
+
+    ``~=0.6`` and ``>=0.6`` name version 0.6, which PEP 440 holds equal to 0.6.0. Pad a short
+    release to three components, so plugin CI's harness looks up ``v0.6.0`` rather than a ``v0.6``
+    tag that is never cut, and the gates that accept the range agree with the one that resolves it
+    (PR# 1409 - tap review). A version that is not PEP 440, or carries more than a release, is
+    returned as written; the floor checks report it.
+    """
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return version
+    if len(parsed.release) >= 3 or str(parsed) != ".".join(map(str, parsed.release)):
+        return version
+    return ".".join(map(str, (*parsed.release, 0, 0)[:3]))
 
 
 def is_below_floor(version: str) -> bool:
