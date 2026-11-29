@@ -285,7 +285,7 @@ def arm_emitter(
             actor=actor,
             metadata=audit,
         )
-        with arming_write():
+        with arming_write(config_id):
             result = _patch_node_internal(
                 str(config_id), after, caller_context=CallerContext(user=actor, batch_id=str(batch.entity_id))
             )

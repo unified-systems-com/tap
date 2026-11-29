@@ -253,10 +253,10 @@ def test_preflight_failure_aborts_before_any_seed(monkeypatch):
     # (req-boot-obs-preflight-1/-2): a dead credential costs seconds, not minutes.
     fake_fire, calls = _mode_aware_fire(self_test_ok=False)
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
-    seeded: list[str] = []
+    seeded: list[tuple[str, Any]] = []
 
     def _fake_seed(config: Any, **kw: Any) -> list[Any]:
-        seeded.append(config.slug)
+        seeded.append((config.manifest.slug, kw.get("bundle_name")))
         return []
 
     monkeypatch.setattr("tap_plugins.seeding.seed_plugin", _fake_seed)
@@ -267,7 +267,8 @@ def test_preflight_failure_aborts_before_any_seed(monkeypatch):
     )
     with pytest.raises(BootError, match="Collector preflight failed") as excinfo:
         run_boot(profile)
-    assert seeded == []  # no seed ran
+    # Only run-configuration bundles seed before the preflight (req-tap-cares-runconfig-seed-guard-6).
+    assert all(bundle == "run_configuration" for _slug, bundle in seeded), seeded
     assert [c["run_mode"] for c in calls] == ["self_test_only"]
     assert excinfo.value.detail["failed_step"] == "preflight"
     assert excinfo.value.detail["failing_checks"][0]["code"] == "API_REACHABLE"
@@ -403,10 +404,10 @@ def test_missing_required_secret_aborts_offline_before_any_live_call(monkeypatch
         raise SecretNotFoundError(f"no secret for {ref.qualified!r}")
 
     monkeypatch.setattr("tap_cares.secrets.resolve_secret", missing)
-    seeded: list[str] = []
+    seeded: list[tuple[str, Any]] = []
 
     def _fake_seed(config: Any, **kw: Any) -> list[Any]:
-        seeded.append(config.slug)
+        seeded.append((config.manifest.slug, kw.get("bundle_name")))
         return []
 
     monkeypatch.setattr("tap_plugins.seeding.seed_plugin", _fake_seed)
@@ -417,7 +418,8 @@ def test_missing_required_secret_aborts_offline_before_any_live_call(monkeypatch
     )
     with pytest.raises(BootError, match="required secret") as excinfo:
         run_boot(profile)
-    assert seeded == []  # aborted before any seed mutated
+    # A provisioning gap under abort stops before even the run configurations seed (Q21b).
+    assert seeded == []
     assert calls == []  # the blocked collector's live self-test never ran
     missing_entry = excinfo.value.detail["missing_secrets"][0]
     assert missing_entry["ref"] == "github_core:collector"

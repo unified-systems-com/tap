@@ -49,6 +49,12 @@ class Boundary(StrEnum):
     #: Present in the artifact but never executes a security operation (e.g. a Go binary linked with
     #: crypto/tls from the stdlib that only ever setuids). Must carry a reachability argument.
     UNREACHED = "unreached"
+    #: An explicit FIPS opt-out (`usedforsecurity=False`, or a `-fips`/`fips=no`/`provider=default`
+    #: property query) reviewed as NOT a security function: the non-approved algorithm it reaches
+    #: protects nothing (FIPS 140-3 IG 2.4.A). With the `default` provider loaded beside `fips`, an
+    #: opt-out can reach ANY algorithm, so each one is inventoried and needs this recorded reason
+    #: (req-fips-optout-inventory, decision D21). Not a failure; an undispositioned opt-out is.
+    NON_SECURITY_USE = "non-security-use"
     #: Non-validated crypto inside the operational boundary — the gate FAILS on this. It is recorded
     #: (not merely absent) so a known-bad provider is tracked with its remediation, not silently green.
     MUST_FIX = "must-fix"
@@ -128,6 +134,14 @@ class Disposition:
     #: True for the OpenSSL-routed entries: `boundary` is a placeholder and the real disposition comes
     #: from `system_openssl_boundary()` at classification time (lazy — see there).
     derived: bool = False
+    #: Opt-out entries only (FIPS_OPT_OUTS): how many opt-outs the reviewed scope holds. One more than
+    #: reviewed fails every finding in that scope, so an opt-out added inside an already-reviewed
+    #: function is a new review, not an inherited approval.
+    count: int | None = None
+    #: Opt-out entries only: `tap.spec_trace.code_hash_of` over the reviewed unit (the outermost
+    #: function enclosing the opt-out). Any code change to that function re-arms the review, even one
+    #: that adds no opt-out; formatting, comments and docstrings do not.
+    digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -314,6 +328,210 @@ NONVALIDATED_CRYPTO_IMPORTS: dict[str, str] = {
 #: a hash, so it is NOT flagged. `usedforsecurity=False` (the auditor-recognized non-security signal)
 #: is exempt.
 WEAK_DIGEST_CALLS: frozenset[str] = frozenset({"md5"})
+
+# --- FIPS opt-out inventory (req-fips-optout-inventory, decision D21) --------------------------------
+OPTOUT_RID = "req-fips-optout-inventory"
+#: The provider name every opt-out finding carries.
+FIPS_OPT_OUT = "fips-opt-out"
+#: Characters a property-query clause may contain (OpenSSL property syntax: names, `-`, `?`, `=`,
+#: `!=`, and quoted values). A string with anything else is prose, not a query.
+_PROPQUERY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_.=?!'\"")
+#: Values that AFFIRM the fips property; any other comparison steps outside `fips=yes`.
+_FIPS_AFFIRMED = frozenset({"yes", "true", "1"})
+#: Providers a `provider=` clause may name without leaving the FIPS boundary.
+_BOUNDARY_PROVIDERS = frozenset({"fips", "base"})
+
+
+def _clause_opts_out(clause: str) -> bool:
+    """One normalised clause: does it remove, negate or bypass `fips=yes`?"""
+    body = clause.removeprefix("?")  # an optional clause opts out exactly as a required one does
+    if body.startswith("-"):  # `-fips` removes the requirement
+        return body[1:] == "fips"
+    name, op, value = body, "", ""
+    for candidate in ("!=", "="):
+        if candidate in body:
+            name, value = body.split(candidate, 1)
+            op = candidate
+            break
+    value = value.strip("'\"")
+    if name == "fips":
+        return not (op == "" or (op == "=" and value in _FIPS_AFFIRMED))
+    if name == "provider":
+        return op == "!=" or (op == "=" and value not in _BOUNDARY_PROVIDERS)
+    return False
+
+
+def is_optout_propquery(text: str) -> bool:
+    """True if `text` is an OpenSSL property query with a clause that steps outside `fips=yes`.
+
+    Every clause is parsed rather than matched against known spellings, so `-fips`, `fips=no`,
+    `fips!=yes`, `?fips=no` and `fips="no"` are all caught, as is a `provider` clause naming anything
+    but `fips` or `base` (`provider=default`, `provider=legacy`, `provider!=fips`). Each comma-
+    separated clause must look like a property clause, so prose that merely mentions FIPS is not a
+    query. A plain split, not a regex (no backtracking on long input)."""
+    clauses = ["".join(c.split()).lower() for c in text.split(",")]
+    if not all(c and set(c) <= _PROPQUERY_CHARS for c in clauses):
+        return False
+    return any(_clause_opts_out(c) for c in clauses)
+
+
+#: Every reviewed opt-out: an fnmatch glob over `<path>::<enclosing qualname>` and the reason the
+#: algorithm it reaches protects nothing. A file AND a function, never a line number, so an upstream
+#: edit that moves a call does not churn this table, while an opt-out added to another function of
+#: the same file, or to a new file, is a new finding. Each also records the digest of the code it
+#: reviewed, so an upgrade that edits a reviewed function re-arms its review (a dependency bump that
+#: leaves the function alone does not). Stamp a digest only after re-reading the function: the scan's
+#: failure message prints the current one.
+FIPS_OPT_OUTS: tuple[Disposition, ...] = (
+    Disposition(
+        "django/db/backends/utils.py::names_digest",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "MD5 shortens long index and constraint names during migrate, on every boot. An identifier, "
+        "not a protection (assessment record §5.1).",
+        OPTOUT_RID,
+        count=1,
+        digest="a526ea8927899ddfff0b00d35b2d1d8f727570b48166f17a74f6c178b343e71e",
+    ),
+    Disposition(
+        "django/utils/cache.py::set_response_etag",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "An MD5 ETag over a response body the server already holds: a change detector, not a "
+        "protection. Unreached today (no ConditionalGetMiddleware).",
+        OPTOUT_RID,
+        count=1,
+        digest="f11a5cc56001ece8806cb1d30ca8d132e0a41352ecdb84ffebafdb6417682f0d",
+    ),
+    Disposition(
+        "django/utils/cache.py::_generate_cache_key",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "An MD5 cache key over the request URL and varying headers: a lookup key, not a protection. "
+        "Unreached today (no cache_page or per-site cache).",
+        OPTOUT_RID,
+        count=2,
+        digest="5a76288b424e787e03c98813cd19184d10786164944334b80230321b3d5ec76a",
+    ),
+    Disposition(
+        "django/utils/cache.py::_generate_cache_header_key",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "An MD5 cache key for the stored header list of a cached URL: a lookup key, not a protection. "
+        "Unreached today (no cache_page or per-site cache).",
+        OPTOUT_RID,
+        count=1,
+        digest="140d1016e5414d9a17bddffb8ae766b34bf39715533cbb493c017d8a2d6c4bed",
+    ),
+    Disposition(
+        "django/core/cache/utils.py::make_template_fragment_key",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "A cache lookup key for a template fragment, computed from its name and vary-on values. "
+        "Unreached today (no {% cache %} tag).",
+        OPTOUT_RID,
+        count=1,
+        digest="12dbe3fec24f106b66a69a4a0e9bf2530ce7dafbb4878a0a461a3f36bbe20812",
+    ),
+    Disposition(
+        "django/core/cache/backends/filebased.py::FileBasedCache._key_to_file",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "The file-based cache names each entry's file by an MD5 of its key, a lookup path only. "
+        "Unreached today (TAP uses DatabaseCache).",
+        OPTOUT_RID,
+        count=1,
+        digest="480e2560918310fa15d7f9949d93a11f83213b887c1b32f84345e0b0b7feadf5",
+    ),
+    Disposition(
+        "django/contrib/staticfiles/storage.py::HashedFilesMixin.file_hash",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "Hashed static file names for cache busting, a content fingerprint in a URL that protects "
+        "nothing. Unreached today (not ManifestStaticFilesStorage).",
+        OPTOUT_RID,
+        count=1,
+        digest="b569ff1d6b5c6863deff24e55420946da8f9e7c16968b97fdd4904db6b15060c",
+    ),
+    Disposition(
+        "django/test/runner.py::Shuffler._hash_text",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "The test runner hashes test names to derive a shuffle order: test tooling, never on a serving path.",
+        OPTOUT_RID,
+        count=1,
+        digest="45a4d451c0e168c66ccb74f9f78dc91b3a756f399a0a0fa8023089509d24f058",
+    ),
+    Disposition(
+        "lark/load_grammar.py::sha256_digest",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "lark hashes grammar text to key its parser cache; the function's own docstring names FIPS "
+        "systems as the reason for the flag. A cache key, not a protection.",
+        OPTOUT_RID,
+        count=1,
+        digest="e7b68b30ee36fbaca318419af6b21c06f0262f2ffa6e5a1a67c5c09c50821605",
+    ),
+    Disposition(
+        "coverage/misc.py::Hasher.__init__",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "coverage.py's Hasher fingerprints measurement settings to key its data: a development tool, "
+        "never on a serving path.",
+        OPTOUT_RID,
+        count=1,
+        digest="e8a9be6f9ca6994c2cf58b0d6e035b48c53326fb2a49ce3a90fb8fd2fe467b59",
+    ),
+    Disposition(
+        "coverage/data.py::hash_for_data_file",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "coverage.py hashes a data file to tell combined runs apart: a development tool, never on a serving path.",
+        OPTOUT_RID,
+        count=1,
+        digest="2bbea061ac23f712f196015715c56ea418ee1a8698a73f057cdefeae3bd7ded5",
+    ),
+    Disposition(
+        "coverage/files.py::flat_rootname",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "coverage.py hashes a source directory into a flat report file name: a development tool, "
+        "never on a serving path.",
+        OPTOUT_RID,
+        count=1,
+        digest="2cc7a2d3528812904de05aa4380ef3f90d021386e54268d193452c08c001c7d3",
+    ),
+    Disposition(
+        "coverage/lcovreport.py::line_hash",
+        FIPS_OPT_OUT,
+        Boundary.NON_SECURITY_USE,
+        "The LCOV file format specifies an MD5 per source line; coverage.py writes it: a development "
+        "tool, never on a serving path.",
+        OPTOUT_RID,
+        count=1,
+        digest="b83788e315a5548ea7016f1b1438a5e53a4de9d4573bfb6c8758dea7b83872c7",
+    ),
+    Disposition(
+        "requests/auth.py::HTTPDigestAuth.build_digest_header*",
+        FIPS_OPT_OUT,
+        Boundary.UNREACHED,
+        "HTTPDigestAuth computes MD5/SHA-1 with usedforsecurity=False inside an AUTHENTICATION protocol, "
+        "which IS a security use, so this is not a non-security disposition. It is unreached: nothing "
+        "in TAP or any installed plugin constructs HTTPDigestAuth, and the source scan fails any that "
+        "does (REACHED_OPT_OUT_TRIPWIRES).",
+        OPTOUT_RID,
+        count=5,
+        digest="e0ccadadcd5b03d693c990df879c5d4e36628cc225ce43496be7d50dee64f172",
+    ),
+)
+
+#: Names whose use in TAP or plugin source would REACH an opt-out that serves a security function.
+#: The opt-out itself sits in a dependency and is dispositioned UNREACHED above; touching the name
+#: turns it into a must-fix finding instead of a silent non-security claim.
+REACHED_OPT_OUT_TRIPWIRES: dict[str, str] = {
+    "HTTPDigestAuth": "requests' HTTP Digest auth hashes credentials with MD5/SHA-1 under "
+    "usedforsecurity=False — a security use FIPS mode does not permit",
+}
 
 # --- WASM-runtime tripwire (req-fips-crypto-bom-source) ---------------------------------------------
 # WebAssembly crypto cannot execute without a host runtime, and in Python that runtime is a package —

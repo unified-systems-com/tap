@@ -77,7 +77,7 @@ Before the population phase mutates anything, boot runs the self-test of **every
 | req-boot-obs-preflight-3 | Persisted Via The Contract | Implemented | Readiness results persist on `CollectionJob.self_test` through `run_collection`; boot adds no parallel readiness store. | |
 | req-boot-obs-preflight-4 | Skip Is Loud | Implemented | `population.collector_preflight=false` skips with a WARNING and is recorded in the boot record with provenance. | |
 | req-boot-obs-preflight-5 | Unready Fire Skipped | Implemented | Under non-abort semantics, a collector whose preflight failed is not fired; the skip is recorded. | |
-| req-boot-obs-preflight-6 | Declared Secrets Checked First | Implemented | `required_secrets` entries referenced by enabled steps are checked (presence + kind, offline) at the head of the preflight batch, before live self-tests; failures join the batch verdict and name `scope:key` + expected kind, never values. | `req-boot-required-secrets-5`. |
+| req-boot-obs-preflight-6 | Declared Secrets Checked First | Implemented | `required_secrets` entries referenced by enabled steps are checked (presence + kind, offline) at the head of the preflight batch, before live self-tests; failures name `scope:key` + expected kind, never values. Under `on_failure=abort` a failure aborts there, before any seed step, the run configurations included, and without the live self-tests; otherwise it joins the batch verdict. | `req-boot-required-secrets-5`. Owner ruling 2026-11-28 (cares-config Q21b): a provisioning failure leaves no write behind. |
 
 #### Future
 

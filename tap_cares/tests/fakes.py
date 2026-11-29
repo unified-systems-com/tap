@@ -116,8 +116,8 @@ def fake_config(
 
 # --- Emitters (req-tap-cares-v0-emitter) -------------------------------------------------------
 
-FAKE_EMITTER_SECRET_KIND = "tap_cares_test_emitter_token"
-FAKE_EMITTER_SECRET_SCHEMA = "tap_cares.tests:schemas/fake_emitter_secret.schema.json"
+FAKE_EMITTER_ENVELOPE_KIND = "tap_cares_test_emitter_token"
+FAKE_EMITTER_ENVELOPE_SCHEMA = "tap_cares.tests:schemas/fake_emitter_secret.schema.json"
 
 
 class FakeEmitterDeclarations:
@@ -125,8 +125,8 @@ class FakeEmitterDeclarations:
 
     EMITTER_VERSION: ClassVar[int] = 1
     DEADLINE: ClassVar[timedelta] = timedelta(minutes=5)
-    SECRET_KIND: ClassVar[str] = FAKE_EMITTER_SECRET_KIND
-    SECRET_SCHEMA: ClassVar[str] = FAKE_EMITTER_SECRET_SCHEMA
+    SECRET_KIND: ClassVar[str] = FAKE_EMITTER_ENVELOPE_KIND
+    SECRET_SCHEMA: ClassVar[str] = FAKE_EMITTER_ENVELOPE_SCHEMA
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
     SELF_TEST: ClassVar[Any] = NO_SELF_TEST

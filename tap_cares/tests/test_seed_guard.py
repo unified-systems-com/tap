@@ -116,3 +116,14 @@ class TestWhatAProfileSeeds:
     def test_a_slug_mapped_to_none_reads_every_bundle(self, fixed, tmp_path):
         plugin = _two_bundle_plugin(tmp_path, str(uuid.uuid7()))
         assert seed_problems([plugin], bundles={SLUG: None}) == []
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-1")
+def test_a_bundle_schedule_on_an_emitter_configuration_fails(tmp_path):
+    """PR# 1401 - tap review: no plugin bundle schedules an emitter, so an install never schedules a send."""
+    emitter_key = f"{SLUG}:sender"
+    cid = str(uuid.uuid7())
+    endpoint = {"to_key": {"entity_type": "emitter", "key": {"emitter_registry": emitter_key}}}
+    plugin = _plugin(tmp_path, nodes=[_config(cid)], edges=[_configures(cid, **endpoint), _schedule(cid)])
+    problems = seed_problems([plugin], registered=[emitter_key])
+    assert any("emitter's run configuration" in p and cid in p for p in problems)

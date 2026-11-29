@@ -25,8 +25,8 @@ def world() -> Iterator[EmitterWorld]:
         yield w
 
 
-def _armed(world: EmitterWorld, script: list[dict[str, Any]] = SEND, **kw: Any) -> Any:
-    config = world.configure("scripted", script, **kw)
+def _armed(world: EmitterWorld, script: list[dict[str, Any]] | None = None, **kw: Any) -> Any:
+    config = world.configure("scripted", SEND if script is None else script, **kw)
     world.arm(config)
     return config
 
@@ -199,7 +199,7 @@ class TestOutcomes:
         assert (job.payload_format_version, job.destination_api_version) == ("v2", "2026-01")
 
     def test_unprintable_remote_reference_refused(self, world):
-        job = world.run(_armed(world, [{"send": "u", "answer": "delivered", "ref": "bad‮ref"}]))
+        job = world.run(_armed(world, [{"send": "u", "answer": "delivered", "ref": "bad\u202eref"}]))
         assert job.status == "failed"
         assert "remote_reference" in job.failure
 
@@ -481,3 +481,50 @@ class TestSelfTest:
     def test_self_test_only_is_refused_for_an_emitter_with_none(self, world):
         with pytest.raises(ValueError, match="NO_SELF_TEST"):
             world.run(world.seeded("fixed"), short="fixed", self_test_only=True)
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-1")
+def test_a_plugin_seed_cannot_schedule_an_emitter(world):
+    """PR# 1401 - tap review: a seed writing a schedule onto an emitter's configuration is refused."""
+    import uuid
+
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.models import Schedule
+    from tap_cares.tests.emitter_kit import SCOPE
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.seed_scope import plugin_seed_scope
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    config = world.seeded("fixed")
+    schedule_id = uuid.uuid7()
+    actor = get_builtin_actor(BOOTLOADER)
+    with acting_as(actor), plugin_seed_scope(SCOPE):
+        result = write_batch(
+            [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="schedule",
+                    entity_id=schedule_id,
+                    payload={
+                        "name": "seeded send",
+                        "description": "",
+                        "enabled": False,
+                        "cron_expression": "0 * * * *",
+                        "max_active_runs": 1,
+                    },
+                ),
+                WriteOperation(
+                    verb="create_edge",
+                    from_target=schedule_id,
+                    to_target=config.entity_id,
+                    edge_type="SCHEDULED_TARGET",
+                ),
+            ],
+            caller_context=CallerContext(user=actor),
+            batch_name="test seed: an emitter schedule",
+            batch_description="What a plugin bundle must not ship",
+        )
+    assert not result.success
+    assert not Schedule.objects.filter(entity_id=schedule_id).exists()

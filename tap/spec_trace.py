@@ -1,6 +1,6 @@
 """Structured specification model + RID citation scanner.
 
-TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/95ce1fff55f7 (derivation) — the one
+TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/a21fea6ab344 (derivation) — the one
     parser of the spec corpus; every RID definition and citation fact derives here.
 
 The **one** parser of TAP's specification corpus (`req-docs-rid-integrity`). Three layers:
@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import re
 import tokenize
 from collections.abc import Iterator
@@ -258,6 +259,17 @@ def code_hash_of(node: ast.AST) -> str:
     """
     stripped = _strip_docstrings(copy.deepcopy(node))
     return semantic_hash(ast.dump(stripped, include_attributes=False))
+
+
+def full_code_hash_of(node: ast.AST) -> str:
+    """`code_hash_of`'s material at full SHA-256 length, so its first 12 hex characters are `code_hash_of`.
+
+    For a binding that has to resist a deliberate search for a second preimage rather than accidental
+    drift: a reviewed FIPS opt-out (req-fips-optout-inventory-4). 48 bits is within reach of one GPU; the
+    claim stamps keep the short form, because there the threat is drift and every stamp would churn.
+    """
+    stripped = _strip_docstrings(copy.deepcopy(node))
+    return hashlib.sha256(ast.dump(stripped, include_attributes=False).encode("utf-8")).hexdigest()
 
 
 class _DocstringVisitor(ast.NodeVisitor):

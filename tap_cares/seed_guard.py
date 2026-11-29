@@ -124,6 +124,9 @@ def seed_problems(
     `bundles` narrows each plugin to the bundles a boot profile actually seeds (see `read_bundles`):
     a profile that seeds a plugin's schedule but not its configuration is judged on what it seeds.
     """
+    from django.core.exceptions import ImproperlyConfigured
+
+    from tap_cares.exceptions import TapCaresError
     from tap_cares.registry import collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
@@ -144,6 +147,7 @@ def seed_problems(
         )
 
     seeded_for: dict[str, list[str]] = {}  # registry key -> config ids its seeds configure
+    emitter_configs: set[str] = set()  # seeded configurations that CONFIGURE an emitter
     target_of: dict[str, str] = {}
     for config_id, endpoint, where in picture.configures:
         key = None
@@ -166,12 +170,14 @@ def seed_problems(
             continue
         seeded_for.setdefault(key, []).append(config_id)
         target_of[config_id] = key
+        if kind == "emitter":
+            emitter_configs.add(config_id)
 
     for key in sorted(owned):
         try:
             registry = emitter_registry if key in emitter_registry.keys() else collector_registry
             declaration = check_declaration(registry.get(key))
-        except Exception:
+        except (ImproperlyConfigured, LookupError, TapCaresError):
             continue  # undeclared or unreadable: registration's rule, enforced in the release PR
         seeded = seeded_for.get(key, [])
         if declaration.configurable and seeded:
@@ -195,6 +201,11 @@ def seed_problems(
             problems.append(
                 f"{where}: SCHEDULED_TARGET {target} is not a run configuration a plugin bundle seeds or a boot "
                 "profile declares (req-tap-cares-runconfig-seed-guard-1)"
+            )
+        elif target in emitter_configs:
+            problems.append(
+                f"{where}: SCHEDULED_TARGET {target} is an emitter's run configuration; no plugin bundle schedules "
+                "an emitter, an operator does under cares.schedule_emitters (req-tap-cares-runconfig-seed-guard-1)"
             )
         elif target in picture.configurations and target not in target_of:
             problems.append(

@@ -343,7 +343,7 @@ def _warn_short(short: list[tuple[str, Path, list[str]]]) -> None:
     _emitting.active = True  # the warning is itself formatted through the masker
     try:
         for kind, path, sources in short:
-            _logger.warning(
+            _logger.warning(  # nosemgrep — names an envelope, kind and field; never the value (masker-6)
                 "[e7b2] secret masker: envelope %s (kind %s) field %s holds a value shorter than %d characters; "
                 "it is masked wherever it appears. If the field is not secret, mark it "
                 '"x-tap-secret": false in the kind\'s data schema (req-tap-cares-secrets-masker-6)',

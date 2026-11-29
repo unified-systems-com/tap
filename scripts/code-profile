@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Profile TAP's tracked code by module and kind at a commit: running code excluding tests, test code,
+# migrations, templates, specs, docs, and the largest files.
+#
+# It reads git, not the disk (`git ls-tree` + `git cat-file --batch`), so untracked files, .venv,
+# node_modules and uncommitted edits never count, and any past commit profiles without a checkout.
+# The same commit gives byte-identical output.
+#
+# Usage:
+#   scripts/code-profile                       # human report for HEAD
+#   scripts/code-profile --rev v0.5.0          # any commit, tag or branch
+#   scripts/code-profile --json > profile.json # snapshot: schema_version + commit sha
+#   scripts/code-profile --compare v0.4.0      # per-module deltas, v0.4.0 -> HEAD
+#   scripts/code-profile --top 40              # list more of the largest files
+#
+# Implementation: stdlib-only, runs on the host — see tap/code_profile.py.
+# Spec: specs/spec-dev-code-profile.md. Procedure: tap/skills/code-profile/SKILL.md.
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+exec "$REPO_ROOT/scripts/py" -m tap.code_profile "$@"
