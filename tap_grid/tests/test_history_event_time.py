@@ -254,7 +254,10 @@ class TestWindowSearch:
                 constraints = connection.introspection.get_constraints(cursor, table)
                 assert any(c["index"] and c["columns"] == ["event_start"] for c in constraints.values()), table
 
-        query = PgNode.history.filter(overlapping(_utc(2026, 6, 1), _utc(2026, 7, 1))).values("history_id")
+        # No ordering: the history manager orders by history_date, whose index then competes with
+        # event_start's by saving a sort, and which one the planner takes depends on the worker's
+        # table statistics (PR# 1409 - tap core_ci line). The window filter alone is what this proves.
+        query = PgNode.history.filter(overlapping(_utc(2026, 6, 1), _utc(2026, 7, 1))).order_by().values("history_id")
         sql, params = query.query.sql_with_params()
         with transaction.atomic(), connection.cursor() as cursor:
             cursor.execute("SET LOCAL enable_seqscan = off")

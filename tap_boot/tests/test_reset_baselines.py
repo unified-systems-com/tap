@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess  # nosec B404 — this interpreter + manage.py, no shell
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -63,9 +66,32 @@ def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry(
     }
     for target in targets:
         assert [p.name for p in target.chain()] == [f"{BASELINE}.py"], target.label
-    assert reset_baselines.verify(targets) == []
+    beside_the_models = [p for p in reset_baselines.verify(targets) if not p.startswith("makemigrations")]
+    assert beside_the_models == []
     labels = {t.label for t in targets}
     assert reset_baselines.effects(reset_baselines._chain_migrations(labels)) == []
+    # The models-versus-chain half runs in a fresh process, as scripts/reset-baselines does: other
+    # suites register throwaway models under core labels in this one (tap_grid/tests/test_validation.py
+    # defines _DateSchemaModel and others as tap_grid models), which an in-process makemigrations
+    # reads as new models once they have run (PR# 1409 - tap core_ci line, worker order).
+    assert _makemigrations_check_in_a_fresh_process(sorted(labels)) == ""
+
+
+def _makemigrations_check_in_a_fresh_process(labels: list[str]) -> str:
+    """``makemigrations --check --dry-run`` for ``labels`` in a new interpreter; its output when not clean."""
+    from django.db import connection
+
+    db = connection.settings_dict
+    url = f"postgres://{db['USER']}:{db['PASSWORD']}@{db['HOST']}:{db['PORT']}/{db['NAME']}"
+    done = subprocess.run(  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — this interpreter, manage.py and app labels, no shell
+        [sys.executable, "manage.py", "makemigrations", "--check", "--dry-run", *labels],
+        cwd=reset_baselines.REPO_ROOT,
+        env={**os.environ, "DATABASE_URL": url},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return "" if done.returncode == 0 else done.stdout + done.stderr
 
 
 @pytest.mark.spec("req-boot-reset-baselines-1")
