@@ -1055,8 +1055,11 @@ jobs:
             > dependency-closure.cdx.json
           # Gone before the plugin's tests run: a second copy of core inside the tree /app
           # mounts is nothing those tests (or an after-tests command) should ever see. The shared
-          # actions' checkout goes with it; nothing after this step calls one.
-          rm -rf .tap-ci-tooling .tap-ci-actions
+          # actions' checkout (.tap-ci-actions, action YAML only) stays to the end of the job:
+          # GitHub re-reads each composite's action.yml from it to run that action's post steps
+          # (setup-python's and setup-buildx's, inside setup-repo-python and ci-web-image), so
+          # removing it here turned every v0.6.2 plugin-ci run red after green tests (tap#1432).
+          rm -rf .tap-ci-tooling
           # jq, not python3: this runs on the RUNNER, whose system interpreter is older than
           # the repo's (req-dev-localexec-runner-interpreter).
           jq -e '"\(.metadata.component.name): \(.components | length) package(s) in scope"' dependency-closure.cdx.json
