@@ -277,6 +277,24 @@ class TestConfigurationState:
         assert form_class is not None and form_class.settings_plan is not None
         assert RunConfigurationEditorDescriptor().get_editor_initial(cfg)["settings__label"] == "prod"
 
+    @pytest.mark.spec("req-tap-cares-runconfig-schema-migration-7")
+    def test_an_editor_save_writes_the_migrated_settings_at_the_current_version(self, components):
+        """Opening writes nothing; a save, even of the name alone, writes what the form showed at the current version."""
+        cfg = _config()
+        old = {k: v for k, v in VALID.items() if k != "label"} | {"old_label": "prod"}
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings=old, schema_version=1)  # type: ignore[misc]
+        cfg.refresh_from_db()
+        descriptor = RunConfigurationEditorDescriptor()
+        form_class = descriptor.get_form_class(cfg)
+        assert form_class is not None
+        initial = descriptor.get_editor_initial(cfg)
+        form = form_class(data={k: v for k, v in initial.items() if v is not None} | {"name": "renamed"})
+        assert form.is_valid(), form.errors
+        saved = descriptor.handle_save(form, cfg, None)
+        assert (saved.name, saved.settings, saved.schema_version) == ("renamed", VALID, 2)
+        state = configuration_state(saved)
+        assert (state.valid, state.awaits_migration, state.settings) == (True, False, VALID)
+
     def test_invalid_newer_and_unmigratable(self, components):
         cfg = _config()
         RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={"label": "X"}, schema_version=2)  # type: ignore[misc]

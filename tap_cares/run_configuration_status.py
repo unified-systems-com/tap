@@ -266,7 +266,7 @@ def revisions_of(configuration: RunConfiguration) -> QuerySet[Any]:
 def state_of(configuration: RunConfiguration) -> ConfigurationState:
     """Whether `configuration` is valid, contradictory or awaits migration; writes nothing.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@cefb7224481e/87873c985f0d (derivation) — the list and the page judge a
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/87873c985f0d (derivation) — the list and the page judge a
         configuration on its settings migrated in memory, never written.
     """
     from tap_cares.run_configuration import SettingsInvalidError, migrate_settings, validation_errors
