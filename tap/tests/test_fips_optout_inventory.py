@@ -388,6 +388,24 @@ def test_a_lock_without_tap_is_refused() -> None:
 
 
 @SCOPE
+def test_a_forked_name_contributes_every_record_and_an_unknown_reference_refuses() -> None:
+    forked = {
+        "package": [
+            {"name": "tap", "dependencies": [{"name": "lib"}], "dependency-groups": {"dev": [{"name": "pytest"}]}},
+            {"name": "lib", "version": "1", "dependencies": [{"name": "old-dep"}]},
+            {"name": "lib", "version": "2", "dependencies": [{"name": "new-dep"}]},
+            {"name": "old-dep"},
+            {"name": "new-dep"},
+            {"name": "pytest"},
+        ]
+    }
+    assert crypto_bom.core_locked_closure(forked) == {"lib", "old-dep", "new-dep", "pytest"}
+    dangling = {"package": [{"name": "tap", "dependencies": [{"name": "ghost"}]}]}
+    with pytest.raises(ValueError, match="ghost"):
+        crypto_bom.core_locked_closure(dangling)
+
+
+@SCOPE
 def test_an_unreadable_lock_widens_the_inventory(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(crypto_bom, "_dependency_source_roots", lambda: (tmp_path,))
     assert crypto_bom._core_dependency_source_roots(tmp_path / "missing.lock") == (tmp_path,)
@@ -406,3 +424,5 @@ def test_the_installed_core_closure_is_read_from_the_lock() -> None:
     roots = crypto_bom._core_dependency_source_roots()
     assert any("/django/" in str(r) for r in roots), "django is core's and must be inventoried"
     assert not any("/tap_plugin/" in str(r) or "/botocore/" in str(r) for r in roots)
+    found = {f.artifact for f in crypto_bom._optout_findings(roots) if f.provider == FIPS_OPT_OUT}
+    assert any("django/db/backends/utils.py" in a for a in found), "a reviewed core-dependency opt-out is still found"

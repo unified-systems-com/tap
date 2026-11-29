@@ -640,27 +640,39 @@ def _norm_dist(name: str) -> str:
 def core_locked_closure(lock: dict[str, Any]) -> set[str]:
     """The distributions TAP itself locks: the `tap` package's dependencies, every one of its
     dependency groups, and the extras those entries ask for, closed transitively over `uv.lock`.
-    A plugin, and anything only a plugin pulls in, is not in it (req-fips-optout-inventory-6)."""
-    packages = {_norm_dist(p["name"]): p for p in lock.get("package", [])}
-    tap = packages.get("tap")
-    if tap is None:
+    A plugin, and anything only a plugin pulls in, is not in it (req-fips-optout-inventory-6).
+
+    Every reading errs wide: a name locked more than once (a resolver fork) contributes the union
+    of all its records, and both spellings of the group table are read. A reference to a package
+    the lock does not hold raises, so the caller widens the scan to every installed distribution
+    rather than treating the unknown package as a leaf."""
+    packages: dict[str, list[dict[str, Any]]] = {}
+    for record in lock.get("package", []):
+        packages.setdefault(_norm_dist(record["name"]), []).append(record)
+    if "tap" not in packages:
         raise ValueError("uv.lock has no `tap` package")
-    pending: list[dict[str, Any]] = list(tap.get("dependencies", []))
-    for group in tap.get("dev-dependencies", {}).values():
-        pending.extend(group)
+    pending: list[dict[str, Any]] = []
+    for tap in packages["tap"]:
+        pending.extend(tap.get("dependencies", []))
+        for key in ("dev-dependencies", "dependency-groups"):
+            for group in tap.get(key, {}).values():
+                pending.extend(group)
     closure: set[str] = set()
     expanded: set[tuple[str, str]] = set()
     while pending:
         entry = pending.pop()
         name = _norm_dist(entry["name"])
-        package = packages.get(name, {})
+        if name not in packages:
+            raise ValueError(f"uv.lock references {name!r} but locks no such package")
         if name not in closure:
             closure.add(name)
-            pending.extend(package.get("dependencies", []))
+            for record in packages[name]:
+                pending.extend(record.get("dependencies", []))
         for extra in entry.get("extra", []):
             if (name, extra) not in expanded:
                 expanded.add((name, extra))
-                pending.extend(package.get("optional-dependencies", {}).get(extra, []))
+                for record in packages[name]:
+                    pending.extend(record.get("optional-dependencies", {}).get(extra, []))
     return closure
 
 
