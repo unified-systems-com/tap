@@ -32,6 +32,7 @@ from tap.guards.base import REPO_ROOT
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 PLUGIN_CI = WORKFLOWS / "plugin-ci.yml"
 PLUGIN_NIGHTLY = WORKFLOWS / "plugin-nightly.yml"
+OWNER_ISSUE = WORKFLOWS / "owner-issue.yml"
 RELEASE_TAGS = WORKFLOWS / "publish-release-tags.yml"
 ACTIONS = REPO_ROOT / ".github" / "actions"
 WEB_IMAGE_ACTION = ACTIONS / "ci-web-image" / "action.yml"
@@ -249,16 +250,23 @@ def test_the_reusable_nightlys_reporter_cannot_be_steered(plugin_nightly: dict[s
     in the body THIS job wrote together with the authoring bot, never by a title anyone can
     choose — otherwise a stranger's issue gets closed or commented on by the bot.
     """
-    job = plugin_nightly["jobs"]["owner-issue"]
+    caller = plugin_nightly["jobs"]["owner-issue"]
+    assert caller["uses"] == "./.github/workflows/owner-issue.yml", "the one shared reporter (tap#1421)"
+    assert caller["with"]["concurrency_group"] == "tap-plugin-nightly-owner-issue-${{ github.repository }}", (
+        "one caller must not serialise another"
+    )
+    assert caller["with"]["marker"] == "<!-- tap-plugin-nightly-owner-issue -->"
+    job = _load(OWNER_ISSUE)["jobs"]["owner-issue"]
     script = "\n".join(step.get("run", "") for step in _steps(job))
 
     assert "--limit" in script, "a listing with no limit silently truncates and files a duplicate"
     assert '-ge "$LIMIT"' in script, "hitting the limit is an UNKNOWN answer and must refuse, not guess"
-    assert job["concurrency"]["cancel-in-progress"] is False
-    assert "${{ github.repository }}" in job["concurrency"]["group"], "one caller must not serialise another"
+    assert job["concurrency"] == {"group": "${{ inputs.concurrency_group }}", "cancel-in-progress": False}
 
     assert ".author.login" in script and "contains($m)" in script
+    assert ".author.is_bot == true" in script, "the copy that lacked it is the drift D9 removed"
     assert ".title ==" not in script, "the title is not this job's to own — see the docstring"
+    assert '.fork)" = "true"' in script, "a fork has issues off and is not the owner"
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-12")
@@ -287,7 +295,9 @@ def test_the_reusable_nightly_probes_core_main(plugin_nightly: dict[str, Any]) -
     assert main["with"]["harness_ref"] == "main"
     owner = plugin_nightly["jobs"]["owner-issue"]
     assert owner["needs"] == ["main", "latest", "migrations"]
-    assert "$MAIN_RESULT" in "\n".join(step.get("run", "") for step in _steps(owner))
+    assert owner["with"]["result"] == "${{ needs.main.result }}"
+    assert owner["with"]["secondary_result"] == "${{ needs.migrations.result }}"
+    assert owner["with"]["fail_on_red"] is True
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-16")
@@ -1012,18 +1022,25 @@ def test_the_nightly_runs_the_migrations_row_against_core_main(plugin_nightly: d
 
 
 def _owner_issue(
-    tmp_path: Path, plugin_nightly: dict[str, Any], *, main: str, migrations: str, open_issue: bool = False
+    tmp_path: Path,
+    plugin_nightly: dict[str, Any],
+    *,
+    main: str,
+    migrations: str,
+    open_issue: bool = False,
+    fork: bool = False,
 ) -> tuple[int, str, str]:
-    """Run the owner-issue step under a stand-in `gh` and `jq`: not a fork, writes logged, and either no
-    open owner issue or one (number 7) that an earlier red night filed."""
-    script = "\n".join(step.get("run", "") for step in _steps(plugin_nightly["jobs"]["owner-issue"]))
+    """Run the shared owner-issue script, with plugin-nightly's inputs, under a stand-in `gh` and `jq`:
+    writes logged, and either no open owner issue or one (number 7) that an earlier red night filed."""
+    script = "\n".join(step.get("run", "") for step in _steps(_load(OWNER_ISSUE)["jobs"]["owner-issue"]))
+    caller = plugin_nightly["jobs"]["owner-issue"]["with"]
     fake = tmp_path / "bin"
     fake.mkdir()
     log = tmp_path / "gh.log"
     (fake / "gh").write_text(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
-        '  "api repos/"*) echo false ;;\n'
+        f'  "api repos/"*) echo {str(fork).lower()} ;;\n'
         '  "issue list") echo "[]" ;;\n'
         '  *) echo "$*" >> "$GH_LOG" ;;\n'
         "esac\n"
@@ -1044,18 +1061,29 @@ def _owner_issue(
         "GITHUB_SERVER_URL": "https://github.example",
         "GITHUB_REPOSITORY": "owner/plugin",
         "GITHUB_RUN_ID": "1",
-        "MAIN_RESULT": main,
-        "LATEST_RESULT": "success",
-        "MIGRATIONS_RESULT": migrations,
+        "RESULT": main,
+        "SECONDARY_RESULT": migrations,
+        "SECONDARY_NAME": caller["secondary_name"],
         "TITLE": "Nightly red vs core main",
         "ASSIGNEE": "",
-        "MARKER": "<!-- tap-plugin-nightly-owner-issue -->",
+        "MARKER": caller["marker"],
+        "SUBJECT": caller["subject"],
+        "HEADLINE": caller["headline"],
+        "EXPLANATION": caller["explanation"],
+        "DETAIL": f"latest release row: success; migrations row: {migrations}",
+        "FAIL_ON_RED": "true",
         "LIMIT": "1000",
     }
     done = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed workflow step's own body under a stub gh IS the test; argv list, no shell, PATH leads with a temp stub dir
         ["bash", "-c", script], env=env, capture_output=True, text=True, check=False
     )
     return done.returncode, log.read_text() if log.exists() else "", done.stderr
+
+
+def test_a_fork_files_nothing_and_stays_green(tmp_path: Path, plugin_nightly: dict[str, Any]) -> None:
+    code, writes, stderr = _owner_issue(tmp_path, plugin_nightly, main="failure", migrations="success", fork=True)
+    assert code == 0, stderr
+    assert writes == ""
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-17")

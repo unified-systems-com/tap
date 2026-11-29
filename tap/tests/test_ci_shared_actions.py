@@ -303,3 +303,65 @@ def test_the_template_action_runs_the_one_build_command(tmp_path: Path, backgrou
 def test_a_bad_background_value_fails(tmp_path: Path) -> None:
     done = _run(_body("ci-test-template"), tmp_path, {"docker": _TEMPLATE_DOCKER}, {"BACKGROUND": "yes", "STUB_LOG": "/dev/null"})
     assert done.returncode == 1 and "::error::ci-test-template:" in done.stdout
+
+
+# --------------------------------------------------------------------------- #
+# owner-issue.yml (a reusable workflow, not an action: see its header)
+# --------------------------------------------------------------------------- #
+
+_OWNER_GH = """#!/bin/sh
+case "$1 $2" in
+  "api repos/"*) echo false ;;
+  "issue list") echo "[]" ;;
+  *) echo "$*" >> "$GH_LOG" ;;
+esac
+"""
+_OWNER_JQ = """#!/bin/sh
+cat >/dev/null
+for a; do [ "$a" = length ] && { echo 0; exit 0; }; done
+exit 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("result", "code", "files"),
+    [("failure", 0, True), ("success", 0, False), ("cancelled", 0, False), ("skipped", 0, False)],
+)
+def test_core_mains_reporter_files_on_failure_without_failing_itself(
+    tmp_path: Path, result: str, code: int, files: bool
+) -> None:
+    """product-lines passes no second row and fail_on_red: false, which is what its own copy did."""
+    caller = _load(WORKFLOWS / "product-lines.yml")["jobs"]["owner-issue"]["with"]
+    script = _load(WORKFLOWS / "owner-issue.yml")["jobs"]["owner-issue"]["steps"][0]["run"]
+    log = tmp_path / "gh.log"
+    env = {
+        "GH_LOG": str(log),
+        "GITHUB_SERVER_URL": "https://github.example",
+        "GITHUB_REPOSITORY": "unified-systems-com/tap",
+        "GITHUB_RUN_ID": "1",
+        "RESULT": result,
+        "SECONDARY_RESULT": "",
+        "SECONDARY_NAME": "",
+        "TITLE": caller["title"],
+        "MARKER": caller["marker"],
+        "ASSIGNEE": caller["assignee"],
+        "SUBJECT": caller["subject"],
+        "HEADLINE": caller["headline"],
+        "EXPLANATION": caller["explanation"],
+        "DETAIL": "",
+        "FAIL_ON_RED": str(caller["fail_on_red"]).lower(),
+        "LIMIT": "1000",
+    }
+    done = _run(script, tmp_path, {"gh": _OWNER_GH, "jq": _OWNER_JQ}, env)
+    assert done.returncode == code, done.stdout + done.stderr
+    writes = log.read_text() if log.exists() else ""
+    assert ("issue create" in writes) is files
+    if files:
+        assert "--assignee notgeorge" in writes and caller["marker"] in writes
+
+
+def test_the_reporter_refuses_a_marker_that_is_not_an_html_comment(tmp_path: Path) -> None:
+    script = _load(WORKFLOWS / "owner-issue.yml")["jobs"]["owner-issue"]["steps"][0]["run"]
+    done = _run(script, tmp_path, {"gh": _OWNER_GH, "jq": _OWNER_JQ}, {"MARKER": "visible", "GH_LOG": "/dev/null",
+                "GITHUB_SERVER_URL": "x", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"})
+    assert done.returncode == 1 and "must be an HTML comment" in done.stdout

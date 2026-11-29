@@ -1,0 +1,197 @@
+# The nightly owner issue, written ONCE (tap#1421, the 0.5 break plan's D9).
+#
+# A red nightly nobody hears about is the failure tap#367 (plugins) and tap#791 (core main)
+# describe. So a red night files or updates ONE open issue, and the next green night closes it.
+# Two callers, which had drifted apart before this file:
+#   - product-lines.yml `owner-issue`: core main's nightly, keyed on `gate`;
+#   - plugin-nightly.yml `owner-issue`: every plugin repository's nightly, keyed on the `main`
+#     row, with the `migrations` row able to red a night `main` passed.
+# The copy in product-lines matched the author's `is_bot` flag and the copy in plugin-nightly did
+# not; plugin-nightly had the fork exit and product-lines did not. This file keeps both checks.
+#
+# How the job cannot be steered, and why each piece is here (the defects found 2026-09-26 in 15
+# hand-written plugin copies, then designed out of both):
+#   1. `gh issue list` with no `--limit` takes gh's default page of thirty; past it the owner
+#      issue falls off the page and the job files a duplicate every night. Here the limit is
+#      explicit AND hitting it is a hard error: a truncated listing is an UNKNOWN answer.
+#   2. A `concurrency` group (the caller names it), so a slow scheduled run and a dispatch cannot
+#      each see no issue and each file one.
+#   3. The issue is never found by its title, which anyone can choose: then the bot would comment
+#      on, or CLOSE, a stranger's issue. It is found by a hidden marker in the body this job wrote,
+#      together with the authoring bot (login `app/github-actions` AND `is_bot`): the marker alone
+#      is copyable, and the author alone is shared by every bot-filed issue.
+#   4. A fork is not the owner: GitHub creates it with issues off, so listing them fails the job
+#      on every scheduled run of a fork even when the nightly is green. The owner issue is the
+#      upstream repository's to file.
+#
+# It checks out no repository code and runs no action: one inline script, and every value it
+# writes is fixed text, the run URL, or a job result the caller passed — so nothing in the tree
+# under test can reach the `issues: write` token. Inputs reach the script through `env:` only.
+#
+# A reusable workflow, not a composite action, on purpose: `uses: ./.github/workflows/...` in a
+# reusable caller resolves at the caller's own repository and commit (plugin-nightly's pin is
+# this file's pin), and an action would need a checkout to run at all.
+name: owner-issue
+
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: "The verdict job's result (success, failure, cancelled, skipped)."
+        required: true
+        type: string
+      secondary_result:
+        description: >-
+          OPTIONAL. A second row's result that reds the night when `result` is green: failure
+          files the issue, cancelled leaves it as it was (a cancelled run proved nothing).
+        required: false
+        type: string
+        default: ""
+      secondary_name:
+        description: "How the second row is named in the verdict, e.g. `migrations row`. Empty: no second row."
+        required: false
+        type: string
+        default: ""
+      title:
+        description: "The issue's title. Decoration only: the marker identifies it (see the header)."
+        required: true
+        type: string
+      marker:
+        description: "The hidden HTML comment that identifies this caller's owner issue."
+        required: true
+        type: string
+      assignee:
+        description: "OPTIONAL login to assign a new issue to; empty files it unassigned."
+        required: false
+        type: string
+        default: ""
+      concurrency_group:
+        description: "The concurrency group every run of this caller's owner issue shares."
+        required: true
+        type: string
+      subject:
+        description: "What the night tested, for log lines and comments, e.g. `vs core main`."
+        required: true
+        type: string
+      headline:
+        description: "The first sentence of a new issue, completed with ` is **<verdict>**: <run url>`."
+        required: true
+        type: string
+      explanation:
+        description: "The second paragraph of a new issue: what a red here means and who fixes it."
+        required: true
+        type: string
+      detail:
+        description: "OPTIONAL. Appended in parentheses to every comment, e.g. the other rows' results."
+        required: false
+        type: string
+        default: ""
+      fail_on_red:
+        description: "true: a red night also fails this job. Each caller states its own."
+        required: true
+        type: boolean
+
+permissions: {}
+
+jobs:
+  owner-issue:
+    name: file or close the owner issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: ${{ inputs.concurrency_group }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RESULT: ${{ inputs.result }}
+      SECONDARY_RESULT: ${{ inputs.secondary_result }}
+      SECONDARY_NAME: ${{ inputs.secondary_name }}
+      TITLE: ${{ inputs.title }}
+      MARKER: ${{ inputs.marker }}
+      ASSIGNEE: ${{ inputs.assignee }}
+      SUBJECT: ${{ inputs.subject }}
+      HEADLINE: ${{ inputs.headline }}
+      EXPLANATION: ${{ inputs.explanation }}
+      DETAIL: ${{ inputs.detail }}
+      FAIL_ON_RED: ${{ inputs.fail_on_red }}
+      LIMIT: "1000"
+    steps:
+      - name: Red files or updates one issue; green closes it
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          case "$MARKER" in
+            "<!--"*"-->") ;;
+            *) echo "::error::the marker must be an HTML comment, or a filed issue would show it"; exit 1 ;;
+          esac
+
+          # Defect 4: a fork is not the owner.
+          if [ "$(gh api "repos/${GITHUB_REPOSITORY}" --jq .fork)" = "true" ]; then
+            echo "::notice::${GITHUB_REPOSITORY} is a fork; the owner issue is the upstream repository's to file"
+            exit 0
+          fi
+
+          # `gh issue list` reports the Actions bot as `app/github-actions` (the REST API spells
+          # it `github-actions[bot]`). Author AND marker: see defect 3.
+          listed="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit "$LIMIT" \
+            --json number,author,body)"
+          count="$(jq 'length' <<<"$listed")"
+          if [ "$count" -ge "$LIMIT" ]; then
+            echo "::error::$count open issues reached --limit $LIMIT; the owner issue may be past it — refusing to guess"
+            exit 1
+          fi
+          existing="$(jq -r --arg m "$MARKER" '[.[] | select(.author.login == "app/github-actions"
+            and .author.is_bot == true and ((.body // "") | contains($m)))] | sort_by(.number) | .[0].number // empty' \
+            <<<"$listed")"
+
+          # The verdict is `result`, unless a second row failed while it passed: then the night is
+          # red too. A skipped second row (the caller turned it off) leaves the verdict to `result`.
+          # A cancelled one proved nothing, so with `result` green the night is `cancelled`: the
+          # issue neither opens nor closes, or a cancelled run would close an issue a failed one
+          # opened, reading as green again.
+          verdict="$RESULT"
+          if [ -n "$SECONDARY_NAME" ] && [ "$RESULT" = success ]; then
+            if [ "$SECONDARY_RESULT" = failure ]; then
+              verdict="failure ($SECONDARY_NAME)"
+            elif [ "$SECONDARY_RESULT" = cancelled ]; then
+              verdict="cancelled"
+              echo "::warning::the $SECONDARY_NAME finished 'cancelled'; it proved nothing tonight"
+            fi
+          fi
+          detail="${DETAIL:+ ($DETAIL)}"
+
+          case "$verdict" in
+            success)
+              if [ -n "$existing" ]; then
+                gh issue close "$existing" --repo "$GITHUB_REPOSITORY" \
+                  --comment "Green again ($SUBJECT): $run_url$detail."
+              fi
+              echo "$SUBJECT: green$detail"
+              ;;
+            skipped|cancelled)
+              # The run proved nothing either way, so the issue neither opens nor closes. Said
+              # loudly, because a nightly that keeps getting cancelled must not read as green.
+              echo "::warning::$SUBJECT finished '$verdict'; owner issue left as it was"
+              ;;
+            *)
+              if [ -n "$existing" ]; then
+                gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
+                  --body "Still red ($verdict): $run_url$detail."
+              else
+                body="$(printf '%s\n\n%s\n\n%s\n' \
+                  "$HEADLINE is **$verdict**: $run_url${detail}" \
+                  "$EXPLANATION" \
+                  "$MARKER")"
+                if [ -n "$ASSIGNEE" ]; then
+                  gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body" --assignee "$ASSIGNEE"
+                else
+                  gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"
+                fi
+              fi
+              echo "::error::$SUBJECT is $verdict — see $run_url"
+              if [ "$FAIL_ON_RED" = true ]; then exit 1; fi
+              ;;
+          esac
