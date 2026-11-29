@@ -28,6 +28,7 @@ import fnmatch
 import importlib.metadata as importlib_metadata
 import json
 import os
+import re
 import sys
 import tomllib
 from collections.abc import Iterable, Iterator
@@ -634,7 +635,8 @@ def _dependency_source_roots() -> tuple[Path, ...]:
 
 
 def _norm_dist(name: str) -> str:
-    return name.lower().replace("_", "-").replace(".", "-")
+    """PEP 503 canonical form: lower case, every run of `-`, `_` and `.` collapsed to one `-`."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def core_locked_closure(lock: dict[str, Any]) -> set[str]:
@@ -694,7 +696,10 @@ def _core_dependency_source_roots(lock_path: Path = Path("/app/uv.lock")) -> tup
         name = dist.metadata["Name"]
         if not name or _norm_dist(name) not in closure:
             continue
-        for file in dist.files or ():
+        if dist.files is None:
+            # A locked dependency whose files cannot be listed cannot be scoped: scan everything.
+            return _dependency_source_roots()
+        for file in dist.files:
             if file.suffix == ".py":
                 roots.append(Path(str(dist.locate_file(file))))
     return tuple(roots)

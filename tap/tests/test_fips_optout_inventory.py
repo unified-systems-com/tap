@@ -408,6 +408,25 @@ def test_a_forked_name_contributes_every_record_and_an_unknown_reference_refuses
 
 
 @SCOPE
+def test_names_are_canonicalised_as_pep_503_does() -> None:
+    assert crypto_bom._norm_dist("Zope..Interface__x") == "zope-interface-x"
+
+
+@SCOPE
+def test_a_locked_dependency_without_a_file_list_widens_the_inventory(tmp_path, monkeypatch) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text('[[package]]\nname = "tap"\ndependencies = [{ name = "lib" }]\n\n[[package]]\nname = "lib"\n')
+
+    class _NoRecord:
+        metadata = {"Name": "lib"}
+        files = None
+
+    monkeypatch.setattr(crypto_bom.importlib_metadata, "distributions", lambda: [_NoRecord()])
+    monkeypatch.setattr(crypto_bom, "_dependency_source_roots", lambda: (tmp_path,))
+    assert crypto_bom._core_dependency_source_roots(lock) == (tmp_path,)
+
+
+@SCOPE
 def test_an_unreadable_lock_widens_the_inventory(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(crypto_bom, "_dependency_source_roots", lambda: (tmp_path,))
     assert crypto_bom._core_dependency_source_roots(tmp_path / "missing.lock") == (tmp_path,)
