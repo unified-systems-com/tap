@@ -1,5 +1,118 @@
 # Changelog
 
+## [0.6.0](https://github.com/unified-systems-com/tap/compare/v0.5.0...v0.6.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **boot:** refuse code that carries a pre-floor chain before it migrates; seed the canary in core_dev and soak
+* **grid,cares:** each type's record floor is its version at the reset; the links below it go
+* **boot:** reset every in-repository TAP app's migration chain to one 0001_baseline (D4, D13)
+* **plugins:** validate_plugin fails a plugin with no requires_tap or one below the floor (Q90b)
+* **grift:** a GRIFT document at format "0" is refused and nothing reads it; re-export it from a grid at 0.6.0 or later.
+
+### Features
+
+* **boot:** a boot profile brings up its own run configurations (P6) ([9fed0fe](https://github.com/unified-systems-com/tap/commit/9fed0fe281e2f48ef9f34a9228aae886832e2e27))
+* **boot:** a boot profile brings up its own run configurations (P6) ([a2e0704](https://github.com/unified-systems-com/tap/commit/a2e070481de019113491167883adea42f954acfb))
+* **boot:** a versioned populated upgrade fixture, written through the services ([8cb0ed4](https://github.com/unified-systems-com/tap/commit/8cb0ed4c7a5bfa8290a3e7a3279f103b74bfd1e1))
+* **boot:** an upgraded road in tap.schema_parity ([b65d762](https://github.com/unified-systems-com/tap/commit/b65d7629adf3713d9c2fbae5949c4349e0ceda56))
+* **boot:** install.schema_from_models defaults to true for every install (D3) ([26420da](https://github.com/unified-systems-com/tap/commit/26420daaa70cebe8cd6c0ae020c25475dc678806))
+* **boot:** migrations declare the data columns they transform ([7978171](https://github.com/unified-systems-com/tap/commit/7978171847ad439036b5d59b337d5ce42036f7fb))
+* **boot:** one schema preflight refuses a database from before the floor ([b094dc8](https://github.com/unified-systems-com/tap/commit/b094dc8f9088b2959b5218b1b903920cc4711997))
+* **boot:** reset every in-repository TAP app's migration chain to one 0001_baseline (D4, D13) ([0bcfd38](https://github.com/unified-systems-com/tap/commit/0bcfd38e0bcbc1ae0e4105deda5ba2ca11f2e577))
+* **boot:** upgrade fixture v2 carries configurations, revision pins, schedules and runs ([9aa3926](https://github.com/unified-systems-com/tap/commit/9aa3926080d56e696eced294834da8c0bce60de7))
+* **cares,boot:** schedules target a run configuration; configuration seeds checked twice ([4e44ecf](https://github.com/unified-systems-com/tap/commit/4e44ecf67191a2e3d2b4bda33961efbab077908f))
+* **cares,grid:** cares.configure and seed-only writes of not-configurable configurations ([21e0e25](https://github.com/unified-systems-com/tap/commit/21e0e25ff33a8f2a48a3f05c426984f0962d9996))
+* **cares,grid:** one configuration never withdraws or cascades into what another observed ([9603315](https://github.com/unified-systems-com/tap/commit/9603315d57e9d7499a71654d49273ee5b19dd2b2))
+* **cares,grid:** RunConfiguration node, CONFIGURES edge, batch-close checks ([caf5556](https://github.com/unified-systems-com/tap/commit/caf555676b80ea09eba1d057d0ffebb307759d0e))
+* **cares:** a configuration's credential is checked at save and at start; accounts verified ([2f75b80](https://github.com/unified-systems-com/tap/commit/2f75b80a695b0ba80a8429ac56d94a221c0bcee5))
+* **cares:** a run migrates an old configuration revision and pins the new one ([f32a75a](https://github.com/unified-systems-com/tap/commit/f32a75a61146fe668924bcc5cf43c8fce7e8c4e5))
+* **cares:** emitters confirm their account; attempts keep emitter-labelled counts ([1b10f54](https://github.com/unified-systems-com/tap/commit/1b10f54e15836505f6b578aea2b2e8bb6f6bbc46))
+* **cares:** emitters get a self-test, phase 1 of every run, or declare none ([17b762b](https://github.com/unified-systems-com/tap/commit/17b762b6a9228fa07a6e2e0025d61b64ecd2617f))
+* **cares:** every run has a configuration, pinned at start, with the code that ran ([7a2ad7e](https://github.com/unified-systems-com/tap/commit/7a2ad7e9d56b2dc4ee0778fae8bd67aefb9a5fcb))
+* **cares:** readiness takes the configuration; schedule writes gated on every path ([7bff7dc](https://github.com/unified-systems-com/tap/commit/7bff7dcc53a52b27f1aff083e0a3ec822e309381))
+* **cares:** run-configuration declarations, form-safe subset and author helpers ([c49da51](https://github.com/unified-systems-com/tap/commit/c49da5154ef13c292b8cb2926d36806c308e6b0f))
+* **cares:** the configuration service, the arming-write scope, and the sample fixture's seed ([5f1423d](https://github.com/unified-systems-com/tap/commit/5f1423d7ed4be63dd9bc976aa657a8eacee61ef9))
+* **cares:** the emitter primitive: arming per configuration, sends recorded first, mop-up and clean-up ([24bf8cd](https://github.com/unified-systems-com/tap/commit/24bf8cdcfbefa9e4eb3bc6c673ca15a466707e3a))
+* **cares:** two-phase admission, stranded reservations, batch stamps, per-configuration series ([b725b61](https://github.com/unified-systems-com/tap/commit/b725b61042f3b747cae9798090b13d6caec32b79))
+* **compat:** one COMPAT_FLOOR, and plugins refused below it at load, in CI and at release ([e930e8b](https://github.com/unified-systems-com/tap/commit/e930e8b63a91c94c7dbb0c4e4a9b3e24f811a105))
+* **fips:** move both images to Wolfi's openssl-4.0, activate default behind fips=yes, and inventory every FIPS opt-out ([c84db58](https://github.com/unified-systems-com/tap/commit/c84db5889f11558edf9897821b0f42142b5d7125))
+* **fips:** move both images to Wolfi's openssl-4.0, activate default behind fips=yes, and inventory every FIPS opt-out [via ossl4] ([1e03b76](https://github.com/unified-systems-com/tap/commit/1e03b7612266b674fcdc3572c281bf70bb144913))
+* **fips:** record CMVP [#5586](https://github.com/unified-systems-com/tap/issues/5586), so the pinned OpenSSL FIPS provider 3.5.9 is declared validated ([238ca80](https://github.com/unified-systems-com/tap/commit/238ca804ed2a423d1383cb91c1293d00f3b82a90))
+* **fips:** record CMVP [#5586](https://github.com/unified-systems-com/tap/issues/5586), so the pinned OpenSSL FIPS provider 3.5.9 is declared validated [via make-it-fast] ([21e4e52](https://github.com/unified-systems-com/tap/commit/21e4e525af68f90e294030f43d74c4abaac7c36f))
+* **grid,cares:** each type's record floor is its version at the reset; the links below it go ([0564291](https://github.com/unified-systems-com/tap/commit/05642918bf0d4a320fdd6b9e63f60d6eec7f6cdc))
+* **grid:** a type's chain of links starts at its floor, not at version 1 ([fced45c](https://github.com/unified-systems-com/tap/commit/fced45c827e92660ea6103188e93c23682293df3))
+* **grid:** history count equals version, and history is never pruned or backdated ([a37e04e](https://github.com/unified-systems-com/tap/commit/a37e04e1b2033a8702cae0625cd2222accfcc3bd))
+* **grift:** remove the format "0" reader, TAP_REQUIRE_GRIFT_VERSIONS=0 and restamp_grift ([dd7e939](https://github.com/unified-systems-com/tap/commit/dd7e93944f7ad1aa69c8d96d6e28d8286e0a1a8b))
+* **plugins:** validate_plugin fails a plugin with no requires_tap or one below the floor (Q90b) ([f87cb4e](https://github.com/unified-systems-com/tap/commit/f87cb4ea607b8a90ecb4075f6d9fa52485baaeb1))
+* **secrets:** every log handler a library attaches is scrubbed at boot (Q17a) ([8320ca8](https://github.com/unified-systems-com/tap/commit/8320ca8fac5f3acc666b2142c626d0e7893c26f5))
+* **secrets:** mask every secret value in every log line; add a secret-flow ratchet ([d6d0175](https://github.com/unified-systems-com/tap/commit/d6d0175d96cc9083e4daa976193ae4e463fb7810))
+* **secrets:** the masker closes the second sweep's gaps (Q15) ([10c84d3](https://github.com/unified-systems-com/tap/commit/10c84d371d3315e28008d30cbd5b837e1bf1da9d))
+* **secrets:** warn once about a short masked value, naming its field, never the value ([1fc342e](https://github.com/unified-systems-com/tap/commit/1fc342e5980f900545289ffb64f8466f2da7a322))
+* **tooling:** scripts/code-profile, a deterministic size profile of the tree by module and kind ([b6a3030](https://github.com/unified-systems-com/tap/commit/b6a30304e67b7b1b1609af23e44eb622cc02019e))
+* **tooling:** scripts/code-profile, a deterministic size profile of the tree by module and kind [via agent-a08e7204741e29740] ([00d8942](https://github.com/unified-systems-com/tap/commit/00d8942e7c7e22dcca79a093726e854478e6d663))
+
+
+### Bug Fixes
+
+* **boot:** a provisioning failure under abort stops before any seed (Q21b) ([ac00bec](https://github.com/unified-systems-com/tap/commit/ac00bece351e9c60743fc7bb85f60334a294b041))
+* **boot:** refuse code that carries a pre-floor chain before it migrates; seed the canary in core_dev and soak ([a4cd048](https://github.com/unified-systems-com/tap/commit/a4cd048bbf00f1c384a3cd756bf976a9f22c2dce))
+* **boot:** run configurations seed before the collector preflight's live lane ([3ee44b9](https://github.com/unified-systems-com/tap/commit/3ee44b9681b96f4cbb61a1a53a93abe6310b7c85))
+* **boot:** type the reset and fixture v2 code past django-stubs' BaseModel managers ([e7b5b0a](https://github.com/unified-systems-com/tap/commit/e7b5b0a942c65d7957adfc72fed18c233de467ac))
+* **cares:** a re-delivered emitter task sends nothing again; emitter schedules re-enable ([c1e4286](https://github.com/unified-systems-com/tap/commit/c1e42866f0ff7b702e95ec3b6c91454f9bc507ac))
+* **cares:** boot's seed guard judges each plugin once, on the bundles the profile seeds ([bac30d7](https://github.com/unified-systems-com/tap/commit/bac30d7a26701ec065c6976c9b2c4ab03a73283b))
+* **cares:** the default self-test summary names neither a collector nor an emitter ([8309a44](https://github.com/unified-systems-com/tap/commit/8309a44ab400745dfed1806e8bdab986030cc06b))
+* **ci:** the runtime credential scan dumps the run records; spec readers regenerated ([e9e68f5](https://github.com/unified-systems-com/tap/commit/e9e68f5131ebb488cf2fd825d5316468a2b46fbf))
+* **dev:** a fresh Linux spawn's container can write its boot record (Q17b) ([dd6292a](https://github.com/unified-systems-com/tap/commit/dd6292a6d328e6f63794d771749d3804ab964c97))
+* **dev:** a fresh Linux spawn's container can write its boot record (Q17b) ([ab605e9](https://github.com/unified-systems-com/tap/commit/ab605e9a885d92e120a84e714e3d6efa423d1037))
+* **dev:** a nested worktree's PR title names the spawning session, then itself ([f6bc3e4](https://github.com/unified-systems-com/tap/commit/f6bc3e497eef6e71a733e751fcfaa10b7b8adf6b))
+* **dev:** a nested worktree's PR title names the spawning session, then itself [via hard-things.pr-via] ([910993e](https://github.com/unified-systems-com/tap/commit/910993ef81fd6909bad230d972011584b6fe37c7))
+* **fips:** a reviewed opt-out scope carries its count, and long strings are scanned too ([90f37c7](https://github.com/unified-systems-com/tap/commit/90f37c7b4eb46868ef5395fe051ccca877196347))
+* **fips:** answer SonarCloud on tap[#1393](https://github.com/unified-systems-com/tap/issues/1393) — a backtracking-free property-query check, and the build's MD5 probes marked ([36ab9c5](https://github.com/unified-systems-com/tap/commit/36ab9c5dc73105621a14482a9e7e839e3a170c00))
+* **fips:** bind each reviewed opt-out to its code, and inventory dependency tests ([4f2ec6f](https://github.com/unified-systems-com/tap/commit/4f2ec6f22d868c70b6e86e82e59a6be97b29a715))
+* **fips:** bind each reviewed opt-out to its code, and inventory dependency tests [via ossl4] ([8dc5753](https://github.com/unified-systems-com/tap/commit/8dc5753717cd3c25cf1ef86a0c2e7fae5c21aaf0))
+* **fips:** bind each reviewed opt-out with the full SHA-256 of its code ([e1c41ad](https://github.com/unified-systems-com/tap/commit/e1c41addb2d52543f225c839472eda08d9767662))
+* **fips:** bind each reviewed opt-out with the full SHA-256 of its code [via ossl4] ([9e32ac5](https://github.com/unified-systems-com/tap/commit/9e32ac5dce5a4b3f6024e9f5de66539a3b900d0a))
+* **fips:** close round 3 on tap[#1393](https://github.com/unified-systems-com/tap/issues/1393) — the build proof runs in both activations, and the scanner fails closed ([fba9571](https://github.com/unified-systems-com/tap/commit/fba957107463c8238a7db7803e48ff1f73aa8a30))
+* **fips:** parse every property-query clause, so fips!=yes and ?fips=no are opt-outs too ([a73b0b7](https://github.com/unified-systems-com/tap/commit/a73b0b793f203659c608a650ac8b86c9554706ba))
+* **fips:** the opt-out inventory catches every non-True usedforsecurity and reviews one function, not a whole file ([70958da](https://github.com/unified-systems-com/tap/commit/70958dafbeea4319352106d138ab76bb89cee429))
+* **grift:** a document too deep for the schema validator is a refusal, not a RecursionError ([46369f3](https://github.com/unified-systems-com/tap/commit/46369f37ddb14bd592c50167f4a98ddf2151b78c))
+* PR 1401 review round 1, and three findings from the regscale demo boot ([3bace61](https://github.com/unified-systems-com/tap/commit/3bace6197654f408efb1f8e7cc3be1f36f02d779))
+* PR 1401 round 2: the cold-boot canary has a configuration; Codacy ([5b214f6](https://github.com/unified-systems-com/tap/commit/5b214f69d6e86eec29e28dd02f70b05962cb7457))
+* PR 1401 round 3: grid-fixtures' own tests seed the canary; scanners ([0e2f0ce](https://github.com/unified-systems-com/tap/commit/0e2f0ceffddc9580b09ba1e20e99c8fb181ac164))
+* PR 1409 core_ci line: installed plugins are not reset targets; claims re-stamped under 3.14 ([62a34f0](https://github.com/unified-systems-com/tap/commit/62a34f0e37bb9065bee561666f5efce13a3fe578))
+* PR 1409 review round 1: short floors name their release tag; fixture dirs are contained ([d8a6ae5](https://github.com/unified-systems-com/tap/commit/d8a6ae51ed32c89815270fb8bfaf40842fe4268b))
+* **secrets:** route auth, boot and loader error text through the masker ([e99b21c](https://github.com/unified-systems-com/tap/commit/e99b21cc615ffa142dce0c143bef82f8ab3c3d14))
+* **secrets:** run failures store and raise only scrubbed text; the ratchet is strict ([4c8fbad](https://github.com/unified-systems-com/tap/commit/4c8fbad081447da88e19c596c9d1cfa5af547304))
+* **spawn:** host-readiness is Tested now, not excluded; the test's bash call carries its waiver (PR# 1404 - tap review 1) ([6a4ab17](https://github.com/unified-systems-com/tap/commit/6a4ab17108284fc2c3d1d8ab5c14c69ff6a360ac))
+* **spawn:** the layout seatbelt reads the whole worktree list, so a long one can't SIGPIPE the spawn ([98f4864](https://github.com/unified-systems-com/tap/commit/98f48649571c812f06db9b0f0e6a4d7cd4316e9f))
+* **spawn:** the layout seatbelt reads the whole worktree list, so a long one can't SIGPIPE the spawn [via regscale] ([35f4442](https://github.com/unified-systems-com/tap/commit/35f4442b701964e01b58cdd21c2a4db681c6dc2f))
+* **tooling:** annotate code-profile's git subprocess calls for the static scanners ([462b0a7](https://github.com/unified-systems-com/tap/commit/462b0a7a3c41bb9debfa6ad8a6124c9d27d51c8c))
+* **tooling:** skip code-profile's HEAD-profiling tests where git cannot read the repository ([b198f39](https://github.com/unified-systems-com/tap/commit/b198f39062570798c6f3eab9da45974703e1d431))
+* **tooling:** skip code-profile's HEAD-profiling tests where git cannot read the repository [via agent-a08e7204741e29740] ([431ed36](https://github.com/unified-systems-com/tap/commit/431ed364e7964d69f50741bcf8a890e441b73151))
+
+
+### Documentation
+
+* **cares:** the run-configuration spec names its release by what it ships, not 0.5.0 ([7ded5b6](https://github.com/unified-systems-com/tap/commit/7ded5b6ce16acb8e344f23b1f598824acf4ddabc))
+* **cares:** the run-configuration spec names its release by what it ships, not 0.5.0 ([74cfbec](https://github.com/unified-systems-com/tap/commit/74cfbeca4dea3a6bde83c0da9273aa5d7ca98e8a))
+* **fips:** D20 states the certificate lists no vendor-affirmed environments, so Wolfi is neither tested nor affirmed ([e73b310](https://github.com/unified-systems-com/tap/commit/e73b31023baf7d627ef47c5027c43d4633087f5c))
+* **misc:** keep the 0.5.0 Compatibility Break Plan for the record ([0548201](https://github.com/unified-systems-com/tap/commit/0548201a4d4f16d1d90d560b2aaf3b5fead29778))
+* **misc:** keep the 0.5.0 Compatibility Break Plan for the record [via make-it-fast] ([c3b8456](https://github.com/unified-systems-com/tap/commit/c3b845644ef761f087006faddeb2ab548f091cc3))
+* **misc:** label the 0.5 records' review claims as narrative, not evidence ([20ba451](https://github.com/unified-systems-com/tap/commit/20ba45167cb53f62dcc7669263c41d70347d02e9))
+* **misc:** refresh the 0.5 plan snapshot to its final revision, 62 ([e57b41e](https://github.com/unified-systems-com/tap/commit/e57b41e420c7b3f640dffba0b765478cf3ecb3c5))
+* **misc:** refresh the 0.5 plan snapshot to its final revision, 62 [via make-it-fast] ([6253639](https://github.com/unified-systems-com/tap/commit/6253639bc9905db8ee9e003f69ac28c504310836))
+* **misc:** refresh the 0.5 plan snapshot to revision 49, as ruled ([56696d9](https://github.com/unified-systems-com/tap/commit/56696d9fc095d22d5f89913c3a4984442cfc53ee))
+* **misc:** refresh the 0.5 plan to revision 32 and add its two reviews ([abba46f](https://github.com/unified-systems-com/tap/commit/abba46fa84b0e13ca38e09923f3bcd966266afdc))
+* **spec:** req-boot-upgrade-parity, the populated upgrade harness ([a66205e](https://github.com/unified-systems-com/tap/commit/a66205e788a2a6c2e91d91422e90517d32aafba1))
+* **spec:** the reset, the floors, fixture v2; sync fragments and re-stamp moved claims ([aa0da2f](https://github.com/unified-systems-com/tap/commit/aa0da2f8a951177b4eb0a35c97397f81734250d9))
+
+
+### Miscellaneous Chores
+
+* **release:** cut the reset as 0.6.0 ([09831e0](https://github.com/unified-systems-com/tap/commit/09831e0f362b5ac7b9ac4b8889c1f57450559306))
+
 ## [0.5.0](https://github.com/unified-systems-com/tap/compare/v0.4.9...v0.5.0) (2026-11-25)
 
 
