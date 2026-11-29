@@ -1,6 +1,6 @@
 """Build a database schema from the models instead of replaying every migration (tap#1258).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@b68d04348c45/350ccb67d4ad (derivation) — the one
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/350ccb67d4ad (derivation) — the one
     build-from-models routine the boot entrypoint, the cold-boot gate, the test-DB template and
     the per-run test database all use.
 
@@ -27,7 +27,7 @@ What the models cannot carry is not silently dropped (``req-boot-schema-from-mod
 ``RunPython`` is allowed: an audit (tap#1258) found every one in core and the installed plugins,
 and in Django, allauth and the other third-party apps, transforms rows that already exist, which
 on an empty database is none. A future ``RunPython`` that SEEDS rows would be lost here, and that
-is what the nightly parity job (``tap.schema_parity``) exists to catch, with the real migrations
+is what the from-zero parity lane (``tap.schema_parity``) exists to catch, with the real migrations
 from zero that nothing else runs any more.
 """
 

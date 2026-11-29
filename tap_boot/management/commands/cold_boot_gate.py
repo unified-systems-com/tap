@@ -1,6 +1,6 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@4b60e0b8713c/45ffde6a5711 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@c879094afebc/45ffde6a5711 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
 TAP-IMPLEMENTS: req-dev-validation-real-backend@02c4a054f62f/45ffde6a5711 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
@@ -302,7 +302,7 @@ class Command(BaseCommand):
         call_command("createcachetable", verbosity=0)
         # The same choice the entrypoint makes (req-boot-schema-from-models-2): CI and dev
         # stacks build the empty scratch DB from the models; the real migrations from zero
-        # are the nightly parity job's to replay (tap.schema_parity).
+        # are the from-zero parity lane's to replay (tap.schema_parity).
         from tap.preboot import resolve_schema_from_models
 
         if resolve_schema_from_models(self._profile_id).value:

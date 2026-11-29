@@ -32,9 +32,9 @@ services:
     # empty, so this overlay passes nothing unless a caller sets them.
     environment:
       # CI builds an empty database from the models (req-boot-schema-from-models, tap#1258):
-      # every CI database is new, and replaying the migrations from zero is what one nightly
-      # job keeps doing (product-lines.yml `migrations`, which sets this to false). A caller
-      # can still set it false here.
+      # every CI database is new, and replaying the migrations from zero is what one lane keeps
+      # doing, on a trigger and on every release (core-ci.yml `from-zero`, which sets this to
+      # false; tap#1420). A caller can still set it false here.
       TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS: ${TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS:-true}
       TAP_SECRET_SOURCE_DISTS: ${TAP_SECRET_SOURCE_DISTS:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}

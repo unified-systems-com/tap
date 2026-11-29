@@ -1357,7 +1357,7 @@ def resolve_schema_from_models(profile_id: str) -> ResolvedVar:
     anywhere replays the migration history from zero, so an empty database is built from the
     models and every other database is checked against the compatibility floor and migrated
     normally. The profile field or the env override (``TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS``)
-    sets it false, which is how the nightly parity job replays the real migrations. Read by the
+    sets it false, which is how the from-zero parity lane replays the real migrations. Read by the
     entrypoint before it builds the schema and by the cold-boot gate
     (`req-boot-schema-from-models-2`).
     """

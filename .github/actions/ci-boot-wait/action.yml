@@ -23,7 +23,9 @@
 #                    and starts the test-DB template build during the migrate).
 #
 # The job's COMPOSE_FILE, and any boot settings (TAP_BOOT_PROFILE, ...) set as `env:` on the
-# calling step, reach `docker compose` here.
+# calling step, reach `docker compose` here. `working-directory` names the checkout whose stack
+# this is (its compose files and `.env`); the upgrade roads boot an older release's checkout
+# beside the job's own (tap#1420).
 name: ci-boot-wait
 description: "Optionally `docker compose up -d`, then poll the web container until it is ready (or pre-boot is done), failing fast on TAP-ABORT."
 
@@ -55,12 +57,17 @@ inputs:
     description: "Appended to the 'healthy after' line."
     required: false
     default: ""
+  working-directory:
+    description: "The checkout whose stack this is, relative to the workspace (default: the workspace itself)."
+    required: false
+    default: "."
 
 runs:
   using: composite
   steps:
     - name: Boot and wait (${{ inputs.until }})
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         UP: ${{ inputs.up }}
         UNTIL: ${{ inputs.until }}
