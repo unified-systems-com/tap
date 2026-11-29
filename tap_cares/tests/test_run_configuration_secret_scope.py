@@ -75,7 +75,14 @@ class TestDeclaration:
     @pytest.mark.spec("req-tap-cares-runconfig-credential-8")
     @pytest.mark.parametrize(
         ("scopes", "fragment"),
-        [("shared", "tuple of envelope scopes"), ((), "empty"), (("a:b",), "one envelope scope"), (("",), "one")],
+        [
+            ("shared", "tuple of envelope scopes"),
+            (["shared"], "tuple of envelope scopes"),
+            (frozenset({"shared"}), "tuple of envelope scopes"),
+            ((), "empty"),
+            (("a:b",), "one envelope scope"),
+            (("",), "one"),
+        ],
     )
     def test_a_malformed_declaration_is_refused(self, scopes, fragment):
         bad = type("Bad", (OwnScope,), {"SECRET_SCOPES": scopes})

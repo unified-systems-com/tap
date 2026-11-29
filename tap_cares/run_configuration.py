@@ -114,7 +114,7 @@ class Declaration:
     secret_kinds: Mapping[str, dict[str, Any] | None] = field(default_factory=dict)
     # Envelope scopes beyond the component's own plugin scope that a configuration may name, each
     # declared by the class (SECRET_SCOPES); empty: only its own (req-tap-cares-runconfig-credential).
-    secret_scopes: frozenset[str] = frozenset()
+    secret_scopes: frozenset[str] = frozenset()  # TAP-SECRET-FLOW: envelope scope names, never secret material
 
     @property
     def configurable(self) -> bool:
@@ -334,7 +334,7 @@ def check_declaration(cls: type) -> Declaration:
     secret_scopes: frozenset[str] = frozenset()
     if hasattr(cls, "SECRET_SCOPES"):
         raw_scopes = cls.SECRET_SCOPES
-        if isinstance(raw_scopes, str) or not isinstance(raw_scopes, (tuple, list, frozenset, set)):
+        if not isinstance(raw_scopes, tuple):
             problems.append(f"SECRET_SCOPES is {raw_scopes!r}; it must be a tuple of envelope scopes")
         else:
             bad = [s for s in raw_scopes if not isinstance(s, str) or not s or ":" in s]
