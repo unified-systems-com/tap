@@ -48,7 +48,7 @@ if _test_db_template:
 # as applied (tap.pytest_harness), so the database answers like a migrated one (the plugin
 # contract's "every migration applied" check, the migration tests that step back and forth).
 # A template clone (above) already carries both, and the clone's syncdb pass is a no-op.
-# TAP_TEST_MIGRATIONS=1 replays the real migrations instead; the nightly parity job is what
+# TAP_TEST_MIGRATIONS=1 replays the real migrations instead; the from-zero parity lane is what
 # keeps the two schemas equal (tap.schema_parity).
 _test_migrations = os.environ.get("TAP_TEST_MIGRATIONS", "").strip().lower() in {"1", "true", "yes", "on"}
 if not _test_migrations:

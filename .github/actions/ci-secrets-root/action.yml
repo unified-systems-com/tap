@@ -22,12 +22,17 @@ inputs:
     description: "create only: a directory to make inside the root, e.g. tap_plugins."
     required: false
     default: ""
+  working-directory:
+    description: "The checkout whose root this is, relative to the workspace (default: the workspace itself; tap#1420)."
+    required: false
+    default: "."
 
 runs:
   using: composite
   steps:
     - name: Secrets root (${{ inputs.mode }})
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         MODE: ${{ inputs.mode }}
         SUBDIR: ${{ inputs.subdir }}

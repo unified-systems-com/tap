@@ -63,14 +63,17 @@ def _run(body: str, tmp_path: Path, stubs: dict[str, str], env: dict[str, str]) 
 # ci-boot-wait
 # --------------------------------------------------------------------------- #
 
-# The bound and poll interval each caller had before D9, as (minutes, seconds). Changing one is
-# George's call (tap#1421); this table is where that change shows.
+# The bound and poll interval of each wait, as (minutes, seconds), in the order the job runs them.
+# Changing one is George's call (tap#1421); this table is where that change shows. The from-zero
+# lane is product-lines' `migrations` job moved into core-ci.yml with its values (tap#1420); the
+# upgrade lane's two boots copy cold-boot's.
 BOOT_WAIT_LIMITS = {
-    ("core-ci.yml", "line"): ("15", "3"),
-    ("core-ci.yml", "cold-boot"): ("15", "3"),
-    ("product-lines.yml", "migrations"): ("30", "3"),
-    ("api-fuzz.yml", "api-fuzz"): ("10", "3"),
-    ("product-health.yml", "boot-and-check"): ("15", "10"),
+    ("core-ci.yml", "line"): [("15", "3")],
+    ("core-ci.yml", "cold-boot"): [("15", "3")],
+    ("core-ci.yml", "from-zero"): [("30", "3")],
+    ("core-ci.yml", "upgrade"): [("15", "3"), ("15", "3")],
+    ("api-fuzz.yml", "api-fuzz"): [("10", "3")],
+    ("product-health.yml", "boot-and-check"): [("15", "10")],
 }
 
 
@@ -81,9 +84,25 @@ def test_every_boot_wait_caller_keeps_its_own_limit() -> None:
         inputs = step["with"]
         seen.setdefault((workflow, job), []).append((str(inputs["timeout-minutes"]), str(inputs["interval-seconds"])))
     plugin = seen.pop(("plugin-ci.yml", "boot-and-test"))
-    assert plugin == [("${{ inputs.boot_and_test_timeout_minutes }}", "10")] * 2, "both plugin waits: the job's timeout"
-    assert {key: values[0] for key, values in seen.items()} == BOOT_WAIT_LIMITS
-    assert all(len(values) == 1 for values in seen.values())
+    # The upgrade road's release boot, then the two waits every road has: all on the job's timeout.
+    assert plugin == [("${{ inputs.boot_and_test_timeout_minutes }}", "10")] * 3, "every plugin wait: the job's timeout"
+    assert seen == BOOT_WAIT_LIMITS
+
+
+def test_a_boot_wait_runs_in_the_checkout_it_names() -> None:
+    """The upgrade roads boot an older release's tree beside the job's own (tap#1420)."""
+    action = _action("ci-boot-wait")
+    assert action["inputs"]["working-directory"]["default"] == "."
+    assert action["runs"]["steps"][0]["working-directory"] == "${{ inputs.working-directory }}"
+    elsewhere = {
+        (workflow, job, step["with"]["working-directory"])
+        for workflow, job, step in _calls("ci-boot-wait")
+        if step["with"].get("working-directory", ".") != "."
+    }
+    assert elsewhere == {
+        ("core-ci.yml", "upgrade", "upgrade-from"),
+        ("plugin-ci.yml", "boot-and-test", "_upgrade-from"),
+    }
 
 
 def test_no_workflow_polls_readiness_by_itself() -> None:
@@ -195,7 +214,8 @@ def test_every_stack_lane_aligns_the_uid_through_the_one_action() -> None:
     assert callers == {
         ("core-ci.yml", "line"),
         ("core-ci.yml", "cold-boot"),
-        ("product-lines.yml", "migrations"),
+        ("core-ci.yml", "from-zero"),
+        ("core-ci.yml", "upgrade"),
         ("api-fuzz.yml", "api-fuzz"),
         ("plugin-ci.yml", "boot-and-test"),
         ("product-health.yml", "boot-and-check"),
@@ -252,11 +272,83 @@ def test_every_secrets_root_caller_states_its_mode() -> None:
     assert modes == [
         ("api-fuzz.yml", "api-fuzz", "create"),
         ("core-ci.yml", "cold-boot", "create"),
+        ("core-ci.yml", "from-zero", "create"),
         ("core-ci.yml", "line", "create"),
+        ("core-ci.yml", "upgrade", "create"),
+        ("core-ci.yml", "upgrade", "create"),
         ("plugin-ci.yml", "boot-and-test", "clear"),
         ("plugin-ci.yml", "boot-and-test", "create"),
-        ("product-lines.yml", "migrations", "create"),
+        ("plugin-ci.yml", "boot-and-test", "create"),
     ]
+
+
+def test_create_makes_the_root_in_the_named_checkout(tmp_path: Path) -> None:
+    """The upgrade roads give the release's tree its own empty root (tap#1420)."""
+    step = _action("ci-secrets-root")["runs"]["steps"][0]
+    assert step["working-directory"] == "${{ inputs.working-directory }}"
+    (tmp_path / "upgrade-from").mkdir()
+    done = _run(_body("ci-secrets-root"), tmp_path / "upgrade-from", {}, {"MODE": "create", "SUBDIR": ""})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "upgrade-from" / "tap_secrets").is_dir() and not (tmp_path / "tap_secrets").exists()
+
+
+# --------------------------------------------------------------------------- #
+# ci-release-images
+# --------------------------------------------------------------------------- #
+
+_PEELED = "c" * 40
+
+
+def _release(tmp_path: Path, frm: str, tag: str, refs: str) -> subprocess.CompletedProcess[str]:
+    stubs = {
+        "gh": f"#!/bin/sh\nprintf '%s\\n' '{tag}'\n",
+        "git": f"#!/bin/sh\ncase \"$1\" in describe) printf '%s\\n' '{tag}' ;; ls-remote) printf '{refs}' ;; esac\n",
+    }
+    (tmp_path / "out").write_text("")
+    (tmp_path / "summary").write_text("")
+    env = {
+        "FROM": frm,
+        "GH_TOKEN": "x",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    return _run(_body("ci-release-images"), tmp_path, stubs, env)
+
+
+@pytest.mark.parametrize("frm", ["latest-release", "previous-release"])
+def test_the_release_resolves_to_the_peeled_commit_of_a_semver_tag(tmp_path: Path, frm: str) -> None:
+    refs = f"{'a' * 40}\\trefs/tags/v0.6.2\\n{_PEELED}\\trefs/tags/v0.6.2^{{}}\\n"
+    done = _release(tmp_path, frm, "v0.6.2", refs)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.2\ncommit={_PEELED}\n"
+
+
+@pytest.mark.parametrize(
+    ("frm", "tag", "says"),
+    [
+        ("", "v0.6.2", "from must be latest-release or previous-release"),
+        ("main", "v0.6.2", "from must be latest-release or previous-release"),
+        ("latest-release", "v0.6.2-rc1", "is not vX.Y.Z"),
+        ("latest-release", "main", "is not vX.Y.Z"),
+    ],
+)
+def test_the_release_must_be_declared_and_a_semver_tag(tmp_path: Path, frm: str, tag: str, says: str) -> None:
+    done = _release(tmp_path, frm, tag, "")
+    assert done.returncode == 1 and says in done.stdout
+    assert (tmp_path / "out").read_text() == ""
+
+
+def test_a_tag_naming_no_commit_is_refused(tmp_path: Path) -> None:
+    done = _release(tmp_path, "latest-release", "v0.6.2", "")
+    assert done.returncode == 1 and "does not name a commit" in done.stdout
+
+
+def test_release_images_are_pulled_by_verified_digest_only() -> None:
+    pull = _body("ci-release-images", 1)
+    assert '--source-digest "$COMMIT"' in pull and "--deny-self-hosted-runners" in pull
+    assert 'docker pull --quiet "$image@$index"' in pull
+    assert "sha256sum" in pull, "the digest is hashed from the served bytes, not read off a field"
+    assert "build" not in pull.replace("buildx", ""), "no fallback: a missing release image fails"
 
 
 # --------------------------------------------------------------------------- #
@@ -408,7 +500,10 @@ def test_setup_repo_python_derives_the_version_from_pyproject() -> None:
     callers = sorted((workflow, job) for workflow, job, _ in _calls("setup-repo-python"))
     assert callers == [
         ("plugin-ci.yml", "boot-and-test"),
+        # tap.ci_triggers, the migration jobs' triggers (tap#1420).
+        ("plugin-nightly.yml", "migration-triggers"),
         ("product-lines.yml", "pins"),
         ("product-lines.yml", "pr-title"),
         ("product-lines.yml", "rids"),
+        ("product-lines.yml", "setup"),
     ]

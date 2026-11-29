@@ -370,17 +370,21 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         enforced_by="`.github/workflows/core-ci.yml` `line`, called by `product-lines.yml` `line`; `tap/tests/test_core_ci_profile.py`",
     ),
     DeclaredSurface(
-        surface="Release candidate passes core_ci (a version tag requires the core_ci line + cold-boot)",
+        surface="Release candidate passes core_ci (a version tag requires the core_ci line, cold-boot, from-zero and upgrade lanes)",
         rid="req-dev-validation-product-line-lanes-11",
-        cadence="Per-release-tag (`publish-release-tags.yml` `core-ci-line` + `core-ci-cold-boot`, before `candidate` and `retag`)",
+        cadence=(
+            "Per-release-tag (`publish-release-tags.yml` `core-ci-line`, `core-ci-cold-boot`, `core-ci-from-zero` and "
+            "`core-ci-upgrade`, before `candidate` and `retag`)"
+        ),
         status=(
             "CI-guarded (fail-closed at release) — the same `core-ci.yml` definition every PR runs, on the tag's "
             "commit; a tap release gates on core only, never on a product or a plugin union (tap#638)"
         ),
         enforced_by=(
             "`.github/workflows/core-ci.yml` (one definition, `lane` input; unknown lane fails in `lane-check`); "
-            "`tap/tests/test_product_lines_gate.py` asserts the release calls both lanes on `github.ref` and that "
-            "`candidate`/`retag` need them (tag-push workflows cannot run on PR CI)"
+            "`tap/tests/test_product_lines_gate.py` asserts the release calls all four lanes on `github.ref`, the "
+            "upgrade from `previous-release`, and that `candidate`/`retag` need them (tag-push workflows cannot run "
+            "on PR CI)"
         ),
     ),
     DeclaredSurface(

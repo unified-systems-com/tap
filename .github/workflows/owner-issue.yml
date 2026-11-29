@@ -5,7 +5,7 @@
 # Two callers, which had drifted apart before this file:
 #   - product-lines.yml `owner-issue`: core main's nightly, keyed on `gate`;
 #   - plugin-nightly.yml `owner-issue`: every plugin repository's nightly, keyed on the `main`
-#     row, with the `migrations` row able to red a night `main` passed.
+#     row, with the migration rows' verdict able to red a night `main` passed.
 # The copy in product-lines matched the author's `is_bot` flag and the copy in plugin-nightly did
 # not; plugin-nightly had the fork exit and product-lines did not. This file keeps both checks.
 #
@@ -48,7 +48,7 @@ on:
         type: string
         default: ""
       secondary_name:
-        description: "How the second row is named in the verdict, e.g. `migrations row`. Empty: no second row."
+        description: "How the second row is named in the verdict, e.g. `migration rows`. Empty: no second row."
         required: false
         type: string
         default: ""
