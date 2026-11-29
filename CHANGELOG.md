@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.6.2](https://github.com/unified-systems-com/tap/compare/v0.6.1...v0.6.2) (2026-11-29)
+
+
+### Features
+
+* **cares:** run-configuration reads and the generic typed form for the web surfaces ([5d61a22](https://github.com/unified-systems-com/tap/commit/5d61a224f957e2119354f3c1327cd5bada4a6eb5))
+* **cares:** run-configuration reads and the generic typed form for the web surfaces (+1 more) [via cares-config] ([47cc6a1](https://github.com/unified-systems-com/tap/commit/47cc6a19976ec6f3c90945da9fb326058fbd57f1))
+* **cares:** spec the web-surface reads and the form-drawable rule; type and claim them ([5fde5de](https://github.com/unified-systems-com/tap/commit/5fde5de7a5bb7779f30814c5d56155e4b8afa064))
+
+
+### Bug Fixes
+
+* **cares:** run-config form falls back on any malformed oneOf; spec web-4/-6 status ([d26b0a5](https://github.com/unified-systems-com/tap/commit/d26b0a5c0ede0ea22525bcc5052e58c48c46a3ec))
+* **cares:** run-config form refuses non-finite numbers in list and map fields ([037d5b8](https://github.com/unified-systems-com/tap/commit/037d5b8b6b502f82d28f7f40d909edd4ac39417a))
+* **sbom:** the tap-web OpenSSL canary names Wolfi's openssl-4.0 package ([5d16b73](https://github.com/unified-systems-com/tap/commit/5d16b73ac429fd5e88ada17b7eafe832319a7076))
+* **sbom:** the tap-web OpenSSL canary names Wolfi's openssl-4.0 package [via hard-things.sbomssl] ([328396e](https://github.com/unified-systems-com/tap/commit/328396e60033ffabfa66669106290cebf6f4433c))
+
+
+### Documentation
+
+* **spec:** CARES administrivia surfaces for run configurations ([8f6f4d9](https://github.com/unified-systems-com/tap/commit/8f6f4d954fa3bf22c9118311b12e9837a6ee6fcb))
+
 ## [0.6.1](https://github.com/unified-systems-com/tap/compare/v0.6.0...v0.6.1) (2026-11-29)
 
 
