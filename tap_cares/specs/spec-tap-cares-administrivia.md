@@ -26,7 +26,7 @@ This surface is intentionally human-triggered. Pressing a Run button is explicit
 | req-tap-cares-administrivia-homepage | [CARES Homepage](#cares-homepage) | Implemented | Overview page for CARES subsystem status, starting with collectors |
 | req-tap-cares-administrivia-collector-table | [Collector Table](#collector-table) | Implemented | Table listing available collectors and their latest run state |
 | req-tap-cares-administrivia-collector-readiness | [Collector Readiness Display](#collector-readiness-display) | Proposed | CARES surfaces collector self-test status and doc-linked next steps |
-| req-tap-cares-administrivia-manual-run | [Manual Collector Execution](#manual-collector-execution) | Implemented | Human-triggered run action calls `run_collection()` |
+| req-tap-cares-administrivia-manual-run | [Manual Collector Execution](#manual-collector-execution) | In Development | Human-triggered Run per run configuration calls `run_collection()` with that configuration and a client idempotency key |
 | req-tap-cares-administrivia-htmx-trigger | [HTMX Trigger Surface](#htmx-trigger-surface) | Implemented | v0 browser POST path for manual collector execution |
 | req-tap-cares-administrivia-collector-detail | [Collector Detail Page](#collector-detail-page) | Implemented | Collector-specific page with metadata and run history |
 | req-tap-cares-administrivia-run-observability | [Run Observability](#run-observability) | Implemented | Display timestamps, status, errors, task IDs, and GRIFT batch correlation |
@@ -34,6 +34,10 @@ This surface is intentionally human-triggered. Pressing a Run button is explicit
 | req-tap-cares-administrivia-schedule-table | [Schedule Table](#schedule-table) | Implemented | Schedules panel on the CARES homepage, alongside the collectors panel |
 | req-tap-cares-administrivia-schedule-detail | [Schedule Detail Page](#schedule-detail-page) | Implemented | Schedule-specific page with configuration, target, and fire history |
 | req-tap-cares-administrivia-fire-history | [Fire History](#fire-history) | Implemented | Per-schedule fire log surfaced on the detail page |
+| req-tap-cares-administrivia-configuration-list | [Run Configuration List](#run-configuration-list) | In Development | Every configuration of every collector and emitter, with validity and run status |
+| req-tap-cares-administrivia-configuration-page | [Run Configuration Page](#run-configuration-page) | In Development | One configuration: settings, secret ref, flags, revisions, the runs that used it |
+| req-tap-cares-administrivia-configuration-edit | [Run Configuration Create And Edit](#run-configuration-create-and-edit) | In Development | Hosts tap_cares's generic typed editor; refusals per field; seeded warning |
+| req-tap-cares-administrivia-job-configuration-column | [Configuration Column On Job Tables](#configuration-column-on-job-tables) | In Development | Each collection job table names the configuration and revision a run used |
 | req-tap-cares-administrivia-api-trigger | [API Trigger Surface](#api-trigger-surface) | Backlog | Future API chokepoint for collector execution requests |
 
 ### Administrivia Ownership
@@ -63,6 +67,7 @@ The administrivia surface must use existing CARES services and models:
 - `tap_cares.services.run_collection()` for manual execution and for Self-test-only runs (via its `run_mode` argument — `full` vs `self_test_only`, per `tap_cares/specs/spec-tap-cares-collector.md` `req-tap-cares-collector-self-test-16`)
 - `CollectionJob.self_test` for the persisted phase-1 readiness result (the surface reads the latest job's value; readiness is never written to the `Collector` node)
 - `CollectionJob --PRODUCED_BATCH--> Batch` edges for imported/skipped GRIFT batch correlation (`tap_grid/specs/spec-grid-edge.md` `req-grid-edge-produced-batch`; there is no `CollectionJob.grift_batches` field per `req-tap-cares-collector-grift-import-6`)
+- `RunConfiguration` and the `tap_cares.services` reads over it (`configuration_states`, `run_status`, `runs_of_configuration`, `configuration_revisions`, `admission_blocker`, `schedule_target`, `configurations_by_id`), and `tap_cares.config_form.RunConfigurationEditorDescriptor` for create and edit (`spec-tap-cares-run-configuration.md`, `req-tap-cares-runconfig-web`)
 - `Schedule` for on-grid recurring policy rows
 - `ScheduleFire` for fire history
 - `SCHEDULED_TARGET` / `HAS_FIRED` / `TRIGGERED_JOB` edges for schedule-target, schedule-fire, and fire-job provenance
@@ -142,7 +147,7 @@ Initial columns:
 | Last Run | latest finished `CollectionJob.status` | `successful`, `failed`, or `never run` |
 | Last Run At | latest finished `CollectionJob.finished_at` | Empty for never run |
 | Summary | latest finished `CollectionJob.summary` | At-a-glance one-liner describing the last run (success or failure); collector-authored on success, count-derived fallback on failure. Empty for collectors that don't set one. |
-| Action | Administrivia panel POST | Self-test button and Manual Run button. Under run configurations both move to one row per configuration, replacing the per-collector Run (`req-tap-cares-runconfig-web-3`) |
+| Action | Administrivia panel POST | One entry per run configuration of the collector, each with its own Self-test and Run buttons; there is no per-collector Run (`req-tap-cares-runconfig-web-3`). The entry names the configuration and links its page; a not-configurable collector's one entry reads "Not configurable". A configurable collector with no configuration shows a link to create one. |
 
 The Status column is distinct from run history. A collector can have a successful previous run and still be `misconfigured` today because a secret file was removed, a binary disappeared, or a required upstream is unreachable. Conversely, a collector can be `ready` even if it has never been run.
 
@@ -215,22 +220,25 @@ The detail page shows the full check list with pass/warn/fail/skip state, messag
 ----
 RID: `req-tap-cares-administrivia-manual-run`
 
-Status: `Implemented`
+Status: `In Development`
 
 Trace: `external` — administrivia plugin (evicted; its panels and shipped tests cite this RID)
 
-The CARES administrivia surface provides a manual Run action for a collector. Under run configurations the Run action is per configuration and passes it to `run_collection`; the per-collector button is replaced (`req-tap-cares-runconfig-web`, `spec-tap-cares-run-configuration.md`).
+The CARES administrivia surface provides a manual Run action **per run configuration**, and a Self-test beside it, on the homepage and on the collector detail page. There is no per-collector Run (amended by `req-tap-cares-runconfig-web-3`, `spec-tap-cares-run-configuration.md`). On the detail page, a collector with exactly one configuration keeps its single prominent header Run, acting on that configuration (`-collector-readiness-8`); with several, each configuration's row carries its own pair.
 
 The Run action is a human-triggered POST. It must:
 
-1. Resolve the target `Collector` by entity ID.
+1. Resolve the target `Collector` by entity ID and take the chosen run configuration's entity ID from the form.
 2. Verify that the collector's registry key resolves to a registered runner.
-3. As a **courtesy** pre-check, read the latest `CollectionJob.self_test` and refuse the click for a non-runnable last-known status (`unconfigured` / `misconfigured` / `error`). This is convenience only — it is a cheap field read, not a fresh live check. The **authoritative** gate is phase 1 of the run itself: even if this courtesy check passes, `run_collection` runs phase-1 self-test and the job ends `FAILED` via the standard failure mode if readiness regressed (`req-tap-cares-collector-self-test-10`).
-4. Call `tap_cares.services.run_collection(collector)` (default `run_mode="full"`).
-5. Return or display the created `CollectionJob`.
-6. Refresh the homepage row or navigate to the collector detail page.
+3. As a **courtesy** pre-check on the detail page, read the latest `CollectionJob.self_test` and refuse the click for a non-runnable last-known status (`unconfigured` / `misconfigured` / `error`). This is convenience only — it is a cheap field read, not a fresh live check. The **authoritative** gate is phase 1 of the run itself (`req-tap-cares-collector-self-test-10`).
+4. Carry the **client-generated idempotency key** the browser minted for that form (`req-tap-cares-runconfig-concurrency-8`): one key per rendered form, kept across a double-click, so a double-click opens one run. A Run request without a key is refused, never run unkeyed.
+5. Call `tap_cares.services.run_collection(collector, run_configuration=<configuration>, idempotency_key=<key>)` (default `run_mode="full"`; Self-test passes `run_mode="self_test_only"`). A configuration that does not configure the collector is refused by the service (`req-tap-cares-runconfig-selection-2`).
+6. Display the created `CollectionJob`; a start refused at the limit comes back as a closed job naming the blocking run, and the flash says so.
+7. Refresh the homepage row or navigate to the collector detail page.
 
-The Run button may guard against obvious duplicate manual runs, such as a collector already showing a `RUNNING` job. The service-layer concurrency policy is `req-tap-cares-runconfig-concurrency` (`spec-tap-cares-run-configuration.md`): declared overlap per component, atomic admission, Run disabled at the limit naming the blocking run, and an idempotency key per request.
+**At the limit.** While a configuration is at its limit, its Run button is disabled and the row names and links the blocking run (`req-tap-cares-runconfig-concurrency-8`), read from `tap_cares.services.admission_blocker`, which is advisory and takes no lock. The service-layer policy is `req-tap-cares-runconfig-concurrency`: declared overlap per component, atomic admission, a refusal recorded and never queued.
+
+**Full refresh** sits beside Run only for a configuration whose component uses watermarks (`req-tap-cares-runconfig-web`). No component can declare watermarks yet (`req-tap-cares-progressive-watermark-9`, Proposed), so the action has no case and is not built; it lands with watermark-9. **Emitter** Run controls are Backlog with the emitter table (`req-tap-cares-v0-emitter-14`).
 
 The UI handler must not create `CollectionJob` nodes or `HAS_COLLECTION_JOB` edges directly. It is an adapter from a browser POST into the CARES execution service. `run_collection()` owns job creation, edge creation, task enqueueing, and concurrency enforcement, and that service must route TAP-managed node and edge creation through the grid service layer.
 
@@ -241,10 +249,13 @@ The UI handler must not create `CollectionJob` nodes or `HAS_COLLECTION_JOB` edg
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-administrivia-manual-run-1 | POST Only | Implemented | Manual execution uses a POST action, not a GET link. | |
+| req-tap-cares-administrivia-manual-run-8 | Run Per Configuration | In Development | The homepage and the collector detail page offer Run and Self-test per run configuration and no per-collector Run; each POST names the configuration and calls `run_collection` with it. | Amends this requirement per `req-tap-cares-runconfig-web-3`. |
+| req-tap-cares-administrivia-manual-run-9 | Idempotency Key Per Request | In Development | Each Run request carries a key the browser minted for its form; two requests with one key open one run; a Run request without a key is refused and opens nothing. | `req-tap-cares-runconfig-concurrency-8`. |
+| req-tap-cares-administrivia-manual-run-10 | Disabled At The Limit | In Development | While `admission_blocker` names a blocking run for a configuration, that configuration's Run is disabled and the row links the blocking run. | Advisory display; the service refuses authoritatively. |
 | req-tap-cares-administrivia-manual-run-2 | Registry Checked | Implemented | UI checks runner availability before enqueuing and surfaces missing runner errors. | |
 | req-tap-cares-administrivia-manual-run-3 | Uses run_collection | Implemented | Manual execution calls `tap_cares.services.run_collection()`. | |
 | req-tap-cares-administrivia-manual-run-4 | Job Visible | Implemented | The resulting `CollectionJob` is visible after the action completes. | |
-| req-tap-cares-administrivia-manual-run-5 | Duplicate Running Guard | Implemented | UI may prevent or warn against starting a second manual run when the collector already has a `RUNNING` job. | The concurrency policy is now `req-tap-cares-runconfig-concurrency`: Run disabled at the limit, naming the blocking run, with an idempotency key per request. |
+| req-tap-cares-administrivia-manual-run-5 | Duplicate Running Guard | Implemented | UI may prevent or warn against starting a second manual run when the collector already has a `RUNNING` job. | Superseded in practice by `-manual-run-9` and `-10`: the idempotency key and Run disabled at the configuration's limit. |
 | req-tap-cares-administrivia-manual-run-6 | No Direct Node Creation In UI | Implemented | The UI handler does not directly create `CollectionJob` nodes or `HAS_COLLECTION_JOB` edges. | Creation belongs to CARES services and the grid service layer. |
 | req-tap-cares-administrivia-manual-run-7 | Readiness Courtesy Check | Proposed | UI reads the latest `CollectionJob.self_test` and refuses the click for a non-runnable last-known status, surfacing the self-test summary/docs links. This is a courtesy gate only; phase-1 of the run is authoritative. | Cross-ref `req-tap-cares-collector-self-test-9` (courtesy) and `-10` (authoritative). |
 
@@ -438,7 +449,7 @@ Initial columns:
 | --- | --- | --- |
 | Name | `Schedule.name` | Row links to `/administrivia/cares/schedule?entity_id=<schedule_entity_id>` |
 | Description | `Schedule.description` | Plain text; gets the dominant horizontal column space, mirroring the collectors table treatment. |
-| Target collector | `SCHEDULED_TARGET` edge → `Collector.name` | Cell is a link to `/administrivia/cares/collector?entity_id=<collector_entity_id>`. Missing target (no edge) renders as a tinted error cell. |
+| Target | `SCHEDULED_TARGET` edge → `RunConfiguration` → the `Collector` it `CONFIGURES`, resolved by `tap_cares.services.schedule_target` | The configuration's name links its page; the collector's name links its detail page. A target that does not resolve renders as a tinted error cell whose title is the resolver's problem line. |
 | Cron | `Schedule.cron_expression` | Code-style badge |
 | Enabled | `Schedule.enabled` | `enabled` / `disabled` pill. Disabled rows are tinted the same way non-ready collector rows are tinted today. |
 | Last fire | latest `ScheduleFire.status` + `scheduled_for` | Status pill (TRIGGERED / SKIPPED / FAILED / PENDING) plus the slot timestamp. Blank for schedules with no fires yet. |
@@ -457,7 +468,7 @@ The table auto-refreshes via a quiet HTMX GET poll every 5 seconds, same pattern
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-administrivia-schedule-table-1 | All Schedules Listed | Implemented | Table includes every on-grid `Schedule` node. | |
-| req-tap-cares-administrivia-schedule-table-2 | Target Linked | Implemented | Each row links to the schedule's target `Collector` detail page via the `SCHEDULED_TARGET` edge. | When the target becomes a `RunConfiguration` (`req-tap-cares-runconfig-selection-1`), the row links to the configuration page. |
+| req-tap-cares-administrivia-schedule-table-2 | Target Linked | In Development | Each row links the schedule's target run configuration's page and the collector it configures (`req-tap-cares-runconfig-selection-1`). | Under the 0.6 `SCHEDULED_TARGET` (to a `RunConfiguration`) the 0.3 panels showed every schedule as having no target. |
 | req-tap-cares-administrivia-schedule-table-3 | Last Fire Summarized | Implemented | Table shows the most recent `ScheduleFire` status, slot, and summary for each schedule. | |
 | req-tap-cares-administrivia-schedule-table-4 | Active Runs Visible | Implemented | Active-run count and `max_active_runs` cap are displayed per row. | |
 | req-tap-cares-administrivia-schedule-table-5 | Row Drilldown | Implemented | Clicking a schedule row opens the schedule detail page. | |
@@ -487,7 +498,7 @@ Required sections:
 
 - **Identity** — name, description, entity_id.
 - **Configuration** — `cron_expression`, `enabled`, `enabled_at`, `max_active_runs`, `last_schedule_fired`.
-- **Target** — link to the `Collector` detail page resolved via `SCHEDULED_TARGET`. If the target collector has no registered runner, surface a "missing runner" callout. If the schedule has no `SCHEDULED_TARGET` edge, surface a "no target" callout.
+- **Target** — the run configuration the schedule targets (`SCHEDULED_TARGET`, `req-tap-cares-runconfig-selection-1`) linked to its page, and the collector it configures linked to its detail page, both resolved by `tap_cares.services.schedule_target`. If the target collector has no registered runner, surface a "missing runner" callout. If the target does not resolve, surface the resolver's problem line.
 - **Fire history** — see [Fire History](#fire-history).
 
 The detail page is read-only in v0, consistent with `req-tap-cares-administrivia-schedule-table-8`. The page also includes a "Back to CARES homepage" link, mirroring the collector detail page footer.
@@ -499,7 +510,7 @@ The detail page is read-only in v0, consistent with `req-tap-cares-administrivia
 | req-tap-cares-administrivia-schedule-detail-1 | Single Schedule Input | Implemented | Page resolves the schedule from a URL-provided `entity_id`. | |
 | req-tap-cares-administrivia-schedule-detail-2 | Identity Block | Implemented | Detail page displays name, description, and entity_id. | |
 | req-tap-cares-administrivia-schedule-detail-3 | Configuration Block | Implemented | Detail page displays cron_expression, enabled, enabled_at, max_active_runs, and last_schedule_fired. | |
-| req-tap-cares-administrivia-schedule-detail-4 | Target Block | Implemented | Detail page surfaces the target collector with a link to its detail page; missing target or missing runner are flagged. | |
+| req-tap-cares-administrivia-schedule-detail-4 | Target Block | In Development | Detail page surfaces the target run configuration and the collector it configures, each linked; an unresolved target or a missing runner is flagged with the reason. | |
 | req-tap-cares-administrivia-schedule-detail-5 | Fire History Present | Implemented | Detail page includes the fire history table from `req-tap-cares-administrivia-fire-history`. | |
 | req-tap-cares-administrivia-schedule-detail-6 | Read-Only v0 | Implemented | The detail page does not surface enable/disable toggles, configuration edit forms, or delete actions in v0. | |
 | req-tap-cares-administrivia-schedule-detail-7 | Back Link | Implemented | Page includes a footer link back to `/administrivia/cares`. | |
@@ -523,6 +534,7 @@ Columns:
 | Status | `ScheduleFire.status_display` | `TRIGGERED` / `SKIPPED` / `FAILED` / `PENDING` pill. |
 | Missed | `ScheduleFire.missed_count` | Small badge when greater than zero; dash otherwise. |
 | Summary | `ScheduleFire.summary` | Scheduler-authored one-liner. Truncated cell, full text in title attribute. |
+| Configuration | the triggered job's `run_configuration_id` and revision | See [Configuration Column On Job Tables](#configuration-column-on-job-tables). Blank when no job exists. |
 | Job | `TRIGGERED_JOB` edge → `CollectionJob` | For TRIGGERED fires, links to the run detail page (`/administrivia/cares/run?entity_id=<job>`). Blank for SKIPPED / FAILED / PENDING — no underlying job exists. |
 
 The fire history is capped at the most recent 100 fires in v0. Without a retention policy in place yet (see `spec-tap-cares-scheduler.md` Backlog), an every-minute schedule produces 1,440 fires per day; capping at 100 keeps the page usable. The cap is informational, not authoritative — `ScheduleFire` rows continue to accumulate on the grid; the table simply shows the top 100.
@@ -540,6 +552,75 @@ The fire history table is read-only. The Job column hops directly to the existin
 | req-tap-cares-administrivia-fire-history-5 | Job Drilldown | Implemented | TRIGGERED fires include a Job link to the underlying `CollectionJob` run detail page. | |
 | req-tap-cares-administrivia-fire-history-6 | Cap At 100 | Implemented | v0 displays the most recent 100 fires; older fires remain on the grid but are not rendered. | Cap is informational; retention policy is tracked in scheduler backlog. |
 | req-tap-cares-administrivia-fire-history-7 | No Standalone Fire Page | Implemented | v0 does not introduce a per-fire detail page; TRIGGERED fires drill to run detail, non-TRIGGERED fires are fully described by the row. | A standalone fire detail page can be added later if a concrete use case emerges. |
+
+### Run Configuration List
+----
+RID: `req-tap-cares-administrivia-configuration-list`
+
+Status: `In Development`
+
+Hosts the list `req-tap-cares-runconfig-web-1` and `-5` specify, at `/administrivia/cares/configurations` (panel type `cares_run_configuration_list`, bundle `cares-run-configurations`). One row per live configuration of every collector and emitter: component (registry key), name (linked to its page; "Not configurable" for a not-configurable one), description, configurability, stored schema version, valid (with the contradictory / awaits-migration / newer-than-code flag), last successful run, last run's status, and current failure streak. A `seeded` badge marks a configuration whose `seeded_by` is set. The homepage links to it.
+
+**Data loading.** Gryphon cannot express validity, failure streak or admission limits; owner ruling 2026-11-29 (cares-config Q26): panels call tap_cares service functions. The panel calls `configuration_states` and `run_status` and re-derives none of their rules (`req-grid-search-canonical-read-3`).
+
+**Paging.** The list renders every configuration, unpaged, until the owner agrees a page size (no cap is chosen without that ruling).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-administrivia-configuration-list-1 | Every Configuration Listed | In Development | The list shows every live configuration with its component, name, description, configurability, schema version and validity. | `req-tap-cares-runconfig-web-1`. |
+| req-tap-cares-administrivia-configuration-list-2 | Status From Core | In Development | Last success, last status and failure streak are `run_status`'s values, unchanged. | `req-tap-cares-runconfig-web-5`. |
+
+### Run Configuration Page
+----
+RID: `req-tap-cares-administrivia-configuration-page`
+
+Status: `In Development`
+
+Hosts the page `req-tap-cares-runconfig-web-1` specifies, at `/administrivia/cares/configuration?entity_id=<uuid>` (panel type `cares_run_configuration_detail`). It shows the configuration's identity and the component it configures, configurability, schema id and version, `max_concurrent_runs`, the secret **reference** only (never envelope contents), the validity flags and problems `configuration_state` reports, the settings (migrated in memory where they await migration), the revision history (`configuration_revisions`, ordinal by `history_id`, each linking its batch), and every run that used it with the revision each used (`runs_of_configuration`; refusals included, reading "no revision"). An optional `&history_id=<n>` pins a revision: the page shows that revision's settings and secret ref, which is where a job table's configuration link lands (`req-tap-cares-runconfig-web-4`). The runs table is unpaged until the owner agrees a page size.
+
+A not-configurable configuration reads "Not configurable", says the component runs without settings, and offers no edit. A configuration whose `seeded_by` is set shows the seeded warning (`req-tap-cares-runconfig-web-6`): it names the source and says the next boot overwrites edits, so to keep your own settings, create a new configuration (linked). For a not-configurable one, which has no edit and no second configuration, the warning says only that it changes when its seed changes.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-administrivia-configuration-page-1 | Page Contents | In Development | The page shows settings, secret ref, flags, revision history and the runs that used it with their revisions. | `req-tap-cares-runconfig-web-1`. |
+| req-tap-cares-administrivia-configuration-page-2 | Pinned Revision | In Development | With `history_id`, the page shows that revision's settings. | `req-tap-cares-runconfig-web-4`. |
+| req-tap-cares-administrivia-configuration-page-3 | Not Configurable | In Development | A not-configurable configuration reads "Not configurable", says the component runs without settings, and has no edit action. | `req-tap-cares-runconfig-web-1`. |
+| req-tap-cares-administrivia-configuration-page-4 | Seeded Warning | In Development | A configuration with `seeded_by` shows a warning naming the source and saying the next boot overwrites edits. | `req-tap-cares-runconfig-web-6`. |
+
+### Run Configuration Create And Edit
+----
+RID: `req-tap-cares-administrivia-configuration-edit`
+
+Status: `In Development`
+
+Hosts tap_cares's generic `RunConfigurationEditorDescriptor` (`req-tap-cares-runconfig-web-2`) on two pages: `/administrivia/cares/configuration/new?component=<scope:key>` and `/administrivia/cares/configuration/edit?entity_id=<uuid>`. One panel type, `cares_run_configuration_editor`, mounts twice; each instance declares `config.mode` (`create` or `edit`), required and without a default. Without `component`, the create page lists the configurable collectors and emitters to pick from. The form is the descriptor's (typed fields from the component's `CONFIG_SCHEMA`; raw JSON with the reason when the schema is not form-drawable); a save goes through the descriptor and so the configuration service. When the service refuses, the panel re-renders the bound form with each refusal beside its field. A successful save opens the configuration's page. The edit form of a seeded configuration shows the seeded warning, and saving is still allowed (`req-tap-cares-runconfig-web-6`). A not-configurable configuration has no edit form.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-administrivia-configuration-edit-1 | Saves Through The Service | In Development | Create and edit save through the descriptor and configuration service, and open the configuration's page. | `req-tap-cares-runconfig-web-2`. |
+| req-tap-cares-administrivia-configuration-edit-2 | Refusals Per Field | In Development | A refused save re-renders the bound form with the refusal on its field and writes nothing. | `req-tap-cares-runconfig-web-2`. |
+| req-tap-cares-administrivia-configuration-edit-3 | Seeded Edit Allowed | In Development | A seeded configuration's edit form shows the warning and saves. | `req-tap-cares-runconfig-web-6`. |
+
+### Configuration Column On Job Tables
+----
+RID: `req-tap-cares-administrivia-job-configuration-column`
+
+Status: `In Development`
+
+The collection job tables (the collector detail run history, the run detail page, and the schedule fire history) gain a Configuration column: the configuration's name (named through `configurations_by_id`, a retired one included and marked) linked to its page at the revision the run used (`&history_id=`), with that revision's version. A run that bound no revision (refused at the limit, ended before reading one, or not started yet) reads "no revision". The emission half waits on the emitter job table (`req-tap-cares-v0-emitter-14`, Backlog).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-administrivia-job-configuration-column-1 | Collection Tables | In Development | Each collection job table row names its configuration and links its page at the run's revision. | `req-tap-cares-runconfig-web-4`, collection half. |
+| req-tap-cares-administrivia-job-configuration-column-2 | Emission Tables | Backlog | Each emission job table row does the same. | Waits on `req-tap-cares-v0-emitter-14`. |
 
 ### API Trigger Surface
 ----
@@ -573,7 +654,7 @@ The future API endpoint must call the same CARES execution service as the v0 HTM
 
 - Autonomous collector execution.
 - Scheduler administrivia.
-- Receiver, emitter, and action administrivia.
+- Receiver, emitter, and action administrivia (emitter configurations appear in the run configuration list; emitter Run controls are Backlog with `req-tap-cares-v0-emitter-14`).
 - Rich collector log/event records beyond existing `CollectionJob` fields.
 - A credential/authenticator management UI.
 - General capability enable/disable or feature-flag behavior.

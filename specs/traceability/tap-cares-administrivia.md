@@ -5,7 +5,7 @@
 | Bucket | Count |
 | --- | ---: |
 | excluded | 11 |
-| unbuilt | 2 |
+| unbuilt | 6 |
 | 0-ACID (payable) | 0 |
 
 ## Exclusions
