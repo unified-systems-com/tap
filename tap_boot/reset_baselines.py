@@ -120,6 +120,20 @@ class Effect:
         return f"{self.app_label}.{self.migration}: {self.operation} {self.name}"
 
 
+def in_repository(directory: Path) -> bool:
+    """Whether a migrations package is this repository's source, not an installed distribution.
+
+    Inside the checkout is not enough: CI and the stack keep the venv under it (``/app/.venv``), so
+    a plugin installed from its own repository's wheel also resolves below ``REPO_ROOT``, and
+    resetting it would rewrite an installed package (PR# 1409 - tap core_ci line).
+    """
+    try:
+        relative = directory.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        return False
+    return not {"site-packages", "dist-packages"} & set(relative.parts)
+
+
 def targets() -> list[Target]:
     """The installed TAP-owned apps whose migrations package lives in this repository, by label."""
     from django.apps import apps
@@ -131,9 +145,7 @@ def targets() -> list[Target]:
         directory = Path(config.path).resolve() / "migrations"
         if not (directory / "__init__.py").exists():
             continue
-        try:
-            directory.relative_to(REPO_ROOT)
-        except ValueError:
+        if not in_repository(directory):
             continue  # a plugin installed from its own repository resets there
         found.append(Target(config.label, directory))
     return sorted(found, key=lambda t: t.label)

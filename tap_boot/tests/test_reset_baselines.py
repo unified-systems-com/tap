@@ -68,6 +68,17 @@ def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry(
     assert reset_baselines.effects(reset_baselines._chain_migrations(labels)) == []
 
 
+@pytest.mark.spec("req-boot-reset-baselines-1")
+def test_an_installed_package_under_the_checkout_is_not_in_the_repository() -> None:
+    """A venv inside the checkout holds wheel-installed plugins; they are not this repo's to reset."""
+    root = reset_baselines.REPO_ROOT
+    assert reset_baselines.in_repository(root / "tap_grid" / "migrations")
+    assert not reset_baselines.in_repository(
+        root / ".venv" / "lib" / "python3.14" / "site-packages" / "tap_plugin" / "gryphon_playground" / "migrations"
+    )
+    assert not reset_baselines.in_repository(root.parent / "elsewhere" / "migrations")
+
+
 @pytest.mark.spec("req-boot-reset-baselines-3")
 def test_a_loaded_plugin_from_outside_the_repository_refuses_the_reset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reset_baselines, "outside_plugins", lambda: ["grid_fixtures (/venv/tap_plugin/grid_fixtures)"])

@@ -11,9 +11,9 @@ deliberately rewrites stored values says so, on its ``Migration`` class::
         operations = [..., migrations.RunPython(backfill, migrations.RunPython.noop)]
         tap_transforms = (
             Transform(
-                table="tap_entity",
-                columns=("natural_key",),
-                reason="re-derives the natural key under the new rule (tap#NNNN)",
+                table="validation_sample__sample_node",
+                columns=("description",),
+                reason="rewrites every sample node's description under the new rule (tap#NNNN)",
             ),
         )
 

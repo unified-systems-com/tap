@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/8b6f176290b4 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/63bcb060597f (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1401,7 +1401,7 @@ def _check_plugin_version_form(manifest: Any, result: ValidationResult) -> None:
 def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version: str | None = None) -> None:
     """Verify the plugin's ``requires_tap`` compatibility floor against this harness core.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-compat@103c147ded2c/31c0607213be (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-compat@53b27ba98006/3423f7ea4e91 (derivation) — the
         requires_tap compatibility-floor check.
 
     ``req-tap-plugin-extdev-compat-floor`` (the VS Code ``engines.vscode`` model): a plugin
