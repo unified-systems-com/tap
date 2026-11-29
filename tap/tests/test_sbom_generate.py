@@ -75,7 +75,7 @@ def _web_base_components() -> list[dict[str, object]]:
     return [
         _component("tap", "0.1.3"),
         _component("django", "6.0.8"),
-        _component("openssl", "3.6.3"),
+        _component("openssl-4.0", "4.0.3"),
         # The js-vendor lockfile closure (req-cicd-sbom-13): canaried so a
         # silently-dropped package-lock seam reds the publish.
         _component("htmx.org", "2.0.4"),
@@ -301,6 +301,23 @@ def test_js_declaration_is_exact_pinned_with_integrity() -> None:
 
 
 @pytest.mark.spec("req-cicd-sbom-7-1")
+def test_the_openssl_canary_names_the_package_the_image_installs() -> None:
+    """Wolfi names the OpenSSL line in the package (`openssl-4.0`), so the canary must follow it.
+
+    The canary read `openssl` after both images moved to `openssl-4.0` (tap#1390), and every
+    publish-images run on main went red from 2026-11-28, so v0.6.0 and v0.6.1 never published."""
+    import re as _re
+
+    root = Path(__file__).resolve().parents[2]
+    installed = set(
+        _re.findall(r"^\s+(openssl-[0-9]+\.[0-9]+)=", (root / "Dockerfile").read_text(encoding="utf-8"), _re.M)
+    )
+    assert len(installed) == 1, f"expected one pinned OpenSSL line in the Dockerfile, found {sorted(installed)}"
+    required = {n for n in gen.CANARIES["tap-web"]["required"] if n.startswith("openssl")}
+    assert required == installed
+
+
+@pytest.mark.spec("req-cicd-sbom-7-1")
 def test_canaries_pass_on_honest_web_doc() -> None:
     supplemental = _supplemental(WEB_SUPPLEMENTAL)
     doc = gen.inject_cdx(_minimal_cdx(_web_base_components()), supplemental, FAKE_HASHES, coverage="x")
@@ -319,7 +336,7 @@ def test_dropped_supplemental_component_is_a_red() -> None:  # every declared en
 def test_missing_tap_itself_is_a_red() -> None:
     supplemental = _supplemental(WEB_SUPPLEMENTAL)
     doc = gen.inject_cdx(
-        _minimal_cdx([_component("django", "6.0.8"), _component("openssl", "3.6.3")]),
+        _minimal_cdx([_component("django", "6.0.8"), _component("openssl-4.0", "4.0.3")]),
         supplemental,
         FAKE_HASHES,
         coverage="x",

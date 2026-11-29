@@ -63,7 +63,10 @@ CANARIES = {
     # The four js-vendor libs prove the package-lock seam survived into the scan
     # (req-cicd-sbom-13); a lockfile that stopped being cataloged is a silent
     # closure loss, exactly the regression class canaries exist for.
-    "tap-web": {"required": ["tap", "django", "openssl", "htmx.org", "echarts", "tabulator-tables", "cytoscape"]},
+    # `openssl-4.0` is the Wolfi package the Dockerfile installs (tap#1390); Wolfi names the OpenSSL line in
+    # the package, so a line move renames it and must move this canary in the same change
+    # (tap/tests/test_sbom_generate.py reads the Dockerfile to hold the two together).
+    "tap-web": {"required": ["tap", "django", "openssl-4.0", "htmx.org", "echarts", "tabulator-tables", "cytoscape"]},
     "tap-db": {"required": ["postgresql-18"]},
 }
 FORBIDDEN_NAMES = ["my-test-package"]
