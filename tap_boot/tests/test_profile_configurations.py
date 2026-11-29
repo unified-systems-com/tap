@@ -204,3 +204,25 @@ def test_entries_apply_before_the_live_preflight_and_a_step_fires_its_named_conf
     )
     run_boot(profile)
     assert seen == [("self_test_only", named, True), ("full", named, True)]
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-credential-7")
+def test_an_entry_secret_outside_its_components_scope_is_refused_in_preflight(emitters):
+    """Owner ruling 2026-11-29 (cares-config Q31): refused offline, before any write, naming the entry."""
+    secret = RequiredSecret(scope="elsewhere", key="token", kind="tap_cares_test_emitter_token", note="n")
+    [problem] = _configuration_problems(_profile(_entry(secret="elsewhere:token"), required_secrets=(secret,)))
+    assert "scope 'elsewhere'" in problem and "secret" in problem
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-credential-7")
+def test_an_entry_secret_of_its_components_own_scope_passes_the_scope_rule(emitters):
+    """The entry names its component by the same `scope:key` registry key the write path uses."""
+    from tap_cares.registry import emitter_registry
+    from tap_cares.run_configuration import check_declaration, secret_scope_problem
+
+    entry = _entry(secret=f"{SCOPE}:token")
+    assert entry.component == CONF and CONF.rsplit(":", 1)[0] == SCOPE
+    assert secret_scope_problem(entry.component, entry.secret, check_declaration(emitter_registry.get(CONF))) == ""
+    secret = RequiredSecret(scope=SCOPE, key="token", kind="tap_cares_test_emitter_token", note="n")
+    problems = _configuration_problems(_profile(entry, required_secrets=(secret,)))
+    assert not any("scope" in p for p in problems)  # only "not loaded" may remain: no envelope in this test

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/0581bc9178a9 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/8f8d95e9a905 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/0581bc9178a9 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/8f8d95e9a905 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -937,6 +937,12 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
                 f"{entry.label}: settings{('.' + field) if field else ''}: {message} (req-tap-cares-runconfig-boot-1)"
             )
         if entry.secret:
+            from tap_cares.run_configuration import secret_scope_problem
+
+            out_of_scope = secret_scope_problem(entry.component, entry.secret, declaration)
+            if out_of_scope:
+                problems.append(f"{entry.label}: secret: {out_of_scope}")
+                continue
             kind = declared_kinds.get(entry.secret, "")
             if declaration.secret_kinds and kind not in declaration.secret_kinds:
                 problems.append(

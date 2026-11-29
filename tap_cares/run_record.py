@@ -159,6 +159,12 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnaps
                     + "; ".join(f"settings.{p}: {m}" if p else m for p, m in problems)
                 )
         if config.secret_ref:
+            from tap_cares.run_configuration import secret_scope_problem
+
+            # Refused before the envelope is resolved (req-tap-cares-runconfig-credential-9).
+            out_of_scope = secret_scope_problem(component.registry_key, config.secret_ref, declaration)
+            if out_of_scope:
+                raise RunConfigurationRefusedAtStart(f"misconfigured: run configuration {config_id}: {out_of_scope}")
             _check_envelope(config.secret_ref, declaration.secret_kinds, config_id)
         history = RunConfiguration.history.model.objects.filter(entity_id=config_id).order_by("-history_id")
         row = history.values_list("history_id", flat=True).first()
