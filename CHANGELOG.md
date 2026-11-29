@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.1](https://github.com/unified-systems-com/tap/compare/v0.6.0...v0.6.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **fips:** a lock whose tap package locks nothing widens the scan ([e4557c8](https://github.com/unified-systems-com/tap/commit/e4557c81693453260b9797e5e4f6aa35497f1ffd))
+* **fips:** canonical dist names and a missing file list widen the scan ([de5dd8e](https://github.com/unified-systems-com/tap/commit/de5dd8ec1d2ee99d48db53748b8d69432778b07e))
+* **fips:** inventory FIPS opt-outs only in core and what core locks ([d18313c](https://github.com/unified-systems-com/tap/commit/d18313c57edbdfa46aa46ad58afbeedfe10e0dc0))
+* **fips:** inventory FIPS opt-outs only in core and what core locks [via hard-things.optscope] ([78ffdbb](https://github.com/unified-systems-com/tap/commit/78ffdbb0c69473086976da95be2380aabe934466))
+* **fips:** the locked closure errs wide on forks and unknown references ([34016ff](https://github.com/unified-systems-com/tap/commit/34016ff8a69ff83b30d5a381344dfbd22308ed78))
+
 ## [0.6.0](https://github.com/unified-systems-com/tap/compare/v0.5.0...v0.6.0) (2026-11-29)
 
 
