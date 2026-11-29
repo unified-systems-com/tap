@@ -1,0 +1,75 @@
+# Trivy over a published TAP image, to SARIF — the one pin and the one flag set (tap#1421, D9).
+#
+# Three workflows scanned the images with their own copy of the same step: publish-images.yml
+# (`scan`, the image just published), trivy-nightly.yml (`:latest` and, since D9, the supported
+# release, for CVEs disclosed against an image that has not changed) and publish-release-tags.yml
+# (`release-cve-scan`, the release gate). The action pin and the scanner binary are named here
+# once; tap/tests/test_trivy_sarif_severity.py holds every Trivy step in the repository to one
+# binary version, plugin-ci's closure scan included.
+#
+# `mode` picks between the two flag sets that exist, verbatim; it does not compose new ones:
+#   report        every severity, exit 0. publish-images and the nightly (report-only by design:
+#                 a finding's response loop is a digest-bump PR through the gate). The waiver
+#                 file is Trivy's default, `.trivyignore` in the working directory.
+#   release-gate  HIGH,CRITICAL with a fix (`ignore-unfixed`, the 2026-09-17 ruling), the
+#                 repository's `.trivyignore`, exit 1 on a finding. The pinned action DROPS
+#                 `severity` for SARIF output unless `limit-severities-for-sarif` is set: its
+#                 entrypoint unsets TRIVY_SEVERITY and scans every severity, so a fixable LOW
+#                 would refuse the release (tap#824). Trivy's exit code cannot separate "found
+#                 something" from "could not look"; the caller runs scripts/release_cve_gate.py on
+#                 the report to decide, so it calls this action with continue-on-error.
+#
+# Co-tenancy: publish-images' and the nightly's scan jobs hold `security-events: write` for the
+# SARIF upload, so this third-party scanner shares that token. The workflow-least-privilege guard
+# reads through this action and requires the calling job's `guard-allow` annotation.
+name: trivy-image-scan
+description: "Scan an image with the pinned Trivy into a SARIF file: report (all severities, exit 0) or release-gate."
+
+inputs:
+  mode:
+    description: "'report' or 'release-gate' (see the header)."
+    required: true
+  image-ref:
+    description: "The image to scan."
+    required: true
+  output:
+    description: "The SARIF file to write."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check the mode
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        case "$MODE" in
+          report|release-gate) ;;
+          *) echo "::error::trivy-image-scan: mode must be report or release-gate, got '$MODE'"; exit 1 ;;
+        esac
+    - name: Scan (report)
+      if: inputs.mode == 'report'
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        # The Trivy binary, named rather than inherited from the action pin (ed142fd0's
+        # own default is v0.70.0, which cannot decode CycloneDX 1.7 documents; v0.75.0 does).
+        # tap/tests/test_trivy_sarif_severity.py keeps every copy equal.
+        version: v0.76.1
+        image-ref: ${{ inputs.image-ref }}
+        format: sarif
+        output: ${{ inputs.output }}
+        exit-code: "0"
+    - name: Scan (release gate)
+      if: inputs.mode == 'release-gate'
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        version: v0.76.1
+        image-ref: ${{ inputs.image-ref }}
+        format: sarif
+        output: ${{ inputs.output }}
+        severity: HIGH,CRITICAL
+        limit-severities-for-sarif: "true"
+        ignore-unfixed: true
+        trivyignores: .trivyignore
+        exit-code: "1"

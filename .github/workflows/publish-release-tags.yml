@@ -142,26 +142,17 @@ jobs:
           python-version-file: "pyproject.toml"
       # guard-allow: req-cicd-runner-least-privilege — this job holds NO write scope; the
       # scanner shares it with nothing that can publish, and the SARIF upload lives elsewhere.
+      # The pin and the gate's flags (HIGH,CRITICAL with a fix, .trivyignore, SARIF limited to
+      # those severities, tap#824) live in .github/actions/trivy-image-scan (tap#1421), read from
+      # the TAGGED commit's checkout like the waivers.
       - name: Scan the release candidate
         id: trivy
         continue-on-error: true
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        uses: ./.github/actions/trivy-image-scan
         with:
-          # The Trivy binary, named rather than inherited from the action pin (ed142fd0's
-          # own default is v0.70.0, which cannot decode CycloneDX 1.7 documents; v0.75.0 does).
-          # tap/tests/test_trivy_sarif_severity.py keeps every copy equal.
-          version: v0.76.1
+          mode: release-gate
           image-ref: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:${{ needs.candidate.outputs.sha_tag }}
-          format: sarif
           output: trivy-release-${{ matrix.image }}.sarif
-          severity: HIGH,CRITICAL
-          # The pinned action DROPS `severity` for SARIF output unless this is set: its
-          # entrypoint unsets TRIVY_SEVERITY and scans every severity, so a fixable LOW would
-          # refuse the release (tap#824). tap/tests/test_trivy_sarif_severity.py holds it.
-          limit-severities-for-sarif: "true"
-          ignore-unfixed: true
-          trivyignores: .trivyignore
-          exit-code: "1"
       # Trivy's exit code cannot separate "found something" from "could not look"; the
       # classifier does, and names the CVEs either way. Both block the release.
       - name: Findings, or a scan that did not happen (fail-closed)

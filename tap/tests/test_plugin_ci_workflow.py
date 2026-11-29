@@ -152,6 +152,21 @@ def test_the_scan_job_is_read_only_and_needs_the_walked_closure(workflow: dict[s
     assert "tap.dependency_snapshot --format cyclonedx" in walk
 
 
+def _release_gate_trivy_step() -> dict[str, Any]:
+    """The release gate's Trivy step: publish-release-tags calls the shared image-scan action in
+    `release-gate` mode (tap#1421), so the step is that action's release-gate one."""
+    (call,) = [
+        step
+        for step in _steps(_load(RELEASE_TAGS)["jobs"]["release-cve-scan"])
+        if step.get("uses") == "./.github/actions/trivy-image-scan"
+    ]
+    assert call["with"]["mode"] == "release-gate"
+    action = _load(ACTIONS / "trivy-image-scan" / "action.yml")
+    (step,) = [s for s in action["runs"]["steps"] if s.get("if") == "inputs.mode == 'release-gate'"]
+    assert str(step["uses"]).startswith(TRIVY)
+    return step
+
+
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-10")
 def test_the_gate_uses_the_release_gates_trivy_and_flags(workflow: dict[str, Any]) -> None:
     """One Trivy, one classifier, one severity floor across TAP. NOT one `ignore-unfixed` — see
@@ -159,12 +174,7 @@ def test_the_gate_uses_the_release_gates_trivy_and_flags(workflow: dict[str, Any
     asserting it."""
     steps = _steps(workflow["jobs"][SCAN_JOB])
     gate = next(step for step in steps if step.get("id") == "gate_scan")
-    release = next(
-        step
-        for job in _load(RELEASE_TAGS)["jobs"].values()
-        for step in _steps(job)
-        if str(step.get("uses", "")).startswith(TRIVY)
-    )
+    release = _release_gate_trivy_step()
     assert gate["uses"] == release["uses"]
     # The action pin alone is not "one Trivy": the binary is its own input, named on both.
     assert gate["with"]["version"] == release["with"]["version"]
@@ -227,12 +237,7 @@ def test_the_plugin_gate_does_not_ignore_unfixed_and_the_release_gate_does(workf
         "an absent key: omitting it relies on the pinned action's default, so a pin bump that "
         "changed that default would restore --ignore-unfixed with this test still green"
     )
-    release = next(
-        step
-        for job in _load(RELEASE_TAGS)["jobs"].values()
-        for step in _steps(job)
-        if str(step.get("uses", "")).startswith(TRIVY)
-    )
+    release = _release_gate_trivy_step()
     assert release["with"]["ignore-unfixed"] is True, "the release road keeps the 2026-09-17 ruling"
 
 
