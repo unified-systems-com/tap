@@ -36,7 +36,12 @@ least-privilege guard. Exemptions scope to the one simple command holding the in
 (`/usr/bin/python3`) count. A setup-python step protects only later steps that run under the
 same `if:` (or runs unconditionally), and never with `continue-on-error`.
 
-Scope limits (named): the scan reads workflow YAML only. A script a step calls
+A job's local composite actions (`.github/actions/<name>`) are read through: the scan sees the
+steps an action runs as the job's own, in place, under the calling step's `if:` — a
+setup-python inside a shared action protects what follows it, and repo Python inside one is
+held to the same rule (tap#1421).
+
+Scope limits (named): the scan reads workflow YAML and the repository's own action files only. A script a step calls
 (`scripts/change-tier`, whose own `python3` runs `tap/bom_inputs.py`) is policed by the host
 syntax floor, not here. Static text, not runtime data flow.
 """
@@ -49,7 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from tap.guards.base import REPO_ROOT, Guard
-from tap.guards.workflow_least_privilege import _job_line_ranges
+from tap.guards.workflow_least_privilege import ACTIONS_DIR, _job_line_ranges, expand_local_actions
 
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
@@ -201,10 +206,10 @@ def _step_label(step: dict[str, Any], index: int) -> str:
     return f"step {index + 1}" + (f" `{step['name']}`" if step.get("name") else "")
 
 
-def scan_workflow(path: Path, raw: str, data: dict[str, Any]) -> list[str]:
+def scan_workflow(path: Path, raw: str, data: dict[str, Any], actions_dir: Path = ACTIONS_DIR) -> list[str]:
     """Return violation messages for one parsed workflow file.
 
-    TAP-IMPLEMENTS: req-dev-localexec-runner-interpreter@eb7a2c1e2bc9/751803df980b (enforcement) — the one
+    TAP-IMPLEMENTS: req-dev-localexec-runner-interpreter@8f522c38f5a9/1f0c4be98cc6 (enforcement) — the one
         predicate deciding whether a workflow job runs repo Python on an interpreter derived from
         requires-python.
     """
@@ -224,7 +229,13 @@ def scan_workflow(path: Path, raw: str, data: dict[str, Any]) -> list[str]:
         # setup step only protects a later step running under the same condition, and never when
         # `continue-on-error: true` lets the job go on without it.
         derived_when: set[str | None] = set()
-        for index, step in enumerate(job.get("steps") or []):
+        steps, missing = expand_local_actions(job.get("steps") or [], actions_dir)
+        violations.extend(
+            f"{rel} job `{job_name}`: local action `{name}` cannot be read from .github/actions/ — "
+            f"the Python it may run is unchecked ({RID})."
+            for name in missing
+        )
+        for index, step in enumerate(steps):
             if not isinstance(step, dict):
                 continue
             uses = step.get("uses")

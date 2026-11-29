@@ -9,6 +9,16 @@
 # (Chainguard patches fast) through the PR `gate`, then publish ships the
 # patched image — not a red nightly blocking anything.
 #
+# Two targets per image (tap#1421):
+#   latest   `:latest`, the development tier, with main's waivers.
+#   release  the SUPPORTED release — SECURITY.md: "the latest tagged release line and its
+#            published container images" — resolved each night as GitHub's latest release of
+#            this repository (only `vX.Y.Z` passes), scanned as `:X.Y.Z` with the waivers of the
+#            TAGGED commit, as the release gate read them: a waiver written on main later must
+#            not hide a finding in a release that shipped without it. Until D9 nothing rescanned
+#            a release after its tag. Its SARIF has its own category, so its alerts stay apart
+#            from `:latest`'s and from the release gate's severity-limited report.
+#
 # Waivers: .trivyignore at the repo root; every entry carries a mandatory reason
 # comment (operator-waives discipline, mirroring the FIPS waiver pattern).
 #
@@ -30,7 +40,7 @@ permissions:
 
 jobs:
   scan:
-    name: trivy scan ${{ matrix.image }}:latest
+    name: trivy scan ${{ matrix.image }} (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -40,10 +50,39 @@ jobs:
       fail-fast: false
       matrix:
         image: [tap-web, tap-db]
+        target: [latest, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7   # for .trivyignore
         with:
           persist-credentials: false  # never leave the job token readable in .git config
+      - name: Resolve the image to scan
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          if [ "$TARGET" = latest ]; then
+            echo "ref=ghcr.io/unified-systems-com/${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+            echo "category=trivy-${IMAGE}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          # A whole-string match, so a value carrying a second line cannot ride a valid first
+          # line into the output file or the git ref below.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the latest release's tag is not vX.Y.Z; refusing to use it"
+            exit 1
+          fi
+          # The waivers the release shipped with: the tagged commit's .trivyignore, not main's.
+          git fetch --quiet --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
+          git show "${tag}:.trivyignore" > .trivyignore
+          {
+            echo "ref=ghcr.io/unified-systems-com/${IMAGE}:${tag#v}"
+            echo "category=trivy-supported-${IMAGE}"
+          } >> "$GITHUB_OUTPUT"
+          echo "supported release: ${tag} (${IMAGE}:${tag#v}), waivers from ${tag}" >> "$GITHUB_STEP_SUMMARY"
       # guard-allow: req-cicd-runner-least-privilege — security-events:write is the minimum
       # for the first-party SARIF upload below. Stated accurately: job-level permissions
       # apply to EVERY step, so that write scope is reachable by the third-party scanner
@@ -51,20 +90,16 @@ jobs:
       # `persist-credentials: false` on checkout — not this comment. The stronger form is a
       # two-job split (scan under contents:read, hand the SARIF over as an artifact, upload
       # from a first-party job); it applies equally to grype-nightly.yml and is
-      # tracked separately (raised by the Grok review seat on PR #261).
+      # tracked separately (raised by the Grok review seat on PR #261). The scanner runs
+      # inside .github/actions/trivy-image-scan; the guard reads through it.
       - name: Scan published image
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        uses: ./.github/actions/trivy-image-scan
         with:
-          # The Trivy binary, named rather than inherited from the action pin (ed142fd0's
-          # own default is v0.70.0, which cannot decode CycloneDX 1.7 documents; v0.75.0 does).
-          # tap/tests/test_trivy_sarif_severity.py keeps every copy equal.
-          version: v0.76.1
-          image-ref: ghcr.io/unified-systems-com/${{ matrix.image }}:latest
-          format: sarif
-          output: trivy-${{ matrix.image }}.sarif
-          exit-code: "0"
+          mode: report
+          image-ref: ${{ steps.target.outputs.ref }}
+          output: trivy-${{ matrix.image }}-${{ matrix.target }}.sarif
       - name: Upload SARIF to code scanning
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          sarif_file: trivy-${{ matrix.image }}.sarif
-          category: trivy-${{ matrix.image }}
+          sarif_file: trivy-${{ matrix.image }}-${{ matrix.target }}.sarif
+          category: ${{ steps.target.outputs.category }}

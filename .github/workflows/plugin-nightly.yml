@@ -219,117 +219,37 @@ jobs:
     secrets:
       plugins_ro_pat: ${{ secrets.plugins_ro_pat }}
 
-  # The owner issue. A red night nobody hears about is the failure tap#367 describes.
+  # The owner issue. A red night nobody hears about is the failure tap#367 describes. The job body
+  # is `owner-issue.yml`, shared with core main's nightly (tap#1421), and it carries the fixes for
+  # the three defects the 15 hand-written copies had (found 2026-09-26): an explicit `--limit`
+  # whose hit is a hard error, a `concurrency` group, and an issue identified by the authoring bot
+  # plus a hidden marker in the body it wrote, never by a title a stranger can choose. It also
+  # exits on a fork, whose issues GitHub creates switched off.
   #
-  # Three defects in the hand-written copies this replaces, all fixed here, all found 2026-09-26
-  # and all live in 15 repositories until they move to this file:
-  #
-  #   1. `gh issue list` with no `--limit` takes gh's default page of thirty. Past thirty open
-  #      issues the owner issue falls off the page, the job reads that as "none open yet", and
-  #      files a duplicate — every night, forever. Here the limit is explicit AND hitting it is
-  #      a hard error: a truncated listing is an UNKNOWN answer, never a negative one.
-  #   2. No `concurrency:` group, so a slow scheduled run and a dispatch could each see no issue
-  #      and each file one.
-  #   3. The issue was found by TITLE. The title is not this job's to own — anyone who can open
-  #      an issue can open one carrying it, and the job would then comment on, or CLOSE, a
-  #      stranger's issue. A write steered by text a stranger chose. Here the issue is identified
-  #      by a hidden marker in the body THIS job wrote, together with the authoring bot: the
-  #      marker alone is copyable and the author alone is shared by every bot-filed issue, so
-  #      neither is sufficient and both together are the job's own.
-  #
-  # It checks out no repository code and every value it writes is fixed text, the run URL, or a
-  # job result — so nothing in the tree under test can reach the write.
+  # `./` resolves against THIS file's repository and commit, so a plugin's pin of this file pins
+  # the reporter too. The verdict is the `main` row's, unless the migrations row failed while
+  # `main` passed (tap#1262): then the night is red too.
   owner-issue:
     name: file or close the owner issue
     needs: [main, latest, migrations]
     if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       issues: write
-    concurrency:
-      group: tap-plugin-nightly-owner-issue-${{ github.repository }}
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      MAIN_RESULT: ${{ needs.main.result }}
-      LATEST_RESULT: ${{ needs.latest.result }}
-      MIGRATIONS_RESULT: ${{ needs.migrations.result }}
-      TITLE: ${{ inputs.issue_title }}
-      ASSIGNEE: ${{ inputs.assignee }}
-      MARKER: "<!-- tap-plugin-nightly-owner-issue -->"
-      LIMIT: "1000"
-    steps:
-      - name: Red main files or updates one issue; green main closes it
-        run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-
-          # A fork is not the plugin's owner: GitHub creates it with issues off, so listing them
-          # fails the job ("the repository has disabled issues") on every scheduled run of the
-          # Renovate bot's forks even when the nightly itself is green. The owner issue lives on
-          # the upstream repository, whose own nightly files it.
-          if [ "$(gh api "repos/${GITHUB_REPOSITORY}" --jq .fork)" = "true" ]; then
-            echo "::notice::${GITHUB_REPOSITORY} is a fork; the owner issue is the upstream repository's to file"
-            exit 0
-          fi
-
-          # `gh issue list` reports the Actions bot as `app/github-actions` (the REST API spells
-          # it `github-actions[bot]`). Author AND marker: see defect 3 above.
-          listed="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit "$LIMIT" \
-            --json number,author,body)"
-          count="$(jq 'length' <<<"$listed")"
-          if [ "$count" -ge "$LIMIT" ]; then
-            echo "::error::$count open issues reached --limit $LIMIT; the owner issue may be past it — refusing to guess"
-            exit 1
-          fi
-          existing="$(jq -r --arg m "$MARKER" \
-            '[.[] | select(.author.login == "app/github-actions" and ((.body // "") | contains($m)))]
-             | sort_by(.number) | .[0].number // empty' <<<"$listed")"
-
-          # The verdict is the `main` row's, unless the migrations row failed while `main` passed:
-          # then the night is red too (tap#1262). A skipped migrations row (the caller turned it
-          # off) leaves the verdict to `main` alone. A cancelled one proved nothing, so with `main`
-          # green the night is `cancelled`: the issue neither opens nor closes, or a cancelled
-          # replay would close an issue a failed one opened, reading as green again.
-          verdict="$MAIN_RESULT"
-          if [ "$MAIN_RESULT" = success ] && [ "$MIGRATIONS_RESULT" = failure ]; then
-            verdict="failure (migrations row)"
-          elif [ "$MAIN_RESULT" = success ] && [ "$MIGRATIONS_RESULT" = cancelled ]; then
-            verdict="cancelled"
-            echo "::warning::the migrations row finished 'cancelled'; it proved nothing tonight"
-          fi
-          rows="latest release row: $LATEST_RESULT; migrations row: $MIGRATIONS_RESULT"
-
-          case "$verdict" in
-            success)
-              if [ -n "$existing" ]; then
-                gh issue close "$existing" --repo "$GITHUB_REPOSITORY" \
-                  --comment "Green again vs core main: $run_url ($rows)."
-              fi
-              echo "vs core main: green ($rows)"
-              ;;
-            skipped|cancelled)
-              # The run proved nothing either way, so the issue neither opens nor closes. Said
-              # loudly, because a nightly that keeps getting cancelled must not read as green.
-              echo "::warning::vs core main finished '$verdict'; owner issue left as it was"
-              ;;
-            *)
-              if [ -n "$existing" ]; then
-                gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
-                  --body "Still red ($verdict): $run_url ($rows)."
-              else
-                body="$(printf '%s\n\n%s\n\n%s\n' \
-                  "The nightly run of this plugin against core \`main\` is **$verdict**: $run_url" \
-                  "Rows: $rows. The push/PR lane proves the declared floor; the main row proves the next core, and the migrations row proves the plugin's migrations still apply from zero and match its models. Owner: fix the plugin (keep the floor), or raise the floor if the fix needs a newer core. This issue is updated by each red nightly and closed by the next green one (tap#367)." \
-                  "$MARKER")"
-                if [ -n "$ASSIGNEE" ]; then
-                  gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body" --assignee "$ASSIGNEE"
-                else
-                  gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"
-                fi
-              fi
-              echo "::error::vs core main is $verdict — see $run_url"
-              exit 1
-              ;;
-          esac
+    uses: ./.github/workflows/owner-issue.yml
+    with:
+      result: ${{ needs.main.result }}
+      secondary_result: ${{ needs.migrations.result }}
+      secondary_name: migrations row
+      title: ${{ inputs.issue_title }}
+      marker: "<!-- tap-plugin-nightly-owner-issue -->"
+      assignee: ${{ inputs.assignee }}
+      concurrency_group: tap-plugin-nightly-owner-issue-${{ github.repository }}
+      subject: "vs core main"
+      headline: "The nightly run of this plugin against core `main`"
+      explanation: >-
+        The push/PR lane proves the declared floor; the main row proves the next core, and the
+        migrations row proves the plugin's migrations still apply from zero and match its models.
+        Owner: fix the plugin (keep the floor), or raise the floor if the fix needs a newer core.
+        This issue is updated by each red nightly and closed by the next green one (tap#367).
+      detail: "latest release row: ${{ needs.latest.result }}; migrations row: ${{ needs.migrations.result }}"
+      fail_on_red: true

@@ -107,9 +107,9 @@ def test_the_core_ci_line_requires_the_gryphon_corpus_to_execute() -> None:
     assert "--no-core --require gryphon_playground" in suites["run"]
     assert "--record boot/core_ci.boot.json" in suites["run"]
     names = [s.get("name") for s in jobs["cold-boot"]["steps"]]
-    assert names.index(suites["name"]) > names.index("Cold-boot gate (scripts/gate — fresh scratch-DB boot cycle)"), (
-        "the suites run after the gate, never beside it on the same database"
-    )
+    assert names.index(suites["name"]) > names.index(
+        "Cold-boot gate (scripts/gate — fresh scratch-DB boot cycle)"
+    ), "the suites run after the gate, never beside it on the same database"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-8")
@@ -290,27 +290,37 @@ def test_the_cron_field_matcher(field: str, value: int, expected: bool) -> None:
 def test_the_owner_issue_job_is_report_only(workflow: dict[str, Any]) -> None:
     """The one job outside gate: after it, schedule-only, `issues: write` only, and no repo code checked out."""
     assert DOWNSTREAM_OF_GATE <= set(workflow["jobs"])
-    job = workflow["jobs"]["owner-issue"]
-    assert job["needs"] == ["gate"]
-    assert job["if"] == "always() && github.event_name == 'schedule'"
+    caller = workflow["jobs"]["owner-issue"]
+    assert caller["needs"] == ["gate"]
+    assert caller["if"] == "always() && github.event_name == 'schedule'"
+    assert caller["permissions"] == {"issues": "write"}
+    # The body is the reporter shared with the plugin nightlies (tap#1421), at this commit.
+    assert caller["uses"] == "./.github/workflows/owner-issue.yml"
+    assert caller["with"]["result"] == "${{ needs.gate.result }}"
+    assert caller["with"]["concurrency_group"] == "product-lines-owner-issue"
+    assert "owner-issue" not in _gate(workflow)["needs"]
+    shared = _load("owner-issue.yml")
+    assert shared["permissions"] == {}
+    (job,) = shared["jobs"].values()
     assert job["permissions"] == {"issues": "write"}
     assert len(job["steps"]) == 1, "one inline script: a second step would hold the same token unpinned"
     assert not [s for s in job["steps"] if "uses" in s], "the owner-issue job must not check out or run actions"
     assert job["concurrency"]["cancel-in-progress"] is False
-    assert "owner-issue" not in _gate(workflow)["needs"]
+    assert "${{" not in job["steps"][0]["run"], "inputs reach the script through env only"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-12")
 def test_the_owner_issue_is_found_by_author_and_marker_not_title(workflow: dict[str, Any]) -> None:
     """Anyone can open an issue titled "Nightly red: tap main"; only the Actions bot's, carrying the marker, is ours."""
-    job = workflow["jobs"]["owner-issue"]
-    script = job["steps"][0]["run"]
-    marker = job["env"]["MARKER"]
+    marker = workflow["jobs"]["owner-issue"]["with"]["marker"]
     assert marker.startswith("<!--") and marker.endswith("-->")
+    job = _load("owner-issue.yml")["jobs"]["owner-issue"]
+    script = job["steps"][0]["run"]
+    assert job["env"]["MARKER"] == "${{ inputs.marker }}"
     listing = script[script.index("gh issue list") : script.index("existing=")]
     assert '--limit "$LIMIT"' in listing
     assert '"$count" -ge "$LIMIT"' in script, "a listing that hit --limit must fail, not read as 'no issue'"
-    selector = script[script.index("existing=") : script.index("case ")]
+    selector = script[script.index("existing=") : script.index("verdict=")]
     assert 'author.login == "app/github-actions"' in selector and "is_bot == true" in selector
     assert "contains($m)" in selector and '--arg m "$MARKER"' in selector
     assert "title" not in selector.lower(), "the existing issue must never be matched by title"
@@ -321,14 +331,16 @@ def test_the_owner_issue_is_found_by_author_and_marker_not_title(workflow: dict[
 @pytest.mark.spec("req-dev-validation-product-line-lanes-12")
 def test_the_owner_issue_opens_only_on_failure_and_closes_only_on_success(workflow: dict[str, Any]) -> None:
     """A cancelled or skipped gate proved nothing, so it neither files nor closes."""
-    script = workflow["jobs"]["owner-issue"]["steps"][0]["run"]
-    arms = script[script.index('case "$GATE_RESULT" in') :]
-    success = arms[arms.index("success)") : arms.index("failure)")]
-    failure = arms[arms.index("failure)") : arms.index("*)")]
-    other = arms[arms.index("*)") : arms.index("esac")]
+    script = _load("owner-issue.yml")["jobs"]["owner-issue"]["steps"][0]["run"]
+    arms = script[script.index('case "$verdict" in') :]
+    success = arms[arms.index("success)") : arms.index("skipped|cancelled)")]
+    other = arms[arms.index("skipped|cancelled)") : arms.index("*)")]
+    red = arms[arms.index("*)") : arms.index("esac")]
     assert "gh issue close" in success and "gh issue create" not in success
-    assert "gh issue create" in failure and "gh issue close" not in failure
     assert "gh issue" not in other
+    assert "gh issue create" in red and "gh issue close" not in red
+    # Core main's nightly reported a red without failing the reporting job; that is kept.
+    assert workflow["jobs"]["owner-issue"]["with"]["fail_on_red"] is False
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-7")

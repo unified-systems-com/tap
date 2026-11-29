@@ -89,64 +89,41 @@ jobs:
           persist-credentials: false
 
       - name: Provide empty secrets root
-        run: |
-          rm -f tap_secrets
-          mkdir -p tap_secrets
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
 
-      # The lane writes into the bind-mounted checkout (boot record, pytest caches, lane
-      # summary) and into the uv_cache volume. On Linux those writes are refused unless
-      # the container uid owns the path — and THIS lane builds the image when the Dockerfile
-      # inputs change (.github/actions/ci-web-image is pull-first, build-fallback), so it is
-      # running the image that declares `USER nonroot`. Compose defaults the override to
-      # EMPTY on purpose, so stacks pulling the older published image still work; a lane on a
-      # freshly-built image has to opt in. See req-tap-serving-unprivileged.
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
       - name: Align the container uid with the runner (built image runs as nonroot)
-        run: |
-          # Fail closed if the runner is uid 0. Compose `user:` overrides the image
-          # USER, so TAP_USER=0:0 would hand the web container back the root this
-          # PR removes — and these lanes call compose directly, not through
-          # scripts/dc, so its refusal never sees them. GitHub-hosted ubuntu-*
-          # runners are uid 1001 (verified), but that is a property of the runner
-          # image, not of this file. Raised by the Grok seat on PR# 759 - tap.
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ci-container-uid
 
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: this lane's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
 
       # Boot THIS line's profile (preboot installs exactly that profile's plugins).
       - name: Boot the core_ci profile
+        uses: ./.github/actions/ci-boot-wait
         env:
           TAP_BOOT_PROFILE: core_ci
           TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
-        run: |
-          docker compose --env-file .env up -d
-          ok=0
-          for i in $(seq 1 300); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log)"
-              docker compose --env-file .env logs web; exit 1
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy after ~$((i * 3))s"; ok=1; break
-            fi
-            # 3s, not 10: readiness lands mid-interval, so the poll step is pure
-            # quantization waste — same total timeout via the higher loop bound.
-            sleep 3
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::web did not become healthy within the timeout"
-            docker compose --env-file .env logs web | tail -150; exit 1
-          fi
+        with:
+          up: "true"
+          until: readiness
+          # 15 minutes polled every 3 s (300 polls): this lane's bound before D9 (tap#1421).
+          timeout-minutes: "15"
+          interval-seconds: "3"
+          failure-log-lines: "150"
 
       # Build the per-profile template DB workers clone from. Honors the booted profile's
       # installed app set (entry-point discovery), so the template schema matches the run.
       - name: Build per-profile test-DB template
-        run: docker compose --env-file .env exec -T web sh -c 'cd /app && TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template'
+        uses: ./.github/actions/ci-test-template
+        with:
+          background: "false"
 
       # This line's tests. install-aware collection (req-dev-validation-collection-complete)
       # runs core + the booted profile's plugin tests. Worker DBs clone the template.
@@ -223,53 +200,28 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Provide empty secrets root
-        run: |
-          rm -f tap_secrets
-          mkdir -p tap_secrets
-      # The lane writes into the bind-mounted checkout (boot record, pytest caches, lane
-      # summary) and into the uv_cache volume. On Linux those writes are refused unless
-      # the container uid owns the path — and THIS lane builds the image when the Dockerfile
-      # inputs change (.github/actions/ci-web-image is pull-first, build-fallback), so it is
-      # running the image that declares `USER nonroot`. Compose defaults the override to
-      # EMPTY on purpose, so stacks pulling the older published image still work; a lane on a
-      # freshly-built image has to opt in. See req-tap-serving-unprivileged.
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
       - name: Align the container uid with the runner (built image runs as nonroot)
-        run: |
-          # Fail closed if the runner is uid 0. Compose `user:` overrides the image
-          # USER, so TAP_USER=0:0 would hand the web container back the root this
-          # PR removes — and these lanes call compose directly, not through
-          # scripts/dc, so its refusal never sees them. GitHub-hosted ubuntu-*
-          # runners are uid 1001 (verified), but that is a property of the runner
-          # image, not of this file. Raised by the Grok seat on PR# 759 - tap.
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ci-container-uid
 
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: this lane's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
       - name: Boot the core_ci profile
-        run: |
-          docker compose --env-file .env up -d
-          ok=0
-          for i in $(seq 1 300); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log)"
-              docker compose --env-file .env logs web; exit 1
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy after ~$((i * 3))s"; ok=1; break
-            fi
-            # 3s, not 10: readiness lands mid-interval, so the poll step is pure
-            # quantization waste — same total timeout via the higher loop bound.
-            sleep 3
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::web did not become healthy within the timeout"
-            docker compose --env-file .env logs web | tail -150; exit 1
-          fi
+        uses: ./.github/actions/ci-boot-wait
+        with:
+          up: "true"
+          until: readiness
+          # 15 minutes polled every 3 s (300 polls): this lane's bound before D9 (tap#1421).
+          timeout-minutes: "15"
+          interval-seconds: "3"
+          failure-log-lines: "150"
       - name: Cold-boot gate (scripts/gate — fresh scratch-DB boot cycle)
         run: scripts/gate
       # The fixture plugins' suites, when the caller moved them here from `line`. After the
@@ -277,7 +229,9 @@ jobs:
       # record and the same corpus `--require` the line used to apply.
       - name: Build per-profile test-DB template
         if: inputs.plugin_suites_on_cold_boot
-        run: docker compose --env-file .env exec -T web sh -c 'cd /app && TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template'
+        uses: ./.github/actions/ci-test-template
+        with:
+          background: "false"
       - name: Plugin suites — core_ci
         if: inputs.plugin_suites_on_cold_boot
         run: |

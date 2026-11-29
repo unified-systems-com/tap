@@ -1,0 +1,17 @@
+# The repository's interpreter on the runner — one pin, one derivation (tap#1421, D9).
+#
+# A runner's system python3 is not the interpreter the code is written for; a module using
+# newer grammar (PEP 758 bare multi-except, which black's py314 target enforces) dies at parse
+# time there (req-dev-localexec-runner-interpreter, tap#518). The version is derived from the
+# `requires-python` in the checkout's pyproject.toml, the same bound that governs the container
+# build, and never written down twice. The workflow-runner-python guard reads through this
+# action, so a job calling it counts as having set the interpreter up for the steps after it.
+name: setup-repo-python
+description: "actions/setup-python at the version pyproject.toml's requires-python names."
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: "pyproject.toml"

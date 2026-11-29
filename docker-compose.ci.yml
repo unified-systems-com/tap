@@ -1,11 +1,13 @@
-# CI-only compose overlay — used by the server-side test lanes
-# (.github/workflows/all-plugins.yml and product-lines.yml), activated via
-# COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml in the job env.
+# CI-only compose overlay — used by the server-side lanes that boot a stack (core-ci.yml's
+# line and cold-boot jobs, product-lines.yml's migrations job, api-fuzz.yml and plugin-ci.yml's
+# boot-and-test), activated via COMPOSE_FILE=docker-compose.yml:docker-compose.ci.yml in the job
+# env. (all-plugins.yml, which this header used to name, was retired with tap#364.)
 #
-# The workflow builds the web image with docker/build-push-action + a GitHub Actions
-# layer cache (cache-from/to type=gha) and loads it locally as `tap-web:ci`. This
-# overlay points the web service at that pre-built tag so `docker compose up` reuses
-# it instead of rebuilding the whole image from scratch on every run.
+# Each lane loads the web image as `tap-web:ci` through .github/actions/ci-web-image: the
+# provenance-verified published image when one fits, else a build with docker/build-push-action
+# and a GitHub Actions layer cache (cache-from/to type=gha). This overlay points the web
+# service at that pre-loaded tag so `docker compose up` reuses it instead of rebuilding the
+# whole image from scratch on every run.
 #
 # The dev docker-compose.yml is deliberately left untouched: `type=gha` only resolves
 # inside the Actions runner, so it must never leak into the local dev stack. Keeping

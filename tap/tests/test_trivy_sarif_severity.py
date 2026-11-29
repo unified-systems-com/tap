@@ -29,20 +29,37 @@ from typing import Any
 import pytest
 import yaml
 
+from tap.guards.workflow_least_privilege import expand_local_actions
+
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+ACTIONS = WORKFLOWS.parent / "actions"
 TRIVY_ACTION = "aquasecurity/trivy-action@"
 
 
+def _job_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    """A job's steps with each local composite action read through (the trivy pin lives in one, tap#1421)."""
+    steps, missing = expand_local_actions(job.get("steps") or [])
+    assert not missing, f"unreadable local actions: {missing}"
+    return steps
+
+
 def _trivy_steps() -> list[tuple[str, str, dict[str, Any]]]:
-    """Every trivy-action step in every workflow, as (workflow file, job id, step `with:`)."""
+    """Every trivy-action step every workflow job runs, as (workflow file, job id, step `with:`)."""
     found: list[tuple[str, str, dict[str, Any]]] = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job_id, job in (workflow.get("jobs") or {}).items():
-            for step in job.get("steps") or []:
+            for step in _job_steps(job):
                 if str(step.get("uses", "")).startswith(TRIVY_ACTION):
                     found.append((path.name, job_id, step.get("with") or {}))
     return found
+
+
+def _release_gate_inputs(release: list[dict[str, Any]]) -> dict[str, Any]:
+    """The release-cve-scan's trivy inputs: the shared action's release-gate step, which its mode selects."""
+    gated = [inputs for inputs in release if inputs.get("severity")]
+    assert len(gated) == 1, "the shared Trivy action must carry exactly one severity-scoped (gate) step"
+    return gated[0]
 
 
 def _severity_scoped_sarif(inputs: dict[str, Any]) -> bool:
@@ -77,8 +94,12 @@ def test_the_release_gate_is_one_of_the_steps_checked() -> None:
         for name, job, inputs in _trivy_steps()
         if name == "publish-release-tags.yml" and job == "release-cve-scan"
     ]
-    assert len(release) == 1, "publish-release-tags.yml release-cve-scan must carry exactly one Trivy scan"
-    inputs = release[0]
+    assert release, "publish-release-tags.yml release-cve-scan must run a Trivy scan"
+    workflow = yaml.safe_load((WORKFLOWS / "publish-release-tags.yml").read_text(encoding="utf-8"))
+    (call,) = [s for s in workflow["jobs"]["release-cve-scan"]["steps"] if s.get("id") == "trivy"]
+    assert call["uses"] == "./.github/actions/trivy-image-scan" and call["with"]["mode"] == "release-gate"
+    assert call["continue-on-error"] is True, "the classifier, not Trivy's exit code, decides"
+    inputs = _release_gate_inputs(release)
     assert _severity_scoped_sarif(inputs), "the release gate must scope its SARIF to the gated severities"
     assert {s.strip() for s in str(inputs["severity"]).split(",")} == {"HIGH", "CRITICAL"}
     assert _limits_sarif(inputs)
@@ -95,7 +116,10 @@ def scanner_version_problems(name: str, workflow: dict[str, Any]) -> tuple[list[
     """(steps that leave the scanner binary to the action's default, the Trivy versions named)."""
     unnamed: list[str] = []
     trivy_versions: set[str] = set()
-    for job_id, job in (workflow.get("jobs") or {}).items():
+    jobs = workflow.get("jobs") or {}
+    if "runs" in workflow:  # a composite action: its own steps, as one job
+        jobs = {"(action)": {"steps": workflow["runs"].get("steps") or []}}
+    for job_id, job in jobs.items():
         for index, step in enumerate(job.get("steps") or []):
             uses = str(step.get("uses", ""))
             for action, key in SCANNER_VERSION_INPUT.items():
@@ -112,7 +136,8 @@ def scanner_version_problems(name: str, workflow: dict[str, Any]) -> tuple[list[
 def test_every_scanner_step_names_its_binary_and_trivy_is_one_version() -> None:
     unnamed: list[str] = []
     trivy_versions: set[str] = set()
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+    files = sorted(WORKFLOWS.glob("*.y*ml")) + sorted(ACTIONS.glob("*/action.y*ml"))
+    for path in files:
         found, versions = scanner_version_problems(path.name, yaml.safe_load(path.read_text(encoding="utf-8")) or {})
         unnamed += found
         trivy_versions |= versions
@@ -136,3 +161,35 @@ def test_a_scanner_step_left_on_the_action_default_fails_the_check() -> None:
     unnamed, versions = scanner_version_problems("before.yml", before)
     assert unnamed == ["before.yml job scan step 0: no `version`", "before.yml job scan step 1: no `grype-version`"]
     assert versions == {"v0.1.0"}
+
+
+def test_every_image_scan_runs_the_shared_action() -> None:
+    """D9: the three workflow copies of the image scan are one action (plugin-ci's closure gate is its own)."""
+    direct = []
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                if str(step.get("uses", "")).startswith(TRIVY_ACTION):
+                    direct.append((path.name, job_id))
+    assert set(direct) <= {("plugin-ci.yml", "scan-dependencies")}, direct
+    runs = {(name, job) for name, job, _ in _trivy_steps()}
+    assert {
+        ("publish-images.yml", "scan"),
+        ("trivy-nightly.yml", "scan"),
+        ("publish-release-tags.yml", "release-cve-scan"),
+    } <= runs
+
+
+def test_the_nightly_rescans_the_supported_release_with_its_own_waivers() -> None:
+    """SECURITY.md supports the latest tagged release line; the nightly rescans it, not only `:latest`."""
+    job = yaml.safe_load((WORKFLOWS / "trivy-nightly.yml").read_text(encoding="utf-8"))["jobs"]["scan"]
+    assert job["strategy"]["matrix"]["target"] == ["latest", "release"]
+    resolve = next(s for s in job["steps"] if s.get("id") == "target")
+    run = resolve["run"]
+    assert "releases/latest" in run and "${{" not in run
+    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in run, "only vX.Y.Z may become a ref"
+    assert 'git show "${tag}:.trivyignore" > .trivyignore' in run, "the release's waivers, not main's"
+    assert "trivy-supported-" in run, "its own SARIF category"
+    upload = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("github/codeql-action/upload-sarif@"))
+    assert upload["with"]["category"] == "${{ steps.target.outputs.category }}"
