@@ -21,18 +21,18 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from croniter import croniter
 from django.db import transaction
 from django.db.models import Q
 
 from tap_auth.capabilities import WRITE_CAPABILITY
-from tap_auth.enforcement import authorized, requires_capability
+from tap_auth.enforcement import authorized, gates_per_operation, requires_capability
 from tap_cares.models import (
     CollectionJob,
-    CollectionJobStatus,
     Collector,
+    RunConfiguration,
     Schedule,
     ScheduleFire,
     ScheduleFireStatus,
@@ -224,11 +224,12 @@ def _missed_count(
     return count
 
 
-def _target_collector(schedule: Schedule) -> Collector:
-    """Resolve the single Collector linked via SCHEDULED_TARGET.
+def _target_configuration(schedule: Schedule) -> tuple[Any, RunConfiguration]:
+    """Resolve the one run configuration a schedule targets, and the collector or emitter it configures.
 
-    v0 requires exactly one SCHEDULED_TARGET edge per Schedule
-    (req-tap-cares-scheduler-edges-2). Raises if zero or more than one.
+    v0 requires exactly one SCHEDULED_TARGET edge per Schedule (req-tap-cares-scheduler-edges-2).
+    A target that is not a live run configuration, or one that configures no collector, fails
+    loudly at every due slot and is never retargeted (req-tap-cares-runconfig-mode-switch-3).
     """
     edges = list(
         Edge.objects.filter(
@@ -237,20 +238,54 @@ def _target_collector(schedule: Schedule) -> Collector:
         )
     )
     if not edges:
+        # Its configuration was removed (which ends the edge): name what it targeted, never retarget.
+        ended = (
+            Edge.all_objects.filter(from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET")  # type: ignore[misc]
+            .order_by("-entity__updated_at")
+            .values_list("to_entity_id", flat=True)
+            .first()
+        )
+        if ended is not None:
+            raise SchedulerError(
+                f"Schedule {schedule.entity_id}'s run configuration {ended} was removed; a schedule is never "
+                "retargeted by core, so retarget or retire it (req-tap-cares-runconfig-mode-switch-3)"
+            )
         raise SchedulerError(f"Schedule {schedule.entity_id} has no SCHEDULED_TARGET edge")
     if len(edges) > 1:
         raise SchedulerError(
             f"Schedule {schedule.entity_id} has {len(edges)} SCHEDULED_TARGET " "edges; v0 requires exactly one"
         )
-    return Collector.objects.get(entity_id=edges[0].to_entity_id)
+    from tap_cares.run_configuration_consistency import component_of
+
+    target = edges[0].to_entity_id
+    config = RunConfiguration.objects.filter(entity_id=target).first()
+    if config is None:
+        raise SchedulerError(
+            f"Schedule {schedule.entity_id} targets {target}, which is not a live run configuration; a schedule "
+            "targets one run configuration and is never retargeted by core (req-tap-cares-runconfig-mode-switch-3)"
+        )
+    component = component_of(cast("RunConfiguration", config))
+    found: Any = None
+    if component is not None and component.entity_type == "collector":
+        found = Collector.objects.filter(entity_id=component.entity_id).first()
+    elif component is not None and component.entity_type == "emitter":
+        from tap_cares.models import Emitter
+
+        found = Emitter.objects.filter(entity_id=component.entity_id).first()
+    if found is None:
+        raise SchedulerError(
+            f"Schedule {schedule.entity_id}'s run configuration {target} configures no collector or emitter "
+            "(req-tap-cares-runconfig-mode-switch-3)"
+        )
+    return found, cast("RunConfiguration", config)
 
 
 def _active_run_count(schedule: Schedule) -> int:
-    """Count in-flight CollectionJobs triggered by this schedule.
+    """Count in-flight runs triggered by this schedule.
 
-    Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob
-    and counts jobs whose status is READY or RUNNING
-    (req-tap-cares-scheduler-concurrency-2).
+    Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or
+    -TRIGGERED_EMISSION-> EmissionJob) and counts the runs that occupy a slot
+    (req-tap-cares-scheduler-concurrency-2, req-tap-cares-v0-emitter).
     """
     fire_ids = Edge.objects.filter(
         from_entity_id=schedule.entity_id,
@@ -259,30 +294,60 @@ def _active_run_count(schedule: Schedule) -> int:
 
     job_ids = Edge.objects.filter(
         from_entity_id__in=list(fire_ids),
-        edge_type="TRIGGERED_JOB",
+        edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION"),
     ).values_list("to_entity_id", flat=True)
 
-    return CollectionJob.objects.filter(
-        entity_id__in=list(job_ids),
-        status__in=[
-            CollectionJobStatus.READY.value,
-            CollectionJobStatus.RUNNING.value,
-        ],
-    ).count()
+    from tap_cares.run_record import live_emission_jobs, occupying_statuses
+
+    # The same occupancy predicates admission reads (req-tap-cares-runconfig-concurrency-6); an
+    # emission abandoned for its deadline holds its slot while its task still runs (-mopup-4).
+    ids = list(job_ids)
+    collections = CollectionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses()).count()
+    return int(collections) + int(live_emission_jobs().filter(entity_id__in=ids).count())
 
 
-@requires_capability("cares.manage_schedules")
+@gates_per_operation
 def create_schedule(
     *,
     name: str,
     cron_expression: str,
-    collector: Collector,
+    run_configuration: RunConfiguration,
     description: str = "",
     enabled: bool = True,
     max_active_runs: int = 1,
     caller_context: CallerContext | None = None,
 ) -> Schedule:
-    """Create a Schedule and its SCHEDULED_TARGET edge.
+    """Create a Schedule and its SCHEDULED_TARGET edge to one run configuration (see `_create_schedule`).
+
+    Gated on `cares.manage_schedules`, or `cares.schedule_emitters` when the configuration
+    configures an emitter (req-tap-cares-runconfig-capabilities-3, req-tap-cares-v0-emitter-22).
+    """
+    with _schedule_gate(caller_context, run_configuration.entity_id, "cares.manage_schedules", "create_schedule"):
+        return _create_schedule(
+            name=name,
+            cron_expression=cron_expression,
+            run_configuration=run_configuration,
+            description=description,
+            enabled=enabled,
+            max_active_runs=max_active_runs,
+            caller_context=caller_context,
+        )
+
+
+def _create_schedule(
+    *,
+    name: str,
+    cron_expression: str,
+    run_configuration: RunConfiguration,
+    description: str = "",
+    enabled: bool = True,
+    max_active_runs: int = 1,
+    caller_context: CallerContext | None = None,
+) -> Schedule:
+    """Create a Schedule and its SCHEDULED_TARGET edge to one run configuration.
+
+    A schedule names only the configuration (req-tap-cares-runconfig-selection-1): no revision, no
+    code version, no settings. The scheduler runs the component the configuration CONFIGURES, with it.
 
     Cron validation happens at write time (Schedule.validate() runs croniter
     on every save — req-tap-cares-scheduler-model-7). `enabled_at` is stamped
@@ -311,7 +376,7 @@ def create_schedule(
             ctx,
             batch_name=f"Create schedule: {name}",
             batch_description=f"Scheduler: create schedule {name!r} ({cron_expression}) "
-            f"targeting collector {collector.entity.name!r}.",
+            f"targeting run configuration {run_configuration.name!r}.",
         ),
     )
     if not result.success:
@@ -320,15 +385,58 @@ def create_schedule(
     schedule = Schedule.objects.get(entity_id=result.entity_id)
     create_edge(
         from_entity=schedule.entity,
-        to_entity=collector.entity,
+        to_entity=run_configuration.entity,
         edge_type="SCHEDULED_TARGET",
         caller_context=replace(ctx, batch_id=result.batch_id),
     )
     return schedule
 
 
-@requires_capability("cares.toggle_schedules")
+def _schedule_gate(caller_context: CallerContext | None, target: Any, collector_capability: str, operation: str) -> Any:
+    """Authorize the caller for this schedule write, and scope the body to that decision, as
+    `@requires_capability` does: `cares.schedule_emitters` when the target configuration configures
+    an emitter, otherwise `collector_capability` (req-tap-cares-v0-emitter-22)."""
+    from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
+    from tap_auth.capabilities import READ_CAPABILITY
+    from tap_auth.enforcement import _resolve_caller_context
+    from tap_cares.schedule_consistency import schedule_capability
+    from tap_grid.write_guard import gated_body
+
+    # Which gate applies is read from the graph as the scheduler program actor (a lookup, not a
+    # decision); the decision is then made for the caller.
+    scheduler = get_builtin_actor(SCHEDULER)
+    with acting_as(scheduler), authorized(CallerContext(user=scheduler), READ_CAPABILITY, operation=operation):
+        capability = schedule_capability(target, collector_capability)
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(authorized(_resolve_caller_context({"caller_context": caller_context}), capability, operation=operation))
+    stack.enter_context(gated_body(capability))
+    # The body's own reads (the schedule it just wrote, the target's edges) are the scheduler's
+    # bookkeeping, made on the authorized caller's behalf: an actor holding only the scheduling
+    # capability needs no grid.read to schedule.
+    stack.enter_context(acting_as(scheduler))
+    stack.enter_context(authorized(CallerContext(user=scheduler), READ_CAPABILITY, operation=operation))
+    return stack
+
+
+@gates_per_operation
 def set_schedule_enabled(
+    schedule: Schedule,
+    enabled: bool,
+    *,
+    caller_context: CallerContext | None = None,
+) -> Schedule:
+    """Toggle a schedule's `enabled` flag (see `_set_schedule_enabled`).
+
+    Gated on `cares.toggle_schedules`, or `cares.schedule_emitters` when the schedule targets an
+    emitter's configuration (req-tap-cares-v0-emitter-22).
+    """
+    with _schedule_gate(caller_context, schedule, "cares.toggle_schedules", "set_schedule_enabled"):
+        return _set_schedule_enabled(schedule, enabled, caller_context=caller_context)
+
+
+def _set_schedule_enabled(
     schedule: Schedule,
     enabled: bool,
     *,
@@ -392,9 +500,16 @@ def _claim_and_create_fire(
     with transaction.atomic():
         # The claim is the scheduler's own cursor and must be one SQL UPDATE: a named
         # below-pipeline writer, open under evaluate_tick's cares.run_scheduler gate.
+        # `all_objects`, not the live manager: the live manager's join to the spine turns this UPDATE
+        # into `WHERE id IN (SELECT ... WHERE last_schedule_fired < slot)`, and under READ COMMITTED
+        # PostgreSQL re-checks only `id IN (...)` after waiting on the row lock, not the subquery's
+        # predicate. Two scheduler processes racing one slot then both claimed it and fired twice
+        # (found by test_scheduler_scenarios, two schedulers racing one slot). A plain predicate on
+        # the target row is re-checked against the committed version, so exactly one claim wins.
+        # The schedule was read live by evaluate_tick, so retirement needs no re-check here.
         with below_pipeline_write("scheduler_cursor"):
             claimed = (
-                Schedule.objects.filter(
+                Schedule.all_objects.filter(  # type: ignore[misc]
                     pk=schedule.pk
                 )  # TAP-WRITE-COV: atomic compare-and-set claim must be one SQL UPDATE (req-tap-cares-scheduler-dedupe)
                 .filter(Q(last_schedule_fired__lt=current_slot) | Q(last_schedule_fired__isnull=True))
@@ -484,7 +599,7 @@ def _finalize_fire_failed(
 
 def _finalize_fire_triggered(
     fire: ScheduleFire,
-    job: CollectionJob,
+    job: Any,
     summary: str,
     caller_context: CallerContext,
 ) -> None:
@@ -502,10 +617,12 @@ def _finalize_fire_triggered(
             raise SchedulerError(
                 f"TRIGGERED patch failed for fire {fire.entity_id}: " f"{[(e.code, e.message) for e in result.errors]}"
             )
+        from tap_cares.models import EmissionJob
+
         _create_edge_internal(  # TAP-AUTHZ-COV: bound tap_cares.scheduler via _scheduler_ctx, carried into the fire's batch by _fire_ctx; grid.write re-checked at the write backstop
             from_entity=fire.entity,
             to_entity=job.entity,
-            edge_type="TRIGGERED_JOB",
+            edge_type="TRIGGERED_EMISSION" if isinstance(job, EmissionJob) else "TRIGGERED_JOB",
             caller_context=caller_context,
         )
 
@@ -539,6 +656,13 @@ def evaluate_tick(
     reaped = _reap_stale_collection_jobs()
     if reaped:
         logger.error("[b3d2] scheduler: reaped %d stale CollectionJob(s): %s", len(reaped), reaped)
+    # Then every run type, emissions included, and their pending clean-ups (req-tap-cares-run-mopup),
+    # before any schedule's active-run count is read.
+    from tap_cares.run_lifecycle import mop_up
+
+    closed = mop_up()
+    if closed:
+        logger.error("[1e6b] scheduler: mop-up closed %d run(s): %s", len(closed), closed)
 
     fires: list[ScheduleFire] = []
 
@@ -597,24 +721,35 @@ def evaluate_tick(
                 )
                 continue
 
-            collector = _target_collector(schedule)
+            component, configuration = _target_configuration(schedule)
             try:
                 # Local import: scheduler.py lives inside the tap_cares.services package
                 # now, and run_collection is defined in the package __init__ — a top-level
                 # import would be circular at package initialization. Imported at the use
                 # site (the established lazy-import pattern in this app).
-                from tap_cares.services import run_collection
-
                 # `ctx`, not `fire_context`: the collection run is its own unit of
                 # work and owns its own batches. Only the scheduler's decision
                 # belongs in the fire's batch.
-                job = run_collection(collector, caller_context=ctx)
+                # Dispatch on the type of the component the configuration configures
+                # (req-tap-cares-v0-emitter, Scheduling); a schedule is the standing policy that
+                # authorizes an armed emitter's sends, and arming still decides whether it sends.
+                from tap_cares.models import Emitter
+                from tap_cares.services import run_collection
+
+                job: Any
+                if isinstance(component, Emitter):
+                    from tap_cares.services import run_emission
+
+                    job = run_emission(component, dry_run=False, run_configuration=configuration, caller_context=ctx)
+                else:
+                    job = run_collection(component, run_configuration=configuration, caller_context=ctx)
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
-                    "[48df] scheduler: run_collection raised for schedule %s",
+                    "[48df] scheduler: the run raised for schedule %s",
                     schedule.entity_id,
                 )
-                batch_error = f"run_collection failed: {type(exc).__name__}: {exc}"
+                verb = "run_emission" if isinstance(component, Emitter) else "run_collection"
+                batch_error = f"{verb} failed: {type(exc).__name__}: {exc}"
                 _finalize_fire_failed(
                     fire,
                     f"Scheduler error: {type(exc).__name__}: {exc}",
@@ -622,6 +757,11 @@ def evaluate_tick(
                 )
                 continue
 
+            if job.refusal_reason:
+                # At a limit: the run is refused and recorded on its own closed job; the fire is
+                # skipped naming the blocking run, never queued or caught up later (-concurrency-7).
+                _finalize_fire_skipped(fire, f"Skipped: {getattr(job, 'summary', '') or job.failure}", fire_context)
+                continue
             _finalize_fire_triggered(
                 fire,
                 job,

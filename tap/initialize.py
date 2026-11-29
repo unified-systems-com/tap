@@ -58,7 +58,7 @@ from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 import psycopg
 from psycopg import sql
 
-from tap.logging import abort
+from tap.logging import abort, configure_script_logging
 
 logger = logging.getLogger("tap.initialize")
 
@@ -504,7 +504,7 @@ def _store_from_env() -> StateStore:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    configure_script_logging()
     parser = argparse.ArgumentParser(prog="tap.initialize", description="Initialize this installation once.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("run", help="classify, activate if needed, write the hand-off env file")

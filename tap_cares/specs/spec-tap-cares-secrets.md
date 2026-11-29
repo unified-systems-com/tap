@@ -31,6 +31,7 @@ The grid may eventually know about secret references, health, usage, policy, and
 | req-tap-cares-secrets-registry | [Secret Registry And Resolution](#secret-registry-and-resolution) | Verified | Internal `ScopedRegistry` plus `SecretRef` / `resolve_secret` helpers |
 | req-tap-cares-secrets-validation | [Consumer Validation](#consumer-validation) | Implemented | Consumers validate kind-specific secret data |
 | req-tap-cares-secrets-redaction | [Redaction And Failure Behavior](#redaction-and-failure-behavior) | Verified | Secret material must not leak into logs or run records |
+| req-tap-cares-secrets-masker | [Secret Masker](#secret-masker) | In Development | Every loaded secret value, in its encoded forms, is masked in every TAP log line, traceback included; records store scrubbed exception text; a static ratchet guards the paths no log scrub reaches |
 | req-tap-cares-secrets-consumer-kinds | [Consumer-Defined Secret Kinds](#consumer-defined-secret-kinds) | Implemented | Kind `data` shapes are owned by consuming plugin/collector specs, not here |
 | req-tap-cares-secrets-consumer-scoping | [Consumer-First Scoping](#consumer-first-scoping) | Implemented | `scope` names *who consumes* the secret (owner namespace = plugin `<slug>` / app / install-system label), not the provider; `kind` carries the type. Directories stay non-semantic |
 | req-tap-cares-secrets-conditional-validation | [Conditional Validation Lives In Health Probes](#conditional-validation-lives-in-health-probes) | Implemented | Whether a secret is *needed* is per-consumer conditional logic owned by health probes, not a static declaration; tap_cares owns only generic file-level load/format |
@@ -485,6 +486,74 @@ Missing secrets do not prevent TAP from starting and do not remove collector cap
 | req-tap-cares-secrets-redaction-1 | Redaction Helper | Implemented | tap-cares provides a helper to redact secret-shaped values from structured diagnostics. | |
 | req-tap-cares-secrets-redaction-2 | No Secret Logs | Implemented | Secret material is never intentionally logged or persisted in run records. | Enforced by consumer discipline and redaction helpers. |
 | req-tap-cares-secrets-redaction-3 | Missing Secret Run Failure | Implemented | Missing required secrets fail the run visibly rather than failing registration or startup. | `resolve_secret(...)` raises at runtime; consumers record failures. |
+
+## Secret Masker
+----
+RID: `req-tap-cares-secrets-masker`
+
+Status: `In Development`
+
+Owner ruling 2026-11-28 (cares-config r15, Q12). Redaction by key name and by the values a caller
+passes catches what reaches it, and a credential that a plugin or a library echoes into an exception
+reached the task queue's log and its failure table anyway. The masker closes that by registering
+every secret value once, where it is loaded, and scrubbing at the sinks. Prior art: Airflow's
+secrets masker, extended to scrub the finished log line (so a traceback's whole chain is covered)
+and to the encoded forms a library prints.
+
+- **Registration.** Every envelope TAP builds (`tap.runtime_secrets.SecretEnvelope`, and a
+  `tap_cares` `Secret`) registers every string leaf of its `data`. A plugin registers a credential
+  it mints at run time (a session token, an OAuth access token) with `tap.secret_masker.mask_value`.
+  Only strings are registered; there is no minimum length. A value shorter than 8 characters is
+  still masked, and warned about once, naming its envelope and field, never the value (owner
+  ruling 2026-11-28).
+- **Forms.** Each value is masked as itself, URL-encoded (`quote`, `quote_plus`), JSON- and
+  `repr`-escaped, and base64 (standard and URL-safe, padded or not); a `user:secret` pair in one
+  mapping, the user half named like a user (`username`, `client_id`, `access_key_id`, ...), is
+  masked in the same forms, which covers an HTTP Basic header. A value of 8 characters or more is
+  also masked as the block-aligned middle of its base64 encoding starting 1 or 2 bytes into a block,
+  which covers a password inside `base64(user:password)` for a user under any key: at most the
+  bytes it shares a block with the user, and its last partial block, stay readable (owner ruling
+  2026-11-28, cares-config Q15b; the GitHub Actions runner does the same). Each line of a
+  multi-line value (a PEM body) of 8 characters or more, other than PEM armor, is masked on its own.
+- **Shapes.** Beside the registered values, the issuer-prefixed credential shapes of
+  `tap.credential_patterns` (`github_pat_`, `ghp_`, `AKIA`, `xox?-`, ...) and a whole PEM
+  private-key block are masked by pattern, registered or not (Q15c).
+- **Labels.** Each mask names what it hid, never the value: `***REDACTED(<kind>.<field>)***`,
+  `***REDACTED(runtime)***` for a value passed to `mask_value`, or the shape's name (Q15e).
+  Overlapping matches are merged first, so two secrets that share text leave no tail.
+- **Not secret, explicitly.** A value is masked unless its kind's data schema marks the property
+  `"x-tap-secret": false` (a host, a scheme, a CA bundle the liveness check needs). No key-name
+  list decides it. A value that is secret in any envelope stays masked.
+- **Sinks.** The `tap` log formatter (`tap.secret_masker.ScrubbingFormatter`, every TAP logger's
+  one handler) masks the finished line, and writes a record it cannot format as its scrubbed parts
+  rather than letting `logging.Handler.handleError` print the raw message and arguments. The
+  settings-free entry points (`tap.preboot`, `tap.initialize`, `tap.product_image`) configure their
+  logging through `tap.logging.configure_script_logging`, which uses the same formatter. An uncaught
+  exception, in the main thread or another, prints its traceback scrubbed
+  (`tap.secret_masker.install_excepthooks`, installed by settings and by those entry points). A
+  live handler without the formatter (one a library adds) gets it at boot, around its own, and is
+  named; one added after boot is named by a system check, as a warning. A run record stores exception text only through
+  `safe_exception_text`, and a task body hands the queue a scrubbed exception `from None`, since the
+  queue stores the text in its own table.
+- **Not covered**, by design and documented for plugin authors (`manage-secret`): a value
+  transformed before it is printed (hashed, signed, truncated, split other than by line), a run-time
+  credential with no issuer prefix that is not passed to `mask_value`, a non-string secret, and
+  output that bypasses logging. A minted credential stays masked for the life of the process (Q15f:
+  until the counts are measured; retiring one trades a leak for speed).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-secrets-masker-1 | Values Registered At Load | In Development | Building an envelope or a `Secret` registers every string leaf of its data; `mask_value` registers a run-time credential; a field its kind's schema marks `"x-tap-secret": false` is left readable, any other is masked in every listed form, its shifted base64 forms and its lines included; the listed credential shapes are masked unregistered. | `tap/tests/test_secret_masker.py` |
+| req-tap-cares-secrets-masker-2 | Log Lines Scrubbed | In Development | Every TAP logger, and every settings-free entry point's, writes through the scrubbing formatter; a registered value in a message, its args or any exception of a logged traceback's chain is masked in the line, in a record that cannot be formatted, and in an uncaught exception's traceback. | |
+| req-tap-cares-secrets-masker-3 | Secret Data Never Printed | In Development | A `Secret`'s data, an `EmitterConfig`'s `secret_data` and any dataclass field holding a credential print without their values in a repr or str. | |
+| req-tap-cares-secrets-masker-4 | Secret-Flow Ratchet | In Development | A static guard flags, in functions holding secret material or calling plugin code, a raw re-raise, a logged traceback and exception text used without a sanitizer, and a secret-named dataclass field that prints; the flagged set equals its baseline, which ratchets toward zero. | `tap/guards/secret_flow.py` |
+| req-tap-cares-secrets-masker-6 | Short Values Warned, Still Masked | In Development | A registered value shorter than 8 characters that its kind has not marked `"x-tap-secret": false` is still masked, and is warned about once per kind and field, naming its envelope (`scope:key`), kind and field and never the value. | Owner ruling 2026-11-28 (cares-config Q14): a short value is most likely an unmarked setting whose masking rewrites every log line. |
+| req-tap-cares-secrets-masker-5 | Scrubbed Run Failures | In Development | A collector, emitter or clean-up task that fails stores only scrubbed exception text on its record and raises only a scrubbed exception to the queue, with no chained original. | |
+| req-tap-cares-secrets-masker-7 | Live Handlers Scrubbed | In Development | At boot, every live log handler, on the root or a named logger, whose formatter is not the scrubbing formatter gets one around its own (its format kept) and is named in the boot log; a handler without it after boot is named in a `tap_cares.W002` system check, a warning that does not stop the boot. | Owner rulings 2026-11-28: cares-config Q15d (warn) and Q17a (scrub at boot, keep the warning for a later handler). |
+| req-tap-cares-secrets-masker-8 | Runtime Output Scanned In CI | In Development | The `core_ci` line runs gitleaks, in the gate profile, over what the booted instance wrote (the web container's log, and a dump of its run records and task-queue tables, `tap_cares` and `steady_queue`), after the test lane, and fails on a finding. | Q15c. The tree scan (`secret-scan`) and this scan share one pinned install (`.github/actions/install-gitleaks`). |
+| req-tap-cares-secrets-masker-9 | Labelled Masks | In Development | A mask names the kind and field of the value it hid, `runtime` for a value passed to `mask_value`, or the credential shape's name, and never any part of the value; overlapping matches become one mask. | Q15e. |
 
 ## Consumer-Defined Secret Kinds
 ----

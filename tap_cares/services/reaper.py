@@ -25,7 +25,7 @@ Derive, don't trust (the house order, tap#471's remedy):
     covers a `task_result_id` steady_queue never recognized, or a backend
     that does not use steady_queue's job table shape at all.
 
-TAP-IMPLEMENTS: req-tap-cares-collector-job-reaper@0bd4cad8499a/02fcc9ff4544 (derivation) —
+TAP-IMPLEMENTS: req-tap-cares-collector-job-reaper@0bd4cad8499a/87d59288f6cb (derivation) —
     the reconciler itself: every derive step in `_dead_reason`, the flat-age
     backstop in `_timeout_reason`, the re-check-before-write in
     `_reap_if_still_running`, and the terminal patch in `_reap_by_id`.
@@ -36,6 +36,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from django.db import transaction
 
@@ -70,18 +71,22 @@ def _reap_stale_collection_jobs() -> list[str]:
     schedules waiting behind it, still run.
     """
     reaped: list[str] = []
-    for job in CollectionJob.objects.filter(status=CollectionJobStatus.RUNNING.value):
+    occupying = (CollectionJobStatus.RUNNING.value, CollectionJobStatus.READY.value)
+    for job in cast("list[CollectionJob]", list(CollectionJob.objects.filter(status__in=occupying))):
         try:
-            reason = _dead_reason(job)
-            if reason is not None and _reap_if_still_running(job.entity_id, reason):
+            ready = job.status == CollectionJobStatus.READY.value
+            reason = _dead_reason(job, ready=True) if ready else _dead_reason(job)
+            if reason is not None and _reap_if_still_running(job.entity_id, reason, status=job.status):
                 reaped.append(str(job.entity_id))
         except Exception:
-            logger.exception("[c7f4] reap check failed for CollectionJob %s; leaving it RUNNING", job.entity_id)
+            logger.exception("[c7f4] reap check failed for CollectionJob %s; leaving it %s", job.entity_id, job.status)
     return reaped
 
 
-def _reap_if_still_running(entity_id: uuid.UUID, reason: str) -> bool:
-    """Lock the row, re-check it, and only reap if it is still RUNNING.
+def _reap_if_still_running(
+    entity_id: uuid.UUID, reason: str, *, status: str = CollectionJobStatus.RUNNING.value
+) -> bool:
+    """Lock the row, re-check it, and only reap if it is still in `status` (RUNNING, or READY).
 
     Closes the gap between the queryset snapshot `_reap_stale_collection_jobs`
     iterates and the write below: the real task body can complete — and write
@@ -109,7 +114,7 @@ def _reap_if_still_running(entity_id: uuid.UUID, reason: str) -> bool:
             .values_list("status", flat=True)
             .first()
         )
-        if current != CollectionJobStatus.RUNNING.value:
+        if current != status:
             logger.info(
                 "[8a63] CollectionJob %s resolved to %s between the reap scan and the write; not reaping",
                 entity_id,
@@ -120,15 +125,24 @@ def _reap_if_still_running(entity_id: uuid.UUID, reason: str) -> bool:
     return True
 
 
-def _dead_reason(job: CollectionJob) -> str | None:
-    """The stated reason this RUNNING row is actually dead, or None to leave it alone."""
+def _dead_reason(job: CollectionJob, *, ready: bool = False) -> str | None:
+    """The stated reason this RUNNING (or READY) row is actually dead, or None to leave it alone.
+
+    `ready=True` judges a READY job, an admitted reservation whose task has not started it
+    (req-tap-cares-runconfig-concurrency-12): it is closed when its task row is missing, failed or
+    finished, or claimed by a process that has stopped heartbeating, by steady_queue's own
+    `process_alive_threshold`. It is never closed by age: a task still queued and unclaimed, or
+    claimed by a live process, is left alone, and no new timeout is read (owner ruling 2026-11-27).
+    """
     import steady_queue as steady_queue_config
     from django.utils import timezone
     from steady_queue.models import ClaimedExecution, FailedExecution, Job
 
     task_id = _steady_queue_job_id(job.task_result_id)
     if task_id is None:
-        return _timeout_reason(job)
+        # No steady_queue task id: another backend, or a task_result_id the enqueue side could not
+        # record. Nothing here can say the task is gone, so a READY row is left alone.
+        return None if ready else _timeout_reason(job)
 
     steady_job = Job.objects.filter(pk=task_id).first()
     if steady_job is None:
@@ -141,6 +155,8 @@ def _dead_reason(job: CollectionJob) -> str | None:
         # actually still alive — a missing row here means the task genuinely
         # finished (and its row was pruned, if `preserve_finished_jobs` is off) or
         # the enqueue itself never happened.
+        if ready:
+            return f"its task {job.task_result_id} has no steady_queue job row; the reservation has no task to run it"
         return f"steady_queue has no job record for task {job.task_result_id} (pruned, or never enqueued through it)"
 
     failure = FailedExecution.objects.filter(job_id=steady_job.pk).first()
@@ -163,8 +179,9 @@ def _dead_reason(job: CollectionJob) -> str | None:
     claim = ClaimedExecution.objects.filter(job_id=steady_job.pk).select_related("process").first()
     if claim is None:
         # Not yet claimed at all (still queued behind other work) — fall through
-        # to the timeout backstop rather than treat "unclaimed" as "dead".
-        return _timeout_reason(job)
+        # to the timeout backstop rather than treat "unclaimed" as "dead". A READY
+        # reservation waiting in the queue is never reaped.
+        return None if ready else _timeout_reason(job)
 
     if claim.process is None:
         return "steady_queue's claim on this task has no process (deregistered) but was never reconciled"
@@ -177,8 +194,9 @@ def _dead_reason(job: CollectionJob) -> str | None:
     # current supervisor started) to get around to it.
     stale_before = timezone.now() - steady_queue_config.process_alive_threshold
     if claim.process.last_heartbeat_at < stale_before:
+        before = " before the job reached RUNNING" if ready else ""
         return (
-            f"steady_queue's claiming process (pid {claim.process.pid}) last heartbeat "
+            f"steady_queue's claiming process (pid {claim.process.pid}) died{before}; last heartbeat "
             f"{claim.process.last_heartbeat_at.isoformat()}, past the "
             f"{steady_queue_config.process_alive_threshold} alive threshold"
         )

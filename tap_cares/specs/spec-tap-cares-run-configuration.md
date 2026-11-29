@@ -8,7 +8,7 @@ This spec gives every collector and emitter one generic, history-tracked node fo
 
 Four lines hold the design together:
 
-- **A configuration says what to do and how; the secret envelope says where a credential goes.** A setting that decides where a credential is sent stays beside the credential, under the operator's file-system control. Whoever can edit a node must not be able to point a credential at another host (the rule `req-tap-cares-v0-emitter-7` states for emitter destinations).
+- **A configuration says what to do and how; the secret envelope holds the secret and what its liveness check needs.** The envelope keeps the credential plus exactly what an envelope-only check needs to reach the destination host and authenticate, so a credential can be checked without touching the grid. Whoever can edit a node must not be able to point a credential at another host (the rule `req-tap-cares-v0-emitter-7` states for emitter destinations).
 - **One path, no silent defaults.** Every collector and emitter declares whether it is configurable; nothing is inferred from silence. A component that is not configurable still runs through a configuration, the one its plugin ships, so every schedule, run, job and batch points at a configuration.
 - **Every run records four things.** The configuration's uuid and revision, and the component's uuid and code version. No override at launch time, on a schedule, or in code; the history row answers what a run ran with.
 - **A configuration that does not fit its component does not run.** It is refused at save, and if code moves under it, it fails phase 1 as `misconfigured`. It never runs with fields dropped.
@@ -38,7 +38,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-mode-switch | [Switching Modes](#switching-modes) | Proposed | The plugin release that changes a declaration swaps the seed; a configuration that contradicts its component's declaration never runs; schedules on it fail loudly |
 | req-tap-cares-runconfig-validation | [Validation At Save](#validation-at-save) | Proposed | Every write path refuses settings that fail the component's current schema |
 | req-tap-cares-runconfig-schema-migration | [Schema Evolution](#schema-evolution) | Proposed | Component-shipped migrations applied by core as a new revision; unmigratable means invalid, never run with fields dropped |
-| req-tap-cares-runconfig-credential | [Credential Reference And The Destination Rule](#credential-reference-and-the-destination-rule) | Proposed | A configuration names its secret by `scope:key`, of a kind the component declares; where a credential is sent stays in the envelope |
+| req-tap-cares-runconfig-credential | [Credential Reference And The Destination Rule](#credential-reference-and-the-destination-rule) | Proposed | A configuration names its secret by `scope:key`, of a kind the component declares; the envelope keeps only what an envelope-only liveness check needs; a configured account is verified |
 | req-tap-cares-runconfig-credential-deviation | [Destination Deviation](#destination-deviation) | Backlog | A mechanism to deviate from the destination rule, proposed when someone hits the pain point |
 | req-tap-cares-runconfig-selection | [Which Configuration A Run Uses](#which-configuration-a-run-uses) | Proposed | Every schedule targets one configuration by uuid; a manual run picks one; one configuration needs no choice; no launch-time overrides; current revision only |
 | req-tap-cares-runconfig-delivery | [Delivery To Code](#delivery-to-code) | Proposed | `CollectorConfig` and `EmitterConfig` always carry the configuration id, revision, settings and secret ref, from one coherent snapshot read under the row lock at run start |
@@ -49,7 +49,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-self-test | [Readiness Takes The Configuration](#readiness-takes-the-configuration) | Proposed | Core's `misconfigured` check on every run of either kind; a collector's `self_test(config)` takes the configuration |
 | req-tap-cares-runconfig-emitter-arming | [Emitter Arming Binds The Configuration](#emitter-arming-binds-the-configuration) | Proposed | Arming moves to the configuration and binds code identity, revision and secret ref; any change re-arms; seeding never arms |
 | req-tap-cares-runconfig-web | [Web Surfaces](#web-surfaces) | Proposed | Configuration list and page, typed editor, "Not configurable" label, seeded warning, Run per configuration on the CARES landing page, configuration column on job tables |
-| req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | Proposed | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
+| req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
 | req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, the configuration reference as a dimension, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
@@ -163,9 +163,9 @@ Users never write it: `cares.configure` is refused on a `not_configurable` confi
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-not-configurable-1 | Shipped As A Seed | Proposed | After population, a not-configurable collector or emitter has exactly the one configuration its plugin's seed declares, with that seed's UUIDv7, `configurability = not_configurable`, `settings = {}` and its `secret_ref`; a second boot writes nothing new. | |
-| req-tap-cares-runconfig-not-configurable-2 | Users Never Write It | Proposed | An edit or delete of a `not_configurable` configuration through the editor, the API, a boot profile or another plugin's bundle is refused, even for an actor holding `cares.configure`. | |
-| req-tap-cares-runconfig-not-configurable-3 | No Second Configuration | Proposed | Creating any further configuration for a not-configurable component is refused on every path. | |
+| req-tap-cares-runconfig-not-configurable-1 | Shipped As A Seed | In Development | After population, a not-configurable collector or emitter has exactly the one configuration its plugin's seed declares, with that seed's UUIDv7, `configurability = not_configurable`, `settings = {}` and its `secret_ref`; a second boot writes nothing new. | |
+| req-tap-cares-runconfig-not-configurable-2 | Users Never Write It | In Development | An edit or delete of a `not_configurable` configuration through the editor, the API, a boot profile or another plugin's bundle is refused, even for an actor holding `cares.configure`. | |
+| req-tap-cares-runconfig-not-configurable-3 | No Second Configuration | In Development | Creating any further configuration for a not-configurable component is refused on every path. | |
 
 ## Configuration Seeds Checked Twice
 ----
@@ -183,11 +183,12 @@ The rule "exactly one `not_configurable` configuration per not-configurable comp
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-seed-guard-1 | Schedule Targets Resolve | Proposed | The guard fails a bundle `SCHEDULED_TARGET` whose uuid is not a `RunConfiguration` seeded in a plugin bundle or a boot profile entry, or whose configuration does not `CONFIGURES` a registered collector or emitter, or whose configuration `CONFIGURES` an emitter: no plugin bundle schedules an emitter, so an install never schedules a send (`req-tap-cares-v0-emitter-4`); an emitter schedule is an operator write under `cares.schedule_emitters`. | Replaces the derived-id check. |
-| req-tap-cares-runconfig-seed-guard-2 | One Not-Configurable Seed | Proposed | The guard fails a `NOT_CONFIGURABLE` component with no seeded `not_configurable` configuration or with two, and a configurable component with any. | |
-| req-tap-cares-runconfig-seed-guard-3 | Boot Refuses | Proposed | A profile whose enabled seeds break either rule aborts in preflight before any grid write, naming the component. | |
-| req-tap-cares-runconfig-seed-guard-4 | Run Refuses | Proposed | A run of a component whose configurations contradict its declaration is refused before any write, naming the component and configuration. | |
-| req-tap-cares-runconfig-seed-guard-5 | CONFIGURES Keys Resolve | Proposed | The guard fails a seed whose `CONFIGURES` endpoint is not a natural key, or whose `collector_registry` / `emitter_registry` names no registered collector or emitter. | |
+| req-tap-cares-runconfig-seed-guard-1 | Schedule Targets Resolve | In Development | The guard fails a bundle `SCHEDULED_TARGET` whose uuid is not a `RunConfiguration` seeded in a plugin bundle or a boot profile entry, or whose configuration does not `CONFIGURES` a registered collector or emitter, or whose configuration `CONFIGURES` an emitter: no plugin bundle schedules an emitter, so an install never schedules a send (`req-tap-cares-v0-emitter-4`); an emitter schedule is an operator write under `cares.schedule_emitters`. | Replaces the derived-id check. |
+| req-tap-cares-runconfig-seed-guard-2 | One Not-Configurable Seed | In Development | The guard fails a `NOT_CONFIGURABLE` component with no seeded `not_configurable` configuration or with two, and a configurable component with any. | |
+| req-tap-cares-runconfig-seed-guard-3 | Boot Refuses | In Development | A profile whose enabled seeds break either rule aborts in preflight before any grid write, naming the component. The rules judge what the profile seeds: each plugin once, however many steps name it, and only the bundles its steps name (a step naming no bundle seeds them all). A profile that seeds a schedule seeds the configuration it targets too; boot does not pull one in. | Found by the regscale playground boot, 2026-11-28: two steps for one plugin counted its one configuration twice. |
+| req-tap-cares-runconfig-seed-guard-4 | Run Refuses | In Development | A run of a component whose configurations contradict its declaration is refused before any write, naming the component and configuration. | |
+| req-tap-cares-runconfig-seed-guard-5 | CONFIGURES Keys Resolve | In Development | The guard fails a seed whose `CONFIGURES` endpoint is not a natural key, or whose `collector_registry` / `emitter_registry` names no registered collector or emitter. | |
+| req-tap-cares-runconfig-seed-guard-6 | Configurations Seed First | In Development | Boot seeds the profile's run-configuration bundles (those carrying `run_configuration` nodes, of the bundles its steps name), each once and in step order, after the offline secret check (which, failing under `on_failure=abort`, aborts before them, `req-boot-obs-preflight-6`) and before the live collector preflight, then the remaining seeds in their declared order; a step naming only such a bundle is not seeded again. Boot-profile configurations (P6) seed in the same step. | Owner ruling 2026-11-28 (cares-config Q16): a collector cannot self-test without its configuration, and configuration bundles name collectors only by natural key, which the reconcile has already written. |
 
 ## Switching Modes
 ----
@@ -202,8 +203,8 @@ A component moves from `NOT_CONFIGURABLE` to a `CONFIG_SCHEMA`, or back, in a pl
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-runconfig-mode-switch-1 | The Release Swaps The Seed | Proposed | A plugin release that changes a component's declaration removes the old `not_configurable` seed or ships the new one, and the guard (`req-tap-cares-runconfig-seed-guard-2`) passes on it. | |
-| req-tap-cares-runconfig-mode-switch-2 | Contradiction Refuses To Run | Proposed | A `configurable` configuration of a component now `NOT_CONFIGURABLE`, or the reverse, refuses to run, naming itself and the declaration. | |
-| req-tap-cares-runconfig-mode-switch-3 | Schedules Fail Loudly | Proposed | A schedule targeting a contradictory or removed configuration records a `failed` fire naming it at every due slot, starts no run, and is not retargeted by core. | |
+| req-tap-cares-runconfig-mode-switch-2 | Contradiction Refuses To Run | In Development | A `configurable` configuration of a component now `NOT_CONFIGURABLE`, or the reverse, refuses to run, naming itself and the declaration. | |
+| req-tap-cares-runconfig-mode-switch-3 | Schedules Fail Loudly | In Development | A schedule targeting a contradictory or removed configuration records a `failed` fire naming it at every due slot, starts no run, and is not retargeted by core. | |
 
 ## Validation At Save
 ----
@@ -215,13 +216,15 @@ A write that would leave a configuration's settings invalid against its componen
 
 The arming fields are not writable through this service (`req-tap-cares-runconfig-emitter-arming`).
 
+**Where it runs.** Every path writes through `write_batch`, so the rules live there, not only in a service: the row's write hook stamps the schema from the component it finds through its live `CONFIGURES` edge or the one the same batch is about to write, and `validate()` checks the settings, configurability, cap and arming fields, refusing per field; the edge rules run in the batch's pre-commit consistency phase (`req-grid-service-batch-precommit-consistency-8`). Settings are validated when a write sets them; a write that leaves them alone keeps the stored stamp, so a rename of a configuration at an older schema version is not refused (the run migrates it). A caller-supplied `schema_id` or `schema_version` is refused by the CRUD schema.
+
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-validation-1 | Refused On Every Path | Proposed | The same invalid settings are refused through the editor, the API, a GRIFT import and boot, and nothing is written. | |
-| req-tap-cares-runconfig-validation-2 | Schema Stamp Derived | Proposed | After a valid write, `schema_id` and `schema_version` equal the component's current schema; values a caller supplies for them are ignored or refused, never stored. | |
-| req-tap-cares-runconfig-validation-3 | Arming Fields Closed | Proposed | A write through the configuration service that changes any arming field is refused. | |
+| req-tap-cares-runconfig-validation-1 | Refused On Every Path | In Development | The same invalid settings are refused through the editor, the API, a GRIFT import and boot, and nothing is written. | |
+| req-tap-cares-runconfig-validation-2 | Schema Stamp Derived | In Development | After a valid write, `schema_id` and `schema_version` equal the component's current schema; values a caller supplies for them are ignored or refused, never stored. | |
+| req-tap-cares-runconfig-validation-3 | Arming Fields Closed | In Development | A write through the configuration service that changes any arming field is refused. | |
 
 ## Schema Evolution
 ----
@@ -247,11 +250,11 @@ A configuration is **invalid** when its settings fail the current schema, when i
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-schema-migration-1 | Migrated As A New Revision | Proposed | A configuration at version 1 of a component now at version 2 with a 1→2 step is migrated when a run reads it; the new revision is authored by the component's program actor and the run records it. | |
-| req-tap-cares-runconfig-schema-migration-2 | Unmigratable Is Invalid | Proposed | With no step, a step that raises, or a result failing the schema, the run ends `misconfigured`, writes no batch, and the configuration is unchanged. | |
-| req-tap-cares-runconfig-schema-migration-3 | Never Run With Fields Dropped | Proposed | Settings carrying a field the current schema does not allow fail validation; no run strips the field and proceeds. | |
-| req-tap-cares-runconfig-schema-migration-4 | Newer Than The Code | Proposed | A configuration whose `schema_version` is above the component's current version is invalid and is not rewritten. | A downgrade does not migrate backwards. |
-| req-tap-cares-runconfig-schema-migration-5 | Migration Cannot Overwrite An Edit | Proposed | A migration whose `entity_expected_version` no longer matches the configuration's version is refused and writes nothing; an edit made between the read and the migration survives. | |
+| req-tap-cares-runconfig-schema-migration-1 | Migrated As A New Revision | In Development | A configuration at version 1 of a component now at version 2 with a 1→2 step is migrated when a run reads it; the new revision is authored by the component's program actor and the run records it. | |
+| req-tap-cares-runconfig-schema-migration-2 | Unmigratable Is Invalid | In Development | With no step, a step that raises, or a result failing the schema, the run ends `misconfigured`, writes no batch, and the configuration is unchanged. | |
+| req-tap-cares-runconfig-schema-migration-3 | Never Run With Fields Dropped | In Development | Settings carrying a field the current schema does not allow fail validation; no run strips the field and proceeds. | |
+| req-tap-cares-runconfig-schema-migration-4 | Newer Than The Code | In Development | A configuration whose `schema_version` is above the component's current version is invalid and is not rewritten. | A downgrade does not migrate backwards. |
+| req-tap-cares-runconfig-schema-migration-5 | Migration Cannot Overwrite An Edit | In Development | A migration whose `entity_expected_version` no longer matches the configuration's version is refused and writes nothing; an edit made between the read and the migration survives. | |
 | req-tap-cares-runconfig-schema-migration-6 | Gapped Chain Refused | Proposed | A configurable component at `CONFIG_SCHEMA_VERSION = 3` that ships steps 1→2 but not 2→3 is refused at registration, naming the missing step; one with every step is accepted. | Owner ruling 2026-11-27. |
 | req-tap-cares-runconfig-schema-migration-7 | Editor And List Migrate First | Proposed | A configuration stored at version 1 of a component now at version 2 with a 1→2 step opens in the editor with its migrated settings and no validation error, and the list shows it valid; opening it writes nothing. | Owner ruling 2026-11-27. |
 | req-tap-cares-runconfig-schema-migration-8 | Author Test Helpers | Proposed | Core exports `assert_config_schema(cls)`, which fails on a declaration registration would refuse, and `assert_migrates(cls, from_fixture, expected)`, which fails when the migrated fixture differs from `expected` or fails the current schema. | Owner ruling 2026-11-27. |
@@ -266,17 +269,18 @@ A configuration names the envelope it uses by `scope:key` in `secret_ref`. It ma
 
 **Rotation contract (owner ruling 2026-11-27).** Replacing the credentials stored at a `secret_ref` keeps the same observation series (`req-tap-cares-runconfig-series`): it is the same account under a new credential. Pointing a configuration at a different account means a new `secret_ref`, which starts a new series, or a full reset. A component that can verify the account identity behind its credential does so at run start: it records that identity in its batch's `metadata.run_configuration`, and ends the run `misconfigured` when it differs from the identity recorded by the configuration's previous run (`req-tap-cares-runconfig-series`).
 
-**The destination rule (strict).** Any setting that decides where a credential is sent stays in the secret envelope beside the credential, under the operator's file-system control, and never in a configuration. That covers, by name in today's plugins: API base URLs and hosts (`api_base_url`, `base_url`, `api_host`), TLS trust (`ca_bundle`, `ssl_verify`), an AWS assume-role `role_arn` (and its `role_session_name`, `duration_seconds`), and download mirrors; for an emitter, its destination (`req-tap-cares-v0-emitter-7`). A configuration holds only what to do and how: owner, repositories, regions, scope, limits, persona, selection. grype's and vuln_mosaic's mirror settings stay in their operator settings files (`tap_plugin/grype/settings.py`, `tap_plugin/vuln_mosaic/settings.py`), on purpose. The rule is a contract on the component's schema author, checked in review; core cannot tell from a schema what a field means.
+**The destination rule: the liveness test (owner ruling 2026-11-27, replacing the 2026-11-25 list).** The secret envelope holds the credential and exactly the settings an envelope-only liveness check needs to reach the destination host and prove the credential authenticates, so a secret can be checked as present, kind-matched and alive without touching the grid. Every other setting, the operational ones that tell a component what to do once it is authenticated, belongs in a configuration and not in the envelope. A secret should carry nothing that need not be kept with it: settings in an envelope were an anti-pattern this closes. By name in today's plugins, the envelope keeps API base URLs and hosts (`api_base_url`, `base_url`, `api_host`), `scheme`, TLS trust (`ca_bundle`, `ssl_verify`) and download mirrors, and for an emitter, its destination (`req-tap-cares-v0-emitter-7`). These move to a configuration: account and subscription selectors that a login does not need (anchore `account`, qualys `subscription`), an AWS assume-role `role_arn` with its `role_session_name` and `duration_seconds` (`sts:GetCallerIdentity` proves the base credential without a role, and "viable" means the credential authenticates), owner, repositories, regions, scope, limits, persona and selection. A field the vendor's authentication call cannot work without stays, whatever it is called; each plugin's cut-over checks this against the vendor's API. A component that selects an account in its configuration and can learn from the vendor which account its credential reached checks at run start that the two agree, and ends the run `misconfigured` when they differ (the rotation contract above). grype's and vuln_mosaic's mirror settings stay in their operator settings files (`tap_plugin/grype/settings.py`, `tap_plugin/vuln_mosaic/settings.py`), on purpose. The rule is a contract on the component's schema author, checked in review; core cannot tell from a schema what a field means.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-credential-1 | Ref Limited To Declared Kinds | Proposed | Saving a configuration whose `secret_ref` names a loaded envelope of a kind its component does not declare is refused; one of a declared kind is accepted. | |
-| req-tap-cares-runconfig-credential-2 | Checked Again At Run Start | Proposed | A run whose configuration's envelope is missing, of an undeclared kind, or invalid against its kind's schema ends `misconfigured` and writes no batch. | |
-| req-tap-cares-runconfig-credential-3 | Two Credentials, Two Configurations | Proposed | Two configurations of one configurable collector or emitter naming different envelopes each run with their own envelope. | Issue# 907 - tap reason 3. |
-| req-tap-cares-runconfig-credential-4 | Destination Stays In The Envelope | Proposed | No `CONFIG_SCHEMA` in core or in a first-party plugin declares a field that decides where a credential is sent; such settings are read from the envelope. | Review contract; the listed fields are the known set. |
-| req-tap-cares-runconfig-credential-5 | Rotation Keeps The Series | Proposed | After the credentials stored at a configuration's `secret_ref` are replaced, the next run's previous run is the one before the replacement; a component that verifies account identity ends a run `misconfigured` when the identity behind its credential differs from the one recorded in the batch metadata of the configuration's previous run. | Owner ruling 2026-11-27; another account is a new `secret_ref` or a full reset. |
+| req-tap-cares-runconfig-credential-1 | Ref Limited To Declared Kinds | In Development | Saving a configuration whose `secret_ref` names a loaded envelope of a kind its component does not declare is refused; one of a declared kind is accepted. | |
+| req-tap-cares-runconfig-credential-2 | Checked Again At Run Start | In Development | A run whose configuration's envelope is missing, of an undeclared kind, or invalid against its kind's schema ends `misconfigured` and writes no batch. | |
+| req-tap-cares-runconfig-credential-3 | Two Credentials, Two Configurations | In Development | Two configurations of one configurable collector or emitter naming different envelopes each run with their own envelope. | Issue# 907 - tap reason 3. |
+| req-tap-cares-runconfig-credential-4 | Liveness Settings Stay In The Envelope | Proposed | No `CONFIG_SCHEMA` in core or in a first-party plugin declares a field an envelope-only liveness check needs to reach the destination or authenticate; such settings are read from the envelope, and no envelope schema carries a setting that check does not need. | Review contract; owner ruling 2026-11-27. |
+| req-tap-cares-runconfig-credential-6 | Configured Account Verified | In Development | A component whose configuration selects an account, and whose vendor reports the account a credential reached, ends a run `misconfigured` before any batch when the two differ. | Owner ruling 2026-11-27; qualys and anchore at their cut-over. |
+| req-tap-cares-runconfig-credential-5 | Rotation Keeps The Series | In Development | After the credentials stored at a configuration's `secret_ref` are replaced, the next run's previous run is the one before the replacement; a component that verifies account identity ends a run `misconfigured` when the identity behind its credential differs from the one recorded in the batch metadata of the configuration's previous run; an emitter, which writes no result batch, records it on its `EmissionJob.account_identity` through `ctx.confirm_account(identity)`, before its first send. | Owner ruling 2026-11-27; another account is a new `secret_ref` or a full reset. |
 
 ## Destination Deviation
 ----
@@ -307,8 +311,8 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-selection-1 | Schedule Targets A Configuration | Proposed | A schedule whose `SCHEDULED_TARGET` is a `RunConfiguration` fires a run of the collector or emitter it configures, with it; a `SCHEDULED_TARGET` to a `Collector` or `Emitter` is refused; the `Schedule` has no settings, revision or version field. | |
-| req-tap-cares-runconfig-selection-2 | One Configuration, No Choice | Proposed | `run_collection` and `run_emission` on a component with exactly one configuration (including a not-configurable one) use it; on a component with two and none named, or with none at all, they are refused before any write; a configuration of another component is refused. | |
+| req-tap-cares-runconfig-selection-1 | Schedule Targets A Configuration | In Development | A schedule whose `SCHEDULED_TARGET` is a `RunConfiguration` fires a run of the collector or emitter it configures, with it; a `SCHEDULED_TARGET` to a `Collector` or `Emitter` is refused; the `Schedule` has no settings, revision or version field. | |
+| req-tap-cares-runconfig-selection-2 | One Configuration, No Choice | In Development | `run_collection` and `run_emission` on a component with exactly one configuration (including a not-configurable one) use it; on a component with two and none named, or with none at all, they are refused before any write; a configuration of another component is refused. | |
 | req-tap-cares-runconfig-selection-3 | No Overrides | Proposed | `run_collection`, `run_emission` and the scheduler accept no settings argument; a run's settings are exactly its recorded revision's. | |
 | req-tap-cares-runconfig-selection-4 | No Replay | Proposed | No entry point accepts a revision number; a run started after an edit uses the edited revision. | |
 
@@ -346,10 +350,10 @@ So the settings and `secret_ref` a component receives are exactly those of the r
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-delivery-1 | Config Carries The Configuration | Proposed | A collector's or emitter's `self.config` holds the configuration id, the revision read, the settings and the secret ref; the object is frozen and round-trips through JSON. | Amends `req-tap-cares-collector-config-6`. |
-| req-tap-cares-runconfig-delivery-2 | Read At Run Start | Proposed | A configuration edited after a job is enqueued and before it starts is run at the edited revision, and the job records that revision. | |
+| req-tap-cares-runconfig-delivery-1 | Config Carries The Configuration | In Development | A collector's or emitter's `self.config` holds the configuration id, the revision read, the settings and the secret ref; the object is frozen and round-trips through JSON. | Amends `req-tap-cares-collector-config-6`. |
+| req-tap-cares-runconfig-delivery-2 | Read At Run Start | In Development | A configuration edited after a job is enqueued and before it starts is run at the edited revision, and the job records that revision. | |
 | req-tap-cares-runconfig-delivery-3 | No Restart For Settings | Proposed | An edit to settings is seen by the next run in the same running process. | |
-| req-tap-cares-runconfig-delivery-4 | Not Configurable, Same Shape | Proposed | A not-configurable component's run receives its seeded configuration's id and revision, `settings = {}` and the seed's secret ref; no run receives a null configuration id. | |
+| req-tap-cares-runconfig-delivery-4 | Not Configurable, Same Shape | In Development | A not-configurable component's run receives its seeded configuration's id and revision, `settings = {}` and the seed's secret ref; no run receives a null configuration id. | |
 | req-tap-cares-runconfig-delivery-5 | Edit Racing A Run's Start | Proposed | With an edit committed concurrently with a run's start, the `history_id` the job records retrieves exactly the settings and `secret_ref` the component received. | |
 | req-tap-cares-runconfig-delivery-6 | Two Workers Racing A Migration | Proposed | Two runs starting together on a configuration that needs migrating produce exactly one migration revision, and an edit committed meanwhile is not lost. | |
 | req-tap-cares-runconfig-delivery-7 | Lock Released Before Plugin Code | Proposed | No plugin hook runs while the configuration's row lock is held. | |
@@ -373,18 +377,18 @@ Every `CollectionJob` and `EmissionJob`, and every batch it writes, records four
 
 A node reaches the configuration it was written under the way it reaches the code version: from its spine pointers `last_changed_batch_id` or `last_observed_batch_id` (`req-grid-entity-batch-pointers`) to the batch, then to the run (`req-tap-cares-collector-version` rule 9), then to the configuration's history row by the recorded `history_id`. A run-minted node reaches it through its `run_id` (`req-tap-cares-run-id`) and the run's owner job.
 
-What is not added: no node gets a configuration field, no plugin table gets a column, and the run carries no hash of the configuration's content. The `history_id` is the pin. The three job columns, and the idempotency key column (`req-tap-cares-runconfig-concurrency`), land in core's tables in the same version record as the collector-version fields, so core 0.5.0 migrates the fleet once.
+What is not added: no node gets a configuration field, no plugin table gets a column, and the run carries no hash of the configuration's content. The `history_id` is the pin. The three job columns, and the idempotency key column (`req-tap-cares-runconfig-concurrency`), land in core's tables in the same version record as the collector-version fields, so the core release that ships run configurations migrates the fleet once.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-traceability-1 | Job Records Four Parts | Proposed | After every run, of a collector or an emitter, its job yields the configuration's entity id, the `history_id` and version the task body read, the component's entity id and its code version. | |
-| req-tap-cares-runconfig-traceability-2 | Every Batch Carries Them | Proposed | Every batch a run imports, and its lifecycle batch, has `metadata.run_configuration` with the entity id, `history_id` and version, and the component's identity key with its entity id and code version; a caller or a component's document that sets either key itself is refused. | Mirrors `req-tap-cares-collector-version-6`, `-7`. |
+| req-tap-cares-runconfig-traceability-1 | Job Records Four Parts | In Development | After every run, of a collector or an emitter, its job yields the configuration's entity id, the `history_id` and version the task body read, the component's entity id and its code version. | |
+| req-tap-cares-runconfig-traceability-2 | Every Batch Carries Them | In Development | Every batch a run imports, and its lifecycle batch, has `metadata.run_configuration` with the entity id, `history_id` and version, and the component's identity key with its entity id and code version; a caller or a component's document that sets either key itself is refused. | Mirrors `req-tap-cares-collector-version-6`, `-7`. |
 | req-tap-cares-runconfig-traceability-3 | Reached From A Row | Proposed | From a row a run's import last changed, a query reaches the configuration's history row at the revision that run used. | |
-| req-tap-cares-runconfig-traceability-4 | Nothing On Nodes Or Plugin Tables | Proposed | No core or plugin node type gains a configuration field or column; plugin migrations are unchanged by this requirement. | Hard constraint for 0.5.0. |
+| req-tap-cares-runconfig-traceability-4 | Nothing On Nodes Or Plugin Tables | Proposed | No core or plugin node type gains a configuration field or column; plugin migrations are unchanged by this requirement. | Hard constraint for the release that ships run configurations. |
 | req-tap-cares-runconfig-traceability-5 | No Content Hash | Proposed | Neither the job nor the batch records a hash of the settings. | Owner ruling 2026-11-21, Issue# 907 - tap. |
-| req-tap-cares-runconfig-traceability-6 | Reservation Records Its Configuration | Proposed | With workers held off from dequeuing, an admitted kickoff's job already carries `run_configuration_id` and no history pin; a second kickoff of the same configuration (with `OVERLAP_WITHIN_CONFIGURATION = False`) sees that reservation and is refused naming it. | |
+| req-tap-cares-runconfig-traceability-6 | Reservation Records Its Configuration | In Development | With workers held off from dequeuing, an admitted kickoff's job already carries `run_configuration_id` and no history pin; a second kickoff of the same configuration (with `OVERLAP_WITHIN_CONFIGURATION = False`) sees that reservation and is refused naming it. | |
 
 ## The Configuration Is The Observation Series
 ----
@@ -406,12 +410,12 @@ A run compares itself only with runs of the **same configuration**. Two configur
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-series-1 | Previous Run Of The Same Configuration | Proposed | With two configurations of one collector, each run's previous run is the latest successful run of its own configuration, never the other's, whichever finished last. | |
+| req-tap-cares-runconfig-series-1 | Previous Run Of The Same Configuration | In Development | With two configurations of one collector, each run's previous run is the latest successful run of its own configuration, never the other's, whichever finished last. | |
 | req-tap-cares-runconfig-series-2 | Edits Stay In The Series | Proposed | A run after a revision that narrowed the scope compares with the run before the edit and records `scope_withdrawn` candidates for what fell out of scope. | |
-| req-tap-cares-runconfig-series-3 | New Credential, New Series | Proposed | A run after a revision that changed `secret_ref` has no previous run (`previous: null`) and records no `scope_withdrawn` candidate. | |
+| req-tap-cares-runconfig-series-3 | New Credential, New Series | In Development | A run after a revision that changed `secret_ref` has no previous run (`previous: null`) and records no `scope_withdrawn` candidate. | |
 | req-tap-cares-runconfig-series-4 | Emitters Carry None | Proposed | No emission reads an earlier emission's record to decide what it does. | |
-| req-tap-cares-runconfig-series-5 | No Withdrawal Across Configurations | Proposed | When configuration A narrows its scope, an entity whose `last_observed_batch_id` is a batch of configuration B's successful job is not a `scope_withdrawn` candidate of A's run; one A last observed is. | Owner ruling 2026-11-27; perspectives deferred. |
-| req-tap-cares-runconfig-series-6 | No Cascade Across Configurations | Proposed | When configuration A's narrowed scope would retire a parent whose contained closure holds a child that configuration B's successful job last observed, the retirement is refused as `contradicted`, and both stay. | `req-grid-reconcile-previous-run-4`. |
+| req-tap-cares-runconfig-series-5 | No Withdrawal Across Configurations | In Development | When configuration A narrows its scope, an entity whose `last_observed_batch_id` is a batch of configuration B's successful job is not a `scope_withdrawn` candidate of A's run; one A last observed is. | Owner ruling 2026-11-27; perspectives deferred. |
+| req-tap-cares-runconfig-series-6 | No Cascade Across Configurations | In Development | When configuration A's narrowed scope would retire a parent whose contained closure holds a child that configuration B's successful job last observed, the retirement is refused as `contradicted`, and both stay. | `req-grid-reconcile-previous-run-4`. |
 
 ## Declared Overlap, Refused At The Limit
 ----
@@ -449,17 +453,17 @@ Further tighten-only knobs (a cap across configurations, rate limits) are Backlo
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-runconfig-concurrency-1 | Both Declared | Proposed | A collector or emitter class lacking `OVERLAP_WITHIN_CONFIGURATION` or `OVERLAP_ACROSS_CONFIGURATIONS` is refused at registration; nothing defaults either. | |
-| req-tap-cares-runconfig-concurrency-2 | Within One Configuration | Proposed | With `OVERLAP_WITHIN_CONFIGURATION = False`, a second run of a configuration with a live run is refused naming the live run; a run of another configuration of the same component is not refused by this rule. | |
-| req-tap-cares-runconfig-concurrency-3 | Across Configurations | Proposed | With `OVERLAP_ACROSS_CONFIGURATIONS = False`, a run of one configuration while another configuration of the same component has a live run is refused naming that run. | |
-| req-tap-cares-runconfig-concurrency-4 | Tighten-Only Cap | Proposed | With `OVERLAP_WITHIN_CONFIGURATION = True` and `max_concurrent_runs = 2`, a third live run is refused; `max_concurrent_runs` of 0, of a non-integer, or on a configuration whose component declares `OVERLAP_WITHIN_CONFIGURATION = False` is refused at save; unset adds no cap. | |
+| req-tap-cares-runconfig-concurrency-2 | Within One Configuration | In Development | With `OVERLAP_WITHIN_CONFIGURATION = False`, a second run of a configuration with a live run is refused naming the live run; a run of another configuration of the same component is not refused by this rule. | |
+| req-tap-cares-runconfig-concurrency-3 | Across Configurations | In Development | With `OVERLAP_ACROSS_CONFIGURATIONS = False`, a run of one configuration while another configuration of the same component has a live run is refused naming that run. | |
+| req-tap-cares-runconfig-concurrency-4 | Tighten-Only Cap | In Development | With `OVERLAP_WITHIN_CONFIGURATION = True` and `max_concurrent_runs = 2`, a third live run is refused; `max_concurrent_runs` of 0, of a non-integer, or on a configuration whose component declares `OVERLAP_WITHIN_CONFIGURATION = False` is refused at save; unset adds no cap. | |
 | req-tap-cares-runconfig-concurrency-5 | Atomic Admission | Proposed | Of two concurrent starts that together exceed a limit, exactly one opens and the other is recorded refused naming it. | |
-| req-tap-cares-runconfig-concurrency-6 | One Occupancy Predicate | Proposed | A job the reaper has ended does not block admission; admission and the scheduler's overlap count use the same predicate; no admission rule reads a new clock or timeout. | |
-| req-tap-cares-runconfig-concurrency-7 | Refused, Recorded, Never Queued | Proposed | A manual run and a scheduled fire at the limit each leave a closed job naming the blocking run, with no task enqueued; the scheduled fire is `skipped` naming it; no later slot runs it, and no live run is cancelled. | |
-| req-tap-cares-runconfig-concurrency-8 | One Run Per Idempotency Key | Proposed | Two manual Run requests carrying the same idempotency key open one run, and the key is on that job's `idempotency_key` column, unique per configuration; the landing page shows Run disabled with the blocking run named while the limit is reached. | |
+| req-tap-cares-runconfig-concurrency-6 | One Occupancy Predicate | In Development | A job the reaper has ended does not block admission; admission and the scheduler's overlap count use the same predicate; no admission rule reads a new clock or timeout. | |
+| req-tap-cares-runconfig-concurrency-7 | Refused, Recorded, Never Queued | In Development | A manual run and a scheduled fire at the limit each leave a closed job naming the blocking run, with no task enqueued; the scheduled fire is `skipped` naming it; no later slot runs it, and no live run is cancelled. | |
+| req-tap-cares-runconfig-concurrency-8 | One Run Per Idempotency Key | In Development | Two manual Run requests carrying the same idempotency key open one run, and the key is on that job's `idempotency_key` column, unique per configuration; the landing page shows Run disabled with the blocking run named while the limit is reached. | |
 | req-tap-cares-runconfig-concurrency-9 | Deadline-Abandoned Emission Still Occupies | Proposed | A second manual start of an emitter configuration, after its emission is deadline-abandoned while that emission's task is still claimed by a live process, is refused naming it; once the process stops or the task finishes, a start is admitted. | |
-| req-tap-cares-runconfig-concurrency-10 | Refusal Enqueues Nothing | Proposed | A refused start leaves one closed job marked `overlap_refused` naming the blocking job, carrying `run_configuration_id` and a null `run_configuration_history_id`, and no enqueued task; an admitted start's job is the one the worker snapshots. | Two-phase admission. |
-| req-tap-cares-runconfig-concurrency-11 | Job And Task Commit Together | Proposed | An admitted start whose transaction rolls back after the job is created leaves neither the job nor its task; one that commits leaves both; no `on_commit` callback enqueues it. | Owner ruling 2026-11-27. |
-| req-tap-cares-runconfig-concurrency-12 | Stranded Reservation Frees The Slot | Proposed | A `READY` job with no task row (a crash between admission and enqueue), or whose task's claiming process died before the job reached `RUNNING`, is closed failed by the reaper with a named reason, and the next start of that configuration is admitted; a `READY` job whose task is queued and unclaimed, or claimed by a live process, is left alone. | Owner ruling 2026-11-27. |
+| req-tap-cares-runconfig-concurrency-10 | Refusal Enqueues Nothing | In Development | A refused start leaves one closed job marked `overlap_refused` naming the blocking job, carrying `run_configuration_id` and a null `run_configuration_history_id`, and no enqueued task; an admitted start's job is the one the worker snapshots. | Two-phase admission. |
+| req-tap-cares-runconfig-concurrency-11 | Job And Task Commit Together | In Development | An admitted start whose transaction rolls back after the job is created leaves neither the job nor its task; one that commits leaves both; no `on_commit` callback enqueues it. | Owner ruling 2026-11-27. |
+| req-tap-cares-runconfig-concurrency-12 | Stranded Reservation Frees The Slot | In Development | A `READY` job with no task row (a crash between admission and enqueue), or whose task's claiming process died before the job reached `RUNNING`, is closed failed by the reaper with a named reason, and the next start of that configuration is admitted; a `READY` job whose task is queued and unclaimed, or claimed by a live process, is left alone. | Owner ruling 2026-11-27. |
 
 ## Capabilities
 ----
@@ -482,9 +486,9 @@ All are grid-wide in v0. Because a configuration names its secret, `cares.config
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-capabilities-1 | Configure Is Gated | Proposed | An actor without `cares.configure` is refused every write to a `configurable` `RunConfiguration` or its `CONFIGURES` edge; with it, the write proceeds to validation; with or without it, a write to a `not_configurable` one is refused. | |
-| req-tap-cares-runconfig-capabilities-2 | Run A Chosen Configuration | Proposed | An actor with `cares.run_collectors` can run any configuration of any collector, and one with `cares.run_emitters` any configuration of any emitter; one without the capability cannot run any of that kind. | |
-| req-tap-cares-runconfig-capabilities-3 | Scheduling A Collector Configuration | Proposed | A `SCHEDULED_TARGET` write to a collector's configuration, or a change to `cron_expression` or `max_active_runs` on such a schedule, is refused for an actor without `cares.manage_schedules`; enabling or disabling it is refused for an actor without `cares.toggle_schedules`. No new capability gates collector schedules. | |
+| req-tap-cares-runconfig-capabilities-1 | Configure Is Gated | In Development | An actor without `cares.configure` is refused every write to a `configurable` `RunConfiguration` or its `CONFIGURES` edge; with it, the write proceeds to validation; with or without it, a write to a `not_configurable` one is refused. | |
+| req-tap-cares-runconfig-capabilities-2 | Run A Chosen Configuration | In Development | An actor with `cares.run_collectors` can run any configuration of any collector, and one with `cares.run_emitters` any configuration of any emitter; one without the capability cannot run any of that kind. | |
+| req-tap-cares-runconfig-capabilities-3 | Scheduling A Collector Configuration | In Development | A `SCHEDULED_TARGET` write to a collector's configuration, or a change to `cron_expression` or `max_active_runs` on such a schedule, is refused for an actor without `cares.manage_schedules`; enabling or disabling it is refused for an actor without `cares.toggle_schedules`. No new capability gates collector schedules. | |
 | req-tap-cares-runconfig-capabilities-4 | Edits Are Ordinary Writes | Proposed | A configuration edit is recorded in history with its actor and batch like any other write; no separate audit batch is opened. | Emitter arming keeps its own audit batch. |
 | req-tap-cares-runconfig-capabilities-5 | Configure Carries Credential Choice | Proposed | The capability's description in `tap_auth.capabilities.json` states that `cares.configure` lets its holder bind a component to any loaded envelope of a declared kind; an actor with `cares.configure` can set a configuration's `secret_ref` to any such envelope and no narrower grant exists in v0. | Scoped per-credential grant: Issue# 1204 - tap. |
 
@@ -496,7 +500,7 @@ Status: `Proposed`
 
 Before any component code runs, the task body of either kind checks the configuration itself: it resolves, it `CONFIGURES` this component, its `configurability` agrees with the component's declaration, it is valid or migrates (`req-tap-cares-runconfig-schema-migration`), and its envelope resolves to a declared kind (`req-tap-cares-runconfig-credential`). Any failure ends the run `misconfigured` with a `RUN_CONFIGURATION_INVALID` reason and no batch: a collection job fails phase 1 by the standard failure mode (`req-tap-cares-collector-failure-mode`), and an emission closes `failed` with `failure_kind = misconfigured` before `emit` is called and with no attempt record.
 
-A collector's self-test hook becomes `self_test(cls, config)`, receiving the same `CollectorConfig` the run will get; the no-argument form is dropped, since there is always a configuration. This retires the "single ambient configuration" of `req-tap-cares-collector-self-test-15`. An emitter has no core self-test hook today (it checks itself in `emit`, `req-tap-cares-v0-emitter`); if one is added it takes the configuration the same way.
+A collector's self-test hook becomes `self_test(cls, config)`, receiving the same `CollectorConfig` the run will get; the no-argument form is dropped, since there is always a configuration. This retires the "single ambient configuration" of `req-tap-cares-collector-self-test-15`. An emitter's self-test hook (`req-tap-cares-v0-emitter-27`, added 2026-11-28) takes the configuration the same way: `self_test(cls, config)` receives the run's `EmitterConfig`.
 
 Whether a run may start beside others is `req-tap-cares-runconfig-concurrency`.
 
@@ -504,8 +508,8 @@ Whether a run may start beside others is `req-tap-cares-runconfig-concurrency`.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-self-test-1 | Hook Takes The Config | Proposed | Every collector's `self_test(config)` is called with the run's `CollectorConfig`, configurable or not; no no-argument form remains on `CollectorBase`. | |
-| req-tap-cares-runconfig-self-test-2 | Core Checks The Configuration First | Proposed | An invalid, unmigratable, contradictory or wrongly-targeted configuration, or one whose envelope does not resolve to a declared kind, ends a collection `misconfigured` with `RUN_CONFIGURATION_INVALID` without calling the hook; the job ends `FAILED` with no batch written. | |
+| req-tap-cares-runconfig-self-test-1 | Hook Takes The Config | In Development | Every collector's `self_test(config)` is called with the run's `CollectorConfig`, configurable or not; no no-argument form remains on `CollectorBase`. | |
+| req-tap-cares-runconfig-self-test-2 | Core Checks The Configuration First | In Development | An invalid, unmigratable, contradictory or wrongly-targeted configuration, or one whose envelope does not resolve to a declared kind, ends a collection `misconfigured` with `RUN_CONFIGURATION_INVALID` without calling the hook; the job ends `FAILED` with no batch written. | |
 | req-tap-cares-runconfig-self-test-3 | Emitter Twin | Proposed | An emission whose configuration fails the same checks closes `failed` with `failure_kind = misconfigured` and no attempt record. | |
 
 ## Emitter Arming Binds The Configuration
@@ -530,10 +534,10 @@ v0 has no `SIDE_EFFECTS` (`req-tap-cares-v0-emitter-1`, Retired). When Issue# 13
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-emitter-arming-1 | Arming Is Per Configuration | Proposed | Arming one configuration of an emitter leaves its other configurations unarmed; each sends only when itself armed and not stale. | |
-| req-tap-cares-runconfig-emitter-arming-2 | Any Change Re-Arms | Proposed | After arming, an edit to the settings, a change of `secret_ref`, an edit to `max_concurrent_runs`, `name` or `description`, a migration revision, a changed seed, a changed `EMITTER_VERSION` or a changed `source_hash` each make the next run a dry run with `dry_run_reason = arm_stale`. | Precision over churn; any change re-arms (owner ruling 2026-11-27). |
-| req-tap-cares-runconfig-emitter-arming-4 | Arm Binds The Prior Row | Proposed | After `arm_emitter --on`, `armed_history_id` is the `history_id` of the configuration's latest history row before the arm write; the next run, with no further write, is not `arm_stale`; a later write that changes any field outside the arming fields makes it `arm_stale`. | Owner ruling 2026-11-27. |
-| req-tap-cares-runconfig-emitter-arming-3 | One Writer | Proposed | Only `arm_emitter`, under `cares.arm_emitters`, writes the arming fields, on its own audit batch; the configuration service and every seed import refuse them. | Seeding never arms. |
+| req-tap-cares-runconfig-emitter-arming-1 | Arming Is Per Configuration | In Development | Arming one configuration of an emitter leaves its other configurations unarmed; each sends only when itself armed and not stale. | |
+| req-tap-cares-runconfig-emitter-arming-2 | Any Change Re-Arms | In Development | After arming, an edit to the settings, a change of `secret_ref`, an edit to `max_concurrent_runs`, `name` or `description`, a migration revision, a changed seed, a changed `EMITTER_VERSION` or a changed `source_hash` each make the next run a dry run with `dry_run_reason = arm_stale`. | Precision over churn; any change re-arms (owner ruling 2026-11-27). |
+| req-tap-cares-runconfig-emitter-arming-4 | Arm Binds The Prior Row | In Development | After `arm_emitter --on`, `armed_history_id` is the `history_id` of the configuration's latest history row before the arm write; the next run, with no further write, is not `arm_stale`; a later write that changes any field outside the arming fields makes it `arm_stale`. | Owner ruling 2026-11-27. |
+| req-tap-cares-runconfig-emitter-arming-3 | One Writer | In Development | Only `arm_emitter`, under `cares.arm_emitters`, writes the arming fields, on its own audit batch; the configuration service and every seed import refuse them. | Seeding never arms. |
 
 ## Web Surfaces
 ----
@@ -564,9 +568,9 @@ The pages are hosted by the Administrivia plugin (`req-tap-cares-administrivia-o
 ----
 RID: `req-tap-cares-runconfig-boot`
 
-Status: `Proposed`
+Status: `In Development`
 
-A boot profile may carry a top-level `configurations` section: a list of entries, each with its own author-minted UUIDv7 `entity_id` (`req-tap-cares-runconfig-model-4`), its component by registry key, and `name`, `description`, `settings` and an optional `secret` (`"scope:key"`). An entry is for a configurable collector or emitter; one for a not-configurable component is refused. Preflight validates every enabled entry offline (no network, in the container) against the component's `CONFIG_SCHEMA` before any grid mutation, and an entry's `secret` must resolve to the profile's `required_secrets` like a step's ref (`req-boot-required-secrets-3`). Apply creates or updates each configuration by its `entity_id` through the configuration service; an unchanged entry writes nothing. Each entry is applied before the first enabled `fire-collector` step of its component, or at the end of the population phase when none fires it, and it wins over a plugin-seeded configuration with the same `entity_id`. A `fire-collector` step names its `configuration` by `entity_id` when its collector has more than one.
+A boot profile may carry a top-level `configurations` section: a list of entries, each with its own author-minted UUIDv7 `entity_id` (`req-tap-cares-runconfig-model-4`), its component by registry key as exactly one of `collector` or `emitter`, and `name`, `description`, `settings`, `enabled` and an optional `secret` (`"scope:key"`). An entry is for a configurable collector or emitter; one for a not-configurable component is refused. Preflight validates every enabled entry offline (no network, in the container) against the component's `CONFIG_SCHEMA` before any grid mutation, and an entry's `secret` must resolve to the profile's `required_secrets` like a step's ref (`req-boot-required-secrets-3`). Apply creates or updates each configuration by its `entity_id` through the configuration service, under the bootloader, which holds `cares.configure` for this; an unchanged entry writes nothing. Entries are applied in the early step with the plugins' run-configuration bundles, after them and before the live collector preflight (`req-tap-cares-runconfig-seed-guard-6`, owner ruling 2026-11-28 cares-config Q16b), so an entry wins over a plugin-seeded configuration with the same `entity_id`. No entry arms an emitter. A `fire-collector` step names its `configuration` by `entity_id` when its collector has more than one.
 
 A plugin may GRIFT-seed configurations in its seed bundles: default configurations of its configurable collectors, and the one `not_configurable` configuration of each of its not-configurable collectors and emitters (`req-tap-cares-runconfig-not-configurable`). It may not seed a configurable emitter's configuration (`req-tap-cares-runconfig-emitter-arming`). The checks on seeds are `req-tap-cares-runconfig-seed-guard`.
 
@@ -578,10 +582,10 @@ The `fire-collector` step's `secrets` field stays a list of strings (`tap_boot/s
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-boot-1 | Offline Preflight | Proposed | A profile entry whose settings fail its component's `CONFIG_SCHEMA`, or that names a not-configurable component, aborts boot in preflight, before any grid write, naming the entry and field. | |
-| req-tap-cares-runconfig-boot-2 | Idempotent Apply | Proposed | Booting the same profile twice writes each configuration once, under its `entity_id`; a changed entry writes one new revision. | `req-boot-idempotent`. |
+| req-tap-cares-runconfig-boot-1 | Offline Preflight | In Development | A profile entry whose settings fail its component's `CONFIG_SCHEMA`, that names a not-configurable or unregistered component, or whose `secret` is not loaded or is of a kind its component does not accept, aborts boot in preflight, before any grid write, naming the entry and field. | Owner ruling 2026-11-28 (cares-config Q20a): P6 ships in v0.6.0. |
+| req-tap-cares-runconfig-boot-2 | Idempotent Apply | In Development | Booting the same profile twice writes each configuration once, under its `entity_id`; a changed entry writes one new revision. | `req-boot-idempotent`. |
 | req-tap-cares-runconfig-boot-3 | Plugin Seeds | Proposed | A plugin seed bundle can create a configuration of its own configurable collector and the `not_configurable` configuration of its own not-configurable collector or emitter; a bundle configuration of a configurable emitter is refused. | |
-| req-tap-cares-runconfig-boot-4 | Step Secrets Stay Strings | Proposed | The `fire-collector` step's `secrets` schema is unchanged; settings never appear on a step. | |
+| req-tap-cares-runconfig-boot-4 | Step Secrets Stay Strings | In Development | The `fire-collector` step's `secrets` schema is unchanged; settings never appear on a step. A step may name its `configuration` by `entity_id`, and boot fires and self-tests it with that configuration. | |
 
 ## Deferred Configuration Work
 ----
@@ -615,14 +619,14 @@ Moving each plugin onto run configurations (the cut-over) is separate work, one 
 
 **Schedules.** Plugin schedule bundles that target a collector today retarget, as part of the cut-over, to the uuid of that collector's seeded configuration (a configurable default, or its `not_configurable` one).
 
-What moves and what stays, under `req-tap-cares-runconfig-credential` (inventory read from the plugin repositories and their specs):
+What moves and what stays, under `req-tap-cares-runconfig-credential`'s liveness test (inventory read from the plugin repositories and their specs; each cut-over confirms a moved field is not needed to authenticate):
 
 | Plugin | Moves to a configuration | Stays in the envelope or operator file |
 | --- | --- | --- |
-| aws_core | `regions` / `regions_allowed`, `partition`, `use_fips_endpoint`, `expected_account_id`, include / exclude types, `accounts_allowed`, `retire_within_selection`, findings budgets, Inspector and SSM compliance flags, `generate_credential_report` | Assume-role `role_arn`, `role_session_name`, `duration_seconds`; the credential |
+| aws_core | `regions` / `regions_allowed`, `partition`, `use_fips_endpoint`, `expected_account_id`, include / exclude types, `accounts_allowed`, `retire_within_selection`, findings budgets, Inspector and SSM compliance flags, `generate_credential_report`; assume-role `role_arn`, `role_session_name`, `duration_seconds` | The credential |
 | github_core | `owner`, `repos`, `initial_run_limit`; the SBOM collector's settings file beside its secret | `api_base_url`; the credential |
-| qualys | `subscription`, `scope`, `sources`, `integrations`, `networks` | `api_host`, `ca_bundle`; the credential |
-| anchore | `account`, `scope.*`, `inventory_max_age_hours`, `limits.*`, `create.*` | `base_url`, `ca_bundle`, `scheme`; the credential |
+| qualys | `subscription` (verified against the credential at run start), `scope`, `sources`, `integrations`, `networks` | `api_host`, `ca_bundle`; the credential |
+| anchore | `account` (verified against the credential at run start), `scope.*`, `inventory_max_age_hours`, `limits.*` (required fields, seeded with today's values), `create.*`, `annotation_excluded_keys` | `base_url`, `ca_bundle`, `scheme`; the credential |
 | tenable (spec only) | `network_name`, `scope`, `scan_result_window_days`, `feed_stale_days` | `base_url`, `ssl_verify`, `ca_bundle`; the credential |
 | zizmor | `PERSONA`, today a constant (Issue# 310 - tap) | |
 | compliance_core, fedramp_20x_vdr | `SEARCH_ENTITY_IDS`, today a constant | |

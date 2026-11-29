@@ -21,7 +21,7 @@
       ]
     },
     "tap_bootloader": {
-      "description": "The bootloader program actor's least-privilege boot bundle: everything boot needs and no more. Deliberately EXCLUDES destructive grid demolition (grid.purge, grid.delete) so a boot bug cannot nuke the grid, and ai.delegate (boot does not delegate). Program-only — never grantable to a person via login config. See spec-tap-boot-v0 req-boot-phases.",
+      "description": "The bootloader program actor's least-privilege boot bundle: everything boot needs and no more. Deliberately EXCLUDES destructive grid demolition (grid.purge, grid.delete) so a boot bug cannot nuke the grid, and ai.delegate (boot does not delegate). Program-only — never grantable to a person via login config. Holds cares.configure to apply a profile's own configurations section (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a): those entries are the profile author's, reviewed with the profile, and a not-configurable configuration or an arming field stays refused in the write path. See spec-tap-boot-v0 req-boot-phases.",
       "capabilities": [
         "grid.read",
         "grid.write",
@@ -32,7 +32,9 @@
         "config.manage",
         "plugins.manage",
         "cares.run_collectors",
-        "cares.reconcile_collectors"
+        "cares.reconcile_collectors",
+        "cares.reconcile_emitters",
+        "cares.configure"
       ],
       "assignable_to": [
         "program"
@@ -57,12 +59,23 @@
       ]
     },
     "tap_cares.scheduler": {
-      "description": "The scheduler program actor: writes its own operational bookkeeping (Schedule/ScheduleFire nodes + edges) and triggers collection runs. Holds cares.run_scheduler (advance the tick) but NOT cares.manage_schedules — creating/editing schedules is an admin decision, distinct from the heartbeat firing them. The triggered run itself executes as the collector actor, not the scheduler. Program-only.",
+      "description": "The scheduler program actor: writes its own operational bookkeeping (Schedule/ScheduleFire nodes + edges) and triggers collection runs. Holds cares.run_scheduler (advance the tick) but NOT cares.manage_schedules — creating/editing schedules is an admin decision, distinct from the heartbeat firing them. The triggered run itself executes as the collector actor, not the scheduler. Program-only. Also holds cares.run_emitters so a schedule an operator pointed at an armed emitter configuration can fire it (req-tap-cares-v0-emitter: the schedule is the standing policy); it does not hold cares.schedule_emitters or cares.arm_emitters.",
       "capabilities": [
         "grid.read",
         "grid.write",
         "cares.run_collectors",
-        "cares.run_scheduler"
+        "cares.run_scheduler",
+        "cares.run_emitters"
+      ],
+      "assignable_to": [
+        "program"
+      ]
+    },
+    "tap_cares.emitter": {
+      "description": "The shared bundle for ALL emitter runs in v0: the run's own bookkeeping (EmissionJob, its edges, its send records, its lifecycle batch) and any grid read the emitter makes to gather its payload. It holds no arming, scheduling or run capability: arming is an operator act, and what an emitter sends and where is its own reviewed code (req-tap-cares-v0-emitter-21). Program-only.",
+      "capabilities": [
+        "grid.read",
+        "grid.write"
       ],
       "assignable_to": [
         "program"

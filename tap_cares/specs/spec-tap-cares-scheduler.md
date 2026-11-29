@@ -278,7 +278,7 @@ Collector --HAS_COLLECTION_JOB--> CollectionJob
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-scheduler-edges-1 | SCHEDULED_TARGET Edge | Implemented | tap-cares declares `SCHEDULED_TARGET` from `Schedule` to `Collector` for v0. | Implemented via the `add-edge` skill. Gains `Emitter` as a target type under `req-tap-cares-scheduler-scope-1` (Proposed); the target becomes a `RunConfiguration` under `req-tap-cares-runconfig-selection-1` (Proposed). |
+| req-tap-cares-scheduler-edges-1 | SCHEDULED_TARGET Edge | In Development | tap-cares declares `SCHEDULED_TARGET` (version 2) from `Schedule` to `RunConfiguration`; the scheduler runs the collector the configuration `CONFIGURES`, with it. | Amended by `req-tap-cares-runconfig-selection-1` (cares-config P3); version 1 targeted `Collector`. An emitter's configuration joins under `req-tap-cares-scheduler-scope-1`. |
 | req-tap-cares-scheduler-edges-2 | One Target Per Schedule | Implemented | v0 requires exactly one `SCHEDULED_TARGET` edge per Schedule. | Multiple targets with ordering are backlog. |
 | req-tap-cares-scheduler-edges-3 | HAS_FIRED Edge | Implemented | tap-cares declares `HAS_FIRED` from `Schedule` to `ScheduleFire`. | |
 | req-tap-cares-scheduler-edges-4 | TRIGGERED_JOB Edge | Implemented | tap-cares declares `TRIGGERED_JOB` from `ScheduleFire` to `CollectionJob`. | Only present for triggered fires. |

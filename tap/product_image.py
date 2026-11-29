@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from tap.git_pin import COMMIT_SHA_PATTERN, check_pin
+from tap.logging import configure_script_logging
 
 logger = logging.getLogger("tap.product_image")
 
@@ -478,7 +479,7 @@ def build(profile_id: str, base_image: str) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    configure_script_logging()
     parser = argparse.ArgumentParser(prog="tap.product_image", description="Bake a boot record's environment.")
     sub = parser.add_subparsers(dest="command", required=True)
     b = sub.add_parser("build", help="install the record's plugins and write the install manifest")

@@ -211,6 +211,32 @@ allocate_port_band() {
 
 # Trap to give the user a one-line recovery command if anything goes sideways.
 SESSION_NAME=""
+# logs/ is the worktree's runtime-log home; boot writes its record to logs/boot/ from inside the
+# container. On Linux the container runs as the image's `nonroot` uid (65532), which cannot write
+# a directory the host user created, so a fresh spawn wrote no boot record. logs/boot/ is made
+# writable by any uid: the worktree sits under the developer's home, which only they can reach.
+# Aligning the container uid instead (TAP_USER=<uid>:0, docker-compose.yml) is not yet safe: the
+# image creates /var/lib/tap/installation `nonroot`-only (0700). macOS needs neither: Docker
+# Desktop maps ownership on the bind mount.
+make_logs_dir() {
+  mkdir -p "$1/logs/boot"
+  [[ "$(uname)" == "Darwin" ]] && return 0
+  # Writable by any uid only when some directory above it admits no one but its owner, so no other
+  # local account can reach it (PR# 1401 - tap review). Otherwise boot writes no record; say so.
+  local dir mode
+  dir="$(cd "$1" && pwd -P)"
+  while [[ "$dir" != "/" ]]; do
+    mode="$(stat -c '%a' "$dir")"
+    if [[ "${mode: -2}" == "00" ]]; then
+      chmod 0777 "$1/logs/boot"
+      return 0
+    fi
+    dir="$(dirname "$dir")"
+  done
+  warn "logs/boot left unwritable by the container: no directory above $1 is closed to other users, so"
+  warn "making it world-writable would expose it. Boot will write no boot record for this stack."
+}
+
 on_failure() {
   local rc=$?
   if [[ $rc -ne 0 ]] && [[ -n "$SESSION_NAME" ]]; then
@@ -788,7 +814,7 @@ info "Created. Now on branch session/$SESSION_NAME (branched from $BASE_REF)."
 # the noisy steps append their full output to this file; the terminal shows
 # per-step status lines. logs/ is the visible runtime-log home (gitignored);
 # the file is overwritten by each spawn of this worktree.
-mkdir -p "$WORKTREE/logs"
+make_logs_dir "$WORKTREE"
 SPAWN_LOG="$WORKTREE/logs/spawn.log"
 : > "$SPAWN_LOG"
 info "Capturing verbose standup output to $SPAWN_LOG"
@@ -1204,7 +1230,7 @@ REGEOF
   # registry row), and a retry of --promote would refuse it for lacking the
   # marker it needs. Leaving it in place makes a retry just work.
 
-  mkdir -p "$WORKTREE/logs"
+  make_logs_dir "$WORKTREE"
   SPAWN_LOG="$WORKTREE/logs/spawn.log"
   : > "$SPAWN_LOG"
   info "Capturing verbose standup output to $SPAWN_LOG"

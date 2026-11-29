@@ -35,10 +35,68 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
-            # Scheduler edges — req-tap-cares-scheduler-edges.
+            # Emitter edges (req-tap-cares-v0-emitter-2): the collector twins, internal-only and keyless.
+            "slug": "HAS_EMISSION_JOB",
+            "internal_only": True,
+            "sources": [{"type": "emitter"}],
+            "targets": [{"type": "emission_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per emission run, written by run_emission beside the job it creates; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
+            "slug": "TRIGGERED_EMISSION",
+            "internal_only": True,
+            "sources": [{"type": "schedule_fire"}],
+            "targets": [{"type": "emission_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per fire that starts an emission, written when the job is created; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
+            # Written only when the emitter asks (ctx.link_payload_source): what it sent was made
+            # from this node. Never required.
+            "slug": "EMITTED_PAYLOAD",
+            "internal_only": True,
+            "sources": [{"type": "emission_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per payload source an emission names; it records what this grid sent "
+                        "from, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
+            # req-tap-cares-runconfig-edge: every RunConfiguration has exactly one, to the component
+            # it configures, written at creation and never retargeted (checked at batch close by
+            # tap_cares.run_configuration_consistency). Public: a plugin's not-configurable seed writes
+            # it in GRIFT through the component's natural key. A collector or an emitter
+            # (req-tap-cares-v0-emitter).
+            "slug": "CONFIGURES",
+            "sources": [{"type": "run_configuration"}],
+            "targets": [{"type": "collector"}, {"type": "emitter"}],
+            "identity": {"discriminators": []},
+        },
+        {
+            # Scheduler edges — req-tap-cares-scheduler-edges. A schedule targets one run
+            # configuration, never a collector (req-tap-cares-runconfig-selection-1): the scheduler
+            # runs the component the configuration CONFIGURES, with it.
             "slug": "SCHEDULED_TARGET",
+            "version": 2,
             "sources": [{"type": "schedule"}],
-            "targets": [{"type": "collector"}],
+            "targets": [{"type": "run_configuration"}],
             "identity": {"discriminators": []},
         },
         {
@@ -108,6 +166,16 @@ class TapCaresConfig(AppConfig):
         from tap_plugins.base import register_edge_types_from_list
 
         register_edge_types_from_list(self.edge_types)
+
+        # Cross-row rules of run configurations (req-tap-cares-runconfig-edge, -validation,
+        # -not-configurable), checked in write_batch's pre-commit consistency phase so every
+        # write path is held to them: the CRUD API, the editor, GRIFT and boot.
+        from tap_cares.run_configuration_consistency import check_run_configurations
+        from tap_cares.schedule_consistency import check_schedule_writes
+        from tap_grid.batch_consistency import register_batch_check
+
+        register_batch_check("tap_cares.run_configuration", check_run_configurations)
+        register_batch_check("tap_cares.schedules", check_schedule_writes)
 
         # Import the Steady Queue task module so its @recurring scheduler
         # tick is registered with steady_queue at startup. Steady Queue's

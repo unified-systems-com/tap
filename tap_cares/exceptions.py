@@ -13,6 +13,12 @@ class CollectorNotFoundError(TapCaresError):
     pass
 
 
+class EmitterNotFoundError(TapCaresError):
+    """Raised when an Emitter's registry key cannot be resolved in emitter_registry."""
+
+    pass
+
+
 class InvalidCollectorRegistryKeyError(TapCaresError):
     """Raised when a scope or key fails the collector_registry format validator."""
 

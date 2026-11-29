@@ -253,10 +253,10 @@ def test_preflight_failure_aborts_before_any_seed(monkeypatch):
     # (req-boot-obs-preflight-1/-2): a dead credential costs seconds, not minutes.
     fake_fire, calls = _mode_aware_fire(self_test_ok=False)
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
-    seeded: list[str] = []
+    seeded: list[tuple[str, Any]] = []
 
     def _fake_seed(config: Any, **kw: Any) -> list[Any]:
-        seeded.append(config.slug)
+        seeded.append((config.manifest.slug, kw.get("bundle_name")))
         return []
 
     monkeypatch.setattr("tap_plugins.seeding.seed_plugin", _fake_seed)
@@ -267,7 +267,8 @@ def test_preflight_failure_aborts_before_any_seed(monkeypatch):
     )
     with pytest.raises(BootError, match="Collector preflight failed") as excinfo:
         run_boot(profile)
-    assert seeded == []  # no seed ran
+    # Only run-configuration bundles seed before the preflight (req-tap-cares-runconfig-seed-guard-6).
+    assert all(bundle == "run_configuration" for _slug, bundle in seeded), seeded
     assert [c["run_mode"] for c in calls] == ["self_test_only"]
     assert excinfo.value.detail["failed_step"] == "preflight"
     assert excinfo.value.detail["failing_checks"][0]["code"] == "API_REACHABLE"
@@ -403,10 +404,10 @@ def test_missing_required_secret_aborts_offline_before_any_live_call(monkeypatch
         raise SecretNotFoundError(f"no secret for {ref.qualified!r}")
 
     monkeypatch.setattr("tap_cares.secrets.resolve_secret", missing)
-    seeded: list[str] = []
+    seeded: list[tuple[str, Any]] = []
 
     def _fake_seed(config: Any, **kw: Any) -> list[Any]:
-        seeded.append(config.slug)
+        seeded.append((config.manifest.slug, kw.get("bundle_name")))
         return []
 
     monkeypatch.setattr("tap_plugins.seeding.seed_plugin", _fake_seed)
@@ -417,7 +418,8 @@ def test_missing_required_secret_aborts_offline_before_any_live_call(monkeypatch
     )
     with pytest.raises(BootError, match="required secret") as excinfo:
         run_boot(profile)
-    assert seeded == []  # aborted before any seed mutated
+    # A provisioning gap under abort stops before even the run configurations seed (Q21b).
+    assert seeded == []
     assert calls == []  # the blocked collector's live self-test never ran
     missing_entry = excinfo.value.detail["missing_secrets"][0]
     assert missing_entry["ref"] == "github_core:collector"
@@ -674,3 +676,124 @@ class TestPluginDimensionVocabulary:
             names = Dimension.all_objects.filter(entity_id=_CORE_TAP_META_ID).values_list("name", flat=True)  # type: ignore[misc]
             assert list(names) in ([], ["tap.meta"])
 
+
+
+
+def test_seed_guard_judges_each_plugin_once_on_the_bundles_its_steps_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two steps seeding one plugin are one plugin to the guard (req-tap-cares-runconfig-seed-guard-3).
+
+    A profile seeding two of a plugin's bundles once handed the guard the plugin twice, so its one
+    not-configurable configuration counted as two and boot refused.
+    """
+    from types import SimpleNamespace
+
+    from tap_boot.orchestrator import _resolve_steps
+    from tap_cares import seed_guard
+    from tap_plugins import seeding
+
+    grift = [SimpleNamespace(name=n, path=f"{n}.grift.json") for n in ("run_configuration", "schedule")]
+    plugin = SimpleNamespace(manifest=SimpleNamespace(slug="twostep", grift=grift))
+    monkeypatch.setattr(seeding, "resolve_tap_plugin", lambda name: plugin)
+    seen: dict[str, Any] = {}
+
+    def capture(plugins: list[Any], **kwargs: Any) -> list[str]:
+        seen["slugs"] = [p.manifest.slug for p in plugins]
+        seen["bundles"] = kwargs.get("bundles")
+        return []
+
+    monkeypatch.setattr(seed_guard, "seed_problems", capture)
+
+    def resolve(*bundles: str | None) -> tuple[Any, Any]:
+        _resolve_steps(_profile(*(SeedPluginStep(plugin="twostep", enabled=True, bundle=b) for b in bundles)), print)
+        return seen["slugs"], seen["bundles"]
+
+    assert resolve("run_configuration", "schedule") == (["twostep"], {"twostep": {"run_configuration", "schedule"}})
+    assert resolve("schedule", "schedule") == (["twostep"], {"twostep": {"schedule"}})
+    assert resolve("schedule", None) == (["twostep"], {"twostep": None})
+
+
+def _plugin_with_a_configuration_bundle(tmp_path: Path) -> Any:
+    """A fake plugin whose `run_configuration` bundle seeds a configuration and whose `rest` does not."""
+    import json
+    from types import SimpleNamespace
+
+    config_node = {"entity": {"entity_type": "run_configuration", "entity_id": "c"}, "node": {}}
+    for name, nodes in (("rest", []), ("run_configuration", [config_node])):
+        doc = {"batches": [{"nodes": nodes, "edges": []}]}
+        (tmp_path / f"{name}.grift.json").write_text(json.dumps(doc))
+    grift = [SimpleNamespace(name=n, path=f"{n}.grift.json") for n in ("rest", "run_configuration")]
+    return SimpleNamespace(slug="cfgfirst", manifest=SimpleNamespace(slug="cfgfirst", plugin_root=tmp_path, grift=grift))
+
+
+def _seed_order_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Any]:
+    from tap_cares import seed_guard
+    from tap_plugins import seeding
+
+    plugin = _plugin_with_a_configuration_bundle(tmp_path)
+    monkeypatch.setattr(seeding, "resolve_tap_plugin", lambda name: plugin)
+    monkeypatch.setattr(seed_guard, "seed_problems", lambda *a, **k: [])
+    events: list[Any] = []
+
+    def fake_seed(config: Any, **kw: Any) -> list[Any]:
+        events.append(("seed", kw.get("bundle_name"), sorted(kw.get("exclude", ()))))
+        return []
+
+    monkeypatch.setattr(seeding, "seed_plugin", fake_seed)
+    return events
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-6")
+def test_run_configurations_seed_before_the_live_preflight_and_once(monkeypatch, tmp_path):
+    """Owner ruling 2026-11-28 (cares-config Q16a): a collector needs its configuration to self-test."""
+    events = _seed_order_harness(monkeypatch, tmp_path)
+    fake_fire, calls = _mode_aware_fire()
+
+    def fire(*a: Any, **kw: Any) -> Any:
+        events.append(("fire", kw["run_mode"]))
+        return fake_fire(*a, **kw)
+
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fire)
+    run_boot(
+        _profile(
+            SeedPluginStep(plugin="cfgfirst", enabled=True),
+            FireCollectorStep(key=_TEST_COLLECTOR, enabled=True),
+        )
+    )
+    assert events == [
+        ("seed", "run_configuration", []),
+        ("fire", "self_test_only"),
+        ("seed", None, ["run_configuration"]),
+        ("fire", "full"),
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-6")
+def test_a_preflight_abort_leaves_only_the_configurations_seeded(monkeypatch, tmp_path):
+    events = _seed_order_harness(monkeypatch, tmp_path)
+    fake_fire, calls = _mode_aware_fire(self_test_ok=False)
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    with pytest.raises(BootError, match="Collector preflight failed"):
+        run_boot(
+            _profile(
+                SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="rest"),
+                SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="run_configuration"),
+                FireCollectorStep(key=_TEST_COLLECTOR, enabled=True),
+                on_failure="abort",
+            )
+        )
+    assert events == [("seed", "run_configuration", [])]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-seed-guard-6")
+def test_a_named_configuration_step_is_not_seeded_twice(monkeypatch, tmp_path):
+    events = _seed_order_harness(monkeypatch, tmp_path)
+    run_boot(
+        _profile(
+            SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="run_configuration"),
+            SeedPluginStep(plugin="cfgfirst", enabled=True, bundle="rest"),
+        )
+    )
+    assert events == [("seed", "run_configuration", []), ("seed", "rest", ["run_configuration"])]

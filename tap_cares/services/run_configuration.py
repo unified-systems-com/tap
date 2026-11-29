@@ -1,0 +1,169 @@
+"""The configuration service: create, edit and delete a configurable RunConfiguration.
+
+req-tap-cares-runconfig-model, -validation, -capabilities-1
+(tap_cares/specs/spec-tap-cares-run-configuration.md). The editor, the API and boot profile
+entries write through here. The rules themselves live in the write path (the row's
+`prepare_for_write`/`validate` and the batch-close check), so a GRIFT import meets the same
+ones; this service adds what only a front door can:
+
+- it mints the configuration's UUIDv7 for a create that brings none (an author-minted id from a
+  boot profile entry is kept, `-model-4`);
+- it names the component by its registry key and writes the node and its one `CONFIGURES` edge
+  in one batch, so the edge is fixed at creation (`-edge-3`);
+- it authorizes `cares.configure` up front, and returns every refusal by field in one
+  `RunConfigurationRefused`, so a form can show them beside their inputs.
+
+It never writes a `not_configurable` configuration (its plugin's seed does) and never writes an
+arming field (`arm_emitter` does, `-emitter-arming-3`); both are refused in the write path too.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, cast
+
+from tap_auth.enforcement import requires_capability
+from tap_cares.models import Collector, Emitter, RunConfiguration
+from tap_grid.caller_context import CallerContext
+from tap_grid.service_types import WriteOperation
+
+CONFIGURE = "cares.configure"
+_UNSET: Any = object()
+
+
+class RunConfigurationRefused(Exception):
+    """A configuration write was refused. `errors` holds `(field, message)` pairs, every one found."""
+
+    def __init__(self, errors: list[tuple[str, str]]) -> None:
+        self.errors = errors
+        super().__init__("; ".join(f"{f}: {m}" if f else m for f, m in errors) or "refused")
+
+
+def _component(registry_key: str) -> Collector | Emitter:
+    """The collector or emitter registered as `registry_key`."""
+    component = cast(
+        "Collector | Emitter | None",
+        Collector.objects.filter(collector_registry=registry_key).first()
+        or Emitter.objects.filter(emitter_registry=registry_key).first(),
+    )
+    if component is None:
+        raise RunConfigurationRefused(
+            [("component", f"no collector or emitter is registered as {registry_key!r}; name it by its registry key")]
+        )
+    return component
+
+
+def _write(ops: list[WriteOperation], caller_context: CallerContext | None, what: str) -> Any:
+    from dataclasses import replace
+
+    from tap_grid.caller_context import get_caller_context
+    from tap_grid.services import write_batch
+
+    # The label rides on the context: a batch the write opens carries it, and a batch it joins
+    # keeps its own (CallerContext.batch_name; req-grid-service-batch-label-required).
+    ctx = caller_context or get_caller_context() or CallerContext()
+    ctx = replace(
+        ctx,
+        batch_name=f"run configuration: {what}",
+        batch_description=f"Configuration service {what} (req-tap-cares-runconfig-model)",
+    )
+    result = write_batch(  # TAP-AUTHZ-COV: called only by the three cares.configure-gated operations below
+        ops, caller_context=ctx
+    )
+    if not result.success:
+        errors = [(e.field or "", e.message) for r in result.results for e in r.errors]
+        errors += [("", e.message) for e in getattr(result, "errors", None) or []]
+        raise RunConfigurationRefused(errors)
+    return result
+
+
+@requires_capability(CONFIGURE)
+def create_run_configuration(
+    *,
+    component: str,
+    name: str,
+    settings: dict[str, Any],
+    description: str = "",
+    secret_ref: str = "",
+    max_concurrent_runs: int | None = None,
+    seeded_by: str = "",
+    entity_id: uuid.UUID | None = None,
+    caller_context: CallerContext | None = None,
+) -> RunConfiguration:
+    """Create a configurable configuration of `component` (a registry key such as `aws_core:aws`).
+
+    `entity_id` is the author's UUIDv7 for a boot profile entry; omitted, the service mints one.
+    """
+    target = _component(component)
+    config_id = entity_id or uuid.uuid7()
+    payload: dict[str, Any] = {
+        "name": name,
+        "description": description,
+        "configurability": "configurable",
+        "settings": settings,
+        "secret_ref": secret_ref,
+        "seeded_by": seeded_by,
+    }
+    if max_concurrent_runs is not None:
+        payload["max_concurrent_runs"] = max_concurrent_runs
+    _write(
+        [
+            WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
+            WriteOperation(
+                verb="create_edge", from_target=config_id, to_target=target.entity_id, edge_type="CONFIGURES"
+            ),
+        ],
+        caller_context,
+        "create",
+    )
+    return cast("RunConfiguration", RunConfiguration.objects.get(entity_id=config_id))
+
+
+@requires_capability(CONFIGURE)
+def update_run_configuration(
+    entity_id: uuid.UUID,
+    *,
+    name: Any = _UNSET,
+    description: Any = _UNSET,
+    settings: Any = _UNSET,
+    secret_ref: Any = _UNSET,
+    max_concurrent_runs: Any = _UNSET,
+    seeded_by: Any = _UNSET,
+    caller_context: CallerContext | None = None,
+) -> RunConfiguration:
+    """Change the named fields of a configuration; fields not passed are left as they are.
+
+    `max_concurrent_runs=None` clears the cap. The component, configurability, schema stamp and
+    arming fields are not parameters: none of them is the editor's to change.
+    """
+    changes = {
+        k: v
+        for k, v in {
+            "name": name,
+            "description": description,
+            "settings": settings,
+            "secret_ref": secret_ref,
+            "max_concurrent_runs": max_concurrent_runs,
+            "seeded_by": seeded_by,
+        }.items()
+        if v is not _UNSET
+    }
+    if not changes:
+        raise RunConfigurationRefused([("", "nothing to change")])
+    _existing(entity_id)
+    _write([WriteOperation(verb="patch_node", target=entity_id, payload=changes)], caller_context, "edit")
+    return cast("RunConfiguration", RunConfiguration.objects.get(entity_id=entity_id))
+
+
+@requires_capability(CONFIGURE)
+def delete_run_configuration(entity_id: uuid.UUID, *, caller_context: CallerContext | None = None) -> None:
+    """Retire a configuration (a tombstone; its history stays, `req-grid-history-version-7`)."""
+    _existing(entity_id)
+    _write([WriteOperation(verb="delete_node", target=entity_id)], caller_context, "delete")
+
+
+def _existing(entity_id: uuid.UUID) -> RunConfiguration:
+    config = cast("RunConfiguration | None", RunConfiguration.objects.filter(entity_id=entity_id).first())
+    if config is None:
+        raise RunConfigurationRefused([("", f"no live run configuration {entity_id}")])
+    return config

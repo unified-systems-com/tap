@@ -29,6 +29,7 @@ from tap_cares.registry import (
     reconcile_collector_nodes,
     register_collector,
 )
+from tap_cares.tests.fakes import fake_config
 
 User = get_user_model()
 
@@ -84,7 +85,7 @@ def _register(key, cls, **kwargs):
 
 
 def _make_config() -> CollectorConfig:
-    return CollectorConfig(collector_entity_id=uuid4(), collection_job_entity_id=uuid4())
+    return fake_config()
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +96,7 @@ def _make_config() -> CollectorConfig:
 class TestCollectorConfig:
     def test_construct_with_uuids(self):
         cid, jid = uuid4(), uuid4()
-        cfg = CollectorConfig(collector_entity_id=cid, collection_job_entity_id=jid)
+        cfg = fake_config(collector_entity_id=cid, collection_job_entity_id=jid)
         assert cfg.collector_entity_id == cid
         assert cfg.collection_job_entity_id == jid
 
@@ -106,21 +107,41 @@ class TestCollectorConfig:
 
     def test_equality_by_value(self):
         cid, jid = uuid4(), uuid4()
-        a = CollectorConfig(collector_entity_id=cid, collection_job_entity_id=jid)
-        b = CollectorConfig(collector_entity_id=cid, collection_job_entity_id=jid)
-        assert a == b
-        assert hash(a) == hash(b)
+        a = fake_config(collector_entity_id=cid, collection_job_entity_id=jid)
+        b = dataclasses.replace(a)
+        assert a == b  # not hashable: it carries the settings dict (req-tap-cares-runconfig-delivery-1)
 
     def test_json_safe_via_asdict(self):
         cfg = _make_config()
         d = dataclasses.asdict(cfg)
-        assert set(d.keys()) == {"collector_entity_id", "collection_job_entity_id"}
-        assert all(isinstance(v, UUID) for v in d.values())  # UUIDs are JSON-serializable as str.
+        assert set(d.keys()) == {
+            "collector_entity_id",
+            "collection_job_entity_id",
+            "run_configuration_entity_id",
+            "run_configuration_history_id",
+            "run_configuration_version",
+            "settings",
+            "secret_ref",
+        }
+        import json
 
-    def test_v0_shape_is_two_uuids_only(self):
-        # req-tap-cares-collector-config-6 — exactly these two fields, nothing else.
+        from tap_cares.collectors import CollectorConfig
+
+        assert CollectorConfig.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
+        assert isinstance(d["collector_entity_id"], UUID) and isinstance(d["collection_job_entity_id"], UUID)
+
+    def test_shape_is_two_ids_and_the_configuration(self):
+        # req-tap-cares-collector-config-6, amended by req-tap-cares-runconfig-delivery-1.
         fields = {f.name for f in dataclasses.fields(CollectorConfig)}
-        assert fields == {"collector_entity_id", "collection_job_entity_id"}
+        assert fields == {
+            "collector_entity_id",
+            "collection_job_entity_id",
+            "run_configuration_entity_id",
+            "run_configuration_history_id",
+            "run_configuration_version",
+            "settings",
+            "secret_ref",
+        }
 
 
 # ---------------------------------------------------------------------------

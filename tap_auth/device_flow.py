@@ -31,7 +31,7 @@ a bypass wearing a feature's clothes, which is the one thing this module must ne
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -92,7 +92,7 @@ class TokenPending:
 
 @dataclass(frozen=True)
 class TokenGranted:
-    access_token: str
+    access_token: str = field(repr=False)  # a live token: never printed (req-tap-cares-secrets-masker-3)
 
 
 @dataclass(frozen=True)

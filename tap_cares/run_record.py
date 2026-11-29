@@ -1,0 +1,692 @@
+"""Which configuration a run uses, the revision it reads at start, and the code that ran.
+
+Spec: tap_cares/specs/spec-tap-cares-run-configuration.md (req-tap-cares-runconfig-selection,
+-delivery, -traceability) and tap_cares/specs/spec-tap-cares-collector.md
+(req-tap-cares-collector-version, Issue# 1307 - tap).
+
+- `select_configuration` is `run_collection`'s choice (-selection-2): the one configuration of a
+  component that has exactly one, the named one when it configures that component, and a refusal
+  otherwise. Nothing is ever chosen silently between two.
+- `take_snapshot` is the task body's run-start read (-delivery rules 1 to 5): under the
+  configuration's row lock it reads the row, checks it against the component's current
+  declaration, and pins the exact history row read. The lock is released when it returns, before
+  any plugin code runs (-delivery-7).
+- `code_identity` is what the task body records about the collector code it loaded
+  (req-tap-cares-collector-version rules 1 to 4).
+"""
+
+from __future__ import annotations
+
+import contextvars
+import hashlib
+import importlib
+import importlib.metadata
+import json
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+from tap_cares.run_configuration import validation_errors
+
+if TYPE_CHECKING:
+    from tap_cares.models import RunConfiguration
+
+
+class RunConfigurationSelectionError(ValueError):
+    """A run could not be given a configuration; refused before any write."""
+
+
+class RunConfigurationRefusedAtStart(RuntimeError):
+    """The configuration read at run start cannot be run as it stands."""
+
+
+def registry_key_of(component: Any) -> str:
+    """A collector's or an emitter's `scope:key`."""
+    return str(getattr(component, "collector_registry", None) or getattr(component, "emitter_registry", ""))
+
+
+def configurations_of(collector: Any) -> list[RunConfiguration]:
+    """The live configurations whose live CONFIGURES edge points at `collector` (or an emitter)."""
+    from tap_cares.models import RunConfiguration
+    from tap_grid.models import Edge
+
+    return cast(
+        "list[RunConfiguration]",
+        list(
+            RunConfiguration.objects.filter(
+                entity__deleted_at__isnull=True,
+                entity_id__in=Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
+                    to_entity_id=collector.entity_id, edge_type="CONFIGURES", entity__deleted_at__isnull=True
+                ).values("from_entity_id"),
+            ).order_by("entity_id")
+        ),
+    )
+
+
+def select_configuration(
+    collector: Any, run_configuration: RunConfiguration | uuid.UUID | str | None
+) -> RunConfiguration:
+    """The configuration this run uses (req-tap-cares-runconfig-selection-2); a collector's or an emitter's."""
+    configured = configurations_of(collector)
+    label = registry_key_of(collector)
+    if run_configuration is None:
+        if len(configured) == 1:
+            return configured[0]
+        if not configured:
+            raise RunConfigurationSelectionError(
+                f"{label} has no run configuration, so it cannot run; a configurable collector needs one "
+                "created, a not-configurable one gets its own from its plugin's seed "
+                "(req-tap-cares-runconfig-selection-2)"
+            )
+        raise RunConfigurationSelectionError(
+            f"{label} has {len(configured)} run configurations; name the one to run "
+            f"({', '.join(str(c.entity_id) for c in configured)}) (req-tap-cares-runconfig-selection-2)"
+        )
+    wanted = str(getattr(run_configuration, "entity_id", run_configuration))
+    for config in configured:
+        if str(config.entity_id) == wanted:
+            return config
+    raise RunConfigurationSelectionError(
+        f"run configuration {wanted} does not configure {label}, or is retired (req-tap-cares-runconfig-selection-2)"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RunSnapshot:
+    """One coherent read of a configuration at run start (req-tap-cares-runconfig-delivery)."""
+
+    entity_id: uuid.UUID
+    history_id: int
+    version: int
+    settings: dict[str, Any]
+    secret_ref: str
+
+
+def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnapshot:
+    """Lock, read, check and pin the configuration a run is about to use.
+
+    Refuses (RunConfigurationRefusedAtStart) a configuration that is retired, no longer configures
+    `collector`, contradicts the collector's current declaration (-mode-switch-2,
+    -seed-guard-4), or whose settings do not validate or cannot be migrated. A configuration at an
+    older schema version is migrated here and written as a new revision, under this lock, and the
+    run pins that revision (req-tap-cares-runconfig-schema-migration-1, -5).
+    """
+    from django.db import transaction
+
+    from tap_cares.models import RunConfiguration
+    from tap_cares.run_configuration_consistency import component_of
+    from tap_grid.models import Entity
+
+    config_id = uuid.UUID(str(config_entity_id))
+    with transaction.atomic():
+        locked = Entity.objects.select_for_update(no_key=True).filter(pk=config_id).first()
+        if locked is None or locked.deleted_at is not None:
+            raise RunConfigurationRefusedAtStart(f"run configuration {config_id} is retired or missing")
+        config = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=config_id))
+        component = component_of(config)
+        if component is None or component.entity_id != collector.entity_id:
+            raise RunConfigurationRefusedAtStart(
+                f"run configuration {config_id} no longer configures {registry_key_of(collector)}"
+            )
+        declaration = component.declaration
+        if declaration is None:
+            raise RunConfigurationRefusedAtStart(
+                f"{registry_key_of(collector)}'s run configuration cannot be checked: {component.problem}"
+            )
+        if config.configurability != declaration.configurability:
+            raise RunConfigurationRefusedAtStart(
+                f"run configuration {config_id} is {config.configurability} but {component.registry_key} "
+                f"declares {declaration.configurability} (req-tap-cares-runconfig-mode-switch-2)"
+            )
+        settings: dict[str, Any] = dict(config.settings or {})
+        if declaration.configurable:
+            stored_version = config.schema_version or 0
+            current_version = declaration.schema_version or 0
+            if stored_version > current_version:
+                raise RunConfigurationRefusedAtStart(
+                    f"misconfigured: run configuration {config_id} is at schema version {stored_version}, newer than "
+                    f"{component.registry_key}'s {current_version}; it is not rewritten "
+                    "(req-tap-cares-runconfig-schema-migration-4)"
+                )
+            if stored_version < current_version:
+                settings = _migrate_at_start(config, declaration, settings, stored_version, int(locked.version))
+                locked.refresh_from_db()
+            problems = validation_errors(declaration, settings)
+            if problems:
+                raise RunConfigurationRefusedAtStart(
+                    f"run configuration {config_id}'s settings do not validate: "
+                    + "; ".join(f"settings.{p}: {m}" if p else m for p, m in problems)
+                )
+        if config.secret_ref:
+            _check_envelope(config.secret_ref, declaration.secret_kinds, config_id)
+        history = RunConfiguration.history.model.objects.filter(entity_id=config_id).order_by("-history_id")
+        row = history.values_list("history_id", flat=True).first()
+        if row is None:
+            raise RunConfigurationRefusedAtStart(f"run configuration {config_id} has no history row to pin")
+        return RunSnapshot(config_id, int(row), int(locked.version), settings, config.secret_ref or "")
+
+
+def code_identity(cls: type, registry_key: str, *, version_attr: str = "COLLECTOR_VERSION") -> dict[str, Any]:
+    """What a run records about the collector code it loaded (req-tap-cares-collector-version).
+
+    Rule 1: `COLLECTOR_VERSION` from the class's own body only. Rule 2: the plugin's slug (the
+    registry scope), its manifest's release and its PEP 610 commit. Rule 4: the source hash.
+    Nothing here fails a run; a value that cannot be read is left empty.
+    """
+    own = cls.__dict__.get(version_attr)
+    version = own if isinstance(own, int) and not isinstance(own, bool) and own >= 1 else None
+    slug = registry_key.split(":", 1)[0]
+    release, commit = _plugin_build(slug)
+    return {
+        version_attr.lower(): version,
+        "plugin_slug": slug,
+        "plugin_release": release,
+        "plugin_commit": commit,
+        "source_hash": source_hash(cls),
+    }
+
+
+def _plugin_build(slug: str) -> tuple[str, str]:
+    from tap_plugins.seeding import PluginNotFound, resolve_tap_plugin
+
+    try:
+        plugin = resolve_tap_plugin(slug)
+    except PluginNotFound:
+        return "", ""
+    release = str(getattr(plugin.manifest, "plugin_version", "") or "")
+    commit = ""
+    try:
+        from tap.plugin_identity import dist_name_for_slug, installed_plugin_dist_name
+        from tap.preboot import direct_url_vcs_rev
+
+        dist = importlib.metadata.distribution(installed_plugin_dist_name(slug) or dist_name_for_slug(slug))
+        raw = dist.read_text("direct_url.json")
+        if raw:
+            commit = str(direct_url_vcs_rev(json.loads(raw)) or "")
+    except Exception:
+        commit = ""
+    return release, commit[:64]
+
+
+_SKIP_DIRS = {"__pycache__"}
+_SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp"}
+
+
+def source_hash(cls: type) -> str:
+    """SHA-256 over the collector's source (req-tap-cares-collector-version rule 4); "" if unreadable.
+
+    The package directory holding the class's module when that module is part of a package,
+    otherwise the module's one file. Bytecode, caches and run output are excluded.
+    """
+    try:
+        module = importlib.import_module(cls.__module__)  # nosemgrep — a registered class's own, already-loaded module
+        path = Path(module.__file__ or "")
+        root = path.parent if module.__package__ and path.parent.joinpath("__init__.py").exists() else path
+        files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
+        pairs = []
+        for f in files:
+            rel = f.name if root.is_file() else f.relative_to(root).as_posix()
+            if _SKIP_DIRS & set(Path(rel).parts) or f.suffix in _SKIP_SUFFIXES:
+                continue
+            pairs.append(f"{rel}\0{hashlib.sha256(f.read_bytes()).hexdigest()}")
+        return hashlib.sha256("\n".join(sorted(pairs)).encode()).hexdigest()
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# Admission (req-tap-cares-runconfig-concurrency)
+# ---------------------------------------------------------------------------
+
+OVERLAP_REFUSED = "overlap_refused"
+
+
+def occupying_statuses() -> tuple[str, ...]:
+    """The one occupancy predicate (-concurrency-6): a job occupies capacity while non-terminal.
+
+    Admission and the scheduler's overlap count both read this. A collection job has no
+    deadline-abandoned state; the emission half of the rule lands with emitters (P4).
+    """
+    from tap_cares.models import CollectionJobStatus
+
+    return (CollectionJobStatus.READY.value, CollectionJobStatus.RUNNING.value)
+
+
+def live_emission_jobs() -> Any:
+    """Emission jobs that occupy capacity (req-tap-cares-runconfig-concurrency-6, req-tap-cares-run-mopup-4).
+
+    A job occupies while it is `running`, and also after the mop-up closed it for its deadline
+    while its task is still claimed by a live process: its thread may still be sending, so the slot
+    is held until the task has finished (owner ruling 2026-11-25). The admission count and the
+    scheduler's overlap count both read this.
+    """
+    from tap_cares.models import EmissionJob
+    from tap_cares.runs import ClosedBy, RunStatus
+
+    running = EmissionJob.objects.filter(status=RunStatus.RUNNING.value)
+    held = [
+        job.entity_id
+        for job in EmissionJob.objects.filter(
+            status=RunStatus.ABANDONED.value, closed_by=ClosedBy.MOP_UP.value, failure_kind="deadline_exceeded"
+        )
+        if task_still_executing(job)
+    ]
+    return running | EmissionJob.objects.filter(entity_id__in=held)
+
+
+def task_still_executing(job: Any) -> bool:
+    """Whether `job`'s task is still claimed by a live, heartbeating steady_queue process.
+
+    Reads steady_queue's own records and threshold, as the reaper does; adds no number. A task id
+    steady_queue cannot resolve (another backend) is not executing.
+    """
+    import steady_queue as steady_queue_config
+    from django.utils import timezone
+    from steady_queue.models import ClaimedExecution, Job
+
+    from tap_cares.services.reaper import _steady_queue_job_id
+
+    task_id = _steady_queue_job_id(getattr(job, "task_result_id", ""))
+    if task_id is None:
+        return False
+    steady_job = Job.objects.filter(pk=task_id).first()
+    if steady_job is None or steady_job.finished_at is not None:
+        return False
+    claim = ClaimedExecution.objects.filter(job_id=steady_job.pk).select_related("process").first()
+    if claim is None or claim.process is None:
+        return False
+    return bool(claim.process.last_heartbeat_at >= timezone.now() - steady_queue_config.process_alive_threshold)
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionRefusal:
+    """Why a start was refused at the limit, naming the run that holds it (-concurrency-7)."""
+
+    blocking_job_id: uuid.UUID
+    rule: str  # "within", "across" or "cap"
+
+    def summary(self) -> str:
+        what = {
+            "within": "another run of this configuration is live and the collector forbids overlap within it",
+            "across": "a run of another of this collector's configurations is live and it forbids overlap across them",
+            "cap": "this configuration's max_concurrent_runs is reached",
+        }[self.rule]
+        return f"Refused ({OVERLAP_REFUSED}): {what}; blocked by job {self.blocking_job_id}"
+
+
+def check_admission(collector: Any, configuration: RunConfiguration) -> AdmissionRefusal | None:
+    """Lock the configuration, then the collector, and judge the limits (-concurrency-2/-3/-4/-5).
+
+    Must run inside the transaction that then creates the admitted job (the reservation), so two
+    concurrent starts serialize on the configuration row (within, cap) and the collector row
+    (across): of two that together exceed a limit, exactly one is admitted.
+    """
+    from django.db import transaction
+
+    from tap_cares.models import CollectionJob, RunConfiguration
+    from tap_cares.run_configuration_consistency import component_of
+    from tap_grid.models import Entity
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError("check_admission must run inside the admission transaction")
+    Entity.objects.select_for_update(no_key=True).filter(pk=configuration.entity_id).first()
+    Entity.objects.select_for_update(no_key=True).filter(pk=collector.entity_id).first()
+    fresh = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=configuration.entity_id))
+    component = component_of(fresh)
+    declaration = component.declaration if component is not None else None
+    if declaration is None:
+        raise RunConfigurationSelectionError(
+            f"{registry_key_of(collector)}'s declaration cannot be read here, so its overlap rules cannot be "
+            f"checked: {component.problem if component else 'no component'}"
+        )
+    live: Any
+    if component is not None and component.entity_type == "emitter":
+        live = live_emission_jobs()
+    else:
+        live = CollectionJob.objects.filter(status__in=occupying_statuses())
+    within = list(
+        live.filter(run_configuration_id=fresh.entity_id)
+        .order_by("enqueued_at")
+        .values_list("entity_id", flat=True)
+    )
+    if within and not declaration.overlap_within_configuration:
+        return AdmissionRefusal(within[0], "within")
+    if fresh.max_concurrent_runs is not None and len(within) >= fresh.max_concurrent_runs:
+        return AdmissionRefusal(within[0], "cap")
+    if not declaration.overlap_across_configurations:
+        others = [c.entity_id for c in configurations_of(collector) if c.entity_id != fresh.entity_id]
+        across = (
+            live.filter(run_configuration_id__in=others)
+            .order_by("enqueued_at")
+            .values_list("entity_id", flat=True)
+        )
+        first = across.first()
+        if first is not None:
+            return AdmissionRefusal(first, "across")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The batch copy (req-tap-cares-runconfig-traceability-2; req-tap-cares-collector-version-6/-7/-13)
+# ---------------------------------------------------------------------------
+
+RUN_CONFIGURATION_KEY = "run_configuration"
+COLLECTOR_KEY = "collector"
+RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY)
+
+
+class ReservedBatchKeyError(ValueError):
+    """A collector's own document set a key that is core's statement about the run."""
+
+
+def batch_stamp(config: Any, cls: type, registry_key: str) -> dict[str, Any]:
+    """The two reserved keys every batch a run writes carries: which configuration revision, which code."""
+    identity = code_identity(cls, registry_key) if registry_key else {}
+    return {
+        RUN_CONFIGURATION_KEY: {
+            "entity_id": str(config.run_configuration_entity_id),
+            "history_id": config.run_configuration_history_id,
+            "version": config.run_configuration_version,
+        },
+        COLLECTOR_KEY: {
+            "entity_id": str(config.collector_entity_id),
+            "registry_key": registry_key,
+            "collector_version": identity.get("collector_version"),
+            "plugin_slug": identity.get("plugin_slug", ""),
+            "plugin_release": identity.get("plugin_release", ""),
+        },
+    }
+
+
+def stamp_document(document: Any, stamp: dict[str, Any]) -> Any:
+    """A copy of a collector's GRIFT document with `stamp` on every batch's metadata.
+
+    A document that already sets either reserved key on a batch is refused (collector-version-7,
+    runconfig-traceability-2): the key is core's statement, not the author's. Every other
+    metadata key survives. A document that is not a parsed mapping is returned unchanged, for
+    the importer to reject as it would.
+    """
+    import copy
+
+    if isinstance(document, (str, bytes)):
+        try:
+            document = json.loads(document)
+        except ValueError:
+            return document
+    if not isinstance(document, dict):
+        return document
+    stamped = copy.deepcopy(document)
+    for i, batch in enumerate(stamped.get("batches") or []):
+        if not isinstance(batch, dict):
+            continue
+        node = batch.setdefault("batch_node", {})
+        if not isinstance(node, dict):
+            continue
+        metadata = node.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            continue
+        taken = [k for k in RESERVED_BATCH_KEYS if k in metadata]
+        if taken:
+            raise ReservedBatchKeyError(
+                f"batches[{i}].batch_node.metadata sets {', '.join(taken)}, which core writes for every run "
+                "(req-tap-cares-collector-version-7, req-tap-cares-runconfig-traceability-2)"
+            )
+        node["metadata"] = {**metadata, **stamp}
+    return stamped
+
+
+def stamp_lifecycle_batch(batch_entity_id: str, stamp: dict[str, Any]) -> None:
+    """Add the stamp to a run's open lifecycle batch in place (collector-version-13).
+
+    Its opening time and its other metadata keys are kept. The caller has verified the batch as
+    the job's and holds the service write scope.
+    """
+    from tap_grid.models import Batch, BatchStatus
+    from tap_grid.write_guard import below_pipeline_write
+
+    batch = Batch.objects.get(entity_id=batch_entity_id)
+    if batch.status != BatchStatus.OPEN:
+        raise RuntimeError(f"lifecycle batch {batch_entity_id} is {batch.status}, not open; it cannot be stamped")
+    batch.metadata = {**(batch.metadata or {}), **stamp}
+    with below_pipeline_write("bookkeeping"):
+        batch.save(update_fields=["metadata"])
+
+
+# ---------------------------------------------------------------------------
+# The observation series (req-tap-cares-runconfig-series-5, -6)
+# ---------------------------------------------------------------------------
+
+
+def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> Any:
+    """The `observed_elsewhere` predicate for candidate derivation of one configuration's run.
+
+    Given entity ids, it returns those whose `last_observed_batch_id` is a batch of another
+    configuration's successful collection job: a batch that job imported (its PRODUCED_BATCH edge)
+    or its lifecycle batch. The same successful-jobs rule the watermark will use
+    (req-tap-cares-progressive-watermark-8). A batch no run is known for names no other series.
+    """
+    from tap_cares.models import CollectionJob, CollectionJobStatus
+    from tap_grid.models import Edge, Entity
+
+    this = uuid.UUID(str(run_configuration_id))
+
+    def observed_elsewhere(entity_ids: Any) -> set[uuid.UUID]:
+        ids = list(entity_ids)
+        if not ids:
+            return set()
+        last = dict(
+            Entity.objects.filter(pk__in=ids, last_observed_batch_id__isnull=False).values_list(
+                "pk", "last_observed_batch_id"
+            )
+        )
+        if not last:
+            return set()
+        batches = set(last.values())
+        job_of_batch: dict[Any, set[Any]] = {}
+        for job_id, batch_id in Edge.objects.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
+            edge_type="PRODUCED_BATCH", to_entity_id__in=batches
+        ).values_list("from_entity_id", "to_entity_id"):
+            job_of_batch.setdefault(batch_id, set()).add(job_id)
+        for job_id, batch_id in CollectionJob.objects.filter(entity__last_changed_batch_id__in=batches).values_list(
+            "entity_id", "entity__last_changed_batch_id"
+        ):
+            job_of_batch.setdefault(batch_id, set()).add(job_id)
+        jobs = {j for js in job_of_batch.values() for j in js}
+        other = set(
+            CollectionJob.objects.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
+                entity_id__in=jobs, status=CollectionJobStatus.SUCCESSFUL.value, run_configuration_id__isnull=False
+            )
+            .exclude(run_configuration_id=this)
+            .values_list("entity_id", flat=True)
+        )
+        return {eid for eid, batch_id in last.items() if job_of_batch.get(batch_id, set()) & other}
+
+    return observed_elsewhere
+
+
+# The one configuration a run is migrating at start, licensed to write it without cares.configure.
+_MIGRATION_WRITE: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
+    "tap_cares_run_migration_write", default=None
+)
+
+
+def run_migration_licensed(config_id: uuid.UUID) -> bool:
+    """True only inside the run-start migration of `config_id` (read by the batch-close check)."""
+    return _MIGRATION_WRITE.get() == config_id
+
+
+def _migrate_at_start(
+    config: RunConfiguration, declaration: Any, settings: dict[str, Any], from_version: int, expected_version: int
+) -> dict[str, Any]:
+    """Migrate a configuration's settings to the current schema and write them as a new revision.
+
+    req-tap-cares-runconfig-schema-migration-1, -2, -5. The steps are pure; the write carries
+    `entity_expected_version`, so a migration from a stale revision is refused rather than
+    overwriting a newer edit. It is authored by the running component's program actor, licensed
+    for this one configuration only (`run_migration_licensed`), not by `cares.configure`.
+    """
+    from tap_cares.run_configuration import SettingsInvalidError, migrate_settings
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    try:
+        migrated = migrate_settings(declaration, settings, from_version)
+    except SettingsInvalidError as exc:
+        raise RunConfigurationRefusedAtStart(
+            f"misconfigured: run configuration {config.entity_id} cannot be migrated from schema version "
+            f"{from_version}: {exc} (req-tap-cares-runconfig-schema-migration-2)"
+        ) from exc
+    ambient = get_caller_context() or CallerContext()
+    ctx = CallerContext(
+        user=ambient.user,
+        batch_name=f"run configuration migration: {config.entity_id}",
+        batch_description=(
+            f"A run migrated run configuration {config.entity_id} from schema version {from_version} to "
+            f"{declaration.schema_version} before using it (req-tap-cares-runconfig-schema-migration-1)"
+        ),
+    )
+    token = _MIGRATION_WRITE.set(config.entity_id)
+    try:
+        result = write_batch(  # TAP-AUTHZ-COV: run-start migration inside the collector task body, as the collector program actor; licensed for this one configuration
+            [
+                WriteOperation(
+                    # replace, not patch: a patch merges into the stored settings object, and a
+                    # migration that renames a field must not leave the old one behind.
+                    verb="replace_node",
+                    target=config.entity_id,
+                    payload={
+                        "name": config.name,
+                        "description": config.description,
+                        "configurability": config.configurability,
+                        "settings": migrated,
+                        "secret_ref": config.secret_ref,
+                        "seeded_by": config.seeded_by,
+                        "max_concurrent_runs": config.max_concurrent_runs,
+                    },
+                    entity_expected_version=expected_version,
+                )
+            ],
+            caller_context=ctx,
+        )
+    finally:
+        _MIGRATION_WRITE.reset(token)
+    if not result.success:
+        problems = "; ".join(e.message for r in result.results for e in r.errors)
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config.entity_id}'s migrated revision was not written: {problems} "
+            "(req-tap-cares-runconfig-schema-migration-5)"
+        )
+    return migrated
+
+
+def _check_envelope(secret_ref: str, secret_kinds: Any, config_id: uuid.UUID) -> None:
+    """At run start the envelope must resolve, be of a declared kind and validate (-credential-2)."""
+    from tap_cares.secrets.models import SecretRef
+    from tap_cares.secrets.registry import resolve_secret
+    from tap_cares.secrets.validation import require_secret_kind
+
+    scope, key = secret_ref.split(":", 1)
+    try:
+        secret = resolve_secret(SecretRef(scope=scope, key=key))
+    except Exception as exc:
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config_id}'s envelope {secret_ref} is not loaded: {type(exc).__name__} "
+            "(req-tap-cares-runconfig-credential-2)"
+        ) from None
+    if secret.kind not in (secret_kinds or {}):
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config_id}'s envelope {secret_ref} is of kind {secret.kind!r}, which the component "
+            "does not declare (req-tap-cares-runconfig-credential-2)"
+        )
+    try:
+        require_secret_kind(secret, secret.kind, data_schema=secret_kinds[secret.kind])
+    except Exception as exc:
+        from tap.secret_masker import mask
+
+        raise RunConfigurationRefusedAtStart(
+            f"run configuration {config_id}'s envelope {secret_ref}: {mask(str(exc))} "
+            "(req-tap-cares-runconfig-credential-2)"
+        ) from None
+
+
+# ---------------------------------------------------------------------------
+# The series' previous run and the account it reached (req-tap-cares-runconfig-series,
+# -credential-5, -6)
+# ---------------------------------------------------------------------------
+
+ACCOUNT_IDENTITY_KEY = "account_identity"
+
+
+def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
+    """The latest successful run of this run's series, other than it: same configuration, same secret_ref.
+
+    The series is the run configuration, and within it the `secret_ref` its pinned revision named
+    (req-tap-cares-runconfig-series-1, -3). None when there is none.
+    """
+    from tap_cares.models import CollectionJob, CollectionJobStatus, RunConfiguration
+    from tap_grid.models import Edge
+
+    this = (
+        CollectionJob.objects.filter(entity_id=job_entity_id)
+        .values_list("run_configuration_id", "run_configuration_history_id")  # type: ignore[misc]  # django-stubs
+        .first()
+    )
+    if this is None or this[0] is None or this[1] is None:
+        return None
+    history = RunConfiguration.history.model.objects
+    secret_ref = history.filter(history_id=this[1]).values_list("secret_ref", flat=True).first()
+    job_ids = Edge.objects.filter(from_entity_id=collector_entity_id, edge_type="HAS_COLLECTION_JOB").values_list(
+        "to_entity_id", flat=True
+    )  # type: ignore[misc]  # django-stubs sees the BaseModel manager
+    candidates = cast(
+        "list[CollectionJob]",
+        list(
+            CollectionJob.objects.filter(
+                entity_id__in=list(job_ids),
+                status=CollectionJobStatus.SUCCESSFUL.value,
+                run_configuration_id=this[0],
+                run_configuration_history_id__isnull=False,
+            )
+            .exclude(entity_id=job_entity_id)
+            .order_by("-finished_at", "-entity_id")
+        ),
+    )
+    for candidate in candidates:
+        pinned = history.filter(history_id=candidate.run_configuration_history_id)
+        if pinned.values_list("secret_ref", flat=True).first() == secret_ref:
+            return candidate
+    return None
+
+
+class AccountMismatchError(RuntimeError):
+    """The account a credential reached is not the one this configuration's series observed."""
+
+
+def previous_account_identity(config: Any) -> str | None:
+    """The account identity the series' previous run recorded on its lifecycle batch, if any."""
+    from tap_grid.models import Batch
+
+    previous = previous_series_job(config.collector_entity_id, config.collection_job_entity_id)
+    if previous is None:
+        return None
+    batch = cast("Batch | None", Batch.objects.filter(entity_id=previous.entity.last_changed_batch_id).first())
+    recorded = ((batch.metadata or {}).get(RUN_CONFIGURATION_KEY) or {}) if batch is not None else {}
+    value = recorded.get(ACCOUNT_IDENTITY_KEY)
+    return str(value) if value is not None else None
+
+
+def record_account_identity(batch_entity_id: str, identity: str) -> None:
+    """Record the confirmed account under the open lifecycle batch's `metadata.run_configuration`."""
+    from tap_grid.models import Batch, BatchStatus
+    from tap_grid.write_guard import below_pipeline_write
+
+    batch = Batch.objects.get(entity_id=batch_entity_id)
+    if batch.status != BatchStatus.OPEN:
+        raise RuntimeError(f"lifecycle batch {batch_entity_id} is {batch.status}, not open")
+    metadata = dict(batch.metadata or {})
+    metadata[RUN_CONFIGURATION_KEY] = {**(metadata.get(RUN_CONFIGURATION_KEY) or {}), ACCOUNT_IDENTITY_KEY: identity}
+    batch.metadata = metadata
+    with below_pipeline_write("bookkeeping"):
+        batch.save(update_fields=["metadata"])

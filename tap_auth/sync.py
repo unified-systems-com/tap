@@ -44,10 +44,12 @@ GROUP_VIEWER = "tap_viewer"
 GROUP_BOOTLOADER = "tap_bootloader"
 GROUP_SCHEDULER = "tap_cares.scheduler"
 GROUP_COLLECTOR = "tap_cares.collector"
+GROUP_EMITTER = "tap_cares.emitter"
 
 ACTOR_BOOTLOADER = "tap_bootloader"
 ACTOR_SCHEDULER = "tap_cares.scheduler"
 ACTOR_COLLECTOR = "tap_cares.collector"
+ACTOR_EMITTER = "tap_cares.emitter"
 ACTOR_TEST = "tap_test"
 
 # Built-in program-actor descriptions, flowed (hard-synced) to User.description so
@@ -70,6 +72,11 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
         "The shared collector execution actor: every collector run executes as it under a "
         "least-privilege bundle, regardless of which actor triggered it."
     ),
+    ACTOR_EMITTER: (
+        "The shared emitter execution actor: every emitter run's own bookkeeping (its EmissionJob, "
+        "send records and lifecycle batch) is written as it, regardless of which actor triggered the "
+        "run (req-tap-cares-v0-emitter)."
+    ),
     ACTOR_TEST: (
         "Test-only program actor (TAP_TEST_MODE): a tap_admin member used as the authorized actor "
         "for the test suite."
@@ -82,7 +89,7 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
 # registry rather than hardcoding it here.
 _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
     key: roles.role_capabilities(key)
-    for key in (GROUP_ADMIN, GROUP_VIEWER, GROUP_BOOTLOADER, GROUP_SCHEDULER, GROUP_COLLECTOR)
+    for key in (GROUP_ADMIN, GROUP_VIEWER, GROUP_BOOTLOADER, GROUP_SCHEDULER, GROUP_COLLECTOR, GROUP_EMITTER)
 }
 
 
@@ -294,6 +301,7 @@ def sync_builtin_actors() -> None:
         _ensure_program_actor(ACTOR_BOOTLOADER, GROUP_BOOTLOADER)
         _ensure_program_actor(ACTOR_SCHEDULER, GROUP_SCHEDULER)
         _ensure_program_actor(ACTOR_COLLECTOR, GROUP_COLLECTOR)
+        _ensure_program_actor(ACTOR_EMITTER, GROUP_EMITTER)
 
         if getattr(settings, "TAP_TEST_MODE", False):
             # tap_test is a program actor in tap_admin (broad fixture).

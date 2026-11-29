@@ -133,35 +133,17 @@ jobs:
   # to the human-triaged pre-publication history audit (req-tap-cares-secrets-history-audit),
   # not here.
   #
-  # Installed from the GitHub release rather than the Docker Hub image, deliberately:
-  # anonymous Docker Hub pulls chronically 429'd and redded this gate
-  # (req-cicd-base-image-sourcing). The release tarball comes from the same host the runner
-  # already talks to. Version pinned — an auto-updating scanner is an unreviewed change to
-  # what "green" means.
+  # The pinned install lives in .github/actions/install-gitleaks, shared with core-ci.yml's scan of
+  # what the booted instance writes.
   secret-scan:
     runs-on: ubuntu-latest
-    env:
-      GITLEAKS_VERSION: "8.30.1"
-      # sha256 of gitleaks_<VERSION>_linux_x64.tar.gz — bump WITH the version, derived from
-      # the release (asset digest / <VERSION>_checksums.txt), never typed. A pinned version
-      # does not pin bytes; this does (tap#505).
-      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The gate scans the tree, not history — but a shallow clone also breaks the
           # `git`-mode fallback, so keep full history available for manual re-runs.
           fetch-depth: 0
-      - name: Install gitleaks ${{ env.GITLEAKS_VERSION }}
-        run: |
-          set -euo pipefail
-          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          # --proto '=https': a redirect can never downgrade the fetch to plaintext (Sonar S6506).
-          curl --proto '=https' --tlsv1.2 -fsSL "$url" -o /tmp/gitleaks.tar.gz
-          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
-          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
-          gitleaks version
+      - uses: ./.github/actions/install-gitleaks
       - name: Scan working tree (gate profile)
         run: |
           # --redact so a true positive is not re-disclosed in a public CI log.

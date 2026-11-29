@@ -11,13 +11,14 @@ the time run_collection returns.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
-from tap_cares.collectors.config import CollectorConfig
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
-from tap_cares.tests.fakes import BoomCollector, HappyCollector
+from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, fake_config, seed_test_configurations
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +46,7 @@ def _register_and_fetch(key: str, cls, scope: str, *, name: str = "Test Collecto
     # register_collector is read-only at runtime (ready-readonly); the on-grid node
     # is materialized by the boot reconcile step, so tests trigger it explicitly.
     reconcile_collector_nodes()
+    seed_test_configurations()
     return Collector.objects.get(collector_registry=f"{scope}:{key}")
 
 
@@ -108,25 +110,26 @@ class TestFailurePath:
         assert "boom from BoomCollector" in job.summary
         assert job.finished_at is not None
 
-    def test_unregistered_collector_marks_job_failed(self, isolate_collector_registry):
+    def test_unregistered_collector_marks_job_failed(self, isolate_collector_registry, monkeypatch):
         # Special case: a Collector node whose runner is NOT registered (the
         # "uninstalled-plugin" scenario). Under the phase-1 gate this now
         # fails via the self-test service entry point (RUNNER_UNAVAILABLE),
         # not via a phase-2 get_collector raise — so the operator gets a
-        # readiness reason, not a stack-trace class name. We can't use
-        # _register_and_fetch because it would register the runner too.
-        from tap_grid.services import _create_node_internal_for_test
+        # readiness reason, not a stack-trace class name. The plugin was installed when its seed
+        # gave the collector its configuration, and is gone by the time the worker runs it.
+        from tap_cares.registry import collector_registry
 
-        result = _create_node_internal_for_test(
-            "collector",
-            {
-                "name": "Never Registered",
-                "description": "",
-                "collector_registry": "tap_cares.tests.fakes:never-registered",
-            },
-        )
-        assert result.success, result.errors
-        col = Collector.objects.get(entity_id=result.entity_id)
+        col = _register_and_fetch("never-registered", HappyCollector, scope="tap_cares.tests.fakes")
+        scope, key = col.collector_registry.split(":", 1)
+        import tap_cares.tasks as tasks
+
+        body = tasks._run_collection_job
+
+        def stale_worker(*args: Any, **kwargs: Any) -> None:
+            del collector_registry._data[scope][key]  # the worker never loaded this plugin
+            return body(*args, **kwargs)
+
+        monkeypatch.setattr(tasks, "_run_collection_job", stale_worker)
         job = run_collection(col)
         job.refresh_from_db()
         assert job.status == CollectionJobStatus.FAILED
@@ -146,7 +149,7 @@ class TestFailurePath:
     def test_summary_capped_at_2048(self, isolate_collector_registry):
         from tap_cares.collectors import CollectorBase
 
-        class LongBoom(CollectorBase):
+        class LongBoom(NotConfigurable, CollectorBase):
             def run(self) -> None:
                 raise RuntimeError("X" * 5000)
 
@@ -197,15 +200,14 @@ class TestLifecycleTimestamps:
 
 
 class TestTaskInputContract:
-    def test_collector_config_is_two_uuids(self):
-        from uuid import uuid4
+    def test_collector_config_round_trips_through_json(self):
+        """The two ids plus the run configuration read at start (req-tap-cares-runconfig-delivery-1)."""
+        import json
 
-        cfg = CollectorConfig(collector_entity_id=uuid4(), collection_job_entity_id=uuid4())
-        # Must be reducible to JSON-safe data.
-        import dataclasses
+        from tap_cares.collectors import CollectorConfig
 
-        as_dict = dataclasses.asdict(cfg)
-        assert set(as_dict.keys()) == {"collector_entity_id", "collection_job_entity_id"}
+        cfg = fake_config()
+        assert CollectorConfig.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +224,7 @@ from tap_cares.collectors.readiness import (  # noqa: E402
 from tap_cares.models import CollectionJobRunMode  # noqa: E402
 
 
-class _RunCountingCollector(CollectorBase):
+class _RunCountingCollector(NotConfigurable, CollectorBase):
     """Tracks whether run() was invoked, to prove phase gating."""
 
     run_calls: list[str] = []
@@ -239,7 +241,7 @@ class NotReadyCollector(_RunCountingCollector):
     """A collector whose self-test reports a non-runnable status."""
 
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
+    def self_test(cls, config: Any) -> CollectorSelfTestResult:
         return CollectorSelfTestResult.from_checks(
             [
                 check_fail(
@@ -316,47 +318,111 @@ class TestPhaseOneGate:
 
 @pytest.mark.django_db(transaction=True)
 class TestTransactionalIntegrity:
-    """Positively assert the `transaction.on_commit` enqueue deferral.
+    """The job and its task commit together or not at all (req-tap-cares-task-backend-transactional-integrity-1,
+    req-tap-cares-runconfig-concurrency-11).
 
-    `req-tap-cares-task-backend-transactional-integrity-{1,3}` only claim to
-    be "verified by the existing test suite continuing to pass" — i.e. by the
-    *absence* of breakage. That is verification-by-nothing: deleting the
-    `transaction.on_commit(...)` wrap in `run_collection` would leave every
-    other test green (the happy-path tests pass because they commit, not
-    because the wrap is correct).
-
-    This test gives the requirement teeth. With the wrap intact, calling
-    `run_collection` inside an outer `transaction.atomic()` must NOT execute
-    the collector until that block commits — under `ImmediateBackend` the
-    collector runs synchronously at `.enqueue()` time, so "did it run yet" is
-    directly observable via `HappyCollector.runs` and `job.status`.
-
-    Regression behavior: if the wrap is removed, `.enqueue()` fires inside the
-    atomic block and the collector runs synchronously *before* commit, so the
-    in-block `runs == []` / status-READY assertions fail. The transactional
-    hazard this guards (a Steady Queue worker on another connection seeing a
-    task row before the CollectionJob row commits) is production-only and
-    otherwise has no automated guard at all.
+    `run_collection` enqueues inside the transaction that creates the job, so an outer
+    transaction that rolls back takes the job (and, on Steady Queue, its task row) with it, and one
+    that commits keeps both. Under `ImmediateBackend` the collector runs inline at `.enqueue()`, so
+    its run is visible inside the block; what this guards is that nothing outlives a rollback.
     """
 
-    def test_enqueue_is_deferred_until_outer_commit(self, isolate_collector_registry):
+    def test_a_rolled_back_caller_leaves_no_job(self, isolate_collector_registry):
         from django.db import transaction
 
         col = _register_and_fetch("happy-txn", HappyCollector, scope="tap_cares.tests.fakes")
 
+        class _Rollback(Exception):
+            pass
+
+        with pytest.raises(_Rollback), transaction.atomic():
+            job = run_collection(col)
+            assert CollectionJob.objects.filter(entity_id=job.entity_id).exists()
+            raise _Rollback
+
+        assert not CollectionJob.objects.filter(entity_id=job.entity_id).exists()
+
+    def test_a_committed_caller_keeps_the_job_and_its_run(self, isolate_collector_registry):
+        from django.db import transaction
+
+        col = _register_and_fetch("happy-txn2", HappyCollector, scope="tap_cares.tests.fakes")
         with transaction.atomic():
             job = run_collection(col)
-            # Inside the still-open outer transaction the on_commit callback
-            # has NOT fired, so the enqueue is deferred and the collector has
-            # not run. (Without the wrap, ImmediateBackend would have run it
-            # synchronously here and these assertions would fail.)
-            assert HappyCollector.runs == []
-            assert job.status == CollectionJobStatus.READY
-            assert job.started_at is None
-
-        # The atomic block committed: on_commit fired -> enqueue -> the
-        # ImmediateBackend ran the collector synchronously to completion.
         job.refresh_from_db()
         assert HappyCollector.runs == [str(job.entity_id)]
         assert job.status == CollectionJobStatus.SUCCESSFUL
         assert job.started_at is not None and job.finished_at is not None
+
+
+# ---------------------------------------------------------------------------
+# A collector's credential in its own exception (req-tap-cares-secrets-masker-5)
+# ---------------------------------------------------------------------------
+
+_LEAKED = "collector-tok-" + "9f8e7d6c5b4a"  # assembled: no literal credential shape in the tree
+
+
+class _EchoingCollector(NotConfigurable, CollectorBase):
+    """A collector whose HTTP library echoes the query-string credential into its error."""
+
+    def run(self) -> None:
+        raise RuntimeError(f"401 Client Error for url: https://api.example/v1?api_key={_LEAKED}")
+
+
+class _EchoingSelfTest(NotConfigurable, CollectorBase):
+    @classmethod
+    def self_test(cls, config: Any) -> Any:
+        raise RuntimeError(f"auth probe failed: Authorization: Bearer {_LEAKED}")
+
+    def run(self) -> None:  # pragma: no cover - phase 1 stops the run
+        raise AssertionError("not reached")
+
+
+@pytest.mark.django_db(transaction=True)
+class TestCredentialEchoedInAnError:
+    """C1 and C2 of the 2026-11-28 secret review: the text reached the job, the log and the queue."""
+
+    @pytest.fixture(autouse=True)
+    def _credential_loaded(self):
+        from tap.secret_masker import mask_value
+
+        mask_value(_LEAKED)  # what resolving the collector's envelope registers
+
+    def _run_on_a_worker(self, col: Collector) -> tuple[CollectionJob, Any]:
+        from steady_queue.models import FailedExecution
+
+        from tap_cares.tests.scenario_kit import Worker, ledger_queue
+
+        with ledger_queue() as queue:
+            job = run_collection(col)
+            worker = Worker("w1")
+            worker.run_next(queue, "collector")
+            failed = list(FailedExecution.objects.values_list("error", flat=True))
+        job.refresh_from_db()
+        return job, (worker, failed)
+
+    def _assert_nowhere(self, job: CollectionJob, worker: Any, failed: list[str]) -> None:
+        import json
+        import traceback
+
+        assert job.status == CollectionJobStatus.FAILED
+        assert _LEAKED not in job.summary and _LEAKED not in json.dumps(job.self_test, default=str)
+        assert _LEAKED not in json.dumps(job.results, default=str)
+        for exc in worker.errors:
+            assert _LEAKED not in "".join(traceback.format_exception(exc))
+        assert all(_LEAKED not in text for text in failed)
+
+    def test_a_run_failure(self, isolate_collector_registry):
+        col = _register_and_fetch("echo", _EchoingCollector, scope="tap_cares.tests.fakes")
+        job, (worker, failed) = self._run_on_a_worker(col)
+        self._assert_nowhere(job, worker, failed)
+        assert "401 Client Error" in job.summary and "***REDACTED(runtime)***" in job.summary
+        from tap_cares.tasks import CollectionFailed
+
+        assert [type(e) for e in worker.errors] == [CollectionFailed]
+        assert worker.errors[0].__cause__ is None and worker.errors[0].__suppress_context__
+
+    def test_a_self_test_failure(self, isolate_collector_registry):
+        col = _register_and_fetch("echo-st", _EchoingSelfTest, scope="tap_cares.tests.fakes")
+        job, (worker, failed) = self._run_on_a_worker(col)
+        self._assert_nowhere(job, worker, failed)
+        assert job.self_test["checks"][0]["code"] == "SELF_TEST_EXCEPTION"

@@ -40,8 +40,10 @@ def probe_auth_providers() -> ProbeResult:
     try:
         configs = iter_provider_configs()
     except Exception as exc:  # noqa: BLE001 — malformed TAP_AUTH_PROVIDERS; report, never raise.
-        logger.warning("[9f60] health: auth providers config error: %s", exc)
-        return ProbeResult.unhealthy("auth.providers.config_error", detail=exception_detail(exc))
+        from tap.secret_masker import mask
+
+        logger.warning("[9f60] health: auth providers config error: %s", mask(str(exc)))
+        return ProbeResult.unhealthy("auth.providers.config_error", detail=mask(exception_detail(exc)))
 
     if not configs:
         return ProbeResult.healthy(detail="no auth providers configured (local auth only)")
@@ -61,7 +63,9 @@ def probe_auth_providers() -> ProbeResult:
         try:
             results = [r for r in provider.self_test(config, secrets, live=False) if r.phase is SelfTestPhase.OFFLINE]
         except Exception as exc:  # noqa: BLE001 — a buggy self_test must not crash the probe.
-            logger.warning("[fbf0] health: provider %s self_test raised: %s", config.id, exc)
+            from tap.secret_masker import mask
+
+            logger.warning("[fbf0] health: provider %s self_test raised: %s", config.id, mask(str(exc)))
             failed.append(f"{config.id}:selftest_raised")
             continue
         for result in results:

@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -118,10 +118,11 @@ def derive_candidates(
     produced_batches: Collection[str],
     previous_batch: Any = None,
     previous_produced_batches: Collection[str] = (),
+    observed_elsewhere: ObservedElsewhere | None = None,
 ) -> dict[str, Any]:
     """Derive the candidate record for a run from its completeness statement — no write.
 
-    TAP-IMPLEMENTS: req-grid-reconcile-candidates@6d2e5dfdffd5/a0b7ba9e0554 (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-reconcile-candidates@6d2e5dfdffd5/a71f4747ed43 (derivation) — the one
     place the candidate set is computed: fan-out through the declared containment edge type,
     minus the run's committed observations, per-parent prerequisite, withdrawal from the
     previous statement.
@@ -130,7 +131,10 @@ def derive_candidates(
     collector's own). ``previous_batch`` is the previous run's lifecycle batch, whose
     statement is the previous scope; ``previous_produced_batches`` are that run's write
     batches, the evidence that a withdrawn child was observed. Omit both and withdrawal is
-    recorded as not observable.
+    recorded as not observable. ``observed_elsewhere`` names what another observation series last
+    observed (the caller's notion of a series: a run configuration in tap_cares): a withdrawn child
+    it names is not a candidate, and a withdrawn candidate whose closure holds one it names is a
+    contradiction (req-tap-cares-runconfig-series-5, -6). Omitted, no series boundary is drawn.
 
     Raises:
         CandidatesError: ``batch`` carries no completeness statement (``no_statement``).
@@ -159,7 +163,7 @@ def derive_candidates(
             in_scope_now = _scope_of(statement)
             for prior in previous_statement.get("surfaces", []):
                 if prior.get("scope_authorized") is True and _key(prior) not in in_scope_now:
-                    surfaces.append(_withdraw_surface(prior, previously_observed, observed))
+                    surfaces.append(_withdraw_surface(prior, previously_observed, observed, observed_elsewhere))
 
     return {
         "recorded_at": recorded_at,
@@ -176,6 +180,7 @@ def record_candidates(
     produced_batches: Collection[str],
     previous_batch: Any = None,
     previous_produced_batches: Collection[str] = (),
+    observed_elsewhere: ObservedElsewhere | None = None,
 ) -> dict[str, Any]:
     """Derive and record the candidate record on an OPEN batch, beside its completeness statement.
 
@@ -194,6 +199,7 @@ def record_candidates(
         produced_batches=produced_batches,
         previous_batch=previous_batch,
         previous_produced_batches=previous_produced_batches,
+        observed_elsewhere=observed_elsewhere,
     )
     try:
         validate_json(record, _SCHEMA, source=f"candidates on batch {batch.entity_id}")
@@ -320,11 +326,22 @@ CONTRADICTION_OBSERVED = "observed_descendants"
 #: A closure that exceeds the cascade cap cannot be checked, so it is a contradiction of its own
 #: kind: unknown is refused, never passed.
 CONTRADICTION_CLOSURE_UNKNOWN = "closure_unknown"
+# A node under the candidate was last observed by another observation series' successful run
+# (req-tap-cares-runconfig-series-6): one series never retires what another observed.
+CONTRADICTION_OTHER_SERIES = "observed_by_another_configuration"
+
+#: Given entity ids, the ones another observation series' successful run last observed.
+ObservedElsewhere = Callable[[Collection[uuid.UUID]], set[uuid.UUID]]
 #: How many contradicting descendants the record names; the count is always exact.
 CONTRADICTION_SAMPLE = 20
 
 
-def _contradiction_of(candidate_id: uuid.UUID, entity_type: str, observed: set[uuid.UUID]) -> dict[str, Any] | None:
+def _contradiction_of(
+    candidate_id: uuid.UUID,
+    entity_type: str,
+    observed: set[uuid.UUID],
+    observed_elsewhere: ObservedElsewhere | None = None,
+) -> dict[str, Any] | None:
     """The contradiction on one candidate, or None when nothing under it was observed this run.
 
     Walks only when the candidate's type declares containment — a leaf has no closure — and
@@ -354,6 +371,16 @@ def _contradiction_of(candidate_id: uuid.UUID, entity_type: str, observed: set[u
         )
         return {"kind": CONTRADICTION_CLOSURE_UNKNOWN, "observed_descendants": [], "count": 0}
     hits = sorted(closure & observed)
+    if not hits and observed_elsewhere is not None:
+        # A retirement whose closure holds what another series last observed is refused
+        # (req-tap-cares-runconfig-series-6): recorded as a contradiction, never retired.
+        others = sorted(observed_elsewhere([c for c in closure if c != candidate_id]))
+        if others:
+            return {
+                "kind": CONTRADICTION_OTHER_SERIES,
+                "observed_descendants": [str(h) for h in others[:CONTRADICTION_SAMPLE]],
+                "count": len(others),
+            }
     if not hits:
         return None
     logger.warning(
@@ -409,7 +436,10 @@ def _derive_surface(surface: Mapping[str, Any], observed: set[uuid.UUID]) -> dic
 
 
 def _withdraw_surface(
-    prior: Mapping[str, Any], previously_observed: set[uuid.UUID], observed: set[uuid.UUID]
+    prior: Mapping[str, Any],
+    previously_observed: set[uuid.UUID],
+    observed: set[uuid.UUID],
+    observed_elsewhere: ObservedElsewhere | None = None,
 ) -> dict[str, Any]:
     """One surface of the PREVIOUS statement that this run's scope no longer holds.
 
@@ -428,6 +458,9 @@ def _withdraw_surface(
     if children is None:
         return _skip(prior, f"fan_out_exceeds_cap: more than {MAX_CANDIDATES_PER_SURFACE} children", parent=parent)
     withdrawn = {c: t for c, t in children.items() if c in previously_observed}
+    # Another series last observed it: not this series' to withdraw (req-tap-cares-runconfig-series-5).
+    kept = observed_elsewhere(list(withdrawn)) if observed_elsewhere and withdrawn else set()
+    withdrawn = {c: t for c, t in withdrawn.items() if c not in kept}
     return _entry(
         prior,
         parent=parent,
@@ -440,7 +473,7 @@ def _withdraw_surface(
                 "entity_id": str(c),
                 "entity_type": t,
                 "reason": WITHDRAWN,
-                "contradiction": _contradiction_of(c, t, observed),
+                "contradiction": _contradiction_of(c, t, observed, observed_elsewhere),
             }
             for c, t in sorted(withdrawn.items(), key=lambda item: item[0])
         ],

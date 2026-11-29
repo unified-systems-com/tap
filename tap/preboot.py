@@ -45,7 +45,7 @@ from tap.flaws import HANDLING_OBSERVE_CONTINUE, AppFlaw, InstanceFlaw
 from tap.git_pin import COMMIT_SHA_PATTERN, TAG_MATCHES, TAG_NOT_OBSERVABLE, TagCheck, check_pin
 from tap.install_credentials import check as check_install_credentials
 from tap.install_credentials import unsatisfied_message
-from tap.logging import abort
+from tap.logging import abort, configure_script_logging
 from tap.plugin_identity import NAMESPACE_PACKAGE as NAMESPACE_PACKAGE
 from tap.plugin_identity import (
     SLUG_ALPHABET_PATTERN,
@@ -1402,7 +1402,7 @@ def run_preboot(profile_id: str) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    configure_script_logging()
     parser = argparse.ArgumentParser(prog="tap.preboot", description="TAP settings-free pre-boot stage.")
     parser.add_argument("--profile", required=True, help="boot profile id (boot/<id>.boot.json)")
     parser.add_argument(

@@ -321,3 +321,52 @@ def _make_process_and_claim_stale(job: CollectionJob, *, steady_pk: int, pid: in
     steady_job = _make_steady_queue_job(pk=steady_pk)
     process = _make_process(last_heartbeat_at=timezone.now() - timedelta(minutes=10), pid=pid)
     _claim(steady_job, process)
+
+
+def _make_ready_job(*, task_result_id: str) -> CollectionJob:
+    return CollectionJob.objects.create(  # type: ignore[no-any-return]
+        name="Reserved",
+        description="an admitted run whose task has not started it",
+        status=CollectionJobStatus.READY,
+        task_result_id=task_result_id,
+    )
+
+
+@pytest.mark.django_db
+class TestStrandedReservations:
+    """req-tap-cares-runconfig-concurrency-12: a READY reservation whose task is gone frees the slot."""
+
+    def test_no_task_row_is_reaped(self):
+        job = _make_ready_job(task_result_id="7001")
+        assert _reap_stale_collection_jobs() == [str(job.entity_id)]
+        job.refresh_from_db()
+        assert job.status == CollectionJobStatus.FAILED and "no task to run it" in job.summary
+
+    def test_claimed_by_a_dead_process_before_running_is_reaped(self):
+        job = _make_ready_job(task_result_id="7002")
+        dead = _make_process(last_heartbeat_at=timezone.now() - timedelta(hours=1), pid=77)
+        _claim(_make_steady_queue_job(pk=7002), dead)
+        assert _reap_stale_collection_jobs() == [str(job.entity_id)]
+        job.refresh_from_db()
+        assert "before the job reached RUNNING" in job.summary and "pid 77" in job.summary
+
+    def test_queued_and_unclaimed_is_left_alone_however_old(self):
+        job = _make_ready_job(task_result_id="7003")
+        _make_steady_queue_job(pk=7003)
+        CollectionJob.objects.filter(pk=job.pk).update(enqueued_at=timezone.now() - timedelta(days=3))  # type: ignore[misc]
+        assert _reap_stale_collection_jobs() == []
+        job.refresh_from_db()
+        assert job.status == CollectionJobStatus.READY
+
+    def test_claimed_by_a_live_process_is_left_alone(self):
+        job = _make_ready_job(task_result_id="7004")
+        _claim(_make_steady_queue_job(pk=7004), _make_process(last_heartbeat_at=timezone.now(), pid=78, name="w2"))
+        assert _reap_stale_collection_jobs() == []
+        job.refresh_from_db()
+        assert job.status == CollectionJobStatus.READY
+
+    def test_no_steady_queue_id_is_left_alone(self):
+        job = _make_ready_job(task_result_id="")
+        assert _reap_stale_collection_jobs() == []
+        job.refresh_from_db()
+        assert job.status == CollectionJobStatus.READY

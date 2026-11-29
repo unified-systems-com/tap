@@ -209,9 +209,13 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
         try:
             secrets = provider.resolve_secrets(config)
         except Exception as exc:  # noqa: BLE001 - resolution failure is a boot-fatal config error
+            from tap.secret_masker import mask
+
             if config.critical_for_boot:
-                raise AuthBootError(f"provider '{config.id}': secret resolution failed: {exc}") from exc
-            logger.warning("[7c4a] non-critical provider %s: secret resolution failed: %s", config.id, exc)
+                raise AuthBootError(f"provider '{config.id}': secret resolution failed: {mask(str(exc))}") from None
+            logger.warning(  # nosemgrep — a provider id and masked exception text; no secret value reaches here
+                "[7c4a] non-critical provider %s: secret resolution failed: %s", config.id, mask(str(exc))
+            )
             secrets = {}
         results = provider.self_test(config, secrets, live=deploy)
         fails = [r for r in results if not r.ok]

@@ -30,7 +30,7 @@ from tap_cares.collectors import CollectorBase
 from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
-from tap_cares.tests.fakes import BoomCollector, HappyCollector
+from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, seed_test_configurations
 from tap_grid.batch import AUTO_BATCH_SOURCE
 from tap_grid.grift.upgrade import build_header
 from tap_grid.models import Batch, BatchStatus
@@ -54,6 +54,7 @@ def _register_and_fetch(key: str, cls) -> Collector:
         description="Fixture collector for the one-run-one-lifecycle-batch tests.",
     )
     reconcile_collector_nodes()
+    seed_test_configurations()
     collector: Collector = Collector.objects.get(collector_registry=f"{SCOPE}:{key}")
     return collector
 
@@ -65,7 +66,7 @@ def _batches_created_by(fn) -> list[Any]:
     return list(Batch.objects.exclude(entity_id__in=before).order_by("started_at", "entity_id"))
 
 
-class _GriftCollector(CollectorBase):
+class _GriftCollector(NotConfigurable, CollectorBase):
     """Imports one real GRIFT batch, so the separation claim is tested, not assumed."""
 
     def run(self) -> None:
@@ -188,7 +189,7 @@ class TestFailedRun:
         assert [b for b in created if b.source == AUTO_BATCH_SOURCE] == []
 
     def test_a_kickoff_failure_does_not_strand_an_empty_open_batch(self, isolate_collector_registry, monkeypatch):
-        """A batch opened for writes that never came is failed, not left `open`."""
+        """A kickoff that raises rolls back whole: no batch, no job (run-collection-13, concurrency-11)."""
         col = _register_and_fetch("happy-kickoff", HappyCollector)
 
         def _boom(*args: Any, **kwargs: Any) -> Any:
@@ -196,12 +197,11 @@ class TestFailedRun:
 
         monkeypatch.setattr("tap_cares.services._create_edge_internal", _boom)
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="edge write exploded"):
             run_collection(col)
 
-        batch = Batch.objects.get(source=LIFECYCLE_BATCH_SOURCE)
-        assert batch.status == BatchStatus.FAILED
-        assert "edge write exploded" in batch.error_message
+        assert not Batch.objects.filter(source=LIFECYCLE_BATCH_SOURCE).exists()
+        assert not CollectionJob.objects.exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -288,16 +288,14 @@ class TestNonTerminalJobKeepsItsBatchOpen:
 
 @pytest.mark.django_db(transaction=True)
 class TestDeferredKickoffFailure:
-    """req-tap-cares-collector-run-collection-13, the half a synchronous test misses.
+    """req-tap-cares-collector-run-collection-13 and req-tap-cares-runconfig-concurrency-11.
 
-    When a caller wraps `run_collection` in its own `transaction.atomic()`, the
-    enqueue is deferred to `on_commit` and runs AFTER `run_collection` has
-    returned — so the in-function failure handler is no longer on the stack. An
-    enqueue that raises there would strand a committed, empty, `open` batch with
-    no task ever coming: the exact state this change exists to eliminate.
+    The enqueue happens inside the kickoff's own transaction, so an enqueue that raises, even
+    under a caller's outer `transaction.atomic()`, rolls the whole kickoff back: no committed,
+    empty, `open` batch and no reservation is left with no task ever coming.
     """
 
-    def test_an_enqueue_that_fails_after_commit_still_fails_the_batch(self, isolate_collector_registry, monkeypatch):
+    def test_an_enqueue_that_fails_leaves_no_batch_and_no_job(self, isolate_collector_registry, monkeypatch):
         from django.db import transaction
 
         col = _register_and_fetch("happy-deferred", HappyCollector)
@@ -310,13 +308,12 @@ class TestDeferredKickoffFailure:
 
         monkeypatch.setattr("tap_cares.services.run_collector", _BrokenQueue())
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="queue is down"):
             with transaction.atomic():
                 run_collection(col)
 
-        batch = Batch.objects.get(source=LIFECYCLE_BATCH_SOURCE)
-        assert batch.status == BatchStatus.FAILED
-        assert "queue is down" in batch.error_message
+        assert not Batch.objects.filter(source=LIFECYCLE_BATCH_SOURCE).exists()
+        assert not CollectionJob.objects.exists()
 
     def test_a_task_id_bookkeeping_failure_does_not_fail_a_live_run(self, isolate_collector_registry, monkeypatch):
         """Only the ENQUEUE failing may fail the batch — not what happens after it.

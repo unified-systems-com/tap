@@ -1,6 +1,6 @@
 """Settings-free git-source credential resolution for the pre-boot plugin install.
 
-TAP-IMPLEMENTS: req-tap-plugin-arch-source-secret@6c734b6c96de/a0b717a0b0df (derivation) — the spec's own
+TAP-IMPLEMENTS: req-tap-plugin-arch-source-secret@6c734b6c96de/27b55e6bc4e5 (derivation) — the spec's own
 build note names this module as the implementation: resolve via ``tap/runtime_secrets``,
 validate against the install-owned schema, feed ``git`` via ``GIT_ASKPASS``.
 
@@ -37,6 +37,7 @@ argument list preboot logs.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from typing import Any
 from tap import git_invocation
 from tap.jsonfiles import JsonFileError, validate_json
 from tap.runtime_secrets import RuntimeSecretError, resolve_secret_envelope
+from tap.secret_masker import declare_kind_schema
 
 # The credential-shape constants, the install-system credential SCOPE, and the
 # GIT_ASKPASS mechanism live in the stdlib-only `tap.git_invocation` leaf, shared
@@ -144,6 +146,10 @@ def resolve_git_credential(secrets_root: Path | None, source: Mapping[str, Any])
         raise SourceAuthError(
             f"source credential '{SOURCE_SECRET_SCOPE}:{key}' has a malformed data block: {exc}"
         ) from exc
+
+    # The host and username are not secret; the schema marks them so the masker leaves them
+    # readable (req-tap-cares-secrets-masker-1). Read only for the marks, after validation.
+    declare_kind_schema(GITHUB_PAT_KIND, json.loads(_DATA_SCHEMA_PATH.read_text()))
 
     data = envelope.data
     return GitCredential(

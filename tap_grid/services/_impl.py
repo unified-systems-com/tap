@@ -306,9 +306,7 @@ def _contained_children(
     if exclude:
         query = query.exclude(to_entity_id__in=list(exclude))  # type: ignore[misc]  # same stub gap as below
     return list(
-        query.values_list(
-            "to_entity_id", flat=True
-        ).distinct()[  # type: ignore[misc]  # django-stubs sees the BaseModel manager
+        query.values_list("to_entity_id", flat=True).distinct()[  # type: ignore[misc]  # django-stubs sees the BaseModel manager
             :limit
         ]
     )
@@ -796,8 +794,7 @@ def _execute_write_pipeline(
                     ServiceError(
                         code="entity_expected_version_not_allowed_on_create",
                         message=(
-                            f"{op.verb} does not accept entity_expected_version; "
-                            "no prior version exists on a create."
+                            f"{op.verb} does not accept entity_expected_version; no prior version exists on a create."
                         ),
                     )
                 ],
@@ -1037,12 +1034,13 @@ def _execute_write_pipeline(
         # before the write is classified, so a write found unchanged has skipped none of them
         # (req-grid-history-reobservation rule 10).
         if not is_delete:
-            instance._prepare_for_write_checked()
             if is_create and op.entity_id is not None and instance.entity_id is None:
-                # The id this create will land under, so a whole-record check can tell the row
-                # from another one (Dimension.validate's duplicate-name rule; the spine row is
-                # created after validation, below).
+                # The id this create will land under, so a write hook or a whole-record check can
+                # tell the row from another one (Dimension.validate's duplicate-name rule;
+                # RunConfiguration finds the CONFIGURES edge the same batch writes for it). The
+                # spine row is created after validation, below.
                 instance._pending_entity_id = str(_coerce_uuid(op.entity_id))
+            instance._prepare_for_write_checked()
             try:
                 instance.full_validate()
             except DjangoValidationError as exc:
@@ -1142,7 +1140,6 @@ def _execute_write_pipeline(
             spine_just_created = True
 
         if is_delete:
-
             from tap_grid.service_types import CASCADED_REASON
 
             entity_id_out = target_uuid
@@ -1561,6 +1558,46 @@ def _drain_hotlink_checks_into_results(results: list[WriteResult]) -> bool:
     return any_failure
 
 
+def _run_registered_batch_checks_into_results(operations: list[Any], results: list[WriteResult]) -> bool:
+    """Pre-commit consistency phase: run the registered cross-row checks (tap_grid.batch_consistency).
+
+    The second consumer of req-grid-service-batch-precommit-consistency, after hotlinks. Same
+    attribution rule (the last op that touched the failing entity; the last result as a safety
+    net), same collect-all semantics. Returns True iff any failure was recorded.
+    """
+    from tap_grid.batch_consistency import collect_touched, registered_batch_checks, run_batch_checks
+
+    if not registered_batch_checks():
+        return False
+    failures = run_batch_checks(collect_touched(operations, (r.entity_id for r in results)))
+    if not failures:
+        return False
+    result_by_eid: dict[str, WriteResult] = {}
+    for r in results:
+        if r.entity_id is not None:
+            result_by_eid[str(r.entity_id)] = r
+    for op, r in zip(operations, results, strict=False):
+        for attr in ("target", "from_target", "to_target"):
+            value = getattr(op, attr, None)
+            if value is not None and str(value) not in result_by_eid:
+                result_by_eid[str(value)] = r
+    for failure in failures:
+        # ServiceError's code is a closed set; the check's own code rides in `detail`.
+        error = ServiceError(
+            code="constraint_violation",
+            message=failure.message,
+            field=failure.field,
+            detail={"consistency_check": failure.code},
+        )
+        target = result_by_eid.get(str(failure.entity_id))
+        if target is None and results:
+            target = results[-1]
+        if target is not None:
+            target.success = False
+            target.errors.append(error)
+    return True
+
+
 def _assert_debug_for_purge(verb_name: str = "purge_node") -> None:
     """Enforce the DEBUG-only invariant on purge verbs.
 
@@ -1573,7 +1610,7 @@ def _assert_debug_for_purge(verb_name: str = "purge_node") -> None:
 
     if not settings.DEBUG:
         raise ServiceConflictError(
-            f"{verb_name} is permitted only when DEBUG=True (purge_refused_production); " "see req-grid-service-purge."
+            f"{verb_name} is permitted only when DEBUG=True (purge_refused_production); see req-grid-service-purge."
         )
 
 

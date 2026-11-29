@@ -235,7 +235,15 @@ class TestCoreTypesDeclare:
 
     @CORE_DECLARE
     def test_the_lifecycle_edges_are_keyless_and_the_standing_ones_plain(self) -> None:
-        keyless = {"HAS_COLLECTION_JOB", "HAS_FIRED", "TRIGGERED_JOB"}
+        keyless = {
+            "HAS_COLLECTION_JOB",
+            "HAS_FIRED",
+            "TRIGGERED_JOB",
+            # The emitter's lifecycle twins and its optional payload lineage (req-tap-cares-v0-emitter-2).
+            "HAS_EMISSION_JOB",
+            "TRIGGERED_EMISSION",
+            "EMITTED_PAYLOAD",
+        }
         for slug in _core_edge_slugs():
             identity = get_edge_identity(slug)
             assert identity is not None

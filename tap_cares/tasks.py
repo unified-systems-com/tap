@@ -39,11 +39,13 @@ edge, and persists results/summary/self_test in the terminal patch.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from django.tasks import task
 
+from tap.secret_masker import mask, safe_exception_text
 from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
 from tap_cares.collectors.config import CollectorConfig
 from tap_cares.exceptions import CollectorNotReadyError
@@ -212,14 +214,23 @@ def _record_unlinked_claims(instance: Any, unlinked: list[dict[str, Any]]) -> No
             )
 
 
+class CollectionFailed(RuntimeError):
+    """A collector run failed; carries only the scrubbed failure text (req-tap-cares-secrets-masker-5).
+
+    The task body raises this, `from None`, in place of the collector's own exception: the queue
+    logs a failing task's traceback and stores its text in its own table, and the collector's
+    message may echo its credential.
+    """
+
+
 def _safe_summary(exc: BaseException) -> str:
-    msg = f"{type(exc).__name__}: {exc}"
+    msg = safe_exception_text(exc)
     if len(msg) > _SUMMARY_CAP:
         msg = msg[:_SUMMARY_CAP]
     return msg
 
 
-def _derive_failure_summary(instance: object, exc: BaseException) -> str:
+def _derive_failure_summary(instance: object, failure_text: str) -> str:
     """Compose the at-a-glance summary for a FAILED terminal patch.
 
     Precedence:
@@ -234,14 +245,14 @@ def _derive_failure_summary(instance: object, exc: BaseException) -> str:
     """
     explicit = getattr(instance, "summary", "")
     if explicit:
-        return explicit[:_SUMMARY_CAP]
+        return mask(explicit)[:_SUMMARY_CAP]  # the collector's own text can echo its credential too
     results = getattr(instance, "results", None)
     if isinstance(results, dict):
         errors = results.get("error") or []
         if errors:
             n = len(errors)
             return f"Failed with {n} error{'s' if n != 1 else ''}"
-    return _safe_summary(exc)
+    return failure_text
 
 
 @task()
@@ -412,7 +423,11 @@ def _record_completeness(scoped_batch_id: str | None, instance: Any) -> None:
 
 
 def _previous_run(collector_entity_id: str, job_entity_id: str) -> tuple[Any, set[str]]:
-    """The previous SUCCESSFUL run of this collector: its lifecycle batch and the batches it produced.
+    """The previous SUCCESSFUL run of this run's series: its lifecycle batch and the batches it produced.
+
+    The series is the run configuration, and within it the `secret_ref` its pinned revision named
+    (req-tap-cares-runconfig-series): another configuration's run, or one under another credential,
+    is never this run's previous run.
 
     The previous run's completeness statement is the previous scope statement that
     candidate derivation compares this run's against for withdrawal
@@ -423,19 +438,12 @@ def _previous_run(collector_entity_id: str, job_entity_id: str) -> tuple[Any, se
     (`_is_lifecycle_batch_of`), so a job whose batch pointer does not check out yields
     no previous run rather than a foreign one. ``(None, set())`` when there is none.
     """
+    from tap_cares.run_record import previous_series_job
     from tap_cares.services import _is_lifecycle_batch_of
     from tap_grid.batch import produced_batches
-    from tap_grid.models import Batch, Edge
+    from tap_grid.models import Batch
 
-    job_ids = Edge.objects.filter(from_entity_id=collector_entity_id, edge_type="HAS_COLLECTION_JOB").values_list(
-        "to_entity_id", flat=True
-    )  # type: ignore[misc]  # django-stubs sees the BaseModel manager
-    previous = (
-        CollectionJob.objects.filter(entity_id__in=list(job_ids), status=CollectionJobStatus.SUCCESSFUL.value)
-        .exclude(entity_id=job_entity_id)
-        .order_by("-finished_at", "-entity_id")
-        .first()
-    )
+    previous = previous_series_job(collector_entity_id, job_entity_id)
     if previous is None:
         return None, set()
     # The batch that last changed the job: its lifecycle batch (the typed batch_id it replaced was
@@ -475,12 +483,24 @@ def _record_candidates(
         if completeness_of(batch) is None:
             return
         previous_batch, previous_produced = _previous_run(collector_entity_id, job_entity_id)
+        from tap_cares.run_record import observed_by_other_configurations
+
+        run_configuration_id = (
+            CollectionJob.objects.filter(entity_id=job_entity_id)
+            .values_list("run_configuration_id", flat=True)  # type: ignore[misc]  # django-stubs: BaseModel manager
+            .first()
+        )
         with _bookkeeping_scope("tap_cares.collector.record_candidates"):
             record_candidates(
                 batch,
                 produced_batches={batch_id for batch_id, _ in getattr(instance, "_produced_batches", [])},
                 previous_batch=previous_batch,
                 previous_produced_batches=previous_produced,
+                # One configuration never withdraws, or cascades into, what another last observed
+                # (req-tap-cares-runconfig-series-5, -6).
+                observed_elsewhere=(
+                    observed_by_other_configurations(run_configuration_id) if run_configuration_id else None
+                ),
             )
     except Exception as exc:
         logger.exception(
@@ -569,6 +589,41 @@ def _report_edge_authority(instance: Any, scoped_batch_id: str, record: Any) -> 
             message_data=dict(claim),
         )
 
+
+class _MISCONFIGURED(Exception):
+    """A run refused at start because of its configuration; already recorded on the job."""
+
+
+def _fail_misconfigured(job_entity_id: str, collector_registry: str, exc: Exception) -> None:
+    """Close a run misconfigured: a phase-1 failure carrying RUN_CONFIGURATION_INVALID (-self-test-2)."""
+    from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
+
+    summary = f"misconfigured: {_safe_summary(exc)}"[:_SUMMARY_CAP]
+    readiness = CollectorSelfTestResult.from_checks(
+        [
+            check_fail(
+                "RUN_CONFIGURATION_INVALID",
+                summary,
+                readiness_status=CollectorReadinessStatus.ERROR,
+                context={"collector_registry": collector_registry},
+            )
+        ],
+        summary=summary,
+        collector_registry=collector_registry,
+    ).with_checked_at(datetime.now(UTC))
+    _patch_job(
+        job_entity_id,
+        {
+            "status": CollectionJobStatus.FAILED.value,
+            "finished_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "results": dict(_EMPTY_RESULTS),
+            "self_test": readiness.to_dict(),
+        },
+    )
+    raise _MISCONFIGURED(summary) from None  # the summary is scrubbed; the original stays out of the chain
+
+
 def _run_collection_job(
     collector_entity_id: str,
     collection_job_entity_id: str,
@@ -583,36 +638,100 @@ def _run_collection_job(
     `_patch_job` and its GRIFT import through the collector's `submit_grift`, both
     of which inherit that actor from the contextvar.
     """
-    # Task start: RUNNING transition. Patches status + started_at; the
-    # task_result_id is set on the enqueue side in run_collection so this
-    # task body doesn't depend on backend-specific context plumbing.
+    # Task start. Before the RUNNING write, resolve what this run is: the Collector node, its loaded
+    # class, and the configuration revision it reads now (req-tap-cares-runconfig-delivery,
+    # req-tap-cares-collector-version rule 3). The RUNNING write records all of it, so the job
+    # names the code and the revision that actually ran. The configuration's row lock is held
+    # only inside take_snapshot and released before any plugin code (-delivery-7). The
+    # task_result_id is set on the enqueue side in run_collection.
+    from tap_cares.run_record import code_identity, take_snapshot
+
+    job = CollectionJob.objects.get(entity_id=collection_job_entity_id)
+    snapshot = None
+    identity: dict[str, Any] = {}
+    start_failure: str | None = None
+    try:
+        collector = Collector.objects.get(entity_id=collector_entity_id)
+        try:
+            cls = get_collector(collector.collector_registry)
+        except Exception:
+            # Not loaded in this worker (an uninstalled plugin, a stale supervisor): the code fields stay
+            # empty and phase 1 fails it with RUNNER_UNAVAILABLE, as before (collector-version rule 3).
+            cls = None
+        if cls is not None:
+            if job.run_configuration_id is None:
+                raise RuntimeError(
+                    f"collection job {collection_job_entity_id} names no run configuration; every run has one "
+                    "(req-tap-cares-runconfig-selection-2)"
+                )
+            try:
+                snapshot = take_snapshot(job.run_configuration_id, collector)
+            except Exception as refused:
+                # Core checks the configuration before any component code: a refusal ends the run
+                # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
+                _fail_misconfigured(collection_job_entity_id, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
+            identity = code_identity(cls, collector.collector_registry)
+    except _MISCONFIGURED:
+        raise  # TAP-SECRET-FLOW: core's own refusal, its text already scrubbed and raised from None
+    except Exception as exc:
+        start_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
+    if start_failure is not None:
+        # A missing Collector node fails the job before phase 1; self_test never ran, so it is not written.
+        # Written outside the handler, so an error in the write cannot chain the original exception in.
+        _patch_job(
+            collection_job_entity_id,
+            {
+                "status": CollectionJobStatus.FAILED.value,
+                "finished_at": datetime.now(UTC).isoformat(),
+                "summary": start_failure,
+                "results": dict(_EMPTY_RESULTS),
+            },
+        )
+        raise CollectionFailed(start_failure) from None
+
     now = datetime.now(UTC)
     _patch_job(
         collection_job_entity_id,
         {
             "status": CollectionJobStatus.RUNNING.value,
             "started_at": now.isoformat(),
+            **(
+                {
+                    "run_configuration_history_id": snapshot.history_id,
+                    "run_configuration_version": snapshot.version,
+                }
+                if snapshot is not None
+                else {}
+            ),
+            **identity,
         },
     )
-
-    # Resolve the CollectionJob (for run_mode) and Collector node. A missing
-    # Collector node (deleted between enqueue and pickup) fails the job via
-    # the standard failure mode before phase 1 — self_test never ran, so it
-    # is not written.
-    job = CollectionJob.objects.get(entity_id=collection_job_entity_id)
-    try:
-        collector = Collector.objects.get(entity_id=collector_entity_id)
-    except Collector.DoesNotExist as exc:
-        _patch_job(
-            collection_job_entity_id,
-            {
-                "status": CollectionJobStatus.FAILED.value,
-                "finished_at": datetime.now(UTC).isoformat(),
-                "summary": _safe_summary(exc),
-                "results": dict(_EMPTY_RESULTS),
-            },
+    job.refresh_from_db()
+    # The one config this run's code receives: the self-test hook and the run both get it
+    # (req-tap-cares-runconfig-delivery-1, -self-test-1). None only when the class is not loaded.
+    config = (
+        CollectorConfig(
+            collector_entity_id=collector.entity_id,
+            collection_job_entity_id=uuid.UUID(str(collection_job_entity_id)),
+            run_configuration_entity_id=snapshot.entity_id,
+            run_configuration_history_id=snapshot.history_id,
+            run_configuration_version=snapshot.version,
+            settings=snapshot.settings,
+            secret_ref=snapshot.secret_ref,
         )
-        raise
+        if snapshot is not None
+        else None
+    )
+    if config is not None and scoped_batch_id:
+        # The lifecycle batch was opened at enqueue, before any class was loaded; stamp it now, in
+        # place, from the class this worker loaded (req-tap-cares-collector-version-13). Only a
+        # verified batch: an unverified payload runs unscoped and stamps nothing.
+        from tap_cares.run_record import batch_stamp, stamp_lifecycle_batch
+
+        with _bookkeeping_scope("tap_cares.collector.stamp_lifecycle_batch"):
+            if cls is None:  # a snapshot is taken only for a loaded class
+                raise RuntimeError("lifecycle stamp without a loaded collector class")
+            stamp_lifecycle_batch(scoped_batch_id, batch_stamp(config, cls, collector.collector_registry))
 
     # ------------------------------------------------------------------
     # Phase 1 — self-test. Default-on gate for every CollectionJob
@@ -624,7 +743,7 @@ def _run_collection_job(
     # ------------------------------------------------------------------
     from tap_cares.services import self_test_collector
 
-    readiness = self_test_collector(collector)
+    readiness = self_test_collector(collector, config=config)
     self_test_payload = readiness.to_dict()
 
     if not readiness.runnable:
@@ -670,19 +789,23 @@ def _run_collection_job(
     # patch so readiness stays queryable on a failed run too.
     # ------------------------------------------------------------------
     instance = None
+    run_failure: str | None = None
     try:
         # Resolve the collector class and instantiate. The instance owns its
         # own accumulator state (self.results, self._produced_batches, self.summary).
         cls = get_collector(collector.collector_registry)
-        config = CollectorConfig(
-            collector_entity_id=collector.entity_id,
-            collection_job_entity_id=collection_job_entity_id,
-        )
+        if config is None:  # unreachable: phase 1 fails a run whose class is not loaded
+            raise RuntimeError("no run-configuration snapshot was taken for this run")
         instance = cls(config)
+        instance._loaded_registry_key = collector.collector_registry  # the batch stamp's registry key
         # Run the collector. It accumulates results/_produced_batches/summary on
         # itself; nothing it does touches the CollectionJob row.
         instance.run()
     except Exception as exc:
+        # Only the scrubbed text leaves the handler; the terminal write happens below, outside it, so
+        # an error there cannot chain the collector's exception into the queue's traceback.
+        run_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
+    if run_failure is not None:
         # Terminal write: FAILED. One patch carries the full accumulator. If
         # the collector set self.summary, that wins; otherwise derive a count
         # summary from results["error"], finally falling back to the exception
@@ -695,10 +818,10 @@ def _run_collection_job(
             # (req-tap-cares-collector-grift-import-6), before the patch so a refused claim rides
             # it. Best-effort per batch, so it never masks the collector failure re-raised below.
             _record_unlinked_claims(instance, _link_produced_batches(job, instance._produced_batches))
-            summary = _derive_failure_summary(instance, exc)
+            summary = _derive_failure_summary(instance, run_failure)
             results = instance.results
         else:
-            summary = _safe_summary(exc)
+            summary = run_failure
             results = dict(_EMPTY_RESULTS)
         _patch_job(
             collection_job_entity_id,
@@ -710,9 +833,19 @@ def _run_collection_job(
                 "self_test": self_test_payload,
             },
         )
-        # Re-raise so Django Tasks' own failure machinery sees the failure
-        # (req-tap-cares-collector-failure-mode-5).
-        raise
+        # Raise so Django Tasks' own failure machinery sees the failure
+        # (req-tap-cares-collector-failure-mode-5), scrubbed and with no chained original.
+        raise CollectionFailed(run_failure) from None
+    if instance is None:  # run() returned, so the instance was built
+        raise RuntimeError("collector run returned without an instance")
+
+    # The account the credential reached, where the collector confirmed one, goes on the lifecycle
+    # batch too: the next run of this series compares against it (req-tap-cares-runconfig-credential-5).
+    if instance._account_identity is not None and scoped_batch_id:
+        from tap_cares.run_record import record_account_identity
+
+        with _bookkeeping_scope("tap_cares.collector.record_account_identity"):
+            record_account_identity(scoped_batch_id, instance._account_identity)
 
     # The completeness statement lands on the lifecycle batch first, while it is
     # still open (req-grid-reconcile-evidence; the seal in `run_collector` closes it),

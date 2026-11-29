@@ -55,6 +55,9 @@ def require_secret_kind(
 
     if data_schema is None:
         return
+    from tap.secret_masker import declare_kind_schema
+
+    declare_kind_schema(expected_kind, data_schema)
 
     try:
         jsonschema_validate(dict(secret.data), data_schema)

@@ -60,6 +60,7 @@ def test_expected_roles_present():
         "tap_viewer",
         "tap_bootloader",
         "tap_cares.collector",
+        "tap_cares.emitter",
         "tap_cares.scheduler",
     }
 
@@ -106,6 +107,10 @@ def test_bootloader_bundle_is_exactly_the_least_privilege_set():
         "plugins.manage",
         "cares.run_collectors",
         "cares.reconcile_collectors",
+        "cares.reconcile_emitters",
+        # A profile's own configurations section is applied through the configuration service
+        # (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a).
+        "cares.configure",
     }
 
 
@@ -126,8 +131,12 @@ def test_cares_bundles_are_least_privilege():
         "grid.read",
         "grid.write",
         "cares.run_collectors",
+        "cares.run_emitters",
         "cares.run_scheduler",
     }
+    # The emitter actor writes its runs' bookkeeping and reads what it sends; it cannot arm,
+    # schedule or start an emitter (req-tap-cares-v0-emitter).
+    assert set(roles.role_capabilities("tap_cares.emitter")) == {"grid.read", "grid.write"}
 
 
 # --- descriptions flow into the tables (not just the files) --------------------

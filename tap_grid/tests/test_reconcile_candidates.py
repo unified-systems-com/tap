@@ -626,3 +626,44 @@ class TestContradiction:
         by_id = {c["entity_id"]: c for c in withdrawn["candidates"]}
         assert by_id[str(graph.c[2].pk)]["contradiction"]["observed_descendants"] == [str(g.pk)]
         assert by_id[str(graph.c[0].pk)]["contradiction"] is None
+
+    @pytest.mark.spec("req-tap-cares-runconfig-series-5")
+    def test_a_child_another_series_last_observed_is_not_withdrawn(self, graph: Graph) -> None:
+        previous_write = graph.observe(graph.p, *graph.c)
+        previous = _run(_surface(graph.p, applied_batches=[str(previous_write.entity_id)]))
+        write = graph.observe(graph.q)
+        run = _run(_surface(graph.q, applied_batches=[str(write.entity_id)]))
+        theirs = {graph.c[0].pk}
+        record = derive_candidates(
+            run,
+            produced_batches=[str(write.entity_id)],
+            previous_batch=previous,
+            previous_produced_batches=[str(previous_write.entity_id)],
+            observed_elsewhere=lambda ids: theirs & set(ids),
+        )
+        withdrawn = next(s for s in record["surfaces"] if s["outcome"] == "withdrawn")
+        assert str(graph.c[0].pk) not in {c["entity_id"] for c in withdrawn["candidates"]}
+        assert {c["entity_id"] for c in withdrawn["candidates"]} == {str(graph.c[1].pk), str(graph.c[2].pk)}
+
+    @pytest.mark.spec("req-tap-cares-runconfig-series-6")
+    def test_a_cascade_into_another_series_is_a_contradiction(self, graph: Graph) -> None:
+        g = self._grandchild(graph.c[2])
+        previous_write = graph.observe(graph.p, *graph.c)
+        previous = _run(_surface(graph.p, applied_batches=[str(previous_write.entity_id)]))
+        write = graph.observe(graph.q)
+        run = _run(_surface(graph.q, applied_batches=[str(write.entity_id)]))
+        record = derive_candidates(
+            run,
+            produced_batches=[str(write.entity_id)],
+            previous_batch=previous,
+            previous_produced_batches=[str(previous_write.entity_id)],
+            observed_elsewhere=lambda ids: {g.pk} & set(ids),
+        )
+        withdrawn = next(s for s in record["surfaces"] if s["outcome"] == "withdrawn")
+        by_id = {c["entity_id"]: c for c in withdrawn["candidates"]}
+        assert by_id[str(graph.c[2].pk)]["contradiction"] == {
+            "kind": "observed_by_another_configuration",
+            "observed_descendants": [str(g.pk)],
+            "count": 1,
+        }
+        assert by_id[str(graph.c[0].pk)]["contradiction"] is None

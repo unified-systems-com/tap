@@ -169,7 +169,7 @@ class ProviderConfig:
     id: str
     type: str
     display_name: str
-    secret: str = ""
+    secret: str = ""  # TAP-SECRET-FLOW: the envelope key to resolve, a reference, never the value
     critical_for_boot: bool = True
     auto_provision: bool = True
     config: Mapping[str, Any] = field(default_factory=dict)

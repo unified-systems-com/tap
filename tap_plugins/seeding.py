@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,13 +86,14 @@ def seed_plugin(
     *,
     actor: Any,
     bundle_name: str | None = None,
+    exclude: Collection[str] = (),
     force_batches: tuple[str, ...] = (),
     sweep_strict: bool = False,
     purge: bool = False,
 ) -> list[BundleOutcome]:
     """Import a plugin's declared GRIFT bundles in manifest order as `actor`.
 
-    Returns one `BundleOutcome` per attempted bundle. A bundle that fails to read
+    `exclude` names bundles to skip. Returns one `BundleOutcome` per attempted bundle. A bundle that fails to read
     yields a `read_error` outcome and does not stop the rest — the caller decides
     how a failure aborts (boot honors the profile's `on_failure`). Strict upsert
     semantics and the DEBUG-gated force/sweep/purge flags are passed straight
@@ -99,6 +101,7 @@ def seed_plugin(
     """
     from tap_grid.grift import grift_import
     from tap_grid.grift.retired import RetiredCollisionError, strip_retired_types
+    from tap_grid.seed_scope import plugin_seed_scope
 
     manifest = config.manifest
     if manifest is None:
@@ -114,6 +117,9 @@ def seed_plugin(
     bundles = manifest.grift
     if bundle_name is not None:
         bundles = [b for b in bundles if b.name == bundle_name]
+    # Bundles the caller has already imported (boot seeds a profile's run configurations first,
+    # req-tap-cares-runconfig-seed-guard-6).
+    bundles = [b for b in bundles if b.name not in exclude]
 
     outcomes: list[BundleOutcome] = []
     for bundle in bundles:
@@ -155,18 +161,21 @@ def seed_plugin(
                 "; ".join(f"{t}: {r}" for t, r in retired.reasons.items()),
             )
 
-        result = grift_import(  # TAP-AUTHZ-COV: boot/CLI standup population (seed_plugin, actor=bootloader); not request-reachable
-            document,
-            # "warn" is the historical seed value faithfully carried over from the
-            # former import_plugin_grift fire path; the importer types this str
-            # internally (the public Literal is narrower). Preserved to keep seed
-            # behavior identical — not a place to change semantics in this pass.
-            dangling_edge_mode="warn",  # type: ignore[arg-type]
-            actor=actor,
-            force_batches=list(force_batches) or None,
-            sweep_strict=sweep_strict,
-            purge=purge,
-        )
+        # The bundle was read from this plugin's own package, so its writes are this plugin's
+        # seed (tap_grid.seed_scope; req-tap-cares-runconfig-not-configurable-2).
+        with plugin_seed_scope(manifest.slug):
+            result = grift_import(  # TAP-AUTHZ-COV: boot/CLI standup population (seed_plugin, actor=bootloader); not request-reachable
+                document,
+                # "warn" is the historical seed value faithfully carried over from the
+                # former import_plugin_grift fire path; the importer types this str
+                # internally (the public Literal is narrower). Preserved to keep seed
+                # behavior identical — not a place to change semantics in this pass.
+                dangling_edge_mode="warn",  # type: ignore[arg-type]
+                actor=actor,
+                force_batches=list(force_batches) or None,
+                sweep_strict=sweep_strict,
+                purge=purge,
+            )
         outcomes.append(
             BundleOutcome(
                 slug=manifest.slug,
@@ -235,7 +244,9 @@ def _not_only_dimensions(document: Any) -> str | None:
             # A node-level `retirement` is an executable removal (the importer tombstones the node),
             # so it is refused like batch-level deletes and purges: no removals land unasked.
             if node.get("retirement") is not None:
-                return f"batch {index} retires a Dimension node; a dimension bundle declares nodes, it never removes them"
+                return (
+                    f"batch {index} retires a Dimension node; a dimension bundle declares nodes, it never removes them"
+                )
     return None
 
 

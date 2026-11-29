@@ -1,9 +1,9 @@
 """Startup-time `*.secret.json` loader.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/80f20c9afe3b (derivation) —
+TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/fbaeacdbcb78 (derivation) —
     the accumulate-failures, never-crash startup load lives here.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/80f20c9afe3b (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/fbaeacdbcb78 (derivation) — the
     read-once-per-process-at-startup contract is this loader's behavior; restart to rotate.
 
 req-tap-cares-secrets-files, req-tap-cares-secrets-shape
@@ -64,7 +64,7 @@ from tap_cares.exceptions import (
     InvalidSecretRegistryKeyError,
     SecretLoadError,
 )
-from tap_cares.secrets.models import Secret, SecretLoadFailure, SecretRef, freeze_mapping
+from tap_cares.secrets.models import Secret, SecretLoadFailure, SecretRef, freeze_mapping, freeze_secret_data
 from tap_cares.secrets.registry import SecretLoadReport, secret_load_report, secret_registry
 
 logger = logging.getLogger(__name__)
@@ -220,7 +220,9 @@ def _load_secret_file(path: Path) -> Secret:
     try:
         envelope = load_secret_envelope(path)
     except RuntimeSecretError as exc:
-        raise SecretLoadError(str(exc)) from None
+        from tap.secret_masker import mask
+
+        raise SecretLoadError(mask(str(exc))) from None
 
     metadata = envelope.metadata
     if REQUIRED_FOR_BOOT_KEY in metadata and not isinstance(metadata[REQUIRED_FOR_BOOT_KEY], bool):
@@ -232,7 +234,7 @@ def _load_secret_file(path: Path) -> Secret:
         ref=SecretRef(scope=envelope.scope, key=envelope.key),
         kind=envelope.kind,
         description=envelope.description,
-        data=freeze_mapping(envelope.data),
+        data=freeze_secret_data(envelope.data),
         metadata=freeze_mapping(envelope.metadata),
         source_path=path,
     )

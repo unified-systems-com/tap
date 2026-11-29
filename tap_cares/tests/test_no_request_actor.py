@@ -38,17 +38,27 @@ from tap_cares.models import (
     CollectionJobRunMode,
     CollectionJobStatus,
     Collector,
+    RunConfiguration,
     Schedule,
     ScheduleFireStatus,
 )
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.run_record import configurations_of
 from tap_cares.services import create_schedule, evaluate_tick, run_collection
 from tap_cares.tasks import run_collector
-from tap_cares.tests.fakes import HappyCollector
+from tap_cares.tests.fakes import HappyCollector, seed_test_configurations
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
 from tap_grid.services import _create_node_internal
 
 User = get_user_model()
+
+
+def _only_configuration(collector: Collector) -> RunConfiguration:
+    """The one configuration a test collector's seed gave it; a schedule targets it."""
+    from tap_cares.run_record import configurations_of
+
+    [config] = configurations_of(collector)
+    return config
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +77,7 @@ def _collector(*, scope: str = "tap_cares.tests.fakes", key: str = "happy") -> C
         description="Fixture collector for tap_cares.tests.test_no_request_actor.",
     )
     reconcile_collector_nodes()  # materialize the on-grid node (register is read-only)
+    seed_test_configurations()  # its one configuration, as its plugin's seed would ship it
     return Collector.objects.get(collector_registry=f"{scope}:{key}")
 
 
@@ -85,6 +96,7 @@ def _make_ready_job(collector: Collector) -> str:
             "enqueued_at": now.isoformat(),
             "manual_run": False,
             "manual_run_source": "",
+            "run_configuration_id": str(configurations_of(collector)[0].entity_id),
         },
         # Test setup names its own batch, so the helper also serves the unlabelled
         # production-realism cases (req-grid-service-batch-label-required).
@@ -149,7 +161,7 @@ class TestNoAmbientActorSelfBinds:
     def test_scheduler_tick_runs_as_bound_scheduler(self, isolate_collector_registry):
         col = _collector()
         slot = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         _pin_enabled_at_before(schedule, slot)
 
         # Option X (spec-service-layer-boundary): the tick task declares its identity
@@ -176,7 +188,7 @@ class TestNoAmbientActorSelfBinds:
         """
         col = _collector()
         slot = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         _pin_enabled_at_before(schedule, slot)
 
         set_caller_context(None)  # bare background thread: no ambient actor
@@ -207,7 +219,7 @@ class TestProductionCallersLabelTheirOwnBatches:
         from tap_grid.batch import get_entity_batches
 
         col = _collector()
-        schedule = create_schedule(name="labelled", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="labelled", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         set_schedule_enabled(schedule, False)
 
         names = [b.name for b in get_entity_batches(schedule.entity_id)]
@@ -217,7 +229,7 @@ class TestProductionCallersLabelTheirOwnBatches:
     def test_scheduler_tick_commits_unlabelled(self, isolate_collector_registry):
         col = _collector()
         slot = datetime(2026, 5, 14, 12, 0, tzinfo=UTC)
-        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", collector=col)
+        schedule = create_schedule(name="due-every-minute", cron_expression="* * * * *", run_configuration=_only_configuration(col))
         _pin_enabled_at_before(schedule, slot)
 
         with acting_as(get_builtin_actor(SCHEDULER)):

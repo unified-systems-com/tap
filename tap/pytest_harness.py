@@ -561,6 +561,23 @@ def _service_write_hatch(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_secret_masker() -> Iterator[None]:
+    """Put the process-wide secret masker back as it was before the test (req-tap-cares-secrets-masker).
+
+    Every envelope or Secret a test builds registers its values for the life of the worker
+    process, so one test's fixture value (a one-letter token, say) would otherwise be masked in
+    every later test's text.
+    """
+    from tap import secret_masker
+
+    snapshot = secret_masker._snapshot()
+    try:
+        yield
+    finally:
+        secret_masker._restore(snapshot)
+
+
+@pytest.fixture(autouse=True)
 def _forget_test_local_models() -> Iterator[None]:
     """Unregister every model a test defines in its own body once the test ends.
 

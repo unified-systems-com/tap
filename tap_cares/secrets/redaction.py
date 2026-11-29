@@ -1,6 +1,6 @@
 """Redaction helper for structured diagnostic data.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-redaction@c752df4d0b74/97d2cccf2633 (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-redaction@c752df4d0b74/059d27d13e49 (derivation) — the
     recursive redaction helper every diagnostic surface routes through.
 
 req-tap-cares-secrets-redaction (spec-tap-cares-secrets.md).
@@ -17,7 +17,7 @@ catches what reaches it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 DEFAULT_MASK: Final[str] = "***REDACTED***"
@@ -84,3 +84,28 @@ def redact(
         return node
 
     return _walk(value)
+
+
+def redact_known_values(text: str, values: Iterable[Any], *, mask: str = DEFAULT_MASK) -> str:
+    """Replace every occurrence of each string leaf of `values` in `text` with `mask`.
+
+    For exception text a run is about to store (req-tap-cares-run-node-4, req-tap-cares-v0-emitter-13):
+    the caller passes the envelope data the run resolved, and any of its strings that an exception
+    message echoed is masked. Longest first, so a value containing another is masked whole. Empty
+    strings are skipped; nothing else is.
+    """
+
+    def _leaves(node: Any) -> Iterable[str]:
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, Mapping):
+            for v in node.values():
+                yield from _leaves(v)
+        elif isinstance(node, (list, tuple, set, frozenset)):
+            for v in node:
+                yield from _leaves(v)
+
+    secrets = sorted({s for v in values for s in _leaves(v) if s}, key=len, reverse=True)
+    for secret in secrets:
+        text = text.replace(secret, mask)
+    return text

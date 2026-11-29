@@ -101,7 +101,7 @@ class TestFindExisting:
             assert Panel.find_existing(slug=None) is None
 
     def test_empty_string_constituting_value_is_searched_not_absent(self, django_assert_num_queries: Any) -> None:
-        """"" is the grid's observed-empty marker, not its unobserved one (Issue# 866 - tap):
+        """ "" is the grid's observed-empty marker, not its unobserved one (Issue# 866 - tap):
         a natural key can legitimately contain one (github_core's org-scoped `actions_secret`
         has no `full_name` by design), so it must be searched like any other value even though
         no live Panel actually has an empty slug."""
@@ -130,9 +130,7 @@ class TestFindExisting:
 
         with unguarded_write():
             entity = Entity.objects.create(entity_type="panel", name="blank-slug")
-            made = Panel.objects.create(
-                entity=entity, slug="", name="Blank Slug", view="tap_web/panels/identity.html"
-            )
+            made = Panel.objects.create(entity=entity, slug="", name="Blank Slug", view="tap_web/panels/identity.html")
 
         found = Panel.find_existing(slug="")
         assert found is not None
@@ -187,7 +185,10 @@ class TestIndexIsGeneratedFromTheDeclaration:
         return out
 
     def test_there_are_keyed_types_to_check(self) -> None:
-        assert {t for t, _ in self._keyed_core_models()} == {"page", "panel"}
+        # collector keys on collector_registry so a plugin seed can name it by key
+        # (req-tap-cares-collector-model-13; tap_cares/specs/spec-tap-cares-run-configuration.md).
+        # emitter keys on emitter_registry the same way (req-tap-cares-v0-emitter-4, owner ruling 2026-11-25).
+        assert {t for t, _ in self._keyed_core_models()} == {"page", "panel", "collector", "emitter"}
 
     def test_every_keyed_type_is_index_backed(self) -> None:
         missing: list[str] = []
@@ -231,9 +232,9 @@ class TestIndexIsGeneratedFromTheDeclaration:
             if not (isinstance(model, type) and issubclass(model, BaseModel)):
                 continue
             name = natural_key_index_name(model._meta.db_table)
-            assert (
-                name not in names or names[name] == model._meta.db_table
-            ), f"{model._meta.db_table} and {names[name]} would share the index name {name}"
+            assert name not in names or names[name] == model._meta.db_table, (
+                f"{model._meta.db_table} and {names[name]} would share the index name {name}"
+            )
             names[name] = model._meta.db_table
 
 

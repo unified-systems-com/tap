@@ -161,7 +161,7 @@ def _writer_gates() -> dict[str, frozenset[str]]:
         "spine_sync": frozenset({caps.IMPORT_GRIFT_CAPABILITY}),
         # The scheduler's capabilities are spelled where its gates are (tap_cares.services.
         # scheduler); test_write_guard checks each name here is a registered capability.
-        "scheduler_cursor": frozenset({"cares.run_scheduler", "cares.toggle_schedules"}),
+        "scheduler_cursor": frozenset({"cares.run_scheduler", "cares.toggle_schedules", "cares.schedule_emitters"}),
         "event_time_rederive": frozenset({caps.WRITE_CAPABILITY}),
         "version_migration": frozenset({caps.WRITE_CAPABILITY}),
     }

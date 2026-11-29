@@ -124,3 +124,14 @@ def test_maybe_boot_record_is_null_under_test_mode(settings):
     settings.TAP_TEST_MODE = True
     assert isinstance(maybe_boot_record("x"), NullBootRecord)
     assert not isinstance(maybe_boot_record("x"), BootRecord)
+
+
+def test_the_record_is_readable_by_the_developer_not_only_the_container(tmp_path):
+    """A record written by the container's uid stays readable from the host (regscale, 2026-11-28)."""
+    import stat
+
+    record = BootRecord("test", base_dir=tmp_path)
+    record.record_step({"type": "preflight", "status": "ok"})
+    record.finish_ok()
+    for path in (record.path, tmp_path / "logs" / "boot" / "latest.boot-record.json"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644, path
