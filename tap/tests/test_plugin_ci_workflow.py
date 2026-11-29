@@ -747,7 +747,19 @@ def test_plugin_ci_calls_the_shared_action_from_its_own_commit_for_the_harness_s
         "build-attempts": "3",
     }
     walk = steps[names.index("Walk the plugin's own closure (CycloneDX)")]["run"]
-    assert "rm -rf .tap-ci-tooling .tap-ci-actions" in walk, "gone before the plugin's tests run"
+    assert "rm -rf .tap-ci-tooling" in walk, "core's second copy is gone before the plugin's tests run"
+
+
+def test_the_shared_actions_checkout_survives_to_the_end_of_the_job() -> None:
+    """A composite's post steps run at job end from its action.yml in `.tap-ci-actions` (tap#1432).
+
+    v0.6.2's plugin-ci removed the checkout mid-job, so setup-python's and setup-buildx's post
+    steps found no action.yml, and every plugin's boot-and-test went red after its tests passed."""
+    steps, _names = _boot_steps()
+    for step in steps:
+        commands = [ln.strip() for ln in (step.get("run") or "").splitlines() if not ln.strip().startswith("#")]
+        removes = [ln for ln in commands if ln.startswith("rm ") and ".tap-ci-actions" in ln]
+        assert not removes, f"{step.get('name')!r} removes the shared actions' checkout: {removes}"
 
 
 def test_every_web_image_caller_states_its_attempt_count_and_none_pulls_by_tag() -> None:
