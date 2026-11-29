@@ -555,13 +555,13 @@ The pages are hosted by the Administrivia plugin (`req-tap-cares-administrivia-o
 
 **CARES owns what the pages show.** The pages call `tap_cares` service functions, each gated on `grid.read`, and reimplement none of the rules (owner ruling 2026-11-29, cares-config Q26c: the panels call them directly, with no Search runner). The functions are `run_status`, `runs_of_configuration`, `configuration_revisions`, `configuration_state(s)`, `admission_blocker`, `schedule_target` and `configurations_by_id` in `tap_cares.services`; the rules they share are in `tap_cares/run_configuration_status.py`. None of them writes, and none caps or pages what it reads.
 
-**Status on the list (-5).** These rules were decided in the build and are **to be confirmed by the owner**:
+**Status on the list (-5).**
 
-- Only full runs count. A `self_test_only` job is a readiness probe, not a run of the configuration's work, so it is never the last run and never counts in the streak.
+- Only full runs count. A `self_test_only` job is a readiness probe, not a run of the configuration's work, so it is never the last run and never counts in the streak. This rule was decided in the build and is **to be confirmed by the owner**.
 - A start refused at a limit (`overlap_refused`) never ran (owner ruling 2026-11-27). It is not the last run, does not add to the streak and does not reset it.
-- A success is a `SUCCESSFUL` collection job or a `complete` emission job. A failure is a `FAILED` collection job or a `failed` or `abandoned` emission job.
-- Runs are ordered by when they ended: `finished_at`, or `enqueued_at` where a terminal job has none. The streak is the number of failures that ended after the last success. A run still in flight neither adds to the streak nor resets it.
-- The last run is the latest admitted full run by `enqueued_at`, with its stored status, in flight or not.
+- A success is a `SUCCESSFUL` collection job or a `complete` emission job. A failure is a `FAILED` collection job, or a `failed` or `abandoned` emission job; an abandoned run counts as a failure (owner ruling 2026-11-29, cares-config Q28b).
+- Runs are ordered by `enqueued_at`, then entity id, whenever each finished (owner ruling 2026-11-29, cares-config Q28c). The last success is the latest-enqueued successful run, and its time is that run's `finished_at`. The streak is the number of failures enqueued after it. The last run is the latest-enqueued admitted full run, with its stored status, in flight or not.
+- A run still in flight neither adds to the streak nor resets it (owner ruling 2026-11-29, cares-config Q28d).
 
 **Validity on the list and the page.** A configuration is judged on its settings migrated in memory, and nothing is written (-schema-migration-7). It is flagged `contradictory` when its `configurability` disagrees with the declaration, `awaits_migration` when it is stored at an older schema version, and `newer_than_code` when it is stored at a newer one. It is `invalid` when it cannot be migrated or its settings fail the schema, and it cannot be judged at all when its component cannot be read in this process. The envelope is not judged here: it is checked at run start, where secrets are loaded (`req-tap-cares-runconfig-credential-2`).
 

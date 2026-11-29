@@ -587,7 +587,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@a6d3bce54635/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@859af3a12691/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field

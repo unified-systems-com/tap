@@ -214,6 +214,23 @@ class TestRunStatus:
         assert status.failure_streak == 0
         assert (status.last_run_job_id, status.last_run_status) == (running, "RUNNING")
 
+    @pytest.mark.spec("req-tap-cares-runconfig-web-5")
+    def test_runs_are_ordered_by_enqueue_not_by_finish(self, components):
+        """Owner ruling 2026-11-29 (cares-config Q28c): a run enqueued earlier that finishes later is still earlier."""
+        late = timedelta(minutes=30)
+        cfg = _config()
+        ok = _job(cfg, "SUCCESSFUL", 0, finished_at=(_CLOCK + late).isoformat())
+        failed = _job(cfg, "FAILED", 1)  # enqueued after the success, finished before it
+        status = run_status([cfg])[cfg.entity_id]
+        assert (status.last_success_job_id, status.last_success_at) == (ok, _CLOCK + late)
+        assert (status.last_run_job_id, status.failure_streak) == (failed, 1)
+
+        other = _config(name="other")
+        _job(other, "FAILED", 0, finished_at=(_CLOCK + late).isoformat())
+        recovered = _job(other, "SUCCESSFUL", 1)  # enqueued after the failure, finished before it
+        status = run_status([other])[other.entity_id]
+        assert (status.last_success_job_id, status.last_run_job_id, status.failure_streak) == (recovered, recovered, 0)
+
     def test_no_runs_and_per_configuration(self, components):
         a, b = _config(name="a"), _config(name="b")
         _job(b, "FAILED", 1)
