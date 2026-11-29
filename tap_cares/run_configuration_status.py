@@ -214,7 +214,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web-5 (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9c338ba88e71/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
@@ -266,7 +266,7 @@ def revisions_of(configuration: RunConfiguration) -> QuerySet[Any]:
 def state_of(configuration: RunConfiguration) -> ConfigurationState:
     """Whether `configuration` is valid, contradictory or awaits migration; writes nothing.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration-7 (derivation) — the list and the page judge a
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@cefb7224481e/87873c985f0d (derivation) — the list and the page judge a
         configuration on its settings migrated in memory, never written.
     """
     from tap_cares.run_configuration import SettingsInvalidError, migrate_settings, validation_errors
@@ -395,7 +395,7 @@ def resolve_schedule_target(schedule: Any) -> tuple[RunConfiguration | None, Any
             None,
             f"Schedule {schedule.entity_id} has {len(edges)} SCHEDULED_TARGET edges; v0 requires exactly one",
         )
-    target = edges[0].to_entity_id
+    target = edges[0].to_entity_id  # type: ignore[attr-defined]  # django-stubs sees the BaseModel manager
     config = cast("RunConfiguration | None", RunConfiguration.objects.filter(entity_id=target).first())
     if config is None:
         return (
@@ -432,7 +432,7 @@ class ConfigurationName:
 def names_of(config_ids: Iterable[uuid.UUID | str]) -> dict[uuid.UUID, ConfigurationName]:
     """Each id's configuration, retired ones included, keyed by id; an id with no configuration is absent."""
     wanted = [uuid.UUID(str(i)) for i in config_ids]
-    rows = RunConfiguration.all_objects.filter(entity_id__in=wanted).values_list(
+    rows = RunConfiguration.all_objects.filter(entity_id__in=wanted).values_list(  # type: ignore[misc]
         "entity_id", "name", "configurability", "entity__deleted_at"
     )
     return {row[0]: ConfigurationName(*row) for row in rows}

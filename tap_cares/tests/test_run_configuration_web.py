@@ -199,7 +199,7 @@ class TestRunStatus:
         cfg = _config()
         failed = _job(cfg, "FAILED", 1)
         _refused(cfg, 2, failed)
-        status = run_status(RunConfiguration.objects.filter(entity_id=cfg.entity_id))[cfg.entity_id]
+        status = run_status(cast("Any", RunConfiguration.objects.filter(entity_id=cfg.entity_id)))[cfg.entity_id]
         assert (status.failure_streak, status.last_run_job_id, status.last_success_at) == (1, failed, None)
 
     @pytest.mark.spec("req-tap-cares-runconfig-web-5")
@@ -263,7 +263,7 @@ class TestConfigurationState:
         cfg = _config()
         old = {k: v for k, v in VALID.items() if k != "label"} | {"old_label": "prod"}
         # A configuration stored at version 1, as a seed written before the code moved would leave it.
-        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings=old, schema_version=1)
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings=old, schema_version=1)  # type: ignore[misc]
         cfg.refresh_from_db()
         version = cfg.entity.version
         state = configuration_state(cfg)
@@ -278,14 +278,14 @@ class TestConfigurationState:
 
     def test_invalid_newer_and_unmigratable(self, components):
         cfg = _config()
-        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={"label": "X"}, schema_version=2)
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={"label": "X"}, schema_version=2)  # type: ignore[misc]
         cfg.refresh_from_db()
         state = configuration_state(cfg)
         assert not state.valid and any(f == "settings.label" for f, _ in state.problems)
-        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(schema_version=3)
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(schema_version=3)  # type: ignore[misc]
         cfg.refresh_from_db()
         assert configuration_state(cfg).newer_than_code
-        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={}, schema_version=1)
+        RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={}, schema_version=1)  # type: ignore[misc]
         cfg.refresh_from_db()
         unmigratable = configuration_state(cfg)
         assert (unmigratable.valid, unmigratable.awaits_migration) == (False, True)
@@ -460,6 +460,7 @@ class TestEditorDescriptor:
         assert created.settings == VALID and created.schema_version == 2
         version = created.entity.version
         form_class = descriptor.get_form_class(created)
+        assert form_class is not None
         initial = descriptor.get_editor_initial(created)
         unchanged = form_class(data={k: v for k, v in initial.items() if v is not None})
         assert unchanged.is_valid(), unchanged.errors
@@ -475,6 +476,7 @@ class TestEditorDescriptor:
         descriptor = RunConfigurationEditorDescriptor()
         cfg = _config("serial")
         form_class = descriptor.get_form_class(cfg)
+        assert form_class is not None
         assert "max_concurrent_runs" not in form_class.base_fields  # Serial forbids overlap: no cap
         form = form_class(data={**descriptor.get_editor_initial(cfg), "secret_ref": "not a ref"})
         assert form.is_valid(), form.errors

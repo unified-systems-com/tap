@@ -522,7 +522,7 @@ class RunConfigurationForm(forms.Form):
         return self.settings_plan is not None
 
     def clean(self) -> dict[str, Any]:
-        data = super().clean()
+        data: dict[str, Any] = super().clean() or {}
         self.settings_index: dict[tuple[str, ...], str] = {}
         settings: Any = {}
         if self.settings_plan is None:
@@ -573,7 +573,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web-2 (derivation) — the one generic form drawn from any form-safe
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9c338ba88e71/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
@@ -682,7 +682,7 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
             "",
         )
 
-    def get_form_class(self, obj: Any) -> type | None:
+    def get_form_class(self, obj: Any) -> type[RunConfigurationForm] | None:
         return self._opened(obj)[0]
 
     def get_editor_initial(self, obj: Any) -> dict[str, Any]:
