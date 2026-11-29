@@ -421,7 +421,7 @@ def test_a_locked_dependency_without_a_file_list_widens_the_inventory(tmp_path, 
         metadata = {"Name": "lib"}
         files = None
 
-    monkeypatch.setattr(crypto_bom.importlib_metadata, "distributions", lambda: [_NoRecord()])
+    monkeypatch.setattr("importlib.metadata.distributions", lambda: [_NoRecord()])
     monkeypatch.setattr(crypto_bom, "_dependency_source_roots", lambda: (tmp_path,))
     assert crypto_bom._core_dependency_source_roots(lock) == (tmp_path,)
 
