@@ -310,6 +310,8 @@ def _release(tmp_path: Path, frm: str, tag: str, refs: str) -> subprocess.Comple
     (tmp_path / "summary").write_text("")
     env = {
         "FROM": frm,
+        "COMMIT_IN": "",
+        "IMAGES": "tap-web tap-db",
         "GH_TOKEN": "x",
         "GITHUB_OUTPUT": str(tmp_path / "out"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
@@ -328,8 +330,8 @@ def test_the_release_resolves_to_the_peeled_commit_of_a_semver_tag(tmp_path: Pat
 @pytest.mark.parametrize(
     ("frm", "tag", "says"),
     [
-        ("", "v0.6.2", "from must be latest-release, previous-release or main-tip"),
-        ("main", "v0.6.2", "from must be latest-release, previous-release or main-tip"),
+        ("", "v0.6.2", "from must be latest-release, previous-release, main-tip or commit"),
+        ("main", "v0.6.2", "from must be latest-release, previous-release, main-tip or commit"),
         ("latest-release", "v0.6.2-rc1", "is not vX.Y.Z"),
         ("latest-release", "main", "is not vX.Y.Z"),
     ],
@@ -360,7 +362,50 @@ def test_release_images_are_pulled_by_verified_digest_only() -> None:
 # The two actions that resolve a tap image's tag, verify the digest's provenance and pull by it.
 # Everywhere else a tap image is named, it is named by digest or by the local tag they load.
 VERIFIED_PULL_ACTIONS = {"ci-web-image", "ci-release-images"}
-_TAP_IMAGE = re.compile(r"ghcr\.io/unified-systems-com/tap-[a-z0-9-]+(?P<next>.?)")
+# The registry and owner, literal or as the `${REGISTRY}`/`${OWNER}` env the publish workflows use;
+# the image, literal `tap-*` or ANY variable (`${IMAGE}`, `${{ matrix.image }}`, `$name`): a variable
+# image name is how trivy-nightly's `ghcr.io/unified-systems-com/${IMAGE}:latest` hid from a grep.
+_VAR = r"(?:\$\{\{[^}]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)"
+_TAP_IMAGE = re.compile(
+    rf"(?:ghcr\.io|\$\{{REGISTRY\}}|\$\{{\{{\s*env\.REGISTRY\s*\}}\}})"
+    rf"/(?:unified-systems-com|\$\{{OWNER\}}|\$\{{\{{\s*env\.OWNER\s*\}}\}})"
+    rf"/(?:tap-[a-z0-9-]+|{_VAR})(?P<next>.?)"
+)
+
+
+def _names_by_tag(line: str) -> bool:
+    """True when the line names a tap image by tag. The one form let through is a BuildKit layer
+    cache (`type=registry,ref=<image>:buildcache-<arch>`): it is not an image anything pulls or
+    boots, and its poisoning is the residual req-cicd-supply-chain-provenance-1 names and accepts."""
+    return any(
+        match.group("next") == ":"
+        and not (
+            line[: match.start()].endswith("type=registry,ref=")
+            and line[match.end() :].startswith("buildcache-")
+        )
+        for match in _TAP_IMAGE.finditer(line)
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "by_tag"),
+    [
+        ("    image: ghcr.io/unified-systems-com/tap-db:latest", True),
+        ('echo "ref=ghcr.io/unified-systems-com/${IMAGE}:latest" >> "$GITHUB_OUTPUT"', True),
+        ('echo "ref=ghcr.io/unified-systems-com/${IMAGE}:${tag#v}"', True),
+        ("image-ref: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:sha-${{ steps.meta.outputs.short }}", True),
+        ('ref="${REGISTRY}/${OWNER}/$name:latest"', True),
+        ("    image: ${TAP_DB_IMAGE:?TAP_DB_IMAGE unset}", False),
+        ("image-ref: ${{ steps.images.outputs.pulled }}", False),
+        ('image="ghcr.io/unified-systems-com/$name"', False),
+        ("tap-web: ghcr.io/unified-systems-com/tap-web@sha256:abc", False),
+        ("cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:buildcache-amd64", False),
+        ("cache-from: ref=${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:buildcache-amd64", True),
+        ("type=registry,ref=ghcr.io/unified-systems-com/tap-db:latest", True),
+    ],
+)
+def test_the_tag_matcher_sees_literal_and_variable_image_names(line: str, by_tag: bool) -> None:
+    assert _names_by_tag(line) is by_tag
 
 
 def _code_lines(path: Path) -> list[tuple[int, str]]:
@@ -384,8 +429,7 @@ def test_no_workflow_or_compose_file_names_a_tap_image_by_tag_outside_the_verifi
         f"{path.relative_to(REPO_ROOT)}:{n}: {line.strip()}"
         for path in files
         for n, line in _code_lines(path)
-        for match in _TAP_IMAGE.finditer(line)
-        if match.group("next") == ":"
+        if _names_by_tag(line)
     ]
     assert by_tag == []
 
@@ -487,7 +531,7 @@ def test_a_db_image_that_does_not_verify_fails_and_pulls_nothing(
 
 
 def test_main_tip_takes_its_commit_from_tap_webs_verified_provenance(tmp_path: Path) -> None:
-    done, out, calls = _run_stubbed(_body("ci-release-images"), tmp_path, FROM="main-tip", STUB_GH_OUT=_PEELED)
+    done, out, calls = _run_stubbed(_body("ci-release-images"), tmp_path, FROM="main-tip", COMMIT_IN="", IMAGES="tap-web tap-db", STUB_GH_OUT=_PEELED)
     assert done.returncode == 0, done.stdout + done.stderr
     assert out == f"tag=latest\ncommit={_PEELED}\n"
     assert calls[0] == "docker buildx imagetools inspect --raw ghcr.io/unified-systems-com/tap-web:latest"
@@ -507,7 +551,7 @@ def test_main_tip_takes_its_commit_from_tap_webs_verified_provenance(tmp_path: P
     ],
 )
 def test_main_tip_without_one_verified_commit_fails(tmp_path: Path, env: dict[str, str], says: str) -> None:
-    done, out, _calls = _run_stubbed(_body("ci-release-images"), tmp_path, FROM="main-tip", **env)
+    done, out, _calls = _run_stubbed(_body("ci-release-images"), tmp_path, FROM="main-tip", COMMIT_IN="", IMAGES="tap-web tap-db", **env)
     assert done.returncode == 1 and says in done.stdout
     assert out == ""
 
@@ -515,7 +559,7 @@ def test_main_tip_without_one_verified_commit_fails(tmp_path: Path, env: dict[st
 def test_product_health_boots_main_tips_verified_digests() -> None:
     steps = _load(WORKFLOWS / "product-health.yml")["jobs"]["boot-and-check"]["steps"]
     resolve = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith("/ci-release-images"))
-    assert steps[resolve]["with"] == {"from": "main-tip"} and steps[resolve]["id"] == "images"
+    assert steps[resolve]["with"] == {"from": "main-tip", "images": "tap-web tap-db"} and steps[resolve]["id"] == "images"
     boot = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith("/ci-boot-wait"))
     assert resolve < boot
     assert steps[boot]["env"]["TAP_WEB_IMAGE"] == "${{ steps.images.outputs.web-image }}"
@@ -678,3 +722,93 @@ def test_setup_repo_python_derives_the_version_from_pyproject() -> None:
         ("product-lines.yml", "rids"),
         ("product-lines.yml", "setup"),
     ]
+
+
+def test_a_named_commit_resolves_to_its_sha_manifest(tmp_path: Path) -> None:
+    sha = "d" * 40
+    done, out, calls = _run_stubbed(_body("ci-release-images"), tmp_path, FROM="commit", COMMIT_IN=sha, IMAGES="tap-db")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert out == f"tag=sha-{sha[:7]}\ncommit={sha}\n"
+    assert calls == [], "the commit is the caller's; nothing is looked up to find it"
+
+
+@pytest.mark.parametrize(
+    ("env", "says"),
+    [
+        ({"FROM": "commit", "COMMIT_IN": "main", "IMAGES": "tap-db"}, "needs a full 40-hex commit SHA"),
+        ({"FROM": "commit", "COMMIT_IN": "", "IMAGES": "tap-db"}, "needs a full 40-hex commit SHA"),
+        ({"FROM": "main-tip", "COMMIT_IN": "d" * 40, "IMAGES": "tap-db"}, "commit is read only with from: commit"),
+        ({"FROM": "main-tip", "COMMIT_IN": "", "IMAGES": ""}, "images must be"),
+        ({"FROM": "main-tip", "COMMIT_IN": "", "IMAGES": "tap-web; rm -rf /"}, "images must be"),
+    ],
+)
+def test_the_commit_and_images_inputs_are_declared_never_inferred(
+    tmp_path: Path, env: dict[str, str], says: str
+) -> None:
+    done, out, calls = _run_stubbed(_body("ci-release-images"), tmp_path, **env)
+    assert done.returncode == 1 and says in done.stdout
+    assert out == "" and calls == []
+
+
+def test_one_requested_image_is_the_only_one_pulled(tmp_path: Path) -> None:
+    sha = "d" * 40
+    done, out, calls = _run_stubbed(
+        _body("ci-release-images", 1), tmp_path, TAG=f"sha-{sha[:7]}", COMMIT=sha, IMAGES="tap-db"
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    ref = f"ghcr.io/unified-systems-com/tap-db@sha256:{hashlib.sha256(_INDEX.encode()).hexdigest()}"
+    assert calls[0] == f"docker buildx imagetools inspect --raw ghcr.io/unified-systems-com/tap-db:sha-{sha[:7]}"
+    assert f"--source-digest {sha}" in calls[1]
+    assert calls[2:] == [f"docker pull --quiet {ref}"]
+    assert out == f"db={ref}\npulled={ref}\n"
+
+
+def test_a_scanned_image_that_does_not_verify_fails_with_nothing_to_scan(tmp_path: Path) -> None:
+    done, out, calls = _run_stubbed(
+        _body("ci-release-images", 1), tmp_path, TAG="sha-ddddddd", COMMIT="d" * 40, IMAGES="tap-web", STUB_GH_RC="1"
+    )
+    assert done.returncode == 1 and "does not verify" in done.stdout
+    assert out == "" and not any(c.startswith("docker pull") for c in calls)
+
+
+# (workflow, job): the scan jobs, each of which must scan only what ci-release-images verified.
+SCANS = {
+    ("trivy-nightly.yml", "scan"): "${{ matrix.target == 'latest' && 'main-tip' || 'latest-release' }}",
+    ("publish-images.yml", "scan"): "commit",
+    ("publish-release-tags.yml", "release-cve-scan"): "commit",
+}
+
+
+def test_every_image_scan_reads_the_digest_the_action_verified() -> None:
+    found = set()
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in (_load(path).get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            scans = [i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith(".github/actions/trivy-image-scan")]
+            if not scans:
+                continue
+            found.add((path.name, job_id))
+            resolve = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith("/ci-release-images"))
+            assert steps[resolve]["id"] == "images"
+            assert steps[resolve]["with"]["from"] == SCANS[(path.name, job_id)]
+            assert steps[resolve]["with"]["images"] == "${{ matrix.image }}"
+            assert "continue-on-error" not in steps[resolve], "a failed verify must fail the job"
+            for i in scans:
+                assert resolve < i
+                ref = str(steps[i]["with"]["image-ref"])
+                assert ref in {"${{ steps.images.outputs.pulled }}", "${{ steps.target.outputs.ref }}"}, ref
+    assert found == set(SCANS)
+    target = next(
+        s for s in _load(WORKFLOWS / "trivy-nightly.yml")["jobs"]["scan"]["steps"] if s.get("id") == "target"
+    )
+    assert target["env"]["PULLED"] == "${{ steps.images.outputs.pulled }}"
+    assert 'echo "ref=${PULLED}"' in target["run"]
+    commits = {
+        "publish-images.yml": "${{ env.BUILD_SHA }}",
+        "publish-release-tags.yml": "${{ needs.candidate.outputs.commit }}",
+    }
+    for (workflow, job_id), frm in SCANS.items():
+        if frm == "commit":
+            steps = _load(WORKFLOWS / workflow)["jobs"][job_id]["steps"]
+            resolve = next(s for s in steps if s.get("id") == "images")
+            assert resolve["with"]["commit"] == commits[workflow]

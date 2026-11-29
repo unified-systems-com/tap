@@ -385,6 +385,7 @@ jobs:
         uses: ./.github/actions/ci-release-images
         with:
           from: ${{ inputs.upgrade_from }}
+          images: tap-web tap-db
       - name: Checkout the release (${{ steps.release.outputs.tag }})
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

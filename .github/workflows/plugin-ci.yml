@@ -728,6 +728,7 @@ jobs:
         uses: ./.tap-ci-actions/.github/actions/ci-release-images
         with:
           from: latest-release
+          images: tap-web tap-db
       - name: Checkout core's supported release (upgrade road)
         if: ${{ inputs.upgrade != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

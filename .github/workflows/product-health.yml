@@ -127,6 +127,7 @@ jobs:
         uses: ./.tap-ci-actions/.github/actions/ci-release-images
         with:
           from: main-tip
+          images: tap-web tap-db
 
       - name: Boot the product's profile against the currently-published image
         uses: ./.tap-ci-actions/.github/actions/ci-boot-wait

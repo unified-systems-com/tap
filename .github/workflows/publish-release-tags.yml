@@ -170,13 +170,24 @@ jobs:
       # The pin and the gate's flags (HIGH,CRITICAL with a fix, .trivyignore, SARIF limited to
       # those severities, tap#824) live in .github/actions/trivy-image-scan (tap#1421), read from
       # the TAGGED commit's checkout like the waivers.
+      # The tag is only a lookup (tap#1424): the candidate's `:sha-<short>` is resolved once to
+      # its index digest, whose provenance must verify as publish-images on main at the
+      # candidate's commit; the gate scans that verified `image@digest`. An image that does not
+      # verify fails this job, which blocks the retag like a finding does.
+      - name: Resolve the release candidate, and pull it (provenance-verified)
+        id: images
+        uses: ./.github/actions/ci-release-images
+        with:
+          from: commit
+          commit: ${{ needs.candidate.outputs.commit }}
+          images: ${{ matrix.image }}
       - name: Scan the release candidate
         id: trivy
         continue-on-error: true
         uses: ./.github/actions/trivy-image-scan
         with:
           mode: release-gate
-          image-ref: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:${{ needs.candidate.outputs.sha_tag }}
+          image-ref: ${{ steps.images.outputs.pulled }}
           output: trivy-release-${{ matrix.image }}.sarif
       # Trivy's exit code cannot separate "found something" from "could not look"; the
       # classifier does, and names the CVEs either way. Both block the release.

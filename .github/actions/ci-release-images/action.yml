@@ -16,6 +16,9 @@
 #                     (product-health.yml, which asks whether a product boots against what core
 #                     has shipped; tap#1424). The commit is the one tap-web:latest's provenance
 #                     names, read off its verified certificate; `tag` is `latest`.
+#   commit            not a release: the `:sha-<short>` pair publish-images minted for the commit
+#                     the caller names in `commit` (the publish-time scan, the release CVE gate).
+#                     `tag` is `sha-<short>`.
 # For a release only a whole-string `vX.Y.Z` leaves this action, and the tag's commit is read from
 # the forge (peeled, so an annotated tag names its commit, as tap.git_pin reads one). For main-tip
 # exactly one main commit must be named by tap-web:latest's verified provenance, or nothing leaves.
@@ -34,12 +37,23 @@
 # road would otherwise start from something other than the supported release and prove nothing
 # about upgrading from it. A main-tip image that is not published or does not verify fails the
 # same way, never falling back to the tag.
+#
+# WHICH IMAGES, declared by the caller (`images`): both, for a stack to boot; one, for a scan that
+# runs per image (trivy-nightly, publish-images `scan`, publish-release-tags `release-cve-scan`,
+# tap#1424). A scanner then reads the `image@digest` this action verified and pulled, never a tag.
 name: ci-release-images
-description: "Resolve the supported tap release (or main's published tip) and pull its tap-web and tap-db images by verified digest."
+description: "Resolve the supported tap release (or main's published tip, or a named main commit) and pull its tap-web and/or tap-db images by verified digest."
 
 inputs:
   from:
-    description: "'latest-release', 'previous-release' or 'main-tip' (see the header). Required: the caller declares which."
+    description: "'latest-release', 'previous-release', 'main-tip' or 'commit' (see the header). Required: the caller declares which."
+    required: true
+  commit:
+    description: "The full commit SHA, with `from: commit` and only then."
+    required: false
+    default: ""
+  images:
+    description: "'tap-web tap-db', 'tap-web' or 'tap-db': which to verify and pull. Required: the caller declares which."
     required: true
   github-token:
     description: "Any token: the releases, the packages and their attestations are public; gh only needs one to start."
@@ -48,7 +62,7 @@ inputs:
 
 outputs:
   tag:
-    description: "The release tag, vX.Y.Z; `latest` for main-tip."
+    description: "The release tag, vX.Y.Z; `latest` for main-tip; `sha-<short>` for commit."
     value: ${{ steps.resolve.outputs.tag }}
   commit:
     description: "The full commit SHA the tag names (for main-tip, the one tap-web:latest's provenance names)."
@@ -59,6 +73,9 @@ outputs:
   db-image:
     description: "ghcr.io/unified-systems-com/tap-db@<verified index digest>, already pulled."
     value: ${{ steps.pull.outputs.db }}
+  pulled:
+    description: "Every image pulled, as image@<verified index digest>, space-separated in the order of `images`."
+    value: ${{ steps.pull.outputs.pulled }}
 
 runs:
   using: composite
@@ -68,9 +85,23 @@ runs:
       shell: bash
       env:
         FROM: ${{ inputs.from }}
+        COMMIT_IN: ${{ inputs.commit }}
+        IMAGES: ${{ inputs.images }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set -uo pipefail
+        case "$IMAGES" in
+          "tap-web tap-db"|tap-web|tap-db) ;;
+          *) echo "::error::ci-release-images: images must be 'tap-web tap-db', 'tap-web' or 'tap-db', got '$IMAGES'"; exit 1 ;;
+        esac
+        if [ "$FROM" = commit ] && ! printf '%s' "$COMMIT_IN" | grep -Eqx '[0-9a-f]{40}'; then
+          echo "::error::ci-release-images: from: commit needs a full 40-hex commit SHA, got '$COMMIT_IN'"
+          exit 1
+        fi
+        if [ "$FROM" != commit ] && [ -n "$COMMIT_IN" ]; then
+          echo "::error::ci-release-images: commit is read only with from: commit, not with from: $FROM"
+          exit 1
+        fi
         case "$FROM" in
           latest-release)
             tag="$(gh api repos/unified-systems-com/tap/releases/latest --jq .tag_name)" \
@@ -105,9 +136,13 @@ runs:
               || { echo "::error::ci-release-images: $image@$index's provenance does not name exactly one main commit"; exit 1; }
             tag="latest"
             ;;
-          *) echo "::error::ci-release-images: from must be latest-release, previous-release or main-tip, got '$FROM'"; exit 1 ;;
+          commit)
+            commit="$COMMIT_IN"
+            tag="sha-${commit:0:7}"
+            ;;
+          *) echo "::error::ci-release-images: from must be latest-release, previous-release, main-tip or commit, got '$FROM'"; exit 1 ;;
         esac
-        if [ "$FROM" != main-tip ]; then
+        if [ "$FROM" != main-tip ] && [ "$FROM" != commit ]; then
           # A whole-string match, so a value carrying a second line cannot ride a valid first line
           # into the output file or a ref.
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -135,10 +170,13 @@ runs:
       env:
         TAG: ${{ steps.resolve.outputs.tag }}
         COMMIT: ${{ steps.resolve.outputs.commit }}
+        IMAGES: ${{ inputs.images }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set -uo pipefail
-        for name in tap-web tap-db; do
+        pulled=""
+        # IMAGES was checked against the three allowed values in the resolve step.
+        for name in $IMAGES; do
           image="ghcr.io/unified-systems-com/$name"
           ref="$image:${TAG#v}"
           raw="$RUNNER_TEMP/$name-release-index.json"
@@ -161,5 +199,7 @@ runs:
           docker pull --quiet "$image@$index" || { echo "::error::pulling $image@$index failed"; exit 1; }
           key="${name#tap-}"
           echo "$key=$image@$index" >> "$GITHUB_OUTPUT"
+          pulled="${pulled:+$pulled }$image@$index"
           echo "- $name: pulled \`$image@$index\` ($ref), provenance verified as publish-images on main at \`$COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
         done
+        echo "pulled=$pulled" >> "$GITHUB_OUTPUT"
