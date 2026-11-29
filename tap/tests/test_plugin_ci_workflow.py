@@ -162,7 +162,8 @@ def _release_gate_trivy_step() -> dict[str, Any]:
     ]
     assert call["with"]["mode"] == "release-gate"
     action = _load(ACTIONS / "trivy-image-scan" / "action.yml")
-    (step,) = [s for s in action["runs"]["steps"] if s.get("if") == "inputs.mode == 'release-gate'"]
+    steps: list[dict[str, Any]] = action["runs"]["steps"]
+    (step,) = [s for s in steps if s.get("if") == "inputs.mode == 'release-gate'"]
     assert str(step["uses"]).startswith(TRIVY)
     return step
 
@@ -257,9 +258,9 @@ def test_the_reusable_nightlys_reporter_cannot_be_steered(plugin_nightly: dict[s
     """
     caller = plugin_nightly["jobs"]["owner-issue"]
     assert caller["uses"] == "./.github/workflows/owner-issue.yml", "the one shared reporter (tap#1421)"
-    assert caller["with"]["concurrency_group"] == "tap-plugin-nightly-owner-issue-${{ github.repository }}", (
-        "one caller must not serialise another"
-    )
+    assert (
+        caller["with"]["concurrency_group"] == "tap-plugin-nightly-owner-issue-${{ github.repository }}"
+    ), "one caller must not serialise another"
     assert caller["with"]["marker"] == "<!-- tap-plugin-nightly-owner-issue -->"
     job = _load(OWNER_ISSUE)["jobs"]["owner-issue"]
     script = "\n".join(step.get("run", "") for step in _steps(job))
@@ -525,8 +526,7 @@ def test_every_reusable_workflow_pins_what_it_checks_out_of_another_repo() -> No
 
 def test_the_unpinned_release_tooling_checkout_fails_the_check() -> None:
     """Non-vacuity: plugin-release-sbom.yml's tooling checkout as it stood before the fix."""
-    before: dict[str, Any] = yaml.safe_load(
-        """
+    before: dict[str, Any] = yaml.safe_load("""
 on:
   workflow_call: {}
 jobs:
@@ -540,8 +540,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ inputs.plugin_repo || github.repository }}
-"""
-    )
+""")
     assert cross_repo_checkout_problems("before.yml", before) == [
         "before.yml job release step 0: unified-systems-com/tap with no ref"
     ]
@@ -551,8 +550,7 @@ jobs:
 
 def test_an_expression_that_merely_mentions_the_caller_repo_is_not_exempt() -> None:
     """Non-vacuity: `github.repository_owner` contains `github.repository` but names a foreign repo."""
-    data: dict[str, Any] = yaml.safe_load(
-        """
+    data: dict[str, Any] = yaml.safe_load("""
 on:
   workflow_call: {}
 jobs:
@@ -564,8 +562,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ github.repository }}
-"""
-    )
+""")
     assert cross_repo_checkout_problems("x.yml", data) == [
         "x.yml job build step 0: ${{ github.repository_owner }}/other with no ref"
     ]
@@ -615,7 +612,7 @@ def test_the_parallel_suite_clones_one_template_and_has_a_serial_road() -> None:
     steps, names = _boot_steps()
     decide = steps[names.index("Decide whether the suite runs in parallel")]
     assert decide["id"] == "template"
-    assert 'mode=serial' in decide["run"] and '"$TEST_WORKERS" = "0"' in decide["run"]
+    assert "mode=serial" in decide["run"] and '"$TEST_WORKERS" = "0"' in decide["run"]
     start = steps[names.index("Start the test-DB template build (background)")]
     assert start["uses"] == "./.tap-ci-actions/.github/actions/ci-test-template"
     assert start["with"] == {"background": "true"}
@@ -737,7 +734,9 @@ def test_plugin_ci_calls_the_shared_action_from_its_own_commit_for_the_harness_s
     checkout of this workflow's own commit, made before the call."""
     steps, names = _boot_steps()
     call = _web_image_call(steps)
-    checkout = names.index("Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})")
+    checkout = names.index(
+        "Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})"
+    )
     assert checkout < call
     with_block = steps[checkout]["with"]
     assert with_block["ref"] == "${{ job.workflow_sha }}" and with_block["path"] == ".tap-ci-actions"
@@ -1113,7 +1112,9 @@ def test_a_red_migrations_row_files_the_owner_issue(
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-17")
-@pytest.mark.parametrize(("main", "migrations", "closes"), [("success", "success", True), ("success", "cancelled", False)])
+@pytest.mark.parametrize(
+    ("main", "migrations", "closes"), [("success", "success", True), ("success", "cancelled", False)]
+)
 def test_only_a_migrations_row_that_ran_closes_the_owner_issue(
     tmp_path: Path, plugin_nightly: dict[str, Any], main: str, migrations: str, closes: bool
 ) -> None:
@@ -1208,9 +1209,9 @@ def test_a_migration_owed_fails_the_check_and_names_the_remedy(tmp_path: Path) -
     assert code != 0
     assert "::error::tap_plugin.grid_fixtures's models differ from its migrations" in output
     assert "manage.py makemigrations grid_fixtures" in output and "requires_tap" in output
-    assert (tmp_path / "makemigrations.log").read_text(encoding="utf-8").startswith("Migrations for"), (
-        "the would-be migration is kept for the author"
-    )
+    assert (
+        (tmp_path / "makemigrations.log").read_text(encoding="utf-8").startswith("Migrations for")
+    ), "the would-be migration is kept for the author"
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-18")
@@ -1293,8 +1294,6 @@ def test_output_after_the_marker_cannot_break_the_pipe(tmp_path: Path) -> None:
     """The extractor reads the whole stream: stopping at the first marker would leave the
     producer writing into a closed pipe, and under ``pipefail`` the step would die with 141
     (seen on the server for PR# 1352 - tap, where the stub's trailing line was enough)."""
-    code, output, step_out, _ = _run_makemigrations(
-        tmp_path, STUB_LABELS="grid_fixtures", STUB_TRAILING_LINES="200000"
-    )
+    code, output, step_out, _ = _run_makemigrations(tmp_path, STUB_LABELS="grid_fixtures", STUB_TRAILING_LINES="200000")
     assert code == 0, output
     assert step_out == "labels=grid_fixtures\n"

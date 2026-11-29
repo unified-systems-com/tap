@@ -261,7 +261,11 @@ runs:
 
 
 def _write_job_calling(ref: str, annotated: bool = False) -> str:
-    note = "      # guard-allow: req-cicd-runner-least-privilege — the scan shares the upload's job.\n" if annotated else ""
+    note = (
+        "      # guard-allow: req-cicd-runner-least-privilege — the scan shares the upload's job.\n"
+        if annotated
+        else ""
+    )
     return f"""
 name: t
 on: push

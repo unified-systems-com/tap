@@ -287,7 +287,10 @@ printf '%s\\n' "$*" >> "$STUB_LOG"
 def test_the_template_action_runs_the_one_build_command(tmp_path: Path, background: str) -> None:
     log = tmp_path / "calls"
     done = _run(
-        _body("ci-test-template"), tmp_path, {"docker": _TEMPLATE_DOCKER}, {"BACKGROUND": background, "STUB_LOG": str(log)}
+        _body("ci-test-template"),
+        tmp_path,
+        {"docker": _TEMPLATE_DOCKER},
+        {"BACKGROUND": background, "STUB_LOG": str(log)},
     )
     assert done.returncode == 0, done.stdout + done.stderr
     (call,) = log.read_text(encoding="utf-8").splitlines()
@@ -301,7 +304,12 @@ def test_the_template_action_runs_the_one_build_command(tmp_path: Path, backgrou
 
 
 def test_a_bad_background_value_fails(tmp_path: Path) -> None:
-    done = _run(_body("ci-test-template"), tmp_path, {"docker": _TEMPLATE_DOCKER}, {"BACKGROUND": "yes", "STUB_LOG": "/dev/null"})
+    done = _run(
+        _body("ci-test-template"),
+        tmp_path,
+        {"docker": _TEMPLATE_DOCKER},
+        {"BACKGROUND": "yes", "STUB_LOG": "/dev/null"},
+    )
     assert done.returncode == 1 and "::error::ci-test-template:" in done.stdout
 
 
@@ -362,8 +370,18 @@ def test_core_mains_reporter_files_on_failure_without_failing_itself(
 
 def test_the_reporter_refuses_a_marker_that_is_not_an_html_comment(tmp_path: Path) -> None:
     script = _load(WORKFLOWS / "owner-issue.yml")["jobs"]["owner-issue"]["steps"][0]["run"]
-    done = _run(script, tmp_path, {"gh": _OWNER_GH, "jq": _OWNER_JQ}, {"MARKER": "visible", "GH_LOG": "/dev/null",
-                "GITHUB_SERVER_URL": "x", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"})
+    done = _run(
+        script,
+        tmp_path,
+        {"gh": _OWNER_GH, "jq": _OWNER_JQ},
+        {
+            "MARKER": "visible",
+            "GH_LOG": "/dev/null",
+            "GITHUB_SERVER_URL": "x",
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "1",
+        },
+    )
     assert done.returncode == 1 and "must be an HTML comment" in done.stdout
 
 

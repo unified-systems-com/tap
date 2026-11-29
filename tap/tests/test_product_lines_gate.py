@@ -107,9 +107,9 @@ def test_the_core_ci_line_requires_the_gryphon_corpus_to_execute() -> None:
     assert "--no-core --require gryphon_playground" in suites["run"]
     assert "--record boot/core_ci.boot.json" in suites["run"]
     names = [s.get("name") for s in jobs["cold-boot"]["steps"]]
-    assert names.index(suites["name"]) > names.index("Cold-boot gate (scripts/gate — fresh scratch-DB boot cycle)"), (
-        "the suites run after the gate, never beside it on the same database"
-    )
+    assert names.index(suites["name"]) > names.index(
+        "Cold-boot gate (scripts/gate — fresh scratch-DB boot cycle)"
+    ), "the suites run after the gate, never beside it on the same database"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-8")
