@@ -204,3 +204,11 @@ def test_entries_apply_before_the_live_preflight_and_a_step_fires_its_named_conf
     )
     run_boot(profile)
     assert seen == [("self_test_only", named, True), ("full", named, True)]
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-credential-7")
+def test_an_entry_secret_outside_its_components_scope_is_refused_in_preflight(emitters):
+    """Owner ruling 2026-11-29 (cares-config Q31): refused offline, before any write, naming the entry."""
+    secret = RequiredSecret(scope="elsewhere", key="token", kind="tap_cares_test_emitter_token", note="n")
+    [problem] = _configuration_problems(_profile(_entry(secret="elsewhere:token"), required_secrets=(secret,)))
+    assert "scope 'elsewhere'" in problem and "secret" in problem

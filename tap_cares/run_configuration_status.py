@@ -8,7 +8,7 @@ them unchanged. None of them writes, and none caps or pages what it reads: pagin
 
 - `run_status`: per configuration, the last successful run, the last run's status and the current
   failure streak (-web-5). Only full runs count: a self-test-only job is a readiness probe, not a
-  run of the configuration's work. A start refused at a limit (`overlap_refused`) never ran, so it
+  run of the configuration's work (owner ruling 2026-11-29, cares-config Q28a). A start refused at a limit (`overlap_refused`) never ran, so it
   is not the last run, does not add to the streak and does not reset it (owner ruling 2026-11-27).
   Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c):
   the streak is the number of failed runs enqueued after the last success, whenever each finished;
@@ -217,7 +217,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@859af3a12691/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@c1f2f2fea06b/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
@@ -269,10 +269,15 @@ def revisions_of(configuration: RunConfiguration) -> QuerySet[Any]:
 def state_of(configuration: RunConfiguration) -> ConfigurationState:
     """Whether `configuration` is valid, contradictory or awaits migration; writes nothing.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/87873c985f0d (derivation) — the list and the page judge a
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/981acaa0841a (derivation) — the list and the page judge a
         configuration on its settings migrated in memory, never written.
     """
-    from tap_cares.run_configuration import SettingsInvalidError, migrate_settings, validation_errors
+    from tap_cares.run_configuration import (
+        SettingsInvalidError,
+        migrate_settings,
+        secret_scope_problem,
+        validation_errors,
+    )
     from tap_cares.run_configuration_consistency import component_of
 
     component = component_of(configuration)
@@ -323,6 +328,10 @@ def state_of(configuration: RunConfiguration) -> ConfigurationState:
             problems.extend(
                 (f"settings.{p}" if p else "settings", m) for p, m in validation_errors(declaration, stored)
             )
+        # An envelope outside the component's scopes makes it invalid (req-tap-cares-runconfig-credential-9).
+        out_of_scope = secret_scope_problem(component.registry_key, configuration.secret_ref or "", declaration)
+        if out_of_scope:
+            problems.append(("secret_ref", out_of_scope))
     return ConfigurationState(
         configuration_id=configuration.entity_id,
         component_registry_key=component.registry_key if component is not None else "",

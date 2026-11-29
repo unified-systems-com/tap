@@ -268,11 +268,11 @@ class TestConfigurationState:
     """req-tap-cares-runconfig-web-1, req-tap-cares-runconfig-schema-migration-7."""
 
     def test_valid(self, components):
-        state = configuration_state(_config(secret_ref="web:token"))
+        state = configuration_state(_config(secret_ref=f"{SCOPE}:token"))
         assert (state.valid, state.problems, state.awaits_migration, state.not_configurable) == (True, (), False, False)
         assert (state.component_registry_key, state.secret_ref, state.current_schema_version) == (
             f"{SCOPE}:shaped",
-            "web:token",
+            f"{SCOPE}:token",
             2,
         )
 
