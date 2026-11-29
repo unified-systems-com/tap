@@ -217,7 +217,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@c1f2f2fea06b/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@7a6188572179/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
@@ -448,3 +448,28 @@ def names_of(config_ids: Iterable[uuid.UUID | str]) -> dict[uuid.UUID, Configura
         "entity_id", "name", "configurability", "entity__deleted_at"
     )
     return {row[0]: ConfigurationName(*row) for row in rows}
+
+
+def active_runs_of(schedule: Any) -> int:
+    """How many runs this schedule triggered still occupy a slot (req-tap-cares-scheduler-concurrency-2).
+
+    Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or -TRIGGERED_EMISSION->
+    EmissionJob) and counts the runs that occupy capacity by the same occupancy predicates admission
+    reads (req-tap-cares-runconfig-concurrency-6): a non-terminal collection job, and a running
+    emission or one abandoned for its deadline whose task still runs (req-tap-cares-run-mopup-4).
+    The scheduler's overlap check and the pages both read this one count.
+    """
+    from tap_cares.models import CollectionJob
+    from tap_cares.run_record import live_emission_jobs, occupying_statuses
+    from tap_grid.models import Edge
+
+    fire_ids = Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
+        from_entity_id=schedule.entity_id, edge_type="HAS_FIRED"
+    ).values_list("to_entity_id", flat=True)
+    ids = list(
+        Edge.objects.filter(  # type: ignore[misc]
+            from_entity_id__in=list(fire_ids), edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION")
+        ).values_list("to_entity_id", flat=True)
+    )
+    collections = CollectionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses()).count()
+    return int(collections) + int(live_emission_jobs().filter(entity_id__in=ids).count())
