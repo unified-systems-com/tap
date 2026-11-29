@@ -318,7 +318,8 @@ class TestInstaller:
         with pytest.raises(spine_copies.SpineColumnsMissing) as raised:
             spine_copies.assert_columns()
         message = str(raised.value)
-        for named in (table, "spine_dimensions", "makemigrations tap_grid", "0023_spine_copies", "requires_tap"):
+        for named in (table, "spine_dimensions", "makemigrations tap_grid", f"tap_grid {spine_copies.COLUMNS_MIGRATION}",
+                      "requires_tap"):
             assert named in message, named
 
         record = BootRecord("test", base_dir=tmp_path)

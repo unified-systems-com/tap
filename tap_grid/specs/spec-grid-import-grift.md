@@ -1009,7 +1009,7 @@ The importer should record importer metadata in the local batch `description_jso
   "format": "tap.grift.import.v0",
   "data": {
     "importer": "grift",
-    "grift_version": "0",
+    "grift_version": "1",
     "import_mode": "upsert",
     "dangling_edge_mode": "permissive",
     "imported_at": "2026-04-06T16:00:00Z",

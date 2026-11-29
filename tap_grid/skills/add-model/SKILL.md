@@ -248,7 +248,7 @@ def to_version_2(apps, schema_editor):
     apply_version(apps, schema_editor, "<your type slug>", to_version=2)
 
 class Migration(migrations.Migration):
-    dependencies = [("<your app>", "0003_previous"), ("tap_grid", "0022_model_and_spine_versions")]
+    dependencies = [("<your app>", "0003_previous"), ("tap_grid", "0001_baseline")]
     operations = [
         migrations.AddField("widget", "title", models.CharField(max_length=64, null=True)),
         migrations.AddField("historicalwidget", "title", models.CharField(max_length=64, null=True)),

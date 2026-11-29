@@ -20,7 +20,7 @@ from tap_grid.grift.upgrade import build_header
 
 
 def _stated(document: dict[str, Any]) -> dict[str, Any]:
-    """State the format "1" header a restamp gives a hand-built document: the spine and every type at 1."""
+    """State a format "1" header for a hand-built document: the spine and every type at 1."""
     document["metadata"] = build_header(document, unversioned=True)
     return document
 

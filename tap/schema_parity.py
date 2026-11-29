@@ -1,7 +1,7 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@a6ddd30fe1a0/c1a88c89190d (enforcement) — the nightly
+TAP-IMPLEMENTS: req-boot-schema-from-models@b68d04348c45/1ade108c1a20 (enforcement) — the nightly
     check that the real migrations still run from zero and still produce exactly the schema the
     models build.
 
@@ -26,12 +26,29 @@ names and column order included, since both create every object in the same orde
 compared as a multiset because ``pg_dump`` orders by object, not by execution; the order the schema
 editor ran in is held by ``tap_boot/tests/test_shallow_reload.py``'s replay.
 
+``--upgraded`` runs the upgraded road instead (req-boot-upgrade-parity): a POPULATED source
+database (the fixture of ``tap_boot.upgrade_fixture``, written through the service and GRIFT
+surface, or a dump of one minted at an earlier release with ``--mint-fixture`` and replayed with
+``--source-dump``) is cloned twice and upgraded to head by ``migrate``, once with Django's reload
+and once with the shallow one, beside a fresh model-built head. Two checks, kept apart:
+
+* schema: the upgraded schema equals the fresh head's, as above;
+* meaning: every row the source held is still there, every column equal, ids and timestamps
+  INCLUDED (``meaning``, ``compare_meaning``), except the columns an applied migration declares it
+  transforms (``tap.migration_transforms``); and the fixture still verifies under the head models.
+
+The two upgrades must then match each other exactly, schema and rows. Until the reset release
+exists the source is the current code's own model-built database, so the road applies nothing
+real; its test upgrades through a synthetic ``0002`` (``tap_boot/tests/upgrade_probe``).
+
 Runs INSIDE the web container, settings-free on purpose (the builds are separate
 ``manage.py`` processes pointed at their own scratch database), with the stack's
 ``DATABASE_URL`` naming the server and credentials. Exit 0 on parity, 1 on any difference with
 the difference printed, 2 when a build itself fails. Usage::
 
     uv run --no-sync python -m tap.schema_parity [--keep]
+    uv run --no-sync python -m tap.schema_parity --upgraded [--source-dump DIR] [--keep]
+    uv run --no-sync python -m tap.schema_parity --mint-fixture DIR
 """
 
 from __future__ import annotations
@@ -45,6 +62,7 @@ import re
 import shutil
 import subprocess  # nosec B404 — fixed argv only (this interpreter + manage.py, pg_dump), never a shell
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -66,6 +84,7 @@ class Build:
     database: str
     command: str
     env: dict[str, str] = field(default_factory=dict)
+    args: tuple[str, ...] = ("--noinput",)
     seconds: float = 0.0
     returncode: int | None = None
     output: str = ""
@@ -119,7 +138,7 @@ def _start(build: Build) -> subprocess.Popen[str]:
         [sys.executable, "manage.py", "createcachetable"], cwd=REPO_ROOT, env=env, check=True
     )
     return subprocess.Popen(  # nosec B603  # nosemgrep — fixed argv: this interpreter + manage.py + a Build constant, no shell
-        [sys.executable, "manage.py", build.command, "--noinput"],
+        [sys.executable, "manage.py", build.command, *build.args],
         cwd=REPO_ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -316,11 +335,382 @@ def compare(
     return problems, notes
 
 
+# ----------------------------------------------------------------------------------------------
+# The upgraded road (req-boot-upgrade-parity): a POPULATED source database, upgraded in place.
+
+SOURCE = "source"
+UPGRADED = "upgraded"
+UPGRADED_SHALLOW = "upgraded-shallow"
+HEAD = "head"
+MANIFEST = "upgrade-fixture.json"
+
+#: Tables the meaning check does not read row by row, each with the reason.
+MEANING_UNREAD: dict[str, str] = {
+    "django_migrations": "the migration record: compared as a set (every source row kept), and its `applied` is when this run applied a row",
+    "tap_cache": "the database cache: its entries are disposable by design and expire on their own",
+}
+
+#: Tables in which an upgrade may ADD rows (never change or remove one), each with the reason.
+ROWS_ADDED_BY_POST_MIGRATE: dict[str, str] = {
+    "django_content_type": "post_migrate creates the content type of a model a migration adds",
+    "auth_permission": "post_migrate creates the permissions of a model a migration adds",
+}
+
+
+@dataclass
+class Meaning:
+    """Every row of every table, keyed by primary key, every column kept as JSON text."""
+
+    rows: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    migrations: set[tuple[str, str]] = field(default_factory=set)
+
+
+def _primary_key(cursor: Any, table: str) -> list[str]:
+    cursor.execute(
+        "SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+        "WHERE i.indrelid = %s::regclass AND i.indisprimary ORDER BY a.attname",
+        (f'public."{table}"',),
+    )
+    return [name for (name,) in cursor.fetchall()]
+
+
+def meaning(database: str) -> Meaning:
+    """What a populated database holds: every column, ids and timestamps included."""
+    import psycopg
+    from psycopg import sql
+
+    held = Meaning()
+    with psycopg.connect(_url_for(database)) as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")
+        for (table,) in cursor.fetchall():
+            if table in MEANING_UNREAD:
+                continue
+            key = _primary_key(cursor, table)
+            query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))
+            cursor.execute(query)  # nosemgrep  # nosec B608 — the name is quoted by psycopg.sql.Identifier
+            columns = [column.name for column in cursor.description or ()]
+            rows: dict[str, dict[str, str]] = {}
+            for values in cursor.fetchall():
+                row = {c: json.dumps(v, default=str, sort_keys=True) for c, v in zip(columns, values, strict=True)}
+                ident = ", ".join(f"{c}={row[c]}" for c in key) if key else json.dumps(sorted(row.items()))
+                while ident in rows:  # a table without a primary key: identical rows stay distinct
+                    ident += "'"
+                rows[ident] = row
+            held.rows[table] = rows
+        cursor.execute("SELECT app, name FROM django_migrations")
+        held.migrations = {(app, name) for app, name in cursor.fetchall()}
+    return held
+
+
+def compare_meaning(
+    before: Meaning,
+    after: Meaning,
+    exempt: dict[str, dict[str, list[str]]] | None = None,
+    *,
+    names: tuple[str, str] = (SOURCE, UPGRADED),
+    strict: bool = False,
+) -> tuple[list[str], list[str]]:
+    """(problems, notes): every row ``before`` held must be in ``after``, column for column.
+
+    ``exempt`` is table -> column -> the applied migrations that declare they transform it
+    (``tap.migration_transforms``); those values are not compared, and are noted. Rows ``after``
+    adds fail, except in ``ROWS_ADDED_BY_POST_MIGRATE`` (noted); ``strict`` sets nothing aside
+    (two upgrades of the same source).
+    """
+    exempt = exempt or {}
+    problems: list[str] = []
+    notes: list[str] = []
+    for table, columns in sorted(exempt.items()):
+        known = {c for row in before.rows.get(table, {}).values() for c in row} if table in before.rows else None
+        for column, migrations in sorted(columns.items()):
+            if known is None or (known and column not in known):
+                problems.append(
+                    f"{', '.join(migrations)} declares a transform of {table}.{column}, which {names[0]} does not have"
+                )
+            else:
+                notes.append(f"{table}.{column} not compared: {', '.join(migrations)} declares it transforms it")
+    for app, name in sorted(before.migrations - after.migrations):
+        problems.append(f"django_migrations: {app}.{name} recorded by {names[0]} and lost by {names[1]}")
+    if strict:
+        for app, name in sorted(after.migrations - before.migrations):
+            problems.append(f"django_migrations: {app}.{name} recorded only by {names[1]}")
+    for table in sorted(set(before.rows) | set(after.rows)):
+        mine, theirs = before.rows.get(table), after.rows.get(table)
+        if theirs is None:
+            problems.append(f"{table}: dropped by {names[1]}, with {len(mine or {})} row(s)")
+            continue
+        mine = mine or {}
+        lost = [key for key in mine if key not in theirs]
+        added = [key for key in theirs if key not in mine]
+        if lost:
+            problems.append(f"{table}: {len(lost)} row(s) lost, e.g. key {lost[0]}")
+        if added:
+            if not strict and table in ROWS_ADDED_BY_POST_MIGRATE:
+                notes.append(f"{table}: {len(added)} row(s) added ({ROWS_ADDED_BY_POST_MIGRATE[table]})")
+            elif table not in before.rows:
+                problems.append(
+                    f"{table}: a new table with {len(added)} row(s) a migration wrote (a model build cannot carry them)"
+                )
+            else:
+                problems.append(f"{table}: {len(added)} row(s) added, e.g. key {added[0]}")
+        changed: dict[str, list[tuple[str, str, str]]] = {}
+        skip = set(exempt.get(table, {}))
+        for key, row in mine.items():
+            other = theirs.get(key)
+            if other is None:
+                continue
+            for column, value in row.items():
+                if column in skip:
+                    continue
+                if column not in other:
+                    changed.setdefault(column, []).append((key, value, "<column dropped>"))
+                elif other[column] != value:
+                    changed.setdefault(column, []).append((key, value, other[column]))
+        for column, rows in sorted(changed.items()):
+            key, old, new = rows[0]
+            problems.append(f"{table}.{column}: changed in {len(rows)} row(s), e.g. key {key}: {old} -> {new}")
+    return problems, notes
+
+
+def _schema_only(shot: Snapshot) -> Snapshot:
+    return Snapshot(statements=shot.statements, migrations=shot.migrations)
+
+
+def _clone(source: str, target: str) -> None:
+    from psycopg import sql
+
+    _recreate(target, drop_only=True)
+    with _admin_connection() as admin, admin.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+            (source,),
+        )
+        create = sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(target), sql.Identifier(source))
+        cursor.execute(create)  # nosemgrep  # nosec B608 — both names are quoted by psycopg.sql.Identifier
+
+
+def _manage(database: str, env: dict[str, str], *argv: str) -> subprocess.CompletedProcess[str]:
+    """One ``manage.py`` command against a scratch database, stdout and stderr kept apart."""
+    # argv is this interpreter + manage.py + harness constants, and env is the operator's own environment
+    # with harness constants over it; there is no shell.
+    return subprocess.run(  # nosec B603  # nosemgrep
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+        [sys.executable, "manage.py", *argv],
+        cwd=REPO_ROOT,
+        env={**os.environ, **env, "DATABASE_URL": _url_for(database)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _built(builds: list[Build]) -> bool:
+    run_builds(builds)
+    for build in builds:
+        print(
+            f"{build.road:>16}: manage.py {build.command} {' '.join(build.args)} finished in {build.seconds:.1f}s (exit {build.returncode})"
+        )
+    failed = [build for build in builds if build.returncode != 0]
+    for build in failed:
+        print(f"::error::the {build.road} build failed (manage.py {build.command}):\n{build.output[-6000:]}")
+    return not failed
+
+
+def _populated_source(database: str, env: dict[str, str], source_dump: Path | None) -> bool:
+    """A populated SOURCE: restored from a minted fixture, or built from the models and written."""
+    _recreate(database)
+    if source_dump is not None:
+        manifest = json.loads((source_dump / MANIFEST).read_text(encoding="utf-8"))
+        dump = source_dump / manifest["dump"]
+        digest = hashlib.sha256(dump.read_bytes()).hexdigest()
+        if digest != manifest["sha256"]:
+            print(f"::error::{dump} does not match its manifest (sha256 {digest}, recorded {manifest['sha256']})")
+            return False
+        print(f"source: upgrade fixture v{manifest['fixture_version']} minted at tap {manifest['tap_version']}")
+        pg_restore = shutil.which("pg_restore")
+        if pg_restore is None:
+            raise RuntimeError("pg_restore is not on PATH; restoring a minted fixture needs it")
+        argv = [pg_restore, "--no-owner", "--no-privileges", "--dbname", _url_for(database), str(dump)]
+        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore + a scratch database URL
+        return True
+    return _built([Build(SOURCE, database, "migrate_from_models", env)]) and _built(
+        [Build(SOURCE, database, "upgrade_fixture", env, args=("write",))]
+    )
+
+
+def upgraded(
+    prefix: str,
+    *,
+    source_env: dict[str, str] | None = None,
+    head_env: dict[str, str] | None = None,
+    source_dump: Path | None = None,
+    keep: bool = False,
+) -> int:
+    """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
+
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@afddacd49373/229bc19d229e (enforcement) — the one check
+        that a populated database survives an upgrade: schema against a fresh head, every row kept
+        outside the declared transforms, the fixture verified, stock against shallow.
+
+    Exit 0 when: the upgraded schema equals a fresh model-built head's; every source row survives,
+    column for column, outside the applied migrations' declared transforms; the fixture still
+    verifies under the head models; and the stock and shallow upgrades are identical. 1 on any
+    difference, 2 when a build fails. ``source_env`` / ``head_env`` are the environments the
+    source and head ``manage.py`` processes run under (the pre-R probe sets them, tests do).
+    """
+    from tap.migration_transforms import exempt_columns
+
+    source_env, head_env = source_env or {}, head_env or {}
+    source, stock, shallow, head = (f"{prefix}_{name}" for name in ("source", "upgraded", "upgraded_shallow", "head"))
+    try:
+        if not _populated_source(source, source_env, source_dump):
+            return 2
+        before = meaning(source)
+        _clone(source, stock)
+        _clone(source, shallow)
+        _recreate(head)
+        if not _built(
+            [
+                Build(UPGRADED, stock, "migrate", {**head_env, SHALLOW_RELOAD_ENV: "0"}),
+                Build(UPGRADED_SHALLOW, shallow, "migrate", {**head_env, SHALLOW_RELOAD_ENV: "1"}),
+                Build(HEAD, head, "migrate_from_models", head_env),
+            ]
+        ):
+            return 2
+        listed = _manage(head, head_env, "migration_transforms")
+        if listed.returncode != 0:
+            print(f"::error::manage.py migration_transforms failed:\n{listed.stderr[-6000:]}")
+            return 2
+        after, after_shallow = meaning(stock), meaning(shallow)
+        applied = {f"{app}.{name}" for app, name in after.migrations - before.migrations}
+        exempt = exempt_columns(json.loads(listed.stdout), applied)
+        print(f"upgrade applied {len(applied)} migration(s): {', '.join(sorted(applied)) or 'none'}")
+        upgraded_shot = snapshot(stock)
+        schema_problems, schema_notes = compare(
+            _schema_only(upgraded_shot), _schema_only(snapshot(head)), names=(UPGRADED, HEAD)
+        )
+        meaning_problems, meaning_notes = compare_meaning(before, after, exempt)
+        flags = [
+            f"--exempt={table}.{column}" for table, columns in sorted(exempt.items()) for column in sorted(columns)
+        ]
+        verified = _manage(stock, head_env, "upgrade_fixture", "verify", *flags)
+        if verified.returncode != 0:
+            meaning_problems.append((verified.stderr.strip() or verified.stdout.strip())[-6000:])
+        shallow_problems, _ = compare(
+            _schema_only(upgraded_shot),
+            _schema_only(snapshot(shallow)),
+            names=(UPGRADED, UPGRADED_SHALLOW),
+            strict=True,
+        )
+        shallow_problems += compare_meaning(after, after_shallow, names=(UPGRADED, UPGRADED_SHALLOW), strict=True)[0]
+    finally:
+        if not keep:
+            for database in (source, stock, shallow, head):
+                _recreate(database, drop_only=True)
+    for note in schema_notes + meaning_notes:
+        print(note)
+    report = (
+        ("the upgraded database's schema differs from a fresh model-built head's", schema_problems),
+        ("the populated fixture lost its meaning in the upgrade", meaning_problems),
+        ("the shallow-reload upgrade differs from the stock one", shallow_problems),
+    )
+    for title, problems in report:
+        if problems:
+            print(f"::error::{title}:")
+            print("\n".join(problems))
+    if any(problems for _, problems in report):
+        return 1
+    print("upgrade parity: the upgraded schema equals a fresh model-built head")
+    print(
+        "upgrade parity: every source row survives, column for column, outside the declared transforms; the fixture verifies"
+    )
+    print("upgrade parity: the shallow-reload upgrade equals the stock one, schema and rows")
+    return 0
+
+
+def mint(prefix: str, out: Path, *, env: dict[str, str] | None = None) -> int:
+    """Build a source from the current models, write the fixture, and dump it with its manifest."""
+    import tomllib
+
+    from tap_boot.upgrade_fixture import FIXTURE_VERSION
+
+    database = f"{prefix}_mint"
+    try:
+        if not _populated_source(database, env or {}, None):
+            return 2
+        # NOSONAR (S8707) — main() admits only a DIR inside the checkout or the temp directory (contained_dir).
+        out.mkdir(parents=True, exist_ok=True)  # NOSONAR (S8707)
+        dump = out / f"upgrade-fixture-v{FIXTURE_VERSION}.dump"
+        pg_dump = shutil.which("pg_dump")
+        if pg_dump is None:
+            raise RuntimeError("pg_dump is not on PATH; minting a fixture needs it")
+        argv = [pg_dump, "-Fc", "--no-owner", "--no-privileges", "--file", str(dump), "--dbname", _url_for(database)]
+        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
+        held = meaning(database)
+    finally:
+        _recreate(database, drop_only=True)
+    version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    manifest = {
+        "fixture_version": FIXTURE_VERSION,
+        "tap_version": version,
+        "dump": dump.name,
+        "sha256": hashlib.sha256(dump.read_bytes()).hexdigest(),
+        "migrations": sorted(f"{app}.{name}" for app, name in held.migrations),
+    }
+    (out / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"minted upgrade fixture v{FIXTURE_VERSION} at tap {version}: {dump}")
+    return 0
+
+
+def contained_dir(path: Path) -> Path | None:
+    """The resolved directory, or None when it is outside the checkout and the temp directory.
+
+    ``--mint-fixture`` writes a dump and ``--source-dump`` restores one. A path taken from argv
+    as it stands would let a caller point either at any directory on the host (SonarCloud
+    ``pythonsecurity:S8707``, PR# 1409 - tap review), so allow by exception instead, as
+    ``scripts/release_cve_gate.contained`` does: resolved, and inside this checkout or the
+    system temp directory, where scratch mints and the tests put them.
+    """
+    try:
+        resolved = path.resolve()
+    except OSError, RuntimeError:
+        return None
+    roots = (REPO_ROOT, Path(tempfile.gettempdir()).resolve())
+    return resolved if any(resolved.is_relative_to(root) for root in roots) else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tap.schema_parity", description=__doc__.split("\n\n")[0])
     parser.add_argument("--prefix", default="tap_parity", help="scratch database name prefix")
     parser.add_argument("--keep", action="store_true", help="leave the scratch databases for inspection")
+    road = parser.add_mutually_exclusive_group()
+    road.add_argument(
+        "--upgraded",
+        action="store_true",
+        help="run the upgraded road: populate a source, upgrade it to head, check schema, meaning and stock-vs-shallow",
+    )
+    road.add_argument(
+        "--mint-fixture",
+        type=Path,
+        metavar="DIR",
+        help="build a populated source from the current code, dump it into DIR, and stop",
+    )
+    parser.add_argument(
+        "--source-dump",
+        type=Path,
+        metavar="DIR",
+        help="with --upgraded: the source is a fixture minted by --mint-fixture (default: built from the current models)",
+    )
     args = parser.parse_args(argv)
+    if args.source_dump is not None and not args.upgraded:
+        parser.error("--source-dump needs --upgraded")
+    for flag, given in (("--mint-fixture", args.mint_fixture), ("--source-dump", args.source_dump)):
+        if given is not None and contained_dir(given) is None:
+            parser.error(f"{flag} {given}: the directory must be inside this checkout or {tempfile.gettempdir()}")
+    if args.mint_fixture is not None:
+        return mint(args.prefix, args.mint_fixture)
+    if args.upgraded:
+        return upgraded(args.prefix, source_dump=args.source_dump, keep=args.keep)
 
     builds = [
         Build(MIGRATED, f"{args.prefix}_migrated", "migrate", {SHALLOW_RELOAD_ENV: "0"}),

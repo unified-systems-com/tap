@@ -1,10 +1,10 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@8e68368296ad/a2f17070e10b (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@4b60e0b8713c/45ffde6a5711 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
-TAP-IMPLEMENTS: req-dev-validation-real-backend@02c4a054f62f/a2f17070e10b (enforcement) — the
+TAP-IMPLEMENTS: req-dev-validation-real-backend@02c4a054f62f/45ffde6a5711 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
-TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/a2f17070e10b (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/45ffde6a5711 (derivation) — the
     known-broken manifest's semantics (expected-fail vs must-pass) are applied here.
 
 The ordered, halt-on-failure check that a freshly-built environment can boot from
@@ -287,6 +287,15 @@ class Command(BaseCommand):
     # -- steps ---------------------------------------------------------------
 
     def _step_migrate(self, _cmd: Command) -> str:
+        # The schema preflight first, before a road is chosen, as the entrypoint runs it
+        # (req-boot-schema-floor): a database whose TAP-owned migration history predates the
+        # compatibility floor is refused here, since migrate_from_models would migrate it normally.
+        from tap_boot.schema_floor import SchemaFloorRefused, check_schema_floor
+
+        try:
+            check_schema_floor()
+        except SchemaFloorRefused as exc:
+            raise GateStepFailed(str(exc)) from exc
         # createcachetable BEFORE migrate: the tap_health E001 system check hard-fails
         # migrate if tap_cache is missing (chicken-and-egg), so provision it first —
         # the same ordering the container entrypoint uses.

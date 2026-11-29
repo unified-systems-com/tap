@@ -2,6 +2,7 @@ manifest_version = "0"
 plugin_version = "0.0.1"
 slug = "validation_sample"
 name = "Validation Sample"
+requires_tap = ">=0.6.0"
 description = "Minimal self-contained fixture plugin — the permanent target of the validate_plugin test suite (one model, one edge, one collector, one GRIFT bundle)."
 
 [models]

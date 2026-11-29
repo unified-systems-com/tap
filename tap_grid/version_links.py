@@ -1,7 +1,8 @@
 """The chain of versions: the links a type's author keeps between one version and the next.
 
 ``req-grid-entity-model-version`` rules 9 to 17, and rule 5 of ``req-grid-entity-spine-version``.
-For every version after the first a type has one link from the version before it. A link is a
+For every version after its floor (``oldest``, the oldest version it still imports; 1 unless
+declared) a type has one link from the version before it. A link is a
 :class:`Step`, which takes what one record asserts at version N and returns it at N+1, or a
 :class:`Break`, which says no step exists.
 
@@ -92,7 +93,7 @@ Link = Step | Break
 
 @dataclass(frozen=True)
 class TypeLinks:
-    """A type's chain: one link per version after the first, and the oldest version still imported."""
+    """A type's chain: one link per version after its floor, and that floor, the oldest version still imported."""
 
     links: Mapping[int, Link] = field(default_factory=dict)
     oldest: int = FIRST_VERSION
@@ -158,19 +159,24 @@ def describe(arrives_at: int) -> str:
 def declaration_problems(label: str, type_slug: str, declared_version: int) -> list[str]:
     """What is wrong with a type's chain on its own (rules 9, 13, 16, 17 and 31).
 
-    A type above version 1 needs one link for every version after the first. A link keyed
-    outside that range, a step that is not callable, an ``oldest`` beyond the declared version,
-    and a field built from more than one old field are each a problem.
+    A type's chain starts at its floor: ``oldest``, the oldest version it still imports (rule 17),
+    which is 1 unless the type declares otherwise. A type above its floor needs one link for every
+    version after the floor; a record below the floor is refused, so no link below it is ever
+    crossed. The same for a node type, an edge type and the spine. A link keyed outside that
+    range (at or below the floor, or above the declared version), a step that is not callable,
+    an ``oldest`` beyond the declared version, and a field built from more than one old field are
+    each a problem.
     """
     chain = links_for(type_slug)
     problems: list[str] = []
-    for version in range(FIRST_VERSION + 1, declared_version + 1):
+    floor = chain.oldest
+    for version in range(floor + 1, declared_version + 1):
         link = chain.links.get(version)
         if link is None:
             problems.append(
                 f"{label}: version {declared_version} is declared and no link is declared from "
-                f"{describe(version)}. Every version after the first needs a step or a declared break "
-                f"({LINKS_MODULE}.py, {LINKS_NAME}[{type_slug!r}])"
+                f"{describe(version)}. Every version after the type's floor (version {floor}, the oldest still "
+                f"imported) needs a step or a declared break ({LINKS_MODULE}.py, {LINKS_NAME}[{type_slug!r}])"
             )
             continue
         if isinstance(link, Break):
@@ -193,6 +199,12 @@ def declaration_problems(label: str, type_slug: str, declared_version: int) -> l
             problems.append(
                 f"{label}: a link is declared arriving at version {version}, and the type is declared at "
                 f"version {declared_version}"
+            )
+        elif version <= floor:
+            problems.append(
+                f"{label}: a link is declared arriving at version {version}, at or below the type's floor "
+                f"(version {floor}, the oldest still imported). A record below the floor is refused, so the link "
+                f"is never crossed: delete it"
             )
     if chain.oldest < FIRST_VERSION or chain.oldest > declared_version:
         problems.append(

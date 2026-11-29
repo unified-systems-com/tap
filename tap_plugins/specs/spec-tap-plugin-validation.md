@@ -368,27 +368,29 @@ The `requires-tap` check (structure level, no Django) resolves the harness core
 version via `tap.core_version.core_tap_version()` (installed metadata, falling back
 to `<repo>/pyproject.toml`) and:
 
-- **absent** `requires_tap` → informational note recommending the developer declare a
-  floor. Non-fatal, and deliberately **not** a warning: `requires_tap` is optional in v0
-  (`req-tap-plugin-extdev-compat-floor-4`) and `--strict` (the reusable-CI conformance gate)
-  promotes warnings to failures, so a warning here would make the floor de-facto required;
+- **absent** `requires_tap`, a range with no single lower bound, or a lower bound below
+  TAP's compatibility floor (`COMPAT_FLOOR`) → fails, with or without `--strict`, naming the
+  floor and what to declare. It is the rule the pre-boot gate, plugin CI and the plugin release
+  lane apply (`req-tap-plugin-extdev-compat-floor-4`), asked of the one function they all ask,
+  `tap.compat_floor.requires_tap_problem`, so nothing is inferred from an absent floor here
+  either (ruled 2026-11-28, Q90b; until then an absent floor was an informational note);
 - **declared and satisfied** by the harness core → passes (informational);
 - **declared but not satisfied** by the harness core → fails — the plugin would be
   refused at boot against this core.
 
 The specifier is validated at manifest parse (`req-tap-plugin-manifest-v0-top-6`), so a
 malformed value fails the upstream `manifest-parse` check; here the value is either
-absent or well-formed. The check reuses `tap.core_version` — the same helper the
-pre-boot gate uses — so author-time and boot-time agree by construction.
+absent or well-formed. The check reuses `tap.compat_floor` and `tap.core_version` — the
+same helpers the pre-boot gate uses — so author-time and boot-time agree by construction.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-plugin-validate-compat-1 | Absent Informational | Implemented | A plugin with no `requires_tap` gets an informational note recommending a declared floor. | Non-fatal even under `--strict` — optional in v0. |
+| req-tap-plugin-validate-compat-1 | Absent Or Below The Floor Fails | Implemented | A plugin with no `requires_tap`, with a range that has no single lower bound, or with a lower bound below `COMPAT_FLOOR` fails the check, with or without `--strict`, and the failure names `COMPAT_FLOOR` and what to declare. | Same rule as boot, plugin CI and release (`tap.compat_floor.requires_tap_problem`, `req-tap-plugin-extdev-compat-floor-4`); was "Absent Informational" until Q90b (2026-11-28). |
 | req-tap-plugin-validate-compat-2 | Satisfied Passes | Implemented | A `requires_tap` satisfied by the harness core passes. | |
 | req-tap-plugin-validate-compat-3 | Unsatisfied Fails | Implemented | A `requires_tap` the harness core does not satisfy fails the check. | Mirrors the pre-boot refusal. |
-| req-tap-plugin-validate-compat-4 | Shared Resolver | Implemented | The check reuses `tap.core_version` rather than re-deriving version logic. | Agrees with the boot gate. |
+| req-tap-plugin-validate-compat-4 | Shared Resolver | Implemented | The check reuses `tap.compat_floor` and `tap.core_version` rather than re-deriving version logic. | Agrees with the boot gate. |
 
 ### Version Form
 ----

@@ -68,9 +68,9 @@ SPINE_COPY_FIELDS: frozenset[str] = frozenset({"spine_deleted_at", "spine_dimens
 #: The event-time columns every history table carries (req-grid-history-event-time), declared on
 #: ``tap_grid.history.HistoricalBatchRecord``; the boot gate refuses a history table without them.
 HISTORY_EVENT_FIELDS: frozenset[str] = frozenset(SPINE_EVENT_FIELDS)
-#: The core migration each set of columns arrived with, which a regenerated plugin migration follows.
-SPINE_COPIES_MIGRATION = "0023_spine_copies"
-HISTORY_EVENT_MIGRATION = "0024_history_event_time"
+#: The core migration both sets of columns are in, which a regenerated plugin migration follows:
+#: tap_grid's baseline, since the reset at the compatibility floor (req-boot-schema-floor).
+COLUMNS_MIGRATION = "0001_baseline"
 
 #: The table that maps an entity type to its typed table, read by the push trigger. Not a Django
 #: model, so ``flush`` (which empties every model table) leaves it alone and the triggers keep
@@ -134,7 +134,7 @@ def fill_history_row(sender: Any, *, instance: Any, history_instance: Any, **kwa
     and the batch from the caller's context. Never from the typed row object's own copies. The event
     time is set only on a history model that has its columns (``req-grid-history-event-time``).
 
-    TAP-IMPLEMENTS: req-grid-history-event-time@4049995dd4c7/f5159ae40bbf (derivation) — rules 2 to 4: the one
+    TAP-IMPLEMENTS: req-grid-history-event-time@f17c6fdefa3d/f5159ae40bbf (derivation) — rules 2 to 4: the one
         place a history row's event time is set, from the write's stash or from the entity row.
     """
     if not hasattr(history_instance, "spine_dimensions"):
@@ -353,7 +353,7 @@ def _remedy(entity_type: str) -> str:
     label = _app_label(entity_type)
     return (
         f"the migrations of app {label} predate the spine copies: regenerate them against this core "
-        f"(manage.py makemigrations {label}, depending on tap_grid 0023_spine_copies), raise the plugin's "
+        f"(manage.py makemigrations {label}, depending on tap_grid {COLUMNS_MIGRATION}), raise the plugin's "
         "requires_tap to this core, and migrate; boot refuses to start until then"
     )
 
@@ -399,7 +399,7 @@ def missing_columns(*, using: str = DEFAULT_DB_ALIAS) -> list[MissingColumns]:
     ``migrations`` and ``grid.tables`` probes report. Changes nothing; empty on a database that is
     not PostgreSQL, which keeps no copies (rule 18).
 
-    TAP-IMPLEMENTS: req-grid-history-event-time@4049995dd4c7/2444d54b7454 (enforcement) — rule 9: the one
+    TAP-IMPLEMENTS: req-grid-history-event-time@f17c6fdefa3d/2444d54b7454 (enforcement) — rule 9: the one
         check that finds a history table without the event-time columns, which boot refuses.
     """
     connection = connections[using]
@@ -463,16 +463,11 @@ class SpineColumnsMissing(RuntimeError):
                 "(req-grid-history-event-time rule 9)."
             )
         labels = sorted({m.app_label for m in missing})
-        follows = " and ".join(
-            name
-            for name, needed in ((SPINE_COPIES_MIGRATION, typed), (HISTORY_EVENT_MIGRATION, history))
-            if needed
-        )
         super().__init__(
             " ".join(parts) + " The instance refuses to start rather than fail on them later. "
             "The app's migrations were generated against an older core: regenerate them against this "
             f"core (manage.py makemigrations {' '.join(labels)}; the new migration depends on tap_grid "
-            f"{follows}), raise the plugin's requires_tap to this core, release it and migrate. "
+            f"{COLUMNS_MIGRATION}), raise the plugin's requires_tap to this core, release it and migrate. "
             "manage.py spine_copies lists these tables (req-grid-entity-spine-copies rule 20)."
         )
 
@@ -513,7 +508,7 @@ def install(*, using: str = DEFAULT_DB_ALIAS) -> InstallReport:
     table no longer has, and every insert and update of the table would fail. Rows are filled after
     the triggers are in place, so a row written after this commits is kept by them.
 
-    TAP-IMPLEMENTS: req-grid-entity-spine-copies@1532f51b3e15/57d7c7d318ff (derivation) — rules 8 and 9: the
+    TAP-IMPLEMENTS: req-grid-entity-spine-copies@9ca87b59b0dd/57d7c7d318ff (derivation) — rules 8 and 9: the
         one installer of the triggers and the type map, for core's and every plugin's tables.
     """
     connection = connections[using]

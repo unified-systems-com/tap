@@ -254,7 +254,10 @@ class TestWindowSearch:
                 constraints = connection.introspection.get_constraints(cursor, table)
                 assert any(c["index"] and c["columns"] == ["event_start"] for c in constraints.values()), table
 
-        query = PgNode.history.filter(overlapping(_utc(2026, 6, 1), _utc(2026, 7, 1))).values("history_id")
+        # No ordering: the history manager orders by history_date, whose index then competes with
+        # event_start's by saving a sort, and which one the planner takes depends on the worker's
+        # table statistics (PR# 1409 - tap core_ci line). The window filter alone is what this proves.
+        query = PgNode.history.filter(overlapping(_utc(2026, 6, 1), _utc(2026, 7, 1))).order_by().values("history_id")
         sql, params = query.query.sql_with_params()
         with transaction.atomic(), connection.cursor() as cursor:
             cursor.execute("SET LOCAL enable_seqscan = off")
@@ -332,11 +335,10 @@ class TestBootGate:
             "event_end",
             "history table",
             "makemigrations tap_grid",
-            "0024_history_event_time",
+            f"tap_grid {spine_copies.COLUMNS_MIGRATION}",
             "requires_tap",
         ):
             assert named in message, named
-        assert "0023_spine_copies" not in message  # the typed table lacks nothing
 
         record = BootRecord("test", base_dir=tmp_path)
         with pytest.raises(BootError, match=re.escape(history)) as aborted:
@@ -357,7 +359,7 @@ class TestBootGate:
         gaps = {(gap.table, gap.history): gap.columns for gap in spine_copies.missing_columns()}
         assert gaps == {(typed, False): ("spine_dimensions",), (history, True): tuple(sorted(SPINE_EVENT_FIELDS))}
         message = str(spine_copies.SpineColumnsMissing(spine_copies.missing_columns()))
-        assert "0023_spine_copies and 0024_history_event_time" in message
+        assert message.count(f"tap_grid {spine_copies.COLUMNS_MIGRATION}") == 1  # both sets arrive with the baseline
 
     @AC[10]
     def test_the_command_lists_a_history_table_without_a_column_and_exits_non_zero(
@@ -370,7 +372,7 @@ class TestBootGate:
         history = plugin_like_model.history.model._meta.db_table
         _drop(history, "event_start")
         out = io.StringIO()
-        with pytest.raises(CommandError, match="0024_history_event_time"):
+        with pytest.raises(CommandError, match="tap_grid 0001_baseline"):
             call_command("spine_copies", stdout=out)
         assert (
             f"missing columns: history table {history} (app tap_grid; {plugin_like_model.ENTITY_TYPE}) has no column event_start"

@@ -1,0 +1,234 @@
+"""The upgraded road of tap.schema_parity (req-boot-upgrade-parity).
+
+The comparison rules are pinned on synthetic snapshots, without a database. Then the road itself
+runs in pre-R mode (req-boot-upgrade-parity-6): a source built from the current models with the
+upgrade probe at its ``source`` variant, populated through the service and GRIFT surface, minted
+into a versioned fixture, replayed, and upgraded by the probe's representative ``0002``. It must
+pass with the transform declared, and FAIL on the same migration with one undeclared write more,
+so its pass is not vacuous. These build scratch databases on the stack's server, as the nightly
+does (about a minute and a half together).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from tap import schema_parity
+from tap.migration_transforms import Transform, TransformDeclarationError, declared, exempt_columns
+from tap.schema_parity import Meaning
+from tap_boot.tests import upgrade_probe
+
+TABLE = "validation_sample__sample_node"
+
+
+def _meaning(rows: dict[str, dict[str, dict[str, str]]], migrations: set[tuple[str, str]] | None = None) -> Meaning:
+    return Meaning(rows=rows, migrations=migrations if migrations is not None else {("app", "0001_initial")})
+
+
+_ROW = {"id": "1", "description": '"before"', "updated_at": '"2026-11-28 10:00:00+00:00"'}
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2")
+def test_an_unchanged_database_means_the_same() -> None:
+    held = _meaning({TABLE: {"id=1": dict(_ROW)}})
+    assert schema_parity.compare_meaning(held, held) == ([], [])
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2")
+def test_a_timestamp_is_meaning() -> None:
+    """The from-zero roads skip timestamps; an upgrade of the same rows may not change one."""
+    after = _meaning({TABLE: {"id=1": {**_ROW, "updated_at": '"2026-11-28 11:00:00+00:00"'}}})
+    problems, _ = schema_parity.compare_meaning(_meaning({TABLE: {"id=1": dict(_ROW)}}), after)
+    assert problems == [
+        f'{TABLE}.updated_at: changed in 1 row(s), e.g. key id=1: "2026-11-28 10:00:00+00:00" -> "2026-11-28 11:00:00+00:00"'
+    ]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-3")
+def test_only_a_declared_column_is_exempt() -> None:
+    before = _meaning({TABLE: {"id=1": dict(_ROW)}})
+    after = _meaning({TABLE: {"id=1": {**_ROW, "description": '"after"'}}})
+    assert schema_parity.compare_meaning(before, after)[0]
+    exempt = {TABLE: {"description": ["probe.0002_marker"]}}
+    problems, notes = schema_parity.compare_meaning(before, after, exempt)
+    assert problems == []
+    assert notes == [f"{TABLE}.description not compared: probe.0002_marker declares it transforms it"]
+    # The same exemption does not cover another table's column of the same name.
+    other = _meaning({"other": {"id=1": {"description": '"a"'}}})
+    assert schema_parity.compare_meaning(other, _meaning({"other": {"id=1": {"description": '"b"'}}}), exempt)[0]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-3")
+def test_a_declaration_must_name_a_column_the_source_has() -> None:
+    held = _meaning({TABLE: {"id=1": dict(_ROW)}})
+    problems, _ = schema_parity.compare_meaning(held, held, {TABLE: {"no_such": ["probe.0002_marker"]}})
+    assert problems == [f"probe.0002_marker declares a transform of {TABLE}.no_such, which source does not have"]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2")
+def test_lost_and_added_rows_fail_outside_post_migrate_tables() -> None:
+    before = _meaning({TABLE: {"id=1": dict(_ROW)}, "django_content_type": {}, "tap_new": {}})
+    after = _meaning(
+        {
+            TABLE: {"id=2": {**_ROW, "id": "2"}},
+            "django_content_type": {"id=9": {"id": "9", "model": '"probe"'}},
+            "tap_seeded": {"id=1": {"id": "1"}},
+            "tap_new": {},
+        }
+    )
+    problems, notes = schema_parity.compare_meaning(before, after)
+    assert f"{TABLE}: 1 row(s) lost, e.g. key id=1" in problems
+    assert f"{TABLE}: 1 row(s) added, e.g. key id=2" in problems
+    assert "tap_seeded: a new table with 1 row(s) a migration wrote (a model build cannot carry them)" in problems
+    assert any(note.startswith("django_content_type: 1 row(s) added") for note in notes)
+    strict, _ = schema_parity.compare_meaning(before, after, strict=True)
+    assert "django_content_type: 1 row(s) added, e.g. key id=9" in strict
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2")
+def test_a_dropped_table_column_or_recorded_migration_fails() -> None:
+    before = _meaning({TABLE: {"id=1": dict(_ROW)}, "gone": {}}, {("app", "0001_initial"), ("app", "0002_x")})
+    trimmed = {k: v for k, v in _ROW.items() if k != "description"}
+    problems, _ = schema_parity.compare_meaning(before, _meaning({TABLE: {"id=1": trimmed}}))
+    assert "gone: dropped by upgraded, with 0 row(s)" in problems
+    assert f'{TABLE}.description: changed in 1 row(s), e.g. key id=1: "before" -> <column dropped>' in problems
+    assert "django_migrations: app.0002_x recorded by source and lost by upgraded" in problems
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-3")
+def test_a_transform_declaration_is_explicit() -> None:
+    Transform(table=TABLE, columns=("description",), reason="why")
+    for bad in (
+        {"table": "", "columns": ("a",), "reason": "why"},
+        {"table": TABLE, "columns": "description", "reason": "why"},
+        {"table": TABLE, "columns": (), "reason": "why"},
+        {"table": TABLE, "columns": ("a",), "reason": " "},
+    ):
+        with pytest.raises(TransformDeclarationError):
+            Transform(**bad)
+
+    class Listed:
+        app_label, name = "app", "0002_x"
+        tap_transforms = [Transform(table=TABLE, columns=("a",), reason="why")]
+
+    with pytest.raises(TransformDeclarationError, match="app.0002_x"):
+        declared(Listed)
+
+    class Undeclared:
+        pass
+
+    assert declared(Undeclared) == ()
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-3")
+def test_only_the_applied_migrations_declarations_count() -> None:
+    declarations = {
+        "app.0002_x": [{"table": TABLE, "columns": ["description"], "reason": "why"}],
+        "app.0003_y": [{"table": TABLE, "columns": ["name"], "reason": "why"}],
+    }
+    assert exempt_columns(declarations, {"app.0002_x"}) == {TABLE: {"description": ["app.0002_x"]}}
+
+
+def test_main_routes_the_upgraded_road(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def upgraded(prefix: str, **kw: object) -> int:
+        calls.append(("upgraded", kw))
+        return 0
+
+    def mint(prefix: str, out: Path, **kw: object) -> int:
+        calls.append(("mint", out))
+        return 0
+
+    monkeypatch.setattr(schema_parity, "upgraded", upgraded)
+    monkeypatch.setattr(schema_parity, "mint", mint)
+    assert schema_parity.main(["--upgraded", "--source-dump", str(tmp_path)]) == 0
+    assert schema_parity.main(["--mint-fixture", str(tmp_path)]) == 0
+    assert calls == [("upgraded", {"source_dump": tmp_path, "keep": False}), ("mint", tmp_path)]
+    with pytest.raises(SystemExit):
+        schema_parity.main(["--source-dump", str(tmp_path)])
+
+
+@pytest.mark.parametrize("flag", ["--mint-fixture", "--source-dump"])
+def test_a_fixture_directory_outside_the_checkout_and_temp_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """Neither road takes an arbitrary host path from argv (S8707, PR# 1409 - tap review)."""
+    monkeypatch.setattr(schema_parity, "upgraded", lambda *a, **k: pytest.fail("ran"))
+    monkeypatch.setattr(schema_parity, "mint", lambda *a, **k: pytest.fail("ran"))
+    outside = schema_parity.REPO_ROOT.parent / "not-the-checkout"
+    argv = [flag, str(outside)] if flag == "--mint-fixture" else ["--upgraded", flag, str(outside)]
+    with pytest.raises(SystemExit):
+        schema_parity.main(argv)
+    assert "must be inside this checkout" in capsys.readouterr().err
+    assert schema_parity.contained_dir(schema_parity.REPO_ROOT / ".." / "x") is None
+    assert schema_parity.contained_dir(schema_parity.REPO_ROOT / "fixtures") == schema_parity.REPO_ROOT / "fixtures"
+
+
+# --- the road itself, in pre-R mode -----------------------------------------------------------
+
+_PROBE = {"DJANGO_SETTINGS_MODULE": upgrade_probe.SETTINGS}
+
+
+def _env(variant: str) -> dict[str, str]:
+    return {**_PROBE, upgrade_probe.ENV: variant}
+
+
+def _needs_a_server() -> None:
+    if not os.environ.get("DATABASE_URL") or shutil.which("pg_dump") is None or shutil.which("pg_restore") is None:
+        pytest.fail("the upgraded road needs DATABASE_URL naming the stack's server, and pg_dump/pg_restore on PATH")
+
+
+@pytest.fixture(scope="module")
+def minted(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """A populated source at the probe's ``source`` variant, minted once and replayed by each test."""
+    _needs_a_server()
+    out = tmp_path_factory.mktemp("upgrade-fixture")
+    assert schema_parity.mint(f"tap_upgrade_t{os.getpid()}", out, env=_env(upgrade_probe.SOURCE)) == 0
+    yield out
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-4", "req-boot-upgrade-parity-6")
+def test_a_minted_fixture_records_its_version(minted: Path) -> None:
+    from tap_boot.upgrade_fixture import FIXTURE_VERSION
+
+    manifest = json.loads((minted / schema_parity.MANIFEST).read_text())
+    assert manifest["fixture_version"] == FIXTURE_VERSION
+    assert (minted / manifest["dump"]).is_file()
+    assert "tap_upgrade_probe.0001_baseline" in manifest["migrations"]
+    assert "tap_upgrade_probe.0002_marker" not in manifest["migrations"]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-1", "req-boot-upgrade-parity-5", "req-boot-upgrade-parity-6")
+def test_a_declared_transform_upgrades_cleanly(minted: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = schema_parity.upgraded(
+        f"tap_upgrade_t{os.getpid()}",
+        source_env=_env(upgrade_probe.SOURCE),
+        head_env=_env(upgrade_probe.HEAD),
+        source_dump=minted,
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "upgrade applied 1 migration(s): tap_upgrade_probe.0002_marker" in out
+    assert f"{TABLE}.description not compared: tap_upgrade_probe.0002_marker declares it transforms it" in out
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2", "req-boot-upgrade-parity-6")
+def test_a_corrupting_migration_fails_the_meaning_check(minted: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = schema_parity.upgraded(
+        f"tap_upgrade_t{os.getpid()}",
+        source_env=_env(upgrade_probe.SOURCE),
+        head_env=_env(upgrade_probe.CORRUPT),
+        source_dump=minted,
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    meaning = out.split("::error::the populated fixture lost its meaning in the upgrade:\n", 1)[1]
+    assert meaning.startswith("tap_entity.updated_at: changed in "), out
+    assert "schema differs" not in out  # the schema is right; only the data is not

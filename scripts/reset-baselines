@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# scripts/reset-baselines — reset every in-repository TAP app's migration chain to one
+# 0001_baseline, generated from the models (req-boot-reset-baselines, specs/spec-tap-boot-v0.md).
+#
+# Run INSIDE the web container, from the root of the checkout to reset, as the host user (the
+# files it writes are the checkout's):
+#
+#   scripts/dc exec -T -u "$(id -u):$(id -g)" -w /app[/<worktree>] web scripts/reset-baselines [--check]
+#
+# It loads core and the in-repository fixture plugins only (tap_plugins/tests/fixtures/*), each
+# from THIS checkout: TAP_PLUGINS names their AppConfigs and PYTHONPATH puts their source first.
+# A plugin installed from its own repository is never loaded, because its migrations name core's
+# pre-reset chain. --check audits and changes nothing. The run refuses, before deleting anything,
+# when the models and the chain disagree or a migration effect the models cannot carry (RunSQL,
+# CreateExtension, an unaudited RunPython) has no named fresh-install treatment
+# (tap_boot.reset_baselines.AUDITED). Rerun it after a branch carrying more of the old chain merges.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+plugins=()
+paths=()
+for manifest in tap_plugins/tests/fixtures/*/tap_plugin/*/tap-plugin.toml; do
+    package_dir=$(dirname "$manifest")
+    [ -f "$package_dir/migrations/__init__.py" ] || continue
+    slug=$(basename "$package_dir")
+    config=$(sed -n 's/^class \([A-Za-z0-9_]*\)(TapPluginConfig).*/\1/p' "$package_dir/apps.py")
+    if [ -z "$config" ]; then
+        echo "reset-baselines: $package_dir/apps.py declares no TapPluginConfig subclass" >&2
+        exit 2
+    fi
+    plugins+=("tap_plugin.$slug.apps.$config")
+    paths+=("$PWD/$(dirname "$(dirname "$package_dir")")")
+done
+
+TAP_PLUGINS="${plugins[*]-}"
+export TAP_PLUGINS
+PYTHONPATH="$(IFS=:; echo "${paths[*]-}")${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+# uv's cache (UV_CACHE_DIR, else under $HOME) may belong to the image's own user, whom the host
+# user is not: fall back to a temporary one rather than fail before anything runs.
+cache="${UV_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/uv}"
+if ! { mkdir -p "$cache" && [ -w "$cache" ]; } 2>/dev/null; then
+    export UV_CACHE_DIR="${TMPDIR:-/tmp}/uv-cache-$(id -u)"
+fi
+exec uv run --no-sync python manage.py reset_baselines "$@"
