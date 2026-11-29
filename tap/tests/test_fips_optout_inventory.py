@@ -403,6 +403,8 @@ def test_a_forked_name_contributes_every_record_and_an_unknown_reference_refuses
     dangling = {"package": [{"name": "tap", "dependencies": [{"name": "ghost"}]}]}
     with pytest.raises(ValueError, match="ghost"):
         crypto_bom.core_locked_closure(dangling)
+    with pytest.raises(ValueError, match="locks no dependencies"):
+        crypto_bom.core_locked_closure({"package": [{"name": "tap"}]})
 
 
 @SCOPE

@@ -645,7 +645,7 @@ def core_locked_closure(lock: dict[str, Any]) -> set[str]:
     Every reading errs wide: a name locked more than once (a resolver fork) contributes the union
     of all its records, and both spellings of the group table are read. A reference to a package
     the lock does not hold raises, so the caller widens the scan to every installed distribution
-    rather than treating the unknown package as a leaf."""
+    rather than treating the unknown package as a leaf, and so does a `tap` that locks nothing."""
     packages: dict[str, list[dict[str, Any]]] = {}
     for record in lock.get("package", []):
         packages.setdefault(_norm_dist(record["name"]), []).append(record)
@@ -673,6 +673,8 @@ def core_locked_closure(lock: dict[str, Any]) -> set[str]:
                 expanded.add((name, extra))
                 for record in packages[name]:
                     pending.extend(record.get("optional-dependencies", {}).get(extra, []))
+    if not closure:
+        raise ValueError("uv.lock's `tap` package locks no dependencies")
     return closure
 
 
