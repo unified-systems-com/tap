@@ -224,14 +224,14 @@ Status: `In Development`
 
 Trace: `external` — administrivia plugin (evicted; its panels and shipped tests cite this RID)
 
-The CARES administrivia surface provides a manual Run action **per run configuration**, and a Self-test beside it, on the homepage and on the collector detail page. There is no per-collector Run (amended by `req-tap-cares-runconfig-web-3`, `spec-tap-cares-run-configuration.md`). On the detail page, a collector with exactly one configuration keeps its single prominent header Run, acting on that configuration (`-collector-readiness-8`); with several, each configuration's row carries its own pair.
+The CARES administrivia surface provides a manual Run action **per run configuration**, and a Self-test beside it, on the homepage and on the collector detail page. There is no per-collector Run (amended by `req-tap-cares-runconfig-web-3`, `spec-tap-cares-run-configuration.md`). On the detail page, a collector with exactly one configuration keeps its single prominent header Run, acting on that configuration (`-collector-readiness-8`); with several, each configuration's row carries its own pair. Run per configuration on the collector detail page as well as the homepage: owner ruling 2026-11-29 (cares-config Q29).
 
 The Run action is a human-triggered POST. It must:
 
 1. Resolve the target `Collector` by entity ID and take the chosen run configuration's entity ID from the form.
 2. Verify that the collector's registry key resolves to a registered runner.
 3. As a **courtesy** pre-check on the detail page, read the latest `CollectionJob.self_test` and refuse the click for a non-runnable last-known status (`unconfigured` / `misconfigured` / `error`). This is convenience only — it is a cheap field read, not a fresh live check. The **authoritative** gate is phase 1 of the run itself (`req-tap-cares-collector-self-test-10`).
-4. Carry the **client-generated idempotency key** the browser minted for that form (`req-tap-cares-runconfig-concurrency-8`): one key per rendered form, kept across a double-click, so a double-click opens one run. A Run request without a key is refused, never run unkeyed.
+4. Carry the **client-generated idempotency key** the browser minted for that form (`req-tap-cares-runconfig-concurrency-8`): one key per rendered form, kept across a double-click, so a double-click opens one run. A Run request without a key is refused, never run unkeyed. Self-test requests carry one too, so a double-click queues one self-test (owner ruling 2026-11-29, cares-config Q29).
 5. Call `tap_cares.services.run_collection(collector, run_configuration=<configuration>, idempotency_key=<key>)` (default `run_mode="full"`; Self-test passes `run_mode="self_test_only"`). A configuration that does not configure the collector is refused by the service (`req-tap-cares-runconfig-selection-2`).
 6. Display the created `CollectionJob`; a start refused at the limit comes back as a closed job naming the blocking run, and the flash says so.
 7. Refresh the homepage row or navigate to the collector detail page.
@@ -563,7 +563,9 @@ Hosts the list `req-tap-cares-runconfig-web-1` and `-5` specify, at `/administri
 
 **Data loading.** Gryphon cannot express validity, failure streak or admission limits; owner ruling 2026-11-29 (cares-config Q26): panels call tap_cares service functions. The panel calls `configuration_states` and `run_status` and re-derives none of their rules (`req-grid-search-canonical-read-3`).
 
-**Paging.** The list renders every configuration, unpaged, until the owner agrees a page size (no cap is chosen without that ruling).
+**Paging.** The list renders every configuration, unpaged: owner ruling 2026-11-29 (cares-config Q29).
+
+**Reads.** Besides the `tap_cares.services` calls, the panels read a few rows straight from their models: the configuration page reads the configuration it renders through `RunConfiguration.all_objects` (so a retired one still shows), and the create page's picker lists the `Collector` and `Emitter` rows. Accepted for now by owner ruling 2026-11-29 (cares-config Q29); moving them to core reads is a filed follow-up.
 
 #### Acceptance Criteria
 
@@ -578,7 +580,7 @@ RID: `req-tap-cares-administrivia-configuration-page`
 
 Status: `In Development`
 
-Hosts the page `req-tap-cares-runconfig-web-1` specifies, at `/administrivia/cares/configuration?entity_id=<uuid>` (panel type `cares_run_configuration_detail`). It shows the configuration's identity and the component it configures, configurability, schema id and version, `max_concurrent_runs`, the secret **reference** only (never envelope contents), the validity flags and problems `configuration_state` reports, the settings (migrated in memory where they await migration), the revision history (`configuration_revisions`, ordinal by `history_id`, each linking its batch), and every run that used it with the revision each used (`runs_of_configuration`; refusals included, reading "no revision"). An optional `&history_id=<n>` pins a revision: the page shows that revision's settings and secret ref, which is where a job table's configuration link lands (`req-tap-cares-runconfig-web-4`). The runs table is unpaged until the owner agrees a page size.
+Hosts the page `req-tap-cares-runconfig-web-1` specifies, at `/administrivia/cares/configuration?entity_id=<uuid>` (panel type `cares_run_configuration_detail`). It shows the configuration's identity and the component it configures, configurability, schema id and version, `max_concurrent_runs`, the secret **reference** only (never envelope contents), the validity flags and problems `configuration_state` reports, the settings (migrated in memory where they await migration), the revision history (`configuration_revisions`, ordinal by `history_id`, each linking its batch), and every run that used it with the revision each used (`runs_of_configuration`; refusals included, reading "no revision"). An optional `&history_id=<n>` pins a revision: the page shows that revision's settings and secret ref, which is where a job table's configuration link lands (`req-tap-cares-runconfig-web-4`). The runs table shows 25 runs a page, newest first, with Newer / Older links (`&runs_page=<n>`): owner ruling 2026-11-29 (cares-config Q29).
 
 A not-configurable configuration reads "Not configurable", says the component runs without settings, and offers no edit. A configuration whose `seeded_by` is set shows the seeded warning (`req-tap-cares-runconfig-web-6`): it names the source and says the next boot overwrites edits, so to keep your own settings, create a new configuration (linked). For a not-configurable one, which has no edit and no second configuration, the warning says only that it changes when its seed changes.
 
@@ -590,6 +592,7 @@ A not-configurable configuration reads "Not configurable", says the component ru
 | req-tap-cares-administrivia-configuration-page-2 | Pinned Revision | In Development | With `history_id`, the page shows that revision's settings. | `req-tap-cares-runconfig-web-4`. |
 | req-tap-cares-administrivia-configuration-page-3 | Not Configurable | In Development | A not-configurable configuration reads "Not configurable", says the component runs without settings, and has no edit action. | `req-tap-cares-runconfig-web-1`. |
 | req-tap-cares-administrivia-configuration-page-4 | Seeded Warning | In Development | A configuration with `seeded_by` shows a warning naming the source and saying the next boot overwrites edits. | `req-tap-cares-runconfig-web-6`. |
+| req-tap-cares-administrivia-configuration-page-5 | Runs Paged At 25 | In Development | The runs table shows 25 runs a page, newest first; with 27 runs, page 1 shows 25 and page 2 shows the other 2. | Owner ruling 2026-11-29 (cares-config Q29). |
 
 ### Run Configuration Create And Edit
 ----
