@@ -239,3 +239,50 @@ def test_flags_the_pre_fix_publish_images_manifest_job():
 def test_passes_the_fixed_publish_images():
     path = REPO_ROOT / ".github" / "workflows" / "publish-images.yml"
     assert _scan(path.read_text(encoding="utf-8"), "publish-images.yml") == []
+
+
+# --- local composite actions are read through (tap#1421, D9) ------------------------------------
+
+
+def _action_dir(tmp_path: Path, name: str, steps: str) -> Path:
+    root = tmp_path / "actions"
+    (root / name).mkdir(parents=True)
+    (root / name / "action.yml").write_text(f"name: {name}\nruns:\n  using: composite\n  steps:\n{steps}", "utf-8")
+    return root
+
+
+def test_a_setup_python_inside_a_local_action_protects_the_steps_after_it(tmp_path):
+    actions = _action_dir(
+        tmp_path,
+        "setup-repo-python",
+        f"    - uses: actions/setup-python@{_SHA} # v7\n      with:\n        python-version-file: pyproject.toml\n",
+    )
+    raw = _workflow("      - uses: ./.github/actions/setup-repo-python\n      - run: python3 -m tap.git_pin --check\n")
+    assert scan_workflow(Path("wf.yml"), raw, yaml.safe_load(raw), actions) == []
+
+
+def test_repo_python_inside_a_local_action_is_held_to_the_rule(tmp_path):
+    actions = _action_dir(tmp_path, "runs-tap", "    - shell: bash\n      run: python3 -m tap.git_pin --check\n")
+    raw = _workflow("      - uses: ./.github/actions/runs-tap\n")
+    violations = scan_workflow(Path("wf.yml"), raw, yaml.safe_load(raw), actions)
+    assert len(violations) == 1 and "runner's system interpreter" in violations[0]
+
+
+def test_a_conditioned_call_only_protects_steps_under_the_same_condition(tmp_path):
+    actions = _action_dir(
+        tmp_path,
+        "setup-repo-python",
+        f"    - uses: actions/setup-python@{_SHA} # v7\n      with:\n        python-version-file: pyproject.toml\n",
+    )
+    raw = _workflow(
+        "      - uses: ./.github/actions/setup-repo-python\n        if: github.event_name == 'push'\n"
+        "      - run: python3 -m tap.git_pin --check\n"
+    )
+    violations = scan_workflow(Path("wf.yml"), raw, yaml.safe_load(raw), actions)
+    assert len(violations) == 1
+
+
+def test_an_unreadable_local_action_fails_closed(tmp_path):
+    raw = _workflow("      - uses: ./.github/actions/absent\n")
+    violations = scan_workflow(Path("wf.yml"), raw, yaml.safe_load(raw), tmp_path / "actions")
+    assert len(violations) == 1 and "`absent` cannot be read" in violations[0]
