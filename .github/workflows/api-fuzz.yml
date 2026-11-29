@@ -85,6 +85,9 @@ jobs:
 
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: this lane's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
       - name: Boot the core_dev profile
         run: |
           docker compose --env-file .env up -d

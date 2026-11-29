@@ -483,6 +483,22 @@ jobs:
           persist-credentials: false
           path: _dev-plugins/${{ inputs.plugin_slug }}
 
+      # The shared CI actions (.github/actions/, tap#1421) are WORKFLOW logic, so they come from
+      # this workflow's own commit, as the conformance job's validator does
+      # (req-tap-plugin-extdev-repo-ci-9). A bare `./.github/actions/<name>` would resolve in this
+      # workspace — the harness tree, at the plugin's floor — which may predate the action. Only
+      # `.github/actions` is checked out, and the directory is removed before the plugin's tests
+      # run (with the walker, below).
+      - name: Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.harness_repo }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .tap-ci-actions
+          sparse-checkout: .github/actions
+          sparse-checkout-cone-mode: false
+
       # tap.dev_workspace (and the stage-0 modules it imports) are py3.14 code —
       # PEP 758 bare multi-except, which black's py314 target actively enforces —
       # and this step runs them on the HOST, outside the container. The runner's
@@ -554,7 +570,9 @@ jobs:
       # no published image, a backfilled image whose certificate names another commit, a
       # verification that cannot run — builds exactly as before. A miss is never a failure, and
       # the summary records which road was taken and why. No caller grant is needed: the package
-      # and its attestations are public, and gh only needs some token to start.
+      # and its attestations are public, and gh only needs some token to start. The steps live in
+      # .github/actions/ci-web-image, the one copy every lane shares (tap#1421); the build context
+      # here also carries the `.tap-ci-actions` checkout, which is action YAML and nothing else.
       # Clear the secrets root BEFORE any image is resolved or built: the build context is `.`, and
       # old harness tags' .dockerignore does not exclude tap_secrets/, so anything at that path when
       # the build runs could land in a layer and in the GHA cache. A stray file or symlink is
@@ -568,145 +586,13 @@ jobs:
             exit 1
           fi
 
-      - name: Pull the published web image for the harness SHA (provenance-verified)
-        id: prebuilt
-        env:
-          HARNESS_REPO: ${{ inputs.harness_repo }}
-          HARNESS_SHA: ${{ needs.conformance.outputs.harness_sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          image="ghcr.io/unified-systems-com/tap-web"
-          pulled=false
-          why=""
-          if [ "$HARNESS_REPO" != "unified-systems-com/tap" ]; then
-            why="the harness is $HARNESS_REPO; only unified-systems-com/tap publishes this image"
-          elif ! printf '%s' "$HARNESS_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
-            why="the harness SHA is not a full commit SHA"
-          elif ! grep -Eq '^ARG TAP_FIPS=1[[:space:]]*$' Dockerfile; then
-            # A build here takes the Dockerfile default; publish-images always builds TAP_FIPS=1.
-            why="this harness's Dockerfile does not default to TAP_FIPS=1, the only posture published"
-          else
-            tag="$image:sha-${HARNESS_SHA:0:7}"
-            # The digest is hashed here from the manifest bytes the registry served, not read
-            # off a printed field, so it cannot name anything but those bytes.
-            raw="$RUNNER_TEMP/web-index.json"
-            index=""
-            if docker buildx imagetools inspect --raw "$tag" > "$raw" 2>/dev/null && [ -s "$raw" ]; then
-              index="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
-            fi
-            if [ -z "$index" ]; then
-              why="no image is published as $tag"
-            elif ! gh attestation verify "oci://$image@$index" \
-                --repo unified-systems-com/tap \
-                --signer-workflow unified-systems-com/tap/.github/workflows/publish-images.yml \
-                --source-ref refs/heads/main \
-                --source-digest "$HARNESS_SHA" \
-                --predicate-type https://slsa.dev/provenance/v1 \
-                --deny-self-hosted-runners > "$RUNNER_TEMP/attestation.log" 2>&1; then
-              tail -n 5 "$RUNNER_TEMP/attestation.log"
-              why="the provenance of $image@$index does not verify as publish-images on main at $HARNESS_SHA"
-            elif ! docker pull --quiet "$image@$index"; then
-              why="pulling $image@$index failed"
-            elif ! docker tag "$image@$index" tap-web:ci; then
-              why="tagging $image@$index as tap-web:ci failed"
-            else
-              pulled=true
-              echo "- web image: pulled \`$image@$index\` ($tag), provenance verified as publish-images on main at \`$HARNESS_SHA\`" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-          if [ "$pulled" != true ]; then
-            echo "::notice::Building the web image: $why"
-            echo "- web image: built here — $why" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "pulled=$pulled" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        if: steps.prebuilt.outputs.pulled != 'true'
-      # Older harness tags build a stage FROM public.ecr.aws/docker/library/<image>@sha256:…,
-      # and ECR Public's anonymous rate cap (429) fails those builds even with the retry below.
-      # ECR's docker/library is a copy of Docker Hub's official images, so the SAME digest is
-      # on mirror.gcr.io, which has no anonymous cap. This maps each digest-pinned ECR
-      # reference in the Dockerfile being built to that digest on the mirror, as a buildx
-      # named context: the FROM line is untouched and the bytes are identical (a digest names
-      # content, not a location). Tag-only references are left alone, since a tag on another
-      # registry is not guaranteed to be the same image. The logic is inline, not a tap
-      # script, because this workflow builds old harness tags that would not contain one.
-      - name: Map digest-pinned ECR Public base images to mirror.gcr.io
-        id: mirror
-        if: steps.prebuilt.outputs.pulled != 'true'
-        shell: python
-        run: |
-          import os, re, secrets
-          pat = re.compile(
-              r"^\s*FROM\s+(?:--\S+\s+)*"
-              r"(public\.ecr\.aws/docker/library/([a-z0-9][a-z0-9._-]*)(?::[\w.-]+)?@(sha256:[0-9a-f]{64}))\b",
-              re.IGNORECASE | re.MULTILINE,
-          )
-          text = open("Dockerfile", encoding="utf-8").read()
-          pairs = sorted({f"{ref}=docker-image://mirror.gcr.io/library/{name}@{digest}" for ref, name, digest in pat.findall(text)})
-          delim = "EOF_" + secrets.token_hex(8)
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"contexts<<{delim}\n" + "".join(p + "\n" for p in pairs) + f"{delim}\n")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("".join(f"- base image from mirror.gcr.io: `{p.split('=', 1)[0]}`\n" for p in pairs))
-          print(f"{len(pairs)} ECR Public reference(s) mapped to mirror.gcr.io")
-      # The build pulls its base images from public registries (Chainguard, and Amazon's
-      # ECR Public at older harness tags), which fail transiently under anonymous rate
-      # caps. Up to three attempts, a pause between each. The third attempt is not
-      # continue-on-error, so a real build failure still fails the job, and every retry
-      # is written to the job summary so a flaky registry stays visible.
-      - name: Build web image (GHA layer cache), attempt 1
-        id: build1
-        if: steps.prebuilt.outputs.pulled != 'true'
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+      - name: Pull the published web image for the harness SHA (provenance-verified), else build
+        uses: ./.tap-ci-actions/.github/actions/ci-web-image
         with:
-          context: .
-          load: true
-          tags: tap-web:ci
-          build-contexts: ${{ steps.mirror.outputs.contexts }}
-          cache-from: |
-            type=gha
-            type=registry,ref=ghcr.io/unified-systems-com/tap-web:buildcache-amd64
-          cache-to: type=gha,mode=max
-      - name: Pause before build attempt 2
-        if: steps.build1.outcome == 'failure'
-        run: |
-          echo "::warning::Web image build attempt 1 failed; retrying in 60s (registry flake?)"
-          echo "- Web image build attempt 1 failed; retried." >> "$GITHUB_STEP_SUMMARY"
-          sleep 60
-      - name: Build web image (GHA layer cache), attempt 2
-        id: build2
-        if: steps.build1.outcome == 'failure'
-        continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          load: true
-          tags: tap-web:ci
-          build-contexts: ${{ steps.mirror.outputs.contexts }}
-          cache-from: |
-            type=gha
-            type=registry,ref=ghcr.io/unified-systems-com/tap-web:buildcache-amd64
-          cache-to: type=gha,mode=max
-      - name: Pause before build attempt 3
-        if: steps.build2.outcome == 'failure'
-        run: |
-          echo "::warning::Web image build attempt 2 failed; retrying in 120s (registry flake?)"
-          echo "- Web image build attempt 2 failed; retried." >> "$GITHUB_STEP_SUMMARY"
-          sleep 120
-      - name: Build web image (GHA layer cache), attempt 3
-        if: steps.build2.outcome == 'failure'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          load: true
-          tags: tap-web:ci
-          build-contexts: ${{ steps.mirror.outputs.contexts }}
-          cache-from: |
-            type=gha
-            type=registry,ref=ghcr.io/unified-systems-com/tap-web:buildcache-amd64
-          cache-to: type=gha,mode=max
+          harness-repo: ${{ inputs.harness_repo }}
+          harness-sha: ${{ needs.conformance.outputs.harness_sha }}
+          # Three attempts, 60 s then 120 s apart: this workflow's count before D9, kept as is.
+          build-attempts: "3"
 
       # The secrets root is written only AFTER the image exists. The build context is this
       # whole tree and the Dockerfile's `COPY . .` honours only `.dockerignore`, which does not
@@ -1012,8 +898,9 @@ jobs:
               python -m tap.dependency_snapshot --format cyclonedx --slug "$PLUGIN_SLUG"' \
             > dependency-closure.cdx.json
           # Gone before the plugin's tests run: a second copy of core inside the tree /app
-          # mounts is nothing those tests (or an after-tests command) should ever see.
-          rm -rf .tap-ci-tooling
+          # mounts is nothing those tests (or an after-tests command) should ever see. The shared
+          # actions' checkout goes with it; nothing after this step calls one.
+          rm -rf .tap-ci-tooling .tap-ci-actions
           # jq, not python3: this runs on the RUNNER, whose system interpreter is older than
           # the repo's (req-dev-localexec-runner-interpreter).
           jq -e '"\(.metadata.component.name): \(.components | length) package(s) in scope"' dependency-closure.cdx.json

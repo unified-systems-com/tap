@@ -399,6 +399,9 @@ jobs:
           echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: this lane's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
       - name: Boot core_ci with the real migrations from zero
         run: |
           docker compose --env-file .env up -d

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,8 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 PLUGIN_CI = WORKFLOWS / "plugin-ci.yml"
 PLUGIN_NIGHTLY = WORKFLOWS / "plugin-nightly.yml"
 RELEASE_TAGS = WORKFLOWS / "publish-release-tags.yml"
+ACTIONS = REPO_ROOT / ".github" / "actions"
+WEB_IMAGE_ACTION = ACTIONS / "ci-web-image" / "action.yml"
 
 UPLOAD_JOB = "upload-dependency-sarif"
 SCAN_JOB = "scan-dependencies"
@@ -407,13 +410,11 @@ def test_the_ci_tooling_group_carries_a_yaml_parser() -> None:
     assert any(str(dep).lower().startswith("pyyaml") for dep in groups["ci-tooling"])
 
 
-def _build_job_steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
-    """The steps of the job that builds the harness web image."""
-    for job in workflow["jobs"].values():
-        steps = _steps(job)
-        if any(str(step.get("uses", "")).startswith("docker/build-push-action@") for step in steps):
-            return steps
-    raise AssertionError("no job builds the web image")
+def _build_job_steps(workflow: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The steps that pull or build the web image: the one shared action every lane calls (tap#1421)."""
+    steps: list[dict[str, Any]] = _load(WEB_IMAGE_ACTION)["runs"]["steps"]
+    assert any(str(step.get("uses", "")).startswith("docker/build-push-action@") for step in steps)
+    return steps
 
 
 def test_every_build_attempt_takes_the_mirror_contexts(workflow: dict[str, Any]) -> None:
@@ -649,17 +650,26 @@ def test_the_boot_waits_never_sync_the_venv_pre_boot_is_installing() -> None:
 
 PULL_STEP = "Pull the published web image for the harness SHA (provenance-verified)"
 _HARNESS_SHA = "d2599582803a260c04f3646ba11d2c8bcea41625"
+_ACTION_REF = "./.tap-ci-actions/.github/actions/ci-web-image"
 
 
 def _uses(step: dict[str, Any], prefix: str) -> bool:
     return str(step.get("uses", "")).startswith(prefix)
 
 
+def _web_image_call(steps: list[dict[str, Any]]) -> int:
+    """The index of the boot job's call of the shared web-image action."""
+    calls = [i for i, step in enumerate(steps) if step.get("uses") == _ACTION_REF]
+    assert len(calls) == 1, "plugin-ci's boot job calls the shared web-image action exactly once"
+    return calls[0]
+
+
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-15")
 def test_the_build_runs_only_when_no_verified_image_was_pulled() -> None:
     """The pull comes first; buildx, the mirror mapping and the first build attempt are each
     skipped once it succeeded (the later attempts already wait on the first one failing)."""
-    steps, names = _boot_steps()
+    steps = _build_job_steps()
+    names = [step.get("name", "") for step in steps]
     pull = names.index(PULL_STEP)
     assert steps[pull]["id"] == "prebuilt"
     gate = "steps.prebuilt.outputs.pulled != 'true'"
@@ -677,11 +687,67 @@ def test_the_build_runs_only_when_no_verified_image_was_pulled() -> None:
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-15")
-def test_the_pull_verifies_provenance_for_the_harness_sha_and_pulls_by_digest() -> None:
+def test_a_failed_build_still_fails_the_action_whatever_the_attempt_count() -> None:
+    """Every attempt is continue-on-error, so the last step must turn "none succeeded" into a red."""
+    steps = _build_job_steps()
+    builds = [step for step in steps if _uses(step, "docker/build-push-action@")]
+    assert all(step.get("continue-on-error") is True for step in builds)
+    last = steps[-1]
+    assert last["name"] == "Fail when no image was pulled or built"
+    condition = " ".join(str(last["if"]).split())
+    assert "steps.prebuilt.outputs.pulled != 'true'" in condition
+    for build in builds:
+        assert f"steps.{build['id']}.outcome != 'success'" in condition
+    assert "exit 1" in last["run"]
+    # Attempt n runs only when the caller asked for at least n, and the count is checked first.
+    assert "inputs.build-attempts >= 2" in steps[[s.get("id") for s in steps].index("build2")]["if"]
+    assert "inputs.build-attempts >= 3" in steps[[s.get("id") for s in steps].index("build3")]["if"]
+    assert "1|2|3)" in steps[0]["run"]
+    assert _load(WEB_IMAGE_ACTION)["inputs"]["build-attempts"]["required"] is True
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-15")
+def test_plugin_ci_calls_the_shared_action_from_its_own_commit_for_the_harness_sha() -> None:
+    """A caller in another repository must not resolve `./.github/actions` in its own workspace (the
+    harness tree at the plugin's floor, which may predate the action): the action comes from a
+    checkout of this workflow's own commit, made before the call."""
     steps, names = _boot_steps()
-    step = steps[names.index(PULL_STEP)]
-    assert step["env"]["HARNESS_SHA"] == "${{ needs.conformance.outputs.harness_sha }}"
-    assert step["env"]["HARNESS_REPO"] == "${{ inputs.harness_repo }}"
+    call = _web_image_call(steps)
+    checkout = names.index("Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})")
+    assert checkout < call
+    with_block = steps[checkout]["with"]
+    assert with_block["ref"] == "${{ job.workflow_sha }}" and with_block["path"] == ".tap-ci-actions"
+    assert with_block["persist-credentials"] is False and with_block["sparse-checkout"] == ".github/actions"
+    assert steps[call]["with"] == {
+        "harness-repo": "${{ inputs.harness_repo }}",
+        "harness-sha": "${{ needs.conformance.outputs.harness_sha }}",
+        "build-attempts": "3",
+    }
+    walk = steps[names.index("Walk the plugin's own closure (CycloneDX)")]["run"]
+    assert "rm -rf .tap-ci-tooling .tap-ci-actions" in walk, "gone before the plugin's tests run"
+
+
+def test_every_web_image_caller_states_its_attempt_count_and_none_pulls_by_tag() -> None:
+    """D9: one way to load the web image. Every lane calls the shared action with its own count,
+    and no workflow pulls tap-web itself (the pre-D9 core copy pulled `:sha-<short>` by tag, unverified)."""
+    callers = 0
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job in (_load(path).get("jobs") or {}).values():
+            for step in _steps(job):
+                if str(step.get("uses", "")).endswith(".github/actions/ci-web-image"):
+                    callers += 1
+                    assert str((step.get("with") or {}).get("build-attempts")) in {"1", "2", "3"}, path.name
+                run = str(step.get("run", ""))
+                assert not ("docker pull" in run and "tap-web" in run), f"{path.name}: pulls tap-web by itself"
+    assert callers >= 5, callers
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-15")
+def test_the_pull_verifies_provenance_for_the_harness_sha_and_pulls_by_digest() -> None:
+    steps = _build_job_steps()
+    step = steps[[s.get("name", "") for s in steps].index(PULL_STEP)]
+    assert step["env"]["HARNESS_SHA"] == "${{ steps.decide.outputs.sha }}"
+    assert step["env"]["HARNESS_REPO"] == "${{ inputs.harness-repo }}"
     run = step["run"]
     assert "${{" not in run, "the body must take env: values only"
     for flag in (
@@ -707,9 +773,7 @@ def test_no_secret_is_written_into_the_tree_before_the_image_exists() -> None:
     """`COPY . .` takes the whole tree, so a PAT written before the build would land in an image
     layer and in the GitHub Actions cache export."""
     steps, names = _boot_steps()
-    last_image_step = max(
-        i for i, step in enumerate(steps) if _uses(step, "docker/build-push-action@") or step.get("id") == "prebuilt"
-    )
+    last_image_step = _web_image_call(steps)
     for name in ("Prepare secrets root", "Wire read-only plugins PAT"):
         assert last_image_step < names.index(name) < names.index("Boot the plugin profile"), name
 
@@ -733,8 +797,8 @@ exit "${STUB_GH_RC:-0}"
 
 def _run_pull(tmp_path: Path, dockerfile: str = "ARG TAP_FIPS=1\n", **overrides: str) -> tuple[str, str, list[str]]:
     """Run the pull step's own body under stub docker/gh; return (output, summary, calls)."""
-    steps, names = _boot_steps()
-    body = str(steps[names.index(PULL_STEP)]["run"])
+    steps = _build_job_steps()
+    body = str(steps[[s.get("name", "") for s in steps].index(PULL_STEP)]["run"])
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, source in (("docker", _PULL_DOCKER_STUB), ("gh", _PULL_GH_STUB)):
@@ -746,6 +810,7 @@ def _run_pull(tmp_path: Path, dockerfile: str = "ARG TAP_FIPS=1\n", **overrides:
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
         "HARNESS_REPO": "unified-systems-com/tap",
         "HARNESS_SHA": _HARNESS_SHA,
+        "SKIP_REASON": "",
         "GH_TOKEN": "stub",
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_OUTPUT": str(out),
@@ -755,7 +820,7 @@ def _run_pull(tmp_path: Path, dockerfile: str = "ARG TAP_FIPS=1\n", **overrides:
         "STUB_GH_RC": "0",
     }
     env.update(overrides)
-    result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed workflow step's own body under stub docker/gh IS the test; argv list, no shell, PATH is a temp stub dir
+    result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed action step's own body under stub docker/gh IS the test; argv list, no shell, PATH is a temp stub dir
         ["bash", "-c", body], env=env, cwd=tmp_path, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -786,6 +851,7 @@ def test_a_verified_image_is_pulled_by_the_digest_of_the_bytes_served(tmp_path: 
         ({"STUB_INDEX_BYTES": ""}, "no image is published"),
         ({"HARNESS_REPO": "someone/tap"}, "only unified-systems-com/tap"),
         ({"HARNESS_SHA": "main"}, "not a full commit SHA"),
+        ({"HARNESS_SHA": "", "SKIP_REASON": "image inputs changed vs origin/main"}, "image inputs changed"),
     ],
 )
 def test_anything_short_of_a_verified_image_builds_and_pulls_nothing(
@@ -805,13 +871,59 @@ def test_a_harness_whose_dockerfile_builds_another_fips_posture_is_not_swapped(t
     assert calls == []
 
 
+def _run_decide(tmp_path: Path, *, harness_sha: str, change_inputs: bool) -> dict[str, str]:
+    """Run the decide step's own body in a throwaway repo whose `origin` is a second repo."""
+    if shutil.which("git") is None:
+        pytest.skip("no git on this interpreter's host")
+    steps = _build_job_steps()
+    body = str(next(s for s in steps if s.get("id") == "decide")["run"])
+    origin, work = tmp_path / "origin", tmp_path / "work"
+    git = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"}
+    base_env = {**os.environ, **git, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def run(*args: str, cwd: Path) -> str:
+        return subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — git in a temp repo; argv list, no shell
+            list(args), cwd=cwd, env=base_env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    origin.mkdir(parents=True)
+    run("git", "init", "-q", "-b", "main", cwd=origin)
+    (origin / "Dockerfile").write_text("ARG TAP_FIPS=1\n", encoding="utf-8")
+    run("git", "add", ".", cwd=origin)
+    run("git", "commit", "-qm", "base", cwd=origin)
+    main_sha = run("git", "rev-parse", "HEAD", cwd=origin)
+    run("git", "clone", "-q", str(origin), str(work), cwd=tmp_path)
+    (work / ("Dockerfile" if change_inputs else "app.py")).write_text("changed\n", encoding="utf-8")
+    run("git", "add", ".", cwd=work)
+    run("git", "commit", "-qm", "pr", cwd=work)
+    out = tmp_path / "out"
+    env = {**base_env, "HARNESS_SHA": harness_sha, "GITHUB_OUTPUT": str(out)}
+    subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed action step's own body IS the test; argv list, no shell
+        ["bash", "-c", body], cwd=work, env=env, check=True, capture_output=True, text=True
+    )
+    values = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    values["main_sha"] = main_sha
+    return values
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-15")
+def test_a_core_lane_tries_origin_mains_image_only_when_the_image_inputs_are_unchanged(tmp_path: Path) -> None:
+    """No harness-sha (the core lanes): the FULL origin/main SHA, verified like any other, else a build."""
+    same = _run_decide(tmp_path / "same", harness_sha="", change_inputs=False)
+    assert same["sha"] == same["main_sha"] and same["skip"] == ""
+    changed = _run_decide(tmp_path / "changed", harness_sha="", change_inputs=True)
+    assert changed["sha"] == "" and changed["skip"] == "image inputs changed vs origin/main"
+    named = _run_decide(tmp_path / "named", harness_sha=_HARNESS_SHA, change_inputs=True)
+    assert named["sha"] == _HARNESS_SHA and named["skip"] == "", "a named harness is never second-guessed"
+
+
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-15")
 def test_the_secrets_root_is_cleared_before_the_image_and_filled_after() -> None:
     """Nothing at tap_secrets/ may be in the build context, whether pulled or built (the build context is `.`):
     the clear runs before the image step, and the root is created and the PAT written only after it."""
     steps, names = _boot_steps()
     clear = names.index("Clear the secrets root before the image")
-    image = names.index("Pull the published web image for the harness SHA (provenance-verified)")
+    image = _web_image_call(steps)
     prepare = names.index("Prepare secrets root")
     assert clear < image < prepare
     run = steps[clear]["run"]
