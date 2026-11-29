@@ -10,8 +10,9 @@ them unchanged. None of them writes, and none caps or pages what it reads: pagin
   failure streak (-web-5). Only full runs count: a self-test-only job is a readiness probe, not a
   run of the configuration's work. A start refused at a limit (`overlap_refused`) never ran, so it
   is not the last run, does not add to the streak and does not reset it (owner ruling 2026-11-27).
-  The streak is the number of failed runs that ended after the last success, in the order the runs
-  ended; a run still in flight neither adds to it nor resets it.
+  Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c):
+  the streak is the number of failed runs enqueued after the last success, whenever each finished;
+  a run still in flight neither adds to it nor resets it (Q28d).
 - `runs_of_configuration` / `configuration_revisions`: the runs that used a configuration, each with
   the revision it pinned, and the configuration's history rows (-web-1).
 - `configuration_state(s)`: valid, contradictory, awaiting migration, newer than the code (-web-1,
@@ -34,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from django.db.models import Count, F, IntegerField, OuterRef, QuerySet, Subquery, Value
+from django.db.models import Count, F, IntegerField, OuterRef, Q, QuerySet, Subquery, Value
 from django.db.models.functions import Coalesce
 
 from tap_cares.models import (
@@ -76,6 +77,8 @@ class RunStatusSummary:
     `last_run_status` is the job's stored status: a collection job's READY / RUNNING / FAILED /
     SUCCESSFUL, an emission job's running / complete / failed / abandoned. `component_kind` says
     which. Every field but the id, the kind and the streak is None until a run of that kind exists.
+    Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c);
+    `last_success_at` is the `finished_at` of the latest-enqueued successful run.
     """
 
     configuration_id: uuid.UUID
@@ -142,11 +145,7 @@ def _kinds_of(config_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
 def _admitted_runs(kind: str) -> Any:
     """Jobs of `kind` that ran: admitted (not refused at a limit) full runs."""
     model, _, _, self_test_only = _KINDS[kind]
-    return (
-        model.objects.filter(refusal_reason="")
-        .exclude(run_mode=self_test_only)
-        .annotate(ended=Coalesce("finished_at", "enqueued_at"))
-    )
+    return model.objects.filter(refusal_reason="").exclude(run_mode=self_test_only)
 
 
 def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, RunStatusSummary]:
@@ -169,16 +168,20 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
     runs = _admitted_runs(kind)
     successes = runs.filter(status__in=success)
     failures = runs.filter(status__in=failure)
-    by_end = ("-ended", "-entity_id")
+    # One order for all three (owner ruling 2026-11-29, cares-config Q28c): enqueued_at, then entity id.
     by_start = ("-enqueued_at", "-entity_id")
+    after_success = Q(enqueued_at__gt=OuterRef("success_enqueued")) | Q(
+        enqueued_at=OuterRef("success_enqueued"), entity_id__gt=OuterRef("success_id")
+    )
     rows = (
         RunConfiguration.all_objects.filter(entity_id__in=config_ids)
         .annotate(
-            success_id=latest(successes, "entity_id", by_end),
-            success_at=latest(successes, "ended", by_end),
+            success_id=latest(successes, "entity_id", by_start),
+            success_enqueued=latest(successes, "enqueued_at", by_start),
+            success_at=latest(successes, "finished_at", by_start),
         )
         .annotate(
-            streak_after=count(failures.filter(ended__gt=OuterRef("success_at"))),
+            streak_after=count(failures.filter(after_success)),
             streak_all=count(failures),
         )
         .values("entity_id", "success_id", "success_at", "streak_after", "streak_all")
@@ -204,7 +207,7 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
             last_run_job_id=lr["run_id"],
             last_run_status=lr["run_status"],
             last_run_enqueued_at=lr["run_enqueued"],
-            failure_streak=int(row["streak_after"] if row["success_at"] is not None else row["streak_all"]),
+            failure_streak=int(row["streak_after"] if row["success_id"] is not None else row["streak_all"]),
         )
     return out
 
@@ -214,7 +217,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@a6d3bce54635/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@859af3a12691/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
