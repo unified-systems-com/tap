@@ -58,52 +58,35 @@ jobs:
         with:
           persist-credentials: false
       - name: Provide empty secrets root
-        run: |
-          rm -f tap_secrets
-          mkdir -p tap_secrets
-      # The lane writes into the bind-mounted checkout (boot record, pytest caches, lane
-      # summary) and into the uv_cache volume. On Linux those writes are refused unless
-      # the container uid owns the path — and THIS lane builds the image when the Dockerfile
-      # inputs change (.github/actions/ci-web-image is pull-first, build-fallback), so it is
-      # running the image that declares `USER nonroot`. Compose defaults the override to
-      # EMPTY on purpose, so stacks pulling the older published image still work; a lane on a
-      # freshly-built image has to opt in. See req-tap-serving-unprivileged.
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
       - name: Align the container uid with the runner (built image runs as nonroot)
-        run: |
-          # Fail closed if the runner is uid 0. Compose `user:` overrides the image
-          # USER, so TAP_USER=0:0 would hand the web container back the root this
-          # PR removes — and these lanes call compose directly, not through
-          # scripts/dc, so its refusal never sees them. GitHub-hosted ubuntu-*
-          # runners are uid 1001 (verified), but that is a property of the runner
-          # image, not of this file. Raised by the Grok seat on PR# 759 - tap.
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ci-container-uid
 
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: this lane's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
+      # `manage.py health` gates on readiness, including the critical `migrations` probe
+      # (tap_health): the DB can be reachable while the entrypoint's migrate is still applying
+      # migrations (createcachetable precedes migrate), and acting then races the half-applied
+      # schema (the plugin-loading flake). The migrations probe makes health red until migrate is
+      # fully applied, so the shared wait waits correctly.
       - name: Boot the core_dev profile
-        run: |
-          docker compose --env-file .env up -d
-          ok=0
-          for i in $(seq 1 200); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel)"; docker compose --env-file .env logs web; exit 1
-            fi
-            # `manage.py health` gates on readiness, including the critical `migrations`
-            # probe (tap_health): the DB can be reachable while the entrypoint's migrate is
-            # still applying migrations (createcachetable precedes migrate), and acting then
-            # races the half-applied schema (the plugin-loading flake). The migrations probe
-            # makes health red until migrate is fully applied, so this waits correctly.
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy + migrations applied after ~$((i * 3))s"; ok=1; break
-            fi
-            sleep 3
-          done
-          [ "$ok" = 1 ] || { echo "::error::web not healthy / migrations not applied in time"; docker compose --env-file .env logs web | tail -100; exit 1; }
+        uses: ./.github/actions/ci-boot-wait
+        with:
+          up: "true"
+          until: readiness
+          # 10 minutes polled every 3 s (200 polls): this lane's bound before D9 (tap#1421).
+          timeout-minutes: "10"
+          interval-seconds: "3"
+          failure-log-lines: "100"
+          timeout-message: "web not healthy / migrations not applied in time"
+          ready-note: "(migrations applied)"
       - name: Run boot with a throwaway admin (auth phase)
         # The entrypoint migrates + serves but never runs `manage.py boot`, so the stack
         # has ZERO users until this step. The DJANGO_SUPERUSER_* env path is the canonical

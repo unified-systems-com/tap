@@ -70,6 +70,16 @@ concurrency:
   group: product-lines-${{ github.ref }}
   cancel-in-progress: true
 
+# The PR's AUTHENTICATED author identity, for the dco, issue-link, title and opened-by checks: the
+# allowlisted numeric id plus the account type are what the bot exemption keys on
+# (scripts/pr_bot_identity.py, tap#335), never a commit's author string; the login rides along
+# for the diagnostic line only. Set once here (tap#1421) instead of on each of those four steps.
+# All three are empty on a schedule, dispatch or merge_group run, so nothing is exempt there.
+env:
+  PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+  PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+  PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+
 jobs:
   # Classify the diff into a tier; every lane below gates on it.
   # NOTE: since 2026-08-08 every plugin repo is PUBLIC on unified-systems-com, so the
@@ -174,10 +184,6 @@ jobs:
       # contributor can set to "renovate[bot]" (tap#335). All three values are empty on a
       # merge_group event, so nothing is exempt there.
       - name: Check Signed-off-by trailers
-        env:
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           git fetch origin main --quiet
           scripts/check-dco --pr-author-id "$PR_AUTHOR_ID" --pr-author-type "$PR_AUTHOR_TYPE" \
@@ -192,10 +198,6 @@ jobs:
       # mutable string. All three are empty on a merge_group event, so nothing is
       # exempt there. The login rides along for the diagnostic line only.
       - name: Check issue-link trailers
-        env:
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: >-
           scripts/check-issue-link --pr-author-id "$PR_AUTHOR_ID" --pr-author-type "$PR_AUTHOR_TYPE"
           --pr-author "$PR_AUTHOR" origin/main
@@ -215,12 +217,10 @@ jobs:
       # black's py314 target actively rewrites the parenthesized form back, so
       # down-leveling the source is not an option). The runner's system python is
       # older; give this stdlib-only scan the interpreter the codebase is written for.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # Derived, never authored twice: resolve the interpreter from the same
-          # requires-python that governs the container build (pyproject.toml), so the
-          # runner can never drift from the container again.
-          python-version-file: "pyproject.toml"
+      # Derived, never authored twice: the interpreter comes from the same requires-python
+      # that governs the container build (pyproject.toml), so the runner can never drift from
+      # the container again. The one setup step lives in .github/actions/setup-repo-python.
+      - uses: ./.github/actions/setup-repo-python
       - name: Check referenced RIDs resolve
         run: scripts/check-rids
 
@@ -252,15 +252,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: "pyproject.toml"
+      - uses: ./.github/actions/setup-repo-python
       - name: Check PR title names its session
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: >-
           scripts/check-pr-title --title "$PR_TITLE" --pr-author-id "$PR_AUTHOR_ID"
           --pr-author-type "$PR_AUTHOR_TYPE" --pr-author "$PR_AUTHOR"
@@ -275,9 +270,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           PR_BODY="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""')"
           export PR_BODY
@@ -290,9 +282,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: "pyproject.toml"
+      - uses: ./.github/actions/setup-repo-python
       - name: Every git plugin pin names a commit its tag still points at
         run: python3 -m tap.git_pin --check boot/*.boot.json
 
@@ -385,39 +375,31 @@ jobs:
         with:
           persist-credentials: false
       - name: Provide empty secrets root
-        run: |
-          rm -f tap_secrets
-          mkdir -p tap_secrets
-      # Same reason and same refusal as core-ci.yml's lanes (req-tap-serving-unprivileged).
+        uses: ./.github/actions/ci-secrets-root
+        with:
+          mode: create
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
       - name: Align the container uid with the runner (built image runs as nonroot)
-        run: |
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ci-container-uid
       - name: Provide web image (pull published when inputs unchanged, else build)
         uses: ./.github/actions/ci-web-image
+        with:
+          # One attempt: this lane's count before D9 (tap#1421), kept as is.
+          build-attempts: "1"
       - name: Boot core_ci with the real migrations from zero
-        run: |
-          docker compose --env-file .env up -d
-          ok=0
-          for i in $(seq 1 600); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log): a migration no longer applies from zero?"
-              docker compose --env-file .env logs web; exit 1
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy after ~$((i * 3))s (migrated from zero)"; ok=1; break
-            fi
-            sleep 3
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::web did not become healthy within the timeout"
-            docker compose --env-file .env logs web | tail -150; exit 1
-          fi
-          docker compose --env-file .env logs web | grep -E 'schema_from_models = |Running database migrations' || true
+        uses: ./.github/actions/ci-boot-wait
+        with:
+          up: "true"
+          until: readiness
+          # 30 minutes polled every 3 s (600 polls): this job's bound before D9 (tap#1421).
+          timeout-minutes: "30"
+          interval-seconds: "3"
+          failure-log-lines: "150"
+          abort-hint: "a migration no longer applies from zero?"
+          ready-note: "(migrated from zero)"
+      - name: Show which schema road the boot took
+        run: docker compose --env-file .env logs web | grep -E 'schema_from_models = |Running database migrations' || true
       - name: Parity — model-built and shallow-reload migrated databases equal a stock-migrated one
         run: docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python -m tap.schema_parity'
       - name: Dump web logs on failure
@@ -551,80 +533,33 @@ jobs:
 
   # The nightly's owner issue (tap#791, req-dev-validation-product-line-lanes-12). A red run
   # nobody hears about is the failure tap#791 describes, one level up — so a red `gate` on
-  # the nightly files or updates ONE open issue, and the next green nightly closes it.
-  # Modelled on the plugin nightlies' "Nightly red vs core main" job
-  # (tap-plugin-github-core .github/workflows/nightly.yml), with three differences:
-  #   - the open-issue listing passes `--limit` and FAILS if it hits it, because a truncated
-  #     listing reads as "no issue yet" and files a duplicate;
-  #   - the issue is matched by author (the Actions bot) AND a hidden marker in its body,
-  #     never by title: anyone can open an issue with this title, and closing theirs — or
-  #     commenting on it — on a green night is a write this job must not be steerable into;
-  #   - a `concurrency` group, so two runs (a slow nightly and a dispatch) cannot each see
-  #     no issue and both file one.
+  # the nightly files or updates ONE open issue, and the next green nightly closes it. The job
+  # body is `owner-issue.yml`, shared with the plugin nightlies (tap#1421): it finds the issue by
+  # author and a hidden marker, never by title, refuses a listing that hit its limit, exits on a
+  # fork, and holds `issues: write` in one inline script that checks out nothing.
   #
   # Deliberately OUTSIDE `gate` and after it: it reports gate's verdict, so it cannot be one of
   # gate's inputs, and it runs only on `schedule` — a PR or dispatch never files anything
   # (test_product_lines_gate.py holds the exemption to exactly this job, and exactly this shape).
-  # Its token is `issues: write` and nothing else, and it checks out no repository code: every
-  # value it writes is fixed text, the run URL and gate's result, so nothing in the tree under
-  # test can reach the write.
   owner-issue:
     name: file or close the nightly owner issue
     needs: [gate]
     if: always() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       issues: write
-    concurrency:
-      group: product-lines-owner-issue
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GATE_RESULT: ${{ needs.gate.result }}
-      TITLE: "Nightly red: tap main"
-      MARKER: "<!-- tap-nightly-main-owner-issue -->"
-      ASSIGNEE: notgeorge   # the first CODEOWNERS default owner (.github/CODEOWNERS `*`)
-      LIMIT: "1000"
-    steps:
-      - name: Red main files or updates one issue; green main closes it
-        run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          # `gh issue list` reports the Actions bot as `app/github-actions` (the REST API says
-          # `github-actions[bot]`). Author AND marker: either alone is forgeable or shared.
-          listed="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit "$LIMIT" \
-            --json number,author,body)"
-          count="$(jq 'length' <<<"$listed")"
-          if [ "$count" -ge "$LIMIT" ]; then
-            echo "::error::$count open issues reached --limit $LIMIT; the owner issue may be past it — refusing to guess"
-            exit 1
-          fi
-          existing="$(jq -r --arg m "$MARKER" '[.[] | select(.author.login == "app/github-actions"
-            and .author.is_bot == true and ((.body // "") | contains($m)))] | sort_by(.number) | .[0].number // empty' \
-            <<<"$listed")"
-          case "$GATE_RESULT" in
-            success)
-              if [ -n "$existing" ]; then
-                gh issue close "$existing" --repo "$GITHUB_REPOSITORY" --comment "Green again on main: $run_url"
-              fi
-              echo "nightly on main: green"
-              ;;
-            failure)
-              if [ -n "$existing" ]; then
-                gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still red: $run_url"
-              else
-                body="$(printf '%s\n\n%s\n\n%s\n' \
-                  "The nightly \`product-lines\` run against \`main\` finished with \`gate\` = **failure**: $run_url" \
-                  "Every PR is tested against its own merge ref; this run tests main's own content, so a red here is usually two changes that were green apart, or a baseline that drifted on main. Fix it on main. This issue is updated by each red nightly and closed by the next green one (tap#791)." \
-                  "$MARKER")"
-                gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body" --assignee "$ASSIGNEE"
-              fi
-              echo "::error::nightly on main: gate finished '$GATE_RESULT' — see $run_url"
-              ;;
-            *)
-              # cancelled or skipped: the run proved nothing either way, so the issue neither
-              # opens nor closes. Said loudly, so a nightly that keeps getting cancelled shows.
-              echo "::warning::nightly on main: gate finished '$GATE_RESULT'; owner issue left as it was"
-              ;;
-          esac
+    uses: ./.github/workflows/owner-issue.yml
+    with:
+      result: ${{ needs.gate.result }}
+      title: "Nightly red: tap main"
+      marker: "<!-- tap-nightly-main-owner-issue -->"
+      assignee: notgeorge   # the first CODEOWNERS default owner (.github/CODEOWNERS `*`)
+      concurrency_group: product-lines-owner-issue
+      subject: "nightly on main"
+      headline: "The nightly `product-lines` run against `main` (`gate`)"
+      explanation: >-
+        Every PR is tested against its own merge ref; this run tests main's own content, so a red
+        here is usually two changes that were green apart, or a baseline that drifted on main. Fix
+        it on main. This issue is updated by each red nightly and closed by the next green one
+        (tap#791).
+      # Before D9 this job reported a red night without failing itself; kept so.
+      fail_on_red: false

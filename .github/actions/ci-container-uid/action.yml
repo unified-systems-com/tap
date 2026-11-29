@@ -1,0 +1,28 @@
+# Align the web container's uid with the runner's — written once (tap#1421, D9; six copies before).
+#
+# The lanes write into the bind-mounted checkout (boot record, pytest caches, lane summary) and
+# into the uv cache. On Linux those writes are refused unless the container uid owns the path,
+# and the image declares `USER nonroot` (req-tap-serving-unprivileged). Compose defaults the
+# override to EMPTY on purpose, so stacks pulling an older published image still work; a CI
+# lane has to opt in, which is exporting TAP_USER=<runner uid>:0 for the rest of the job.
+#
+# Fail closed if the runner is uid 0. Compose `user:` overrides the image USER, so TAP_USER=0:0
+# would hand the web container back the root the non-root image removed — and these lanes call
+# compose directly, not through scripts/dc, so its refusal never sees them. GitHub-hosted
+# ubuntu-* runners are uid 1001 (verified), but that is a property of the runner image, not of
+# any workflow file. Raised by the Grok seat on PR# 759 - tap.
+name: ci-container-uid
+description: "Export TAP_USER=<runner uid>:0 for the job, refusing a uid-0 runner."
+
+runs:
+  using: composite
+  steps:
+    - name: Align the container uid with the runner (the image runs as nonroot)
+      shell: bash
+      run: |
+        uid="$(id -u)"
+        if [ "$uid" -eq 0 ]; then
+          echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
+          exit 1
+        fi
+        echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"

@@ -1,0 +1,117 @@
+# Bring a CI compose stack up and wait on it — the ONE boot and health-poll loop (tap#1421, D9).
+#
+# Every lane that boots a stack polled it the same way, written out six times: fail at once on
+# the `TAP-ABORT:` sentinel in the web log (the entrypoint's refusal, printed with the reason),
+# and otherwise run `manage.py health --set readiness` inside the web container until it passes,
+# dumping the log tail when the time runs out. `health` gates on readiness including the
+# critical `migrations` probe, so it is red until the entrypoint's migrate is fully applied.
+#
+# `uv run --no-sync`, always: the poll runs while pre-boot is installing plugins into the venv,
+# and a syncing `uv run` there can rewrite the venv under it (PR 1219 review). Before D9 three
+# of the copies (core-ci, api-fuzz, product-health) synced.
+#
+# THE TIME LIMITS ARE THE CALLER'S. Each copy had its own bound (from 10 to 30 minutes, or the
+# job's own timeout) and poll interval, so both are required inputs: every caller passes the
+# value it had, and choosing one is George's call, not this file's. The loop runs
+# timeout-minutes * 60 / interval-seconds polls, which must divide exactly.
+#
+# `until`:
+#   readiness        the stack answers readiness (every lane).
+#   migrate-started  pre-boot has installed the plugins — the entrypoint's
+#                    `==> Running database migrations` line — or the stack is already ready,
+#                    for a harness that never prints it (plugin-ci, which runs the fast set
+#                    and starts the test-DB template build during the migrate).
+#
+# The job's COMPOSE_FILE, and any boot settings (TAP_BOOT_PROFILE, ...) set as `env:` on the
+# calling step, reach `docker compose` here.
+name: ci-boot-wait
+description: "Optionally `docker compose up -d`, then poll the web container until it is ready (or pre-boot is done), failing fast on TAP-ABORT."
+
+inputs:
+  up:
+    description: "'true' runs `docker compose --env-file .env up -d` first; 'false' only waits."
+    required: true
+  until:
+    description: "'readiness' or 'migrate-started' (see the header)."
+    required: true
+  timeout-minutes:
+    description: "How long to poll before failing. Required: each caller keeps its own bound."
+    required: true
+  interval-seconds:
+    description: "Seconds between polls. Required: each caller keeps its own interval."
+    required: true
+  failure-log-lines:
+    description: "How many lines of the web log to print when the time runs out."
+    required: true
+  abort-hint:
+    description: "Appended to the TAP-ABORT error, e.g. what this lane's abort usually means."
+    required: false
+    default: ""
+  timeout-message:
+    description: "The error printed when the time runs out."
+    required: false
+    default: "web did not become healthy within the timeout"
+  ready-note:
+    description: "Appended to the 'healthy after' line."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Boot and wait (${{ inputs.until }})
+      shell: bash
+      env:
+        UP: ${{ inputs.up }}
+        UNTIL: ${{ inputs.until }}
+        TIMEOUT_MIN: ${{ inputs.timeout-minutes }}
+        INTERVAL: ${{ inputs.interval-seconds }}
+        LOG_LINES: ${{ inputs.failure-log-lines }}
+        ABORT_HINT: ${{ inputs.abort-hint }}
+        TIMEOUT_MESSAGE: ${{ inputs.timeout-message }}
+        READY_NOTE: ${{ inputs.ready-note }}
+      run: |
+        set -uo pipefail
+        is_int() { printf '%s' "$1" | grep -Eqx '[1-9][0-9]*'; }
+        for pair in "timeout-minutes=$TIMEOUT_MIN" "interval-seconds=$INTERVAL" "failure-log-lines=$LOG_LINES"; do
+          is_int "${pair#*=}" || { echo "::error::ci-boot-wait: ${pair%%=*} must be a whole number above 0, got '${pair#*=}'"; exit 1; }
+        done
+        if [ $(( TIMEOUT_MIN * 60 % INTERVAL )) -ne 0 ]; then
+          echo "::error::ci-boot-wait: ${TIMEOUT_MIN} min is not a whole number of ${INTERVAL}s polls"; exit 1
+        fi
+        case "$UNTIL" in readiness|migrate-started) ;; *) echo "::error::ci-boot-wait: until must be readiness or migrate-started, got '$UNTIL'"; exit 1 ;; esac
+        case "$UP" in
+          true) docker compose --env-file .env up -d || exit 1 ;;
+          false) ;;
+          *) echo "::error::ci-boot-wait: up must be true or false, got '$UP'"; exit 1 ;;
+        esac
+        polls=$(( TIMEOUT_MIN * 60 / INTERVAL ))
+        ready() {
+          docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python manage.py health --set readiness' >/dev/null 2>&1
+        }
+        for i in $(seq 1 "$polls"); do
+          log="$(docker compose --env-file .env logs web 2>/dev/null)"
+          if printf '%s' "$log" | grep -q 'TAP-ABORT:'; then
+            echo "::error::boot aborted (TAP-ABORT sentinel in web log)${ABORT_HINT:+: $ABORT_HINT}"
+            printf '%s\n' "$log"; exit 1
+          fi
+          if [ "$UNTIL" = migrate-started ] && printf '%s' "$log" | grep -q '==> Running database migrations'; then
+            echo "plugins installed after ~$((i * INTERVAL))s; migrate is running"; exit 0
+          fi
+          if ready; then
+            if [ "$UNTIL" = migrate-started ]; then
+              echo "no pre-boot marker in this harness's log; the stack is already healthy"
+            else
+              echo "web healthy after ~$((i * INTERVAL))s${READY_NOTE:+ $READY_NOTE}"
+            fi
+            exit 0
+          fi
+          sleep "$INTERVAL"
+        done
+        if [ "$UNTIL" = migrate-started ]; then
+          echo "::error::pre-boot did not finish within the timeout"
+        else
+          echo "::error::$TIMEOUT_MESSAGE"
+        fi
+        docker compose --env-file .env logs web | tail -n "$LOG_LINES"
+        exit 1

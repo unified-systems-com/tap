@@ -434,8 +434,11 @@ an interpreter-bound tool (`pip`, `build`), or inline code (`-c`, stdin, heredoc
 an exemption covers only the one command holding the interpreter. A setup step protects only
 later steps under the same `if:`, never with `continue-on-error`. The
 escape hatch is a job-level `# guard-allow: req-dev-localexec-runner-interpreter — <reason>`.
-Scope limit, named: workflow YAML only — a script a step calls (`scripts/change-tier`) runs
-its own `python3` and stays the floor's to police.
+A local composite action a job calls (`.github/actions/<name>`) is read through: its steps
+count as the job's own, in place, under the calling step's `if:`, and an action the scan
+cannot read fails closed (tap#1421). Scope limit, named: workflow and action YAML only — a
+script a step calls (`scripts/change-tier`) runs its own `python3` and stays the floor's to
+police.
 
 Deriving the interpreter is only half of it: the source has to name ONE version. An open
 `requires-python = ">=3.14"` lets every resolver take the newest Python it can get, and on

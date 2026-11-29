@@ -51,7 +51,7 @@ on:
         type: string
         default: main
       boot_timeout_minutes:
-        description: "Job timeout. The health-check loop itself polls for up to 900s (90 x 10s) before failing the step."
+        description: "Job timeout. The health-check loop itself polls for up to 15 minutes (90 x 10s) before failing the step."
         required: false
         type: number
         default: 20
@@ -79,6 +79,19 @@ jobs:
           persist-credentials: false
           path: _product
 
+      # The shared CI actions (.github/actions/, tap#1421) come from THIS workflow's own commit:
+      # a product repository pins `product-health.yml@<sha>`, and a bare `./.github/actions/<name>`
+      # would resolve in the harness checkout at `harness_ref`, which may predate the action.
+      - name: Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.harness_repo }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          path: .tap-ci-actions
+          sparse-checkout: .github/actions
+          sparse-checkout-cone-mode: false
+
       # No dev-workspace derivation, no editable flip: this boots the profile exactly
       # as the product committed it, self included — the question is whether the
       # REAL, PINNED composition still boots against current core, not whether an
@@ -94,47 +107,37 @@ jobs:
           cp "$src" "boot/$SLUG.boot.json"
           echo "staged $src as the boot profile '$SLUG'"
 
-      # The published image runs as USER nonroot (req-tap-serving-unprivileged) and
-      # writes into the .:/app bind mount; on Linux that needs the container uid to
-      # own the path. Same alignment plugin-ci.yml's boot-and-test job does.
-      - name: Align the container uid with the runner
-        run: |
-          uid="$(id -u)"
-          if [ "$uid" -eq 0 ]; then
-            echo "::error::Runner is uid 0; TAP_USER=0:0 would defeat the non-root image. Refusing."
-            exit 1
-          fi
-          echo "TAP_USER=$uid:0" >> "$GITHUB_ENV"
+      # The container writes into the bind-mounted checkout as the runner's uid, never as root
+      # (req-tap-serving-unprivileged); the reason and the uid-0 refusal live in the action.
+      - name: Align the container uid with the runner (the published image runs as nonroot)
+        uses: ./.tap-ci-actions/.github/actions/ci-container-uid
 
       - name: Boot the product's profile against the currently-published image
+        uses: ./.tap-ci-actions/.github/actions/ci-boot-wait
         env:
           TAP_WEB_IMAGE: ghcr.io/unified-systems-com/tap-web:latest
           TAP_DB_IMAGE: ghcr.io/unified-systems-com/tap-db:latest
           TAP_BOOT_PROFILE: ${{ inputs.product_slug }}
           TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
+        with:
+          up: "true"
+          until: readiness
+          # 15 minutes polled every 10 s (90 polls): this workflow's bound before D9 (tap#1421).
+          timeout-minutes: "15"
+          interval-seconds: "10"
+          failure-log-lines: "150"
+          # An input, not spliced into a script: the action hands it to its shell through env.
+          timeout-message: "product '${{ inputs.product_slug }}' did not become healthy within the timeout, booting ghcr.io/unified-systems-com/tap-web:latest"
+
+      - name: Summary
+        env:
+          TAP_BOOT_PROFILE: ${{ inputs.product_slug }}
           # Caller-supplied values reach the shell as env, never spliced into the script
           # (the ${{ }} form inside `run:` is expanded before the shell parses it, which
           # is a command-injection footgun for anything but a hardcoded literal).
           PRODUCT_REPO: ${{ inputs.product_repo || github.repository }}
           HARNESS_REF: ${{ inputs.harness_ref }}
         run: |
-          docker compose --env-file .env up -d
-          ok=0
-          for i in $(seq 1 90); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log)"
-              docker compose --env-file .env logs web; exit 1
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy after ~$((i * 10))s"; ok=1; break
-            fi
-            sleep 10
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::product '$TAP_BOOT_PROFILE' did not become healthy within the timeout, booting ghcr.io/unified-systems-com/tap-web:latest"
-            docker compose --env-file .env logs web | tail -150
-            exit 1
-          fi
           {
             printf '### product-health — %s\n' "$TAP_BOOT_PROFILE"
             printf 'Booted `%s` (%s) against `ghcr.io/unified-systems-com/tap-web:latest` (core @ %s): healthy.\n' \
