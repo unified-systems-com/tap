@@ -10,8 +10,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/grid-fixtures-tap",
-          "rev": "b9618c0107a8bc42ecf20c17e782d75582b5f4b6",
-          "commit": "b9618c0107a8bc42ecf20c17e782d75582b5f4b6"
+          "rev": "v0.4.0",
+          "commit": "bc89d837a0e11d59fd1d805bf42845bc1f92295a"
         },
         "note": "Fixture: the neutral grid_fixtures__* vocabulary the core suites build fixtures from (tap.plugin_testing.BASELINE_PLUGIN_SLUGS)."
       },
@@ -21,8 +21,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/gryphon-playground-tap",
-          "rev": "1f2a325af35feb759f297dd777f06177a8389750",
-          "commit": "1f2a325af35feb759f297dd777f06177a8389750"
+          "rev": "v0.7.0",
+          "commit": "281afcb598415936007f60e2b85b5f515c4604c2"
         },
         "note": "Fixture: the Gridkin scenario corpus + harness that exercise the Gryphon query language; owns no types, depends_on grid_fixtures."
       },
@@ -45,7 +45,7 @@
         "plugin": "grid_fixtures",
         "bundle": "run_configuration",
         "enabled": true,
-        "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures is pinned to its run-configuration cut-over commit until a release carries it."
+        "note": "The cold-boot canary's one not-configurable run configuration: the gate's collector:cycle fires the canary, which cannot run without it (req-tap-cares-runconfig-selection-2). grid_fixtures carries it from v0.4.0, its TAP 0.6.0 reset release."
       },
       {
         "type": "seed-plugin",
