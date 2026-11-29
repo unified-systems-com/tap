@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, cast
 
 import pytest
+from django import forms as django_forms
 
 from tap_cares.collectors import CollectorBase
 from tap_cares.config_form import (
@@ -391,6 +392,16 @@ class TestTypedForm:
         assert "settings__label" in form.errors
         assert "settings__scope__groups__group_ids" in form.errors
         assert "settings__account" in form.errors  # an unchosen enum is not defaulted
+
+    def test_non_finite_numbers_are_refused_on_their_field(self):
+        from tap_cares.config_form import Leaf, _read
+
+        for kind, schema in (("list", {"type": "array", "items": {"type": "number"}}), ("map", {"type": "object"})):
+            leaf = Leaf(("weights",), "settings__weights", kind, schema, True, "number")
+            for text in ("nan", "inf", "-Infinity"):
+                raw = text if kind == "list" else f"a = {text}"
+                with pytest.raises(django_forms.ValidationError, match="finite"):
+                    _read(leaf, raw)
 
     def test_an_unchosen_boolean_is_not_defaulted(self):
         form = _post(self._form_class(), **_TYPED | {"settings__sources__detections": ""})

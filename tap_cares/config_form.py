@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -291,6 +292,8 @@ def _coerce(kind: str, text: str, where: str) -> Any:
             number = float(text)
         except ValueError:
             raise forms.ValidationError(f"{where}: {text!r} is not a number") from None
+        if not math.isfinite(number):
+            raise forms.ValidationError(f"{where}: {text!r} is not a finite number; JSON has no NaN or infinity")
         return int(number) if number.is_integer() and "." not in text and "e" not in text.lower() else number
     return text
 
