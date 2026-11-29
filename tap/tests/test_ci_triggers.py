@@ -120,3 +120,21 @@ def test_a_change_that_cannot_be_measured_fires_everything(repo: Path) -> None:
 def test_the_cli_prints_the_two_outputs_first(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert ci_triggers.main(["--repo", str(repo), "--base", "v0.1.0"]) == 0
     assert capsys.readouterr().out.splitlines()[:2] == ["from_zero=false", "upgrade=false"]
+
+
+@pytest.mark.parametrize("ref", ["--upload-pack=touch /tmp/x", "-c", "a..b", "", "main;rm"])
+def test_a_revision_that_could_be_an_option_or_a_range_is_refused(tmp_path, ref: str) -> None:
+    with pytest.raises(ci_triggers.RevisionError):
+        ci_triggers.triggers(tmp_path, ref)
+
+
+def test_main_refuses_a_bad_revision_with_exit_two(tmp_path, capsys) -> None:
+    assert ci_triggers.main(["--repo", str(tmp_path), "--base=--output=/etc/x"]) == 2
+    assert "not a plain git revision" in capsys.readouterr().err
+
+
+def test_an_unreadable_manifest_fires_the_django_trigger(tmp_path, monkeypatch) -> None:
+    """A failed `git show` is not "no change": a partial clone without the blob must still run."""
+    monkeypatch.setattr(ci_triggers, "_show", lambda repo, ref, path: None)
+    reason = ci_triggers.django_change(tmp_path, "aaaa", "bbbb")
+    assert reason is not None and "could not be read" in reason

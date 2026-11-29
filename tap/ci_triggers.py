@@ -113,21 +113,67 @@ def pyproject_django_requirement(text: str) -> str | None:
     return None
 
 
-def _git(repo: Path, *argv: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # nosec B603 B607 — fixed git argv, refs from the caller's own workflow
-        ["git", "-C", str(repo), *argv], capture_output=True, text=True, check=False
+#: A revision a caller may name: a SHA, a branch or tag name, or one with ``~``/``^``/``@{}``
+#: suffixes. It must start with an alphanumeric, so it can never be read as an option.
+_REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*")
+
+
+class RevisionError(ValueError):
+    """A revision that is not a plain git revision name (it could be read as an option or a path)."""
+
+
+def _revision(ref: str) -> str:
+    if not _REVISION.fullmatch(ref) or ".." in ref:
+        raise RevisionError(f"not a plain git revision: {ref!r}")
+    return ref
+
+
+#: The only options a subcommand here may carry, fixed per subcommand.
+_OPTIONS = {"show": (), "merge-base": (), "diff": ("--name-only",), "ls-tree": ("--name-only",)}
+
+
+def _git(repo: Path, subcommand: str, *revisions: str) -> subprocess.CompletedProcess[str]:
+    """Run one read-only git subcommand on validated revisions only.
+
+    Every revision passes ``_revision`` here, at the sink, and ``--end-of-options`` ends option
+    parsing before them, so no argument can become a flag."""
+    checked = [_revision(r.split(":", 1)[0]) + (":" + r.split(":", 1)[1] if ":" in r else "") for r in revisions]
+    # NOSONAR (S8705) / nosemgrep — the argv is a list literal of fixed tokens plus revisions that
+    # _revision validated just above; shell=False, and --end-of-options stops option parsing.
+    return subprocess.run(  # nosec B603 B607
+        ["git", "-C", str(repo), subcommand, *_OPTIONS[subcommand], "--end-of-options", *checked],
+        capture_output=True,
+        text=True,
+        check=False,
+        shell=False,
     )
 
 
-def _show(repo: Path, ref: str, path: str) -> str:
+def _show(repo: Path, ref: str, path: str) -> str | None:
+    """The file at *ref*; "" when *ref*'s tree has no such path; None when it has one git could not read.
+
+    The tree is consulted first because a partial clone (``filter: blob:none``) holds every tree but
+    not every blob: there an absent blob is a read failure, never an absent file."""
+    listed = _git(repo, "ls-tree", ref, path)
+    if listed.returncode != 0:
+        return None
+    if path not in listed.stdout.splitlines():
+        return ""
     shown = _git(repo, "show", f"{ref}:{path}")
-    return shown.stdout if shown.returncode == 0 else ""
+    return shown.stdout if shown.returncode == 0 else None
 
 
 def django_change(repo: Path, base: str, head: str) -> str | None:
-    """A description of a Django version change between two commits, or None when there is none."""
+    """A description of a Django version change between two commits, or None when there is none.
+
+    Core always has both files, so a read that fails (a partial clone without the blob, a bad ref)
+    is a reason to run, never a "no change": the comparison could not be made (fail-closed)."""
     for path, read in (("uv.lock", lock_django_version), ("pyproject.toml", pyproject_django_requirement)):
-        before, after = read(_show(repo, base, path)), read(_show(repo, head, path))
+        texts = {ref: _show(repo, ref, path) for ref in (base, head)}
+        unread = [ref for ref, text in texts.items() if text is None]
+        if unread:
+            return f"{path} could not be read at {', '.join(unread)}, so its Django version cannot be compared"
+        before, after = read(texts[base] or ""), read(texts[head] or "")
         if before != after:
             return f"the Django version in {path} ({before} -> {after})"
     return None
@@ -140,7 +186,7 @@ def triggers(repo: Path, base: str, head: str = "HEAD", *, scope: str = "core") 
     if merge_base.returncode != 0 or not found_base:
         why = f"no merge base between {base} and {head}: the change cannot be measured, so everything runs"
         return Triggers(from_zero=[why], upgrade=[why])
-    diff = _git(repo, "diff", "--name-only", found_base, head)
+    diff = _git(repo, "diff", found_base, head)
     if diff.returncode != 0:
         why = f"git diff {found_base} {head} failed: the change cannot be measured, so everything runs"
         return Triggers(from_zero=[why], upgrade=[why])
@@ -158,7 +204,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="the repository (default: the working directory)")
     parser.add_argument("--scope", choices=("core", "plugin"), default="core")
     args = parser.parse_args(argv)
-    for line in triggers(args.repo, args.base, args.head, scope=args.scope).lines():
+    try:
+        fired = triggers(args.repo, args.base, args.head, scope=args.scope)
+    except RevisionError as exc:
+        print(f"ci_triggers: {exc}", file=sys.stderr)
+        return 2
+    for line in fired.lines():
         print(line)
     return 0
 
