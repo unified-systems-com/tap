@@ -449,11 +449,11 @@ Initial columns:
 | --- | --- | --- |
 | Name | `Schedule.name` | Row links to `/administrivia/cares/schedule?entity_id=<schedule_entity_id>` |
 | Description | `Schedule.description` | Plain text; gets the dominant horizontal column space, mirroring the collectors table treatment. |
-| Target | `SCHEDULED_TARGET` edge → `RunConfiguration` → the `Collector` it `CONFIGURES`, resolved by `tap_cares.services.schedule_target` | The configuration's name links its page; the collector's name links its detail page. A target that does not resolve renders as a tinted error cell whose title is the resolver's problem line. |
+| Target | `SCHEDULED_TARGET` edge → `RunConfiguration` → the `Collector` or `Emitter` it `CONFIGURES`, resolved by `tap_cares.services.schedule_target` | The configuration's name links its page; a collector's name links its detail page. An emitter target is legitimate (`cares.schedule_emitters`): its name shows unlinked with an "emitter" label (no emitter page exists yet, `req-tap-cares-v0-emitter-14`), with no error pill and no misconfigured tint. A target that does not resolve renders as a tinted error cell whose title is the resolver's problem line. |
 | Cron | `Schedule.cron_expression` | Code-style badge |
 | Enabled | `Schedule.enabled` | `enabled` / `disabled` pill. Disabled rows are tinted the same way non-ready collector rows are tinted today. |
 | Last fire | latest `ScheduleFire.status` + `scheduled_for` | Status pill (TRIGGERED / SKIPPED / FAILED / PENDING) plus the slot timestamp. Blank for schedules with no fires yet. |
-| Active runs | derived count over `Schedule → HAS_FIRED → ScheduleFire → TRIGGERED_JOB → CollectionJob WHERE status IN (READY, RUNNING)` | Displayed `N / max_active_runs` so the operator sees both the current count and the cap. |
+| Active runs | count over `Schedule → HAS_FIRED → ScheduleFire → TRIGGERED_JOB → CollectionJob` and `→ TRIGGERED_EMISSION → EmissionJob`, by core's occupancy predicates (`occupying_statuses`, `live_emission_jobs`, `req-tap-cares-runconfig-concurrency-6`) | Displayed `N / max_active_runs` so the operator sees both the current count and the cap. |
 | Summary | latest `ScheduleFire.summary` | Scheduler-authored one-liner. Truncated; full value in the cell title attribute. |
 
 Row tints:
@@ -468,7 +468,7 @@ The table auto-refreshes via a quiet HTMX GET poll every 5 seconds, same pattern
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-administrivia-schedule-table-1 | All Schedules Listed | Implemented | Table includes every on-grid `Schedule` node. | |
-| req-tap-cares-administrivia-schedule-table-2 | Target Linked | In Development | Each row links the schedule's target run configuration's page and the collector it configures (`req-tap-cares-runconfig-selection-1`). | Under the 0.6 `SCHEDULED_TARGET` (to a `RunConfiguration`) the 0.3 panels showed every schedule as having no target. |
+| req-tap-cares-administrivia-schedule-table-2 | Target Linked | In Development | Each row links the schedule's target run configuration's page and the collector it configures (`req-tap-cares-runconfig-selection-1`); a schedule on an emitter's configuration shows the emitter unlinked and labelled "emitter", and is not marked misconfigured; active runs count emissions (`TRIGGERED_EMISSION`) as well as collections. | Under the 0.6 `SCHEDULED_TARGET` (to a `RunConfiguration`) the 0.3 panels showed every schedule as having no target. |
 | req-tap-cares-administrivia-schedule-table-3 | Last Fire Summarized | Implemented | Table shows the most recent `ScheduleFire` status, slot, and summary for each schedule. | |
 | req-tap-cares-administrivia-schedule-table-4 | Active Runs Visible | Implemented | Active-run count and `max_active_runs` cap are displayed per row. | |
 | req-tap-cares-administrivia-schedule-table-5 | Row Drilldown | Implemented | Clicking a schedule row opens the schedule detail page. | |
@@ -498,7 +498,7 @@ Required sections:
 
 - **Identity** — name, description, entity_id.
 - **Configuration** — `cron_expression`, `enabled`, `enabled_at`, `max_active_runs`, `last_schedule_fired`.
-- **Target** — the run configuration the schedule targets (`SCHEDULED_TARGET`, `req-tap-cares-runconfig-selection-1`) linked to its page, and the collector it configures linked to its detail page, both resolved by `tap_cares.services.schedule_target`. If the target collector has no registered runner, surface a "missing runner" callout. If the target does not resolve, surface the resolver's problem line.
+- **Target** — the run configuration the schedule targets (`SCHEDULED_TARGET`, `req-tap-cares-runconfig-selection-1`) linked to its page, and the collector it configures linked to its detail page, or the emitter it configures shown unlinked with its registry key (an emitter schedule is legitimate, `cares.schedule_emitters`), all resolved by `tap_cares.services.schedule_target`. If the target collector has no registered runner, surface a "missing runner" callout. If the target does not resolve, surface the resolver's problem line.
 - **Fire history** — see [Fire History](#fire-history).
 
 The detail page is read-only in v0, consistent with `req-tap-cares-administrivia-schedule-table-8`. The page also includes a "Back to CARES homepage" link, mirroring the collector detail page footer.
@@ -510,7 +510,7 @@ The detail page is read-only in v0, consistent with `req-tap-cares-administrivia
 | req-tap-cares-administrivia-schedule-detail-1 | Single Schedule Input | Implemented | Page resolves the schedule from a URL-provided `entity_id`. | |
 | req-tap-cares-administrivia-schedule-detail-2 | Identity Block | Implemented | Detail page displays name, description, and entity_id. | |
 | req-tap-cares-administrivia-schedule-detail-3 | Configuration Block | Implemented | Detail page displays cron_expression, enabled, enabled_at, max_active_runs, and last_schedule_fired. | |
-| req-tap-cares-administrivia-schedule-detail-4 | Target Block | In Development | Detail page surfaces the target run configuration and the collector it configures, each linked; an unresolved target or a missing runner is flagged with the reason. | |
+| req-tap-cares-administrivia-schedule-detail-4 | Target Block | In Development | Detail page surfaces the target run configuration and the collector it configures, each linked, or the emitter it configures, unlinked with its registry key; an unresolved target or a missing runner is flagged with the reason; an emitter target is not. The fire history follows `TRIGGERED_EMISSION` too, showing an emission's status unlinked (its run page is Backlog, `req-tap-cares-v0-emitter-14`). | |
 | req-tap-cares-administrivia-schedule-detail-5 | Fire History Present | Implemented | Detail page includes the fire history table from `req-tap-cares-administrivia-fire-history`. | |
 | req-tap-cares-administrivia-schedule-detail-6 | Read-Only v0 | Implemented | The detail page does not surface enable/disable toggles, configuration edit forms, or delete actions in v0. | |
 | req-tap-cares-administrivia-schedule-detail-7 | Back Link | Implemented | Page includes a footer link back to `/administrivia/cares`. | |
@@ -535,7 +535,7 @@ Columns:
 | Missed | `ScheduleFire.missed_count` | Small badge when greater than zero; dash otherwise. |
 | Summary | `ScheduleFire.summary` | Scheduler-authored one-liner. Truncated cell, full text in title attribute. |
 | Configuration | the triggered job's `run_configuration_id` and revision | See [Configuration Column On Job Tables](#configuration-column-on-job-tables). Blank when no job exists. |
-| Job | `TRIGGERED_JOB` edge → `CollectionJob` | For TRIGGERED fires, links to the run detail page (`/administrivia/cares/run?entity_id=<job>`). Blank for SKIPPED / FAILED / PENDING — no underlying job exists. |
+| Job | `TRIGGERED_JOB` edge → `CollectionJob`, or `TRIGGERED_EMISSION` edge → `EmissionJob` | For a TRIGGERED collection fire, links to the run detail page (`/administrivia/cares/run?entity_id=<job>`); an emission's status shows unlinked, its run page being Backlog (`req-tap-cares-v0-emitter-14`). Blank for SKIPPED / FAILED / PENDING — no underlying job exists. |
 
 The fire history is capped at the most recent 100 fires in v0. Without a retention policy in place yet (see `spec-tap-cares-scheduler.md` Backlog), an every-minute schedule produces 1,440 fires per day; capping at 100 keeps the page usable. The cap is informational, not authoritative — `ScheduleFire` rows continue to accumulate on the grid; the table simply shows the top 100.
 
