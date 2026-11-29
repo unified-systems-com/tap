@@ -678,25 +678,14 @@ jobs:
       # migrating at ~36 minutes, and a fixed 90 x 10 s loop failed it however high the caller set
       # boot_and_test_timeout_minutes. The job timeout is the one bound.
       - name: Wait for pre-boot to install the plugins
-        env:
-          BOOT_TIMEOUT_MIN: ${{ inputs.boot_and_test_timeout_minutes }}
-        run: |
-          for i in $(seq 1 $((BOOT_TIMEOUT_MIN * 6))); do
-            log="$(docker compose --env-file .env logs web 2>/dev/null)"
-            if printf '%s' "$log" | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log)"
-              printf '%s\n' "$log"; exit 1
-            fi
-            if printf '%s' "$log" | grep -q '==> Running database migrations'; then
-              echo "plugins installed after ~$((i * 10))s; migrate is running"; exit 0
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "no pre-boot marker in this harness's log; the stack is already healthy"; exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::pre-boot did not finish within the timeout"
-          docker compose --env-file .env logs web | tail -150; exit 1
+        uses: ./.tap-ci-actions/.github/actions/ci-boot-wait
+        with:
+          up: "false"
+          until: migrate-started
+          # The job's own timeout, polled every 10 s: this wait's bound before D9 (tap#1421).
+          timeout-minutes: ${{ inputs.boot_and_test_timeout_minutes }}
+          interval-seconds: "10"
+          failure-log-lines: "150"
 
       # Parallel suite (aws-build Q70c, 2026-11-17). The serial run spent 10.5 minutes building
       # its test DB by migration before the first test, so xdist alone would make it worse: every
@@ -768,24 +757,14 @@ jobs:
           esac
 
       - name: Wait for the stack to become healthy
-        env:
-          BOOT_TIMEOUT_MIN: ${{ inputs.boot_and_test_timeout_minutes }}
-        run: |
-          ok=0
-          for i in $(seq 1 $((BOOT_TIMEOUT_MIN * 6))); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log)"
-              docker compose --env-file .env logs web; exit 1
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy after ~$((i * 10))s"; ok=1; break
-            fi
-            sleep 10
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::web did not become healthy within the timeout"
-            docker compose --env-file .env logs web | tail -150; exit 1
-          fi
+        uses: ./.tap-ci-actions/.github/actions/ci-boot-wait
+        with:
+          up: "false"
+          until: readiness
+          # The job's own timeout, polled every 10 s: this wait's bound before D9 (tap#1421).
+          timeout-minutes: ${{ inputs.boot_and_test_timeout_minutes }}
+          interval-seconds: "10"
+          failure-log-lines: "150"
 
       # Models and migrations agree (req-tap-plugin-extdev-repo-ci-18; base-model release,
       # Issue# 1288 - tap; ruled Q57a on Issue# 1284 - tap). Every road but the

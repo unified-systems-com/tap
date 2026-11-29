@@ -626,21 +626,25 @@ def test_the_summary_still_fails_on_zero_executed_and_reports_the_fast_set() -> 
 def test_the_boot_waits_are_bounded_by_the_job_timeout_not_a_fixed_count() -> None:
     """A long boot is bounded by boot_and_test_timeout_minutes alone (rampart-20x-playground, 2026-11-17)."""
     steps, names = _boot_steps()
-    for name in ("Wait for pre-boot to install the plugins", "Wait for the stack to become healthy"):
+    for name, until in (
+        ("Wait for pre-boot to install the plugins", "migrate-started"),
+        ("Wait for the stack to become healthy", "readiness"),
+    ):
         step = steps[names.index(name)]
-        assert step["env"]["BOOT_TIMEOUT_MIN"] == "${{ inputs.boot_and_test_timeout_minutes }}"
-        assert "seq 1 $((BOOT_TIMEOUT_MIN * 6))" in step["run"]
-        assert "seq 1 90" not in step["run"]
+        assert step["uses"] == "./.tap-ci-actions/.github/actions/ci-boot-wait"
+        assert step["with"]["until"] == until and step["with"]["up"] == "false"
+        assert step["with"]["timeout-minutes"] == "${{ inputs.boot_and_test_timeout_minutes }}"
+        assert step["with"]["interval-seconds"] == "10"
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-14")
 def test_the_boot_waits_never_sync_the_venv_pre_boot_is_installing() -> None:
     """The waits poll while pre-boot installs plugins: a syncing `uv run` there could rewrite the venv
-    under it (PR 1219 review, Grok), so every command in them is `--no-sync`."""
-    steps, names = _boot_steps()
-    for name in ("Wait for pre-boot to install the plugins", "Wait for the stack to become healthy"):
-        run = steps[names.index(name)]["run"]
-        assert "uv run " not in run.replace("uv run --no-sync ", "")
+    under it (PR 1219 review, Grok), so every command in the shared wait is `--no-sync`."""
+    action = _load(ACTIONS / "ci-boot-wait" / "action.yml")
+    run = "\n".join(str(step.get("run", "")) for step in action["runs"]["steps"])
+    assert "uv run --no-sync python manage.py health --set readiness" in run
+    assert "uv run " not in run.replace("uv run --no-sync ", "")
 
 
 # --------------------------------------------------------------------------- #

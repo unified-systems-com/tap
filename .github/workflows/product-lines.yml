@@ -403,24 +403,18 @@ jobs:
           # One attempt: this lane's count before D9 (tap#1421), kept as is.
           build-attempts: "1"
       - name: Boot core_ci with the real migrations from zero
-        run: |
-          docker compose --env-file .env up -d
-          ok=0
-          for i in $(seq 1 600); do
-            if docker compose --env-file .env logs web 2>/dev/null | grep -q 'TAP-ABORT:'; then
-              echo "::error::boot aborted (TAP-ABORT sentinel in web log): a migration no longer applies from zero?"
-              docker compose --env-file .env logs web; exit 1
-            fi
-            if docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python manage.py health --set readiness' >/dev/null 2>&1; then
-              echo "web healthy after ~$((i * 3))s (migrated from zero)"; ok=1; break
-            fi
-            sleep 3
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::web did not become healthy within the timeout"
-            docker compose --env-file .env logs web | tail -150; exit 1
-          fi
-          docker compose --env-file .env logs web | grep -E 'schema_from_models = |Running database migrations' || true
+        uses: ./.github/actions/ci-boot-wait
+        with:
+          up: "true"
+          until: readiness
+          # 30 minutes polled every 3 s (600 polls): this job's bound before D9 (tap#1421).
+          timeout-minutes: "30"
+          interval-seconds: "3"
+          failure-log-lines: "150"
+          abort-hint: "a migration no longer applies from zero?"
+          ready-note: "(migrated from zero)"
+      - name: Show which schema road the boot took
+        run: docker compose --env-file .env logs web | grep -E 'schema_from_models = |Running database migrations' || true
       - name: Parity — model-built and shallow-reload migrated databases equal a stock-migrated one
         run: docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python -m tap.schema_parity'
       - name: Dump web logs on failure
