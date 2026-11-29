@@ -121,7 +121,9 @@ jobs:
       # Build the per-profile template DB workers clone from. Honors the booted profile's
       # installed app set (entry-point discovery), so the template schema matches the run.
       - name: Build per-profile test-DB template
-        run: docker compose --env-file .env exec -T web sh -c 'cd /app && TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template'
+        uses: ./.github/actions/ci-test-template
+        with:
+          background: "false"
 
       # This line's tests. install-aware collection (req-dev-validation-collection-complete)
       # runs core + the booted profile's plugin tests. Worker DBs clone the template.
@@ -227,7 +229,9 @@ jobs:
       # record and the same corpus `--require` the line used to apply.
       - name: Build per-profile test-DB template
         if: inputs.plugin_suites_on_cold_boot
-        run: docker compose --env-file .env exec -T web sh -c 'cd /app && TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template'
+        uses: ./.github/actions/ci-test-template
+        with:
+          background: "false"
       - name: Plugin suites — core_ci
         if: inputs.plugin_suites_on_cold_boot
         run: |

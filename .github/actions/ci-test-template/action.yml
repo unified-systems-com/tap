@@ -1,0 +1,44 @@
+# Build the per-profile test-DB template the pytest workers clone — written once (tap#1421, D9).
+#
+# `scripts/build-test-template`, run in the booted web container, builds `tap_test_template`
+# for exactly the profile's installed app set (entry-point discovery), so the template's schema
+# matches the run; each xdist worker then clones it (TAP_TEST_DB_TEMPLATE) instead of building
+# its own. Since tap#1258 it is built from the models.
+#
+# `background`:
+#   false  build it now; the step fails if the build does (core-ci).
+#   true   start it detached and return (plugin-ci, which builds it during the boot's migrate).
+#          The exit code lands in .tap-ci/template.rc and the output in .tap-ci/template.log —
+#          /app is the checkout, so both are readable on the runner — and the caller waits on
+#          template.rc before the suite.
+name: ci-test-template
+description: "Build tap_test_template in the web container, now or in the background."
+
+inputs:
+  background:
+    description: "'true' starts the build detached (status in .tap-ci/template.rc); 'false' builds it now."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Build the per-profile test-DB template (background=${{ inputs.background }})
+      shell: bash
+      env:
+        BACKGROUND: ${{ inputs.background }}
+      run: |
+        set -euo pipefail
+        build='cd /app && TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template'
+        case "$BACKGROUND" in
+          false)
+            docker compose --env-file .env exec -T web sh -c "$build"
+            ;;
+          true)
+            mkdir -p .tap-ci
+            rm -f .tap-ci/template.rc .tap-ci/template.log
+            docker compose --env-file .env exec -d -T web sh -c \
+              "$build > .tap-ci/template.log 2>&1; echo \$? > .tap-ci/template.rc"
+            echo "template build started in the background"
+            ;;
+          *) echo "::error::ci-test-template: background must be true or false, got '$BACKGROUND'"; exit 1 ;;
+        esac

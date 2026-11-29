@@ -679,7 +679,7 @@ jobs:
       # the models (seconds, not the 10.5 minutes above); a harness older than that migrates them.
       # A harness without xdist or the template script, or a caller passing
       # `test_workers: "0"` for a suite that is not xdist-safe, runs serially exactly as before.
-      - name: Start the test-DB template build (background)
+      - name: Decide whether the suite runs in parallel
         id: template
         if: ${{ !inputs.schema_parity }}
         env:
@@ -697,15 +697,14 @@ jobs:
           elif ! docker compose --env-file .env exec -T web sh -c 'cd /app && uv run --no-sync python -c "import xdist"' >/dev/null 2>&1; then
             mode=serial; echo "::notice::pytest-xdist is not importable in this harness: the suite runs serially"
           fi
-          if [ "$mode" = parallel ]; then
-            mkdir -p .tap-ci
-            rm -f .tap-ci/template.rc .tap-ci/template.log
-            # /app is this harness tree, so the status file is readable here on the runner.
-            docker compose --env-file .env exec -d -T web sh -c \
-              'cd /app && TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template > .tap-ci/template.log 2>&1; echo $? > .tap-ci/template.rc'
-            echo "template build started in the background; the suite will run with -n $TEST_WORKERS"
-          fi
+          if [ "$mode" = parallel ]; then echo "the suite will run with -n $TEST_WORKERS"; fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      # /app is this harness tree, so the status file is readable here on the runner.
+      - name: Start the test-DB template build (background)
+        if: ${{ !inputs.schema_parity && steps.template.outputs.mode == 'parallel' }}
+        uses: ./.tap-ci-actions/.github/actions/ci-test-template
+        with:
+          background: "true"
 
       # The fast set (aws-build Q70c): tests a plugin marks `@pytest.mark.ci_fast` run here,
       # before the suite and during the boot's migrate, so a quick-to-detect break — SDK drift,

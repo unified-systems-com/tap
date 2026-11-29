@@ -598,9 +598,14 @@ def test_the_fast_set_runs_after_pre_boot_and_before_health_and_the_suite() -> N
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-14")
 def test_the_parallel_suite_clones_one_template_and_has_a_serial_road() -> None:
     steps, names = _boot_steps()
-    template = steps[names.index("Start the test-DB template build (background)")]["run"]
-    assert "scripts/build-test-template" in template and "exec -d" in template
-    assert 'mode=serial' in template and '"$TEST_WORKERS" = "0"' in template
+    decide = steps[names.index("Decide whether the suite runs in parallel")]
+    assert decide["id"] == "template"
+    assert 'mode=serial' in decide["run"] and '"$TEST_WORKERS" = "0"' in decide["run"]
+    start = steps[names.index("Start the test-DB template build (background)")]
+    assert start["uses"] == "./.tap-ci-actions/.github/actions/ci-test-template"
+    assert start["with"] == {"background": "true"}
+    assert start["if"] == "${{ !inputs.schema_parity && steps.template.outputs.mode == 'parallel' }}"
+    assert names.index(decide["name"]) < names.index(start["name"])
     suite = steps[names.index("Run the plugin's in-package tests")]["run"]
     assert "TAP_TEST_DB_TEMPLATE=tap_test_template" in suite
     assert '-n "$TEST_WORKERS"' in suite
@@ -975,11 +980,13 @@ def test_the_migrations_road_boots_from_zero_and_proves_parity_before_anything_e
 def test_the_migrations_road_runs_no_suite_and_its_summary_needs_the_parity_step() -> None:
     steps, names = _boot_steps()
     for name in (
-        "Start the test-DB template build (background)",
+        "Decide whether the suite runs in parallel",
         "Fast set (ci_fast) — fail early",
         "Run the plugin's in-package tests",
     ):
         assert steps[names.index(name)]["if"] == _NOT_PARITY, name
+    template = steps[names.index("Start the test-DB template build (background)")]
+    assert str(template["if"]).startswith("${{ !inputs.schema_parity && "), "no template on the migrations road"
     after = steps[names.index("After-tests command (caller-supplied)")]
     assert after["if"] == "${{ inputs.after_tests_command != '' && !inputs.schema_parity }}"
     summary = steps[names.index("Summary (fails on zero executed tests)")]

@@ -257,3 +257,49 @@ def test_every_secrets_root_caller_states_its_mode() -> None:
         ("plugin-ci.yml", "boot-and-test", "create"),
         ("product-lines.yml", "migrations", "create"),
     ]
+
+
+# --------------------------------------------------------------------------- #
+# ci-test-template
+# --------------------------------------------------------------------------- #
+
+
+def test_every_template_build_goes_through_the_one_action() -> None:
+    calls = sorted((workflow, job, step["with"]["background"]) for workflow, job, step in _calls("ci-test-template"))
+    assert calls == [
+        ("core-ci.yml", "cold-boot", "false"),
+        ("core-ci.yml", "line", "false"),
+        ("plugin-ci.yml", "boot-and-test", "true"),
+    ]
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job in (_load(path).get("jobs") or {}).values():
+            for step in job.get("steps") or []:
+                run = str(step.get("run", ""))
+                assert "tap_test_template scripts/build-test-template" not in run, f"{path.name}: a copy of the build"
+
+
+_TEMPLATE_DOCKER = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$STUB_LOG"
+"""
+
+
+@pytest.mark.parametrize("background", ["false", "true"])
+def test_the_template_action_runs_the_one_build_command(tmp_path: Path, background: str) -> None:
+    log = tmp_path / "calls"
+    done = _run(
+        _body("ci-test-template"), tmp_path, {"docker": _TEMPLATE_DOCKER}, {"BACKGROUND": background, "STUB_LOG": str(log)}
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    (call,) = log.read_text(encoding="utf-8").splitlines()
+    assert "TAP_TEST_DB_TEMPLATE=tap_test_template scripts/build-test-template" in call
+    if background == "true":
+        assert call.startswith("compose --env-file .env exec -d -T web sh -c ")
+        assert "> .tap-ci/template.log 2>&1; echo $? > .tap-ci/template.rc" in call
+        assert (tmp_path / ".tap-ci").is_dir()
+    else:
+        assert call.startswith("compose --env-file .env exec -T web sh -c ") and "template.rc" not in call
+
+
+def test_a_bad_background_value_fails(tmp_path: Path) -> None:
+    done = _run(_body("ci-test-template"), tmp_path, {"docker": _TEMPLATE_DOCKER}, {"BACKGROUND": "yes", "STUB_LOG": "/dev/null"})
+    assert done.returncode == 1 and "::error::ci-test-template:" in done.stdout
