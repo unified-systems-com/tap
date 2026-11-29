@@ -78,6 +78,15 @@ __all__ = [
     "create_run_configuration",
     "update_run_configuration",
     "delete_run_configuration",
+    # Run-configuration reads for the web surfaces (services/run_configuration_status.py)
+    "run_status",
+    "runs_of_configuration",
+    "configuration_revisions",
+    "configuration_state",
+    "configuration_states",
+    "admission_blocker",
+    "schedule_target",
+    "configurations_by_id",
     # Emitter ops (defined in services/emission.py, re-exported below)
     "run_emission",
     "arm_emitter",
@@ -789,6 +798,16 @@ from tap_cares.services.run_configuration import (  # noqa: E402
     create_run_configuration,
     delete_run_configuration,
     update_run_configuration,
+)
+from tap_cares.services.run_configuration_status import (  # noqa: E402
+    admission_blocker,
+    configuration_revisions,
+    configurations_by_id,
+    configuration_state,
+    configuration_states,
+    run_status,
+    runs_of_configuration,
+    schedule_target,
 )
 from tap_cares.services.scheduler import (  # noqa: E402
     create_schedule,

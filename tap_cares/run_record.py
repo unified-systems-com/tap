@@ -324,14 +324,25 @@ def check_admission(collector: Any, configuration: RunConfiguration) -> Admissio
     """
     from django.db import transaction
 
-    from tap_cares.models import CollectionJob, RunConfiguration
-    from tap_cares.run_configuration_consistency import component_of
     from tap_grid.models import Entity
 
     if not transaction.get_connection().in_atomic_block:
         raise RuntimeError("check_admission must run inside the admission transaction")
     Entity.objects.select_for_update(no_key=True).filter(pk=configuration.entity_id).first()
     Entity.objects.select_for_update(no_key=True).filter(pk=collector.entity_id).first()
+    return judge_admission(collector, configuration)
+
+
+def judge_admission(collector: Any, configuration: RunConfiguration) -> AdmissionRefusal | None:
+    """The limits judgement itself, on the rows as they stand: no transaction, no lock.
+
+    `check_admission` calls it under its locks, which is what makes admission atomic. Read alone it
+    is what a page shows ("at limit, blocked by run X", req-tap-cares-runconfig-web): advisory,
+    since a run may start or end before the next kickoff takes the locks and judges again.
+    """
+    from tap_cares.models import CollectionJob, RunConfiguration
+    from tap_cares.run_configuration_consistency import component_of
+
     fresh = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=configuration.entity_id))
     component = component_of(fresh)
     declaration = component.declaration if component is not None else None
@@ -346,9 +357,7 @@ def check_admission(collector: Any, configuration: RunConfiguration) -> Admissio
     else:
         live = CollectionJob.objects.filter(status__in=occupying_statuses())
     within = list(
-        live.filter(run_configuration_id=fresh.entity_id)
-        .order_by("enqueued_at")
-        .values_list("entity_id", flat=True)
+        live.filter(run_configuration_id=fresh.entity_id).order_by("enqueued_at").values_list("entity_id", flat=True)
     )
     if within and not declaration.overlap_within_configuration:
         return AdmissionRefusal(within[0], "within")
@@ -357,9 +366,7 @@ def check_admission(collector: Any, configuration: RunConfiguration) -> Admissio
     if not declaration.overlap_across_configurations:
         others = [c.entity_id for c in configurations_of(collector) if c.entity_id != fresh.entity_id]
         across = (
-            live.filter(run_configuration_id__in=others)
-            .order_by("enqueued_at")
-            .values_list("entity_id", flat=True)
+            live.filter(run_configuration_id__in=others).order_by("enqueued_at").values_list("entity_id", flat=True)
         )
         first = across.first()
         if first is not None:

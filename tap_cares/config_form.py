@@ -1,0 +1,756 @@
+"""The generic typed form for a run configuration, built from its component's `CONFIG_SCHEMA`.
+
+req-tap-cares-runconfig-web-2 (tap_cares/specs/spec-tap-cares-run-configuration.md), under the
+editor contract's typed-first rule (`req-web-editor-typed-4`, tap_web/specs/spec-web-editor.md).
+One `EditorDescriptor` serves every collector and emitter: it reads the component's schema and
+draws a Django form from it, so no plugin writes a form of its own. Raw JSON stays the fallback,
+and the fallback is never silent: the form says why it is JSON.
+
+**What the form draws** (the form-drawable rule, stated in the spec's Web Surfaces section).
+Registration already holds every schema to the form-safe subset (`req-tap-cares-runconfig-schema`);
+within it the form draws:
+
+- an object that lists its `properties` and sets `additionalProperties: false`, as its fields in
+  `order`, else declaration order; a nested object must be required;
+- a `oneOf` choice among objects discriminated by a shared `const` (the subset's one `oneOf`), as a
+  choice of option and each option's own fields;
+- a string, integer, number or boolean leaf; an `enum` of scalars; a `const` (fixed, not drawn);
+- an array of strings, integers or numbers (or of an `enum` of them), one item per line;
+- a map: an object with no `properties` whose `additionalProperties` is a string, integer or number
+  schema, one `key = value` per line.
+
+Anything else (a `$ref`, a type list such as `["string", "null"]`, an array of objects, an optional
+nested object, an object open to unknown keys) makes the whole form fall back to raw JSON, with the
+reason on the form. So does a stored configuration holding a field the form would not show, because
+saving the typed form would drop it.
+
+**No silent defaults.** A required boolean or enum starts unchosen and must be chosen. A blank
+optional leaf is left out of the settings; a blank required one is sent as blank and the schema
+judges it. The form fills in nothing the schema does not fix (`const`).
+
+**Field names.** `name`, `description`, `secret_ref` (only when the component declares a secret
+kind) and `max_concurrent_runs` (only when it declares `OVERLAP_WITHIN_CONFIGURATION = True`); each
+settings leaf is `settings__` plus its path joined by `__`; a `oneOf` is `settings__<path>__<the
+discriminator>` and its options' fields `settings__<path>__<option const>__<field>`. The arming
+fields are never fields: only `arm_emitter` writes them (req-tap-cares-runconfig-emitter-arming-3).
+
+**Refusals per field.** `clean()` validates the assembled settings against the schema and puts each
+failure on its field; on save, every `RunConfigurationRefused` error from the configuration service
+is put on its field the same way (`settings.a.b` on `settings__a__b`, else the nearest field above
+it, else the form), and the refusal is raised again so the page re-renders the bound form.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, cast
+
+from django import forms
+from jsonschema import Draft202012Validator
+
+from tap_cares.run_configuration import Declaration
+from tap_web.editor import EditorDescriptor
+
+if TYPE_CHECKING:
+    from django.http import HttpRequest
+
+    from tap_cares.models import RunConfiguration
+
+logger = logging.getLogger(__name__)
+
+ENTITY_TYPE = "run_configuration"
+SETTINGS_PREFIX = "settings"
+SETTINGS_JSON = "settings_json"
+_SEP = "__"
+_SCALARS = ("string", "integer", "number")
+
+
+class NotDrawable(ValueError):
+    """A schema, or a stored configuration, the typed form cannot draw faithfully."""
+
+
+# --- The plan: what the form draws, read from the schema -------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Leaf:
+    """One input: a value at `path` in the settings."""
+
+    path: tuple[str, ...]
+    name: str
+    kind: str  # string | integer | number | boolean | enum | list | map | const
+    schema: Mapping[str, Any]
+    required: bool
+    item_kind: str = ""  # list: the item type; map: the value type; "enum" for an enum of items
+
+
+@dataclass(frozen=True, slots=True)
+class Option:
+    const: Any
+    title: str
+    nodes: tuple[Any, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """A `const`-discriminated `oneOf` at `path`: the option is chosen by `discriminator`."""
+
+    path: tuple[str, ...]
+    name: str
+    discriminator: str
+    schema: Mapping[str, Any]
+    options: tuple[Option, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Group:
+    """A required nested object: a heading over its own nodes."""
+
+    path: tuple[str, ...]
+    schema: Mapping[str, Any]
+    nodes: tuple[Any, ...]
+
+
+def _name(prefix: tuple[str, ...], *parts: str) -> str:
+    return _SEP.join((SETTINGS_PREFIX, *prefix, *parts))
+
+
+def _ordered(properties: Mapping[str, Any]) -> list[str]:
+    keys = list(properties)
+    return sorted(keys, key=lambda k: (properties[k].get("order", len(keys)), keys.index(k)))
+
+
+def _where(path: tuple[str, ...]) -> str:
+    return ".".join(path) or "the settings"
+
+
+def _scalar_kind(schema: Mapping[str, Any], where: str) -> str:
+    if "enum" in schema:
+        if any(isinstance(v, (dict, list)) for v in schema["enum"]):
+            raise NotDrawable(f"{where}: an enum of objects or arrays is not drawn")
+        return "enum"
+    kind = schema.get("type")
+    if kind not in _SCALARS:
+        raise NotDrawable(f"{where}: type {kind!r} is not drawn as a single input")
+    return cast("str", kind)
+
+
+def _leaf(sub: Mapping[str, Any], path: tuple[str, ...], name: str, required: bool) -> Any:
+    where = _where(path)
+    if "$ref" in sub:
+        raise NotDrawable(f"{where}: $ref is not drawn")
+    if "oneOf" in sub:
+        if not required:
+            raise NotDrawable(f"{where}: an optional choice is not drawn")
+        return _choice(sub, path)
+    if "const" in sub:
+        return Leaf(path, name, "const", sub, required)
+    if "enum" in sub:
+        return Leaf(path, name, "enum", sub, required, _scalar_kind(sub, where))
+    kind = sub.get("type")
+    if isinstance(kind, list):
+        raise NotDrawable(f"{where}: a type list {kind!r} is not drawn")
+    if kind in (*_SCALARS, "boolean"):
+        return Leaf(path, name, cast("str", kind), sub, required)
+    if kind == "array":
+        items = sub.get("items")
+        if not isinstance(items, Mapping):
+            raise NotDrawable(f"{where}: an array without one items schema is not drawn")
+        try:
+            item_kind = _scalar_kind(items, f"{where}[]")
+        except NotDrawable:
+            raise NotDrawable(f"{where}: an array of {items.get('type', 'untyped')!r} items is not drawn") from None
+        return Leaf(path, name, "list", sub, required, item_kind)
+    if kind == "object":
+        if "properties" not in sub and isinstance(sub.get("additionalProperties"), Mapping):
+            value_kind = _scalar_kind(sub["additionalProperties"], f"{where}.*")
+            if value_kind == "enum":
+                raise NotDrawable(f"{where}: a map of enum values is not drawn")
+            return Leaf(path, name, "map", sub, required, value_kind)
+        if not required:
+            raise NotDrawable(f"{where}: an optional nested object is not drawn")
+        return Group(path, sub, tuple(_object(sub, path, path)))
+    raise NotDrawable(f"{where}: a field with no type, enum or const is not drawn")
+
+
+def _object(schema: Mapping[str, Any], path: tuple[str, ...], name_prefix: tuple[str, ...]) -> Iterator[Any]:
+    """The nodes for an object's properties; `name_prefix` keeps option fields' names apart."""
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping):
+        if schema.get("additionalProperties") is False:
+            return
+        raise NotDrawable(f"{_where(path)}: an object without properties is not drawn")
+    if schema.get("additionalProperties") is not False:
+        raise NotDrawable(
+            f"{_where(path)}: an object open to unlisted keys (no additionalProperties: false) is not drawn"
+        )
+    required = set(schema.get("required") or [])
+    for key in _ordered(properties):
+        sub = properties[key]
+        if not isinstance(sub, Mapping):
+            raise NotDrawable(f"{_where((*path, key))}: a boolean schema is not drawn")
+        yield _leaf(sub, (*path, key), _name(name_prefix, key), key in required)
+
+
+def _choice(schema: Mapping[str, Any], path: tuple[str, ...]) -> Choice:
+    # Registration refuses any other oneOf (req-tap-cares-runconfig-schema-2); a shape it let through
+    # anyway is still a fallback here, never a crash.
+    options = schema["oneOf"]
+    if (
+        not isinstance(options, list)
+        or len(options) < 2
+        or not all(isinstance(o, Mapping) and isinstance(o.get("properties"), Mapping) for o in options)
+    ):
+        raise NotDrawable(f"{_where(path)}: a oneOf that is not a choice of two or more objects is not drawn")
+    shared = set.intersection(
+        *(
+            {k for k, v in o["properties"].items() if isinstance(v, Mapping) and "const" in v}
+            & set(o.get("required") or [])
+            for o in options
+        )
+    )
+    discriminator = next(
+        (k for k in sorted(shared) if len({repr(o["properties"][k]["const"]) for o in options}) == len(options)),
+        None,
+    )
+    if discriminator is None:
+        raise NotDrawable(
+            f"{_where(path)}: a oneOf with no required const discriminator distinct per option is not drawn"
+        )
+    built = []
+    for option in options:
+        const = option["properties"][discriminator]["const"]
+        if not isinstance(const, (str, int)) or isinstance(const, bool):
+            raise NotDrawable(f"{_where(path)}: a discriminator const must be a string or an integer")
+        rest = {
+            **option,
+            "properties": {k: v for k, v in option["properties"].items() if k != discriminator},
+        }
+        nodes = tuple(_object(rest, path, (*path, str(const))))
+        built.append(Option(const, str(option.get("title") or const), nodes))
+    return Choice(path, _name(path, discriminator), discriminator, schema, tuple(built))
+
+
+def plan(schema: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What the form draws for `schema`; raises `NotDrawable` naming the first thing it cannot."""
+    if "oneOf" in schema:
+        return (_choice(schema, ()),)
+    return tuple(_object(schema, (), ()))
+
+
+def _walk(nodes: tuple[Any, ...]) -> Iterator[Any]:
+    for node in nodes:
+        yield node
+        if isinstance(node, Group):
+            yield from _walk(node.nodes)
+        elif isinstance(node, Choice):
+            for option in node.options:
+                yield from _walk(option.nodes)
+
+
+def uncovered(nodes: tuple[Any, ...], settings: Any, path: tuple[str, ...] = ()) -> list[str]:
+    """Dotted paths in `settings` that the plan would not carry through a save."""
+    if not isinstance(settings, Mapping):
+        return [_where(path)] if settings is not None else []
+    covered: dict[str, Any] = {}
+    for node in nodes:
+        if isinstance(node, Choice) and node.path == path:
+            chosen = next((o for o in node.options if o.const == settings.get(node.discriminator)), None)
+            covered[node.discriminator] = None
+            if chosen is None:
+                return [_where((*path, node.discriminator))]
+            rest = {k: v for k, v in settings.items() if k != node.discriminator}
+            return uncovered(chosen.nodes, rest, path)
+        covered[node.path[-1]] = node
+    missing = []
+    for key, value in settings.items():
+        node = covered.get(key, ...)
+        if node is ...:
+            missing.append(_where((*path, key)))
+        elif isinstance(node, Group):
+            missing.extend(uncovered(node.nodes, value, (*path, key)))
+        elif isinstance(node, Choice):
+            missing.extend(uncovered((node,), value, (*path, key)))
+    return missing
+
+
+# --- Values in and out of the form fields --------------------------------------------------
+
+
+def _coerce(kind: str, text: str, where: str) -> Any:
+    if kind == "integer":
+        try:
+            return int(text)
+        except ValueError:
+            raise forms.ValidationError(f"{where}: {text!r} is not an integer") from None
+    if kind == "number":
+        try:
+            number = float(text)
+        except ValueError:
+            raise forms.ValidationError(f"{where}: {text!r} is not a number") from None
+        if not math.isfinite(number):
+            raise forms.ValidationError(f"{where}: {text!r} is not a finite number; JSON has no NaN or infinity")
+        return int(number) if number.is_integer() and "." not in text and "e" not in text.lower() else number
+    return text
+
+
+def _field_for(leaf: Leaf) -> forms.Field | None:
+    schema = leaf.schema
+    label = str(schema.get("title") or leaf.path[-1])
+    help_text = str(schema.get("description") or "")
+    common: dict[str, Any] = {"label": label, "help_text": help_text, "required": False}
+    if leaf.kind == "const":
+        return None
+    if leaf.kind == "string":
+        widget = forms.Textarea(attrs={"rows": 4}) if schema.get("multiline") else forms.TextInput
+        return forms.CharField(strip=False, widget=widget, **common)
+    if leaf.kind == "integer":
+        return forms.IntegerField(**common)
+    if leaf.kind == "number":
+        return forms.FloatField(**common)
+    if leaf.kind in ("boolean", "enum"):
+        values = [True, False] if leaf.kind == "boolean" else list(schema["enum"])
+        names = {True: "Yes", False: "No"} if leaf.kind == "boolean" else {}
+        choices = [("", "— choose —")] + [(json.dumps(v), names.get(v, str(v))) for v in values]
+        return forms.ChoiceField(choices=choices, **common)
+    if leaf.kind == "list":
+        return forms.CharField(
+            strip=False,
+            widget=forms.Textarea(attrs={"rows": 4}),
+            **{**common, "help_text": f"{help_text} One per line.".strip()},
+        )
+    if leaf.kind == "map":
+        return forms.CharField(
+            strip=False,
+            widget=forms.Textarea(attrs={"rows": 4}),
+            **{**common, "help_text": f"{help_text} One `key = value` per line.".strip()},
+        )
+    raise NotDrawable(f"{_where(leaf.path)}: kind {leaf.kind} has no field")
+
+
+def _read(leaf: Leaf, raw: Any) -> tuple[bool, Any]:
+    """`(present, value)` for one leaf from its cleaned field value."""
+    where = _where(leaf.path)
+    if leaf.kind == "const":
+        return True, leaf.schema["const"]
+    blank = raw is None or raw == ""
+    if blank and not leaf.required:
+        return False, None
+    if leaf.kind == "string":
+        return True, raw or ""
+    if leaf.kind in ("integer", "number"):
+        return (False, None) if raw is None else (True, raw)
+    if leaf.kind in ("boolean", "enum"):
+        return (False, None) if blank else (True, json.loads(raw))
+    lines = [line for line in str(raw or "").splitlines() if line.strip()]
+    if leaf.kind == "list":
+        if leaf.item_kind == "enum":
+            enum = leaf.schema["items"]["enum"]
+            return True, [_enum_item(enum, line.strip(), where) for line in lines]
+        return True, [_coerce(leaf.item_kind, line.strip(), where) for line in lines]
+    mapping: dict[str, Any] = {}
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if not sep:
+            raise forms.ValidationError(f"{where}: {line.strip()!r} is not `key = value`")
+        mapping[key.strip()] = _coerce(leaf.item_kind, value.strip(), where)
+    return True, mapping
+
+
+def _enum_item(enum: list[Any], text: str, where: str) -> Any:
+    for value in enum:
+        if str(value) == text:
+            return value
+    raise forms.ValidationError(f"{where}: {text!r} is not one of {', '.join(str(v) for v in enum)}")
+
+
+def _show(leaf: Leaf, value: Any) -> Any:
+    """A stored value as its field's initial."""
+    if leaf.kind in ("boolean", "enum"):
+        return json.dumps(value)
+    if leaf.kind == "list":
+        return "\n".join(str(v) for v in value or [])
+    if leaf.kind == "map":
+        return "\n".join(f"{k} = {v}" for k, v in (value or {}).items())
+    return value
+
+
+def _put(target: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
+    for key in path[:-1]:
+        target = target.setdefault(key, {})
+    target[path[-1]] = value
+
+
+def _get(source: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
+    for key in path:
+        if not isinstance(source, Mapping) or key not in source:
+            return False, None
+        source = source[key]
+    return True, source
+
+
+def _assemble(
+    nodes: tuple[Any, ...], data: Mapping[str, Any], out: dict[str, Any], index: dict[tuple[str, ...], str]
+) -> None:
+    for node in nodes:
+        if isinstance(node, Leaf):
+            present, value = _read(node, data.get(node.name))
+            index[node.path] = node.name
+            if present:
+                _put(out, node.path, value)
+        elif isinstance(node, Group):
+            _put(out, node.path, {})
+            _assemble(node.nodes, data, out, index)
+        else:
+            index[(*node.path, node.discriminator)] = node.name
+            index[node.path] = node.name
+            raw = data.get(node.name)
+            chosen = next((o for o in node.options if raw not in (None, "") and o.const == json.loads(raw)), None)
+            if node.path:
+                _put(out, node.path, {})
+            target = _get(out, node.path)[1] if node.path else out
+            if chosen is None:
+                continue  # unchosen: the schema refuses the missing discriminator, on this field
+            target[node.discriminator] = chosen.const
+            _assemble(chosen.nodes, data, out, index)
+
+
+def _initial(nodes: tuple[Any, ...], settings: Any, out: dict[str, Any]) -> None:
+    for node in nodes:
+        if isinstance(node, Leaf):
+            present, value = _get(settings, node.path)
+            if present and node.kind != "const":
+                out[node.name] = _show(node, value)
+        elif isinstance(node, Group):
+            _initial(node.nodes, settings, out)
+        else:
+            present, here = _get(settings, node.path) if node.path else (True, settings)
+            const = here.get(node.discriminator) if present and isinstance(here, Mapping) else None
+            chosen = next((o for o in node.options if o.const == const), None)
+            if chosen is not None:
+                out[node.name] = json.dumps(chosen.const)
+                _initial(chosen.nodes, settings, out)
+
+
+# --- Errors on fields ------------------------------------------------------------------------
+
+
+def _flatten(error: Any, chosen_index: Any) -> Iterator[tuple[tuple[str, ...], str]]:
+    """`(path, message)` per failure, descending into the chosen `oneOf` option."""
+    path = tuple(str(p) for p in error.absolute_path)
+    if error.validator == "oneOf":
+        index = chosen_index(path)
+        inner = [e for e in error.context or [] if index is not None and e.relative_schema_path[0] == index]
+        if inner:
+            for sub in inner:
+                yield from _flatten(sub, chosen_index)
+            return
+    if error.validator == "required" and isinstance(error.instance, Mapping):
+        for key in error.validator_value:
+            if key not in error.instance:
+                yield (*path, str(key)), "This field is required."
+        return
+    yield path, error.message
+
+
+def schema_errors(schema: Mapping[str, Any], settings: Any) -> list[tuple[tuple[str, ...], str]]:
+    """Every way `settings` fails `schema`, by settings path, with `oneOf` failures narrowed to the chosen option."""
+
+    def chosen_index(path: tuple[str, ...]) -> int | None:
+        present, here = _get(settings, path) if path else (True, settings)
+        sub: Any = schema
+        for key in path:
+            sub = _subschema(sub, key, settings)
+        options = sub.get("oneOf") if isinstance(sub, Mapping) else None
+        if not present or not isinstance(here, Mapping) or not options:
+            return None
+        for i, option in enumerate(options):
+            consts = {
+                k: v["const"]
+                for k, v in option.get("properties", {}).items()
+                if isinstance(v, Mapping) and "const" in v
+            }
+            if consts and all(here.get(k) == v for k, v in consts.items()):
+                return i
+        return None
+
+    validator = Draft202012Validator(schema)
+    out: list[tuple[tuple[str, ...], str]] = []
+    for error in sorted(validator.iter_errors(settings), key=lambda e: (list(e.absolute_path), e.message)):
+        out.extend(_flatten(error, chosen_index))
+    return out
+
+
+def _subschema(schema: Mapping[str, Any], key: str, settings: Any) -> Any:
+    props = schema.get("properties") if isinstance(schema, Mapping) else None
+    if isinstance(props, Mapping) and key in props:
+        return props[key]
+    for option in schema.get("oneOf") or [] if isinstance(schema, Mapping) else []:
+        if key in (option.get("properties") or {}):
+            return option["properties"][key]
+    return {}
+
+
+def _field_for_path(form: forms.BaseForm, index: Mapping[tuple[str, ...], str], path: tuple[str, ...]) -> str | None:
+    for end in range(len(path), 0, -1):
+        name = index.get(path[:end])
+        if name and name in form.fields:
+            return name
+    return SETTINGS_JSON if SETTINGS_JSON in form.fields else None
+
+
+def put_refusals(form: forms.BaseForm, errors: list[tuple[str, str]]) -> None:
+    """Put each `(field, message)` from the configuration service on its form field (-web-2)."""
+    index: Mapping[tuple[str, ...], str] = getattr(form, "settings_index", {}) or {}
+    for name, message in errors:
+        if name == SETTINGS_PREFIX or name.startswith(f"{SETTINGS_PREFIX}."):
+            path = tuple(p for p in name.split(".")[1:] if p)
+            target = _field_for_path(form, index, path)
+            text = message if target and target != SETTINGS_JSON else f"{name}: {message}"
+        else:
+            target = name if name in form.fields else None
+            text = message if target else (f"{name}: {message}" if name and name != "__all__" else message)
+        form.add_error(target, text)
+
+
+# --- The forms -------------------------------------------------------------------------------
+
+
+class RunConfigurationForm(forms.Form):
+    """The fields every configuration form has; built per component by `form_class_for`."""
+
+    declaration: ClassVar[Declaration]
+    component_registry_key: ClassVar[str]
+    settings_plan: ClassVar[tuple[Any, ...] | None]  # None: the raw-JSON fallback
+    fallback_reason: ClassVar[str]
+
+    name = forms.CharField(max_length=255, strip=False, label="Name")
+    description = forms.CharField(
+        required=False, strip=False, widget=forms.Textarea(attrs={"rows": 3}), label="Description"
+    )
+
+    @property
+    def typed(self) -> bool:
+        return self.settings_plan is not None
+
+    def clean(self) -> dict[str, Any]:
+        data: dict[str, Any] = super().clean() or {}
+        self.settings_index: dict[tuple[str, ...], str] = {}
+        settings: Any = {}
+        if self.settings_plan is None:
+            raw = data.get(SETTINGS_JSON)
+            try:
+                settings = json.loads(raw) if isinstance(raw, str) and raw.strip() else None
+            except json.JSONDecodeError as exc:
+                self.add_error(SETTINGS_JSON, f"not JSON: {exc.msg} (line {exc.lineno})")
+                return data
+            if not isinstance(settings, dict):
+                self.add_error(SETTINGS_JSON, "the settings are a JSON object")
+                return data
+        else:
+            try:
+                _assemble(self.settings_plan, data, settings, self.settings_index)
+            except forms.ValidationError as exc:
+                self.add_error(None, exc)
+                return data
+        schema = self.declaration.schema or {}
+        put_refusals(
+            self,
+            [
+                (f"{SETTINGS_PREFIX}.{'.'.join(p)}" if p else SETTINGS_PREFIX, m)
+                for p, m in schema_errors(schema, settings)
+            ],
+        )
+        data["settings"] = settings
+        if "secret_ref" in data:
+            data["secret_ref"] = data["secret_ref"] or ""
+        return data
+
+
+def _declaration_of(registry_key: str) -> Declaration:
+    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.run_configuration import check_declaration
+
+    for registry in (collector_registry, emitter_registry):
+        cls = registry.get_optional(registry_key)
+        if cls is not None:
+            return check_declaration(cls)
+    raise LookupError(f"no collector or emitter is registered as {registry_key!r} in this process")
+
+
+def form_class_for(
+    registry_key: str, declaration: Declaration, *, stored_settings: Any = None
+) -> type[RunConfigurationForm]:
+    """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
+
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@a6d3bce54635/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
+        CONFIG_SCHEMA, with the loud raw-JSON fallback.
+
+    `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
+    the typed form would not show, the form falls back so a save cannot drop it.
+    """
+    if not declaration.configurable or declaration.schema is None:
+        raise ValueError(f"{registry_key} is not configurable; its configuration has no form")
+    fields: dict[str, Any] = {}
+    reason = ""
+    nodes: tuple[Any, ...] | None
+    try:
+        nodes = plan(declaration.schema)
+        hidden = uncovered(nodes, stored_settings) if stored_settings else []
+        if hidden:
+            raise NotDrawable(f"the stored settings hold {', '.join(hidden)}, which the form would not show")
+        for node in _walk(nodes):
+            if isinstance(node, Leaf):
+                made = _field_for(node)
+                if made is not None:
+                    fields[node.name] = made
+            elif isinstance(node, Choice):
+                fields[node.name] = forms.ChoiceField(
+                    label=str(node.schema.get("title") or (node.path[-1] if node.path else node.discriminator)),
+                    help_text=str(node.schema.get("description") or ""),
+                    required=False,
+                    choices=[("", "— choose —")] + [(json.dumps(o.const), o.title) for o in node.options],
+                )
+    except NotDrawable as exc:
+        nodes = None
+        reason = str(exc)
+        fields = {
+            SETTINGS_JSON: forms.CharField(
+                label="Settings (raw JSON)",
+                required=False,
+                strip=False,
+                widget=forms.Textarea(attrs={"rows": 12}),
+                help_text=f"Raw JSON, because this component's settings cannot be drawn as a form: {reason}.",
+            )
+        }
+        logger.warning("[d0b7] run configuration form for %s falls back to raw JSON: %s", registry_key, reason)
+    if declaration.secret_kinds:
+        fields["secret_ref"] = forms.CharField(
+            required=False,
+            max_length=512,
+            label="Secret reference",
+            help_text=f"The envelope this configuration uses, as scope:key; of kind {', '.join(sorted(declaration.secret_kinds))}.",
+        )
+    if declaration.overlap_within_configuration:
+        fields["max_concurrent_runs"] = forms.IntegerField(
+            required=False,
+            min_value=1,
+            label="Max concurrent runs",
+            help_text="Optional: a tighter cap on live runs of this configuration. Blank adds no cap.",
+        )
+    attrs = {
+        **fields,
+        "declaration": declaration,
+        "component_registry_key": registry_key,
+        "settings_plan": nodes,
+        "fallback_reason": reason,
+        "__module__": __name__,
+    }
+    return cast("type[RunConfigurationForm]", type("RunConfigurationSettingsForm", (RunConfigurationForm,), attrs))
+
+
+def initial_for(form_class: type[RunConfigurationForm], config: RunConfiguration, settings: Any) -> dict[str, Any]:
+    """A form's initial values for `config`, from its (migrated) `settings`."""
+    initial: dict[str, Any] = {"name": config.name, "description": config.description}
+    if "secret_ref" in form_class.base_fields:
+        initial["secret_ref"] = config.secret_ref
+    if "max_concurrent_runs" in form_class.base_fields:
+        initial["max_concurrent_runs"] = config.max_concurrent_runs
+    if form_class.settings_plan is None:
+        initial[SETTINGS_JSON] = json.dumps(settings, indent=2, sort_keys=True)
+    else:
+        _initial(form_class.settings_plan, settings, initial)
+    return initial
+
+
+class RunConfigurationEditorDescriptor(EditorDescriptor):
+    """The one editor for every component's run configurations (req-tap-cares-runconfig-web-2).
+
+    Registered by `tap_cares` for `run_configuration` through `tap_web.registry.register_editor`. Edit
+    goes through `get_form_class` / `get_editor_initial` / `handle_save`; create, which the generic
+    shell has no hook for, through `create_form_class` / `handle_create`. A `not_configurable`
+    configuration has no form: users never write it (req-tap-cares-runconfig-not-configurable-2).
+    """
+
+    entity_type = ENTITY_TYPE
+
+    def _opened(self, obj: RunConfiguration) -> tuple[type[RunConfigurationForm] | None, Any, str]:
+        from tap_cares.run_configuration_status import state_of
+
+        state = state_of(obj)
+        if state.not_configurable:
+            return None, state.settings, "a not-configurable configuration offers no edit: its plugin's seed writes it"
+        if state.component_unavailable or state.contradictory:
+            return None, state.settings, "; ".join(m for _, m in state.problems) or "its component cannot be read"
+        try:
+            declaration = _declaration_of(state.component_registry_key)
+        except Exception as exc:
+            return None, state.settings, str(exc)
+        return (
+            form_class_for(state.component_registry_key, declaration, stored_settings=state.settings),
+            state.settings,
+            "",
+        )
+
+    def get_form_class(self, obj: Any) -> type[RunConfigurationForm] | None:
+        return self._opened(obj)[0]
+
+    def get_editor_initial(self, obj: Any) -> dict[str, Any]:
+        form_class, settings, reason = self._opened(obj)
+        if form_class is None:
+            raise ValueError(f"run configuration {obj.entity_id} has no form: {reason}")
+        return initial_for(form_class, obj, settings)
+
+    def get_extra_context(self, obj: Any) -> dict[str, Any]:
+        form_class, _, reason = self._opened(obj)
+        return {
+            "run_configuration_form_typed": bool(form_class and form_class.settings_plan is not None),
+            "run_configuration_fallback_reason": form_class.fallback_reason if form_class else "",
+            "run_configuration_no_form_reason": reason,
+            "run_configuration_seeded_by": obj.seeded_by or "",
+        }
+
+    def handle_save(self, form: Any, obj: Any, request: HttpRequest | None) -> Any:
+        """Save the changed fields through the configuration service; refusals go on their fields."""
+        from tap_cares.services import update_run_configuration
+        from tap_cares.services.run_configuration import RunConfigurationRefused
+
+        data = form.cleaned_data
+        changes: dict[str, Any] = {}
+        for key in ("name", "description", "settings", "secret_ref", "max_concurrent_runs"):
+            if key in data and data[key] != getattr(obj, key):
+                changes[key] = data[key]
+        if not changes:
+            return obj
+        try:
+            return update_run_configuration(obj.entity_id, **changes)
+        except RunConfigurationRefused as exc:
+            put_refusals(form, exc.errors)
+            raise
+
+    def create_form_class(self, component_registry_key: str) -> type[RunConfigurationForm]:
+        """The empty form for a new configuration of `component_registry_key` (a `scope:key`)."""
+        return form_class_for(component_registry_key, _declaration_of(component_registry_key))
+
+    def handle_create(self, form: Any, component_registry_key: str, request: HttpRequest | None) -> RunConfiguration:
+        """Create a configuration from a valid form through the configuration service."""
+        from tap_cares.services import create_run_configuration
+        from tap_cares.services.run_configuration import RunConfigurationRefused
+
+        data = form.cleaned_data
+        try:
+            return create_run_configuration(
+                component=component_registry_key,
+                name=data["name"],
+                description=data.get("description") or "",
+                settings=data["settings"],
+                secret_ref=data.get("secret_ref") or "",
+                max_concurrent_runs=data.get("max_concurrent_runs"),
+            )
+        except RunConfigurationRefused as exc:
+            put_refusals(form, exc.errors)
+            raise

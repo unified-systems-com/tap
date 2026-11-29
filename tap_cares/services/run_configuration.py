@@ -150,8 +150,18 @@ def update_run_configuration(
     }
     if not changes:
         raise RunConfigurationRefused([("", "nothing to change")])
-    _existing(entity_id)
-    _write([WriteOperation(verb="patch_node", target=entity_id, payload=changes)], caller_context, "edit")
+    existing = _existing(entity_id)
+    # The replace schema requires these two; repeating the stored values changes nothing.
+    changes.setdefault("name", existing.name)
+    changes["configurability"] = existing.configurability
+    # A keep-absent replace, not a patch: a patch deep-merges a JSON object into the stored one, so an
+    # edit that drops a settings key (a narrowed scope, another oneOf option) would leave it behind.
+    # Here a passed field replaces its value whole and a field not passed keeps its own.
+    _write(
+        [WriteOperation(verb="replace_node", target=entity_id, payload=changes, absent="keep")],
+        caller_context,
+        "edit",
+    )
     return cast("RunConfiguration", RunConfiguration.objects.get(entity_id=entity_id))
 
 

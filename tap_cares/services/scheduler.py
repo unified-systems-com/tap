@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from croniter import croniter
 from django.db import transaction
@@ -31,7 +31,6 @@ from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, gates_per_operation, requires_capability
 from tap_cares.models import (
     CollectionJob,
-    Collector,
     RunConfiguration,
     Schedule,
     ScheduleFire,
@@ -229,55 +228,16 @@ def _target_configuration(schedule: Schedule) -> tuple[Any, RunConfiguration]:
 
     v0 requires exactly one SCHEDULED_TARGET edge per Schedule (req-tap-cares-scheduler-edges-2).
     A target that is not a live run configuration, or one that configures no collector, fails
-    loudly at every due slot and is never retargeted (req-tap-cares-runconfig-mode-switch-3).
+    loudly at every due slot and is never retargeted (req-tap-cares-runconfig-mode-switch-3). The
+    resolution is `tap_cares.run_configuration_status.resolve_schedule_target`, which the pages read
+    too; here a problem is raised.
     """
-    edges = list(
-        Edge.objects.filter(
-            from_entity_id=schedule.entity_id,
-            edge_type="SCHEDULED_TARGET",
-        )
-    )
-    if not edges:
-        # Its configuration was removed (which ends the edge): name what it targeted, never retarget.
-        ended = (
-            Edge.all_objects.filter(from_entity_id=schedule.entity_id, edge_type="SCHEDULED_TARGET")  # type: ignore[misc]
-            .order_by("-entity__updated_at")
-            .values_list("to_entity_id", flat=True)
-            .first()
-        )
-        if ended is not None:
-            raise SchedulerError(
-                f"Schedule {schedule.entity_id}'s run configuration {ended} was removed; a schedule is never "
-                "retargeted by core, so retarget or retire it (req-tap-cares-runconfig-mode-switch-3)"
-            )
-        raise SchedulerError(f"Schedule {schedule.entity_id} has no SCHEDULED_TARGET edge")
-    if len(edges) > 1:
-        raise SchedulerError(
-            f"Schedule {schedule.entity_id} has {len(edges)} SCHEDULED_TARGET " "edges; v0 requires exactly one"
-        )
-    from tap_cares.run_configuration_consistency import component_of
+    from tap_cares.run_configuration_status import resolve_schedule_target
 
-    target = edges[0].to_entity_id
-    config = RunConfiguration.objects.filter(entity_id=target).first()
-    if config is None:
-        raise SchedulerError(
-            f"Schedule {schedule.entity_id} targets {target}, which is not a live run configuration; a schedule "
-            "targets one run configuration and is never retargeted by core (req-tap-cares-runconfig-mode-switch-3)"
-        )
-    component = component_of(cast("RunConfiguration", config))
-    found: Any = None
-    if component is not None and component.entity_type == "collector":
-        found = Collector.objects.filter(entity_id=component.entity_id).first()
-    elif component is not None and component.entity_type == "emitter":
-        from tap_cares.models import Emitter
-
-        found = Emitter.objects.filter(entity_id=component.entity_id).first()
-    if found is None:
-        raise SchedulerError(
-            f"Schedule {schedule.entity_id}'s run configuration {target} configures no collector or emitter "
-            "(req-tap-cares-runconfig-mode-switch-3)"
-        )
-    return found, cast("RunConfiguration", config)
+    config, found, problem = resolve_schedule_target(schedule)
+    if problem or config is None or found is None:
+        raise SchedulerError(problem)
+    return found, config
 
 
 def _active_run_count(schedule: Schedule) -> int:

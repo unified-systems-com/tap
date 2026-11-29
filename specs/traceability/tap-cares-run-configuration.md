@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 1 |
-| unbuilt | 20 |
+| mapped | 3 |
+| unbuilt | 18 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -13,3 +13,5 @@
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-tap-cares-runconfig-model` | Proposed | Implemented | `RunConfiguration` | — |
+| `req-tap-cares-runconfig-schema-migration` | Proposed | Implemented | `state_of` | — |
+| `req-tap-cares-runconfig-web` | In Development | Implemented | `form_class_for`, `run_status_of` | — |
