@@ -70,6 +70,16 @@ concurrency:
   group: product-lines-${{ github.ref }}
   cancel-in-progress: true
 
+# The PR's AUTHENTICATED author identity, for the dco, issue-link, title and opened-by checks: the
+# allowlisted numeric id plus the account type are what the bot exemption keys on
+# (scripts/pr_bot_identity.py, tap#335), never a commit's author string; the login rides along
+# for the diagnostic line only. Set once here (tap#1421) instead of on each of those four steps.
+# All three are empty on a schedule, dispatch or merge_group run, so nothing is exempt there.
+env:
+  PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+  PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+  PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+
 jobs:
   # Classify the diff into a tier; every lane below gates on it.
   # NOTE: since 2026-08-08 every plugin repo is PUBLIC on unified-systems-com, so the
@@ -174,10 +184,6 @@ jobs:
       # contributor can set to "renovate[bot]" (tap#335). All three values are empty on a
       # merge_group event, so nothing is exempt there.
       - name: Check Signed-off-by trailers
-        env:
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           git fetch origin main --quiet
           scripts/check-dco --pr-author-id "$PR_AUTHOR_ID" --pr-author-type "$PR_AUTHOR_TYPE" \
@@ -192,10 +198,6 @@ jobs:
       # mutable string. All three are empty on a merge_group event, so nothing is
       # exempt there. The login rides along for the diagnostic line only.
       - name: Check issue-link trailers
-        env:
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: >-
           scripts/check-issue-link --pr-author-id "$PR_AUTHOR_ID" --pr-author-type "$PR_AUTHOR_TYPE"
           --pr-author "$PR_AUTHOR" origin/main
@@ -215,12 +217,10 @@ jobs:
       # black's py314 target actively rewrites the parenthesized form back, so
       # down-leveling the source is not an option). The runner's system python is
       # older; give this stdlib-only scan the interpreter the codebase is written for.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # Derived, never authored twice: resolve the interpreter from the same
-          # requires-python that governs the container build (pyproject.toml), so the
-          # runner can never drift from the container again.
-          python-version-file: "pyproject.toml"
+      # Derived, never authored twice: the interpreter comes from the same requires-python
+      # that governs the container build (pyproject.toml), so the runner can never drift from
+      # the container again. The one setup step lives in .github/actions/setup-repo-python.
+      - uses: ./.github/actions/setup-repo-python
       - name: Check referenced RIDs resolve
         run: scripts/check-rids
 
@@ -252,15 +252,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: "pyproject.toml"
+      - uses: ./.github/actions/setup-repo-python
       - name: Check PR title names its session
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: >-
           scripts/check-pr-title --title "$PR_TITLE" --pr-author-id "$PR_AUTHOR_ID"
           --pr-author-type "$PR_AUTHOR_TYPE" --pr-author "$PR_AUTHOR"
@@ -275,9 +270,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
-          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           PR_BODY="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""')"
           export PR_BODY
@@ -290,9 +282,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: "pyproject.toml"
+      - uses: ./.github/actions/setup-repo-python
       - name: Every git plugin pin names a commit its tag still points at
         run: python3 -m tap.git_pin --check boot/*.boot.json
 

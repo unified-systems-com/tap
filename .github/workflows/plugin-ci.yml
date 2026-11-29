@@ -506,9 +506,7 @@ jobs:
       # parenthesized" before anything boots. Same constraint, same fix as the
       # core `rids` job: resolve the interpreter from the requires-python that
       # governs the container build, so the runner can never drift from it.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: "pyproject.toml"
+      - uses: ./.tap-ci-actions/.github/actions/setup-repo-python
       - name: Stage the boot profile and derive the editable workspace
         env:
           PLUGIN_SLUG: ${{ inputs.plugin_slug }}

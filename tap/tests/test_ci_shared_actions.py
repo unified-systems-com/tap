@@ -365,3 +365,32 @@ def test_the_reporter_refuses_a_marker_that_is_not_an_html_comment(tmp_path: Pat
     done = _run(script, tmp_path, {"gh": _OWNER_GH, "jq": _OWNER_JQ}, {"MARKER": "visible", "GH_LOG": "/dev/null",
                 "GITHUB_SERVER_URL": "x", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"})
     assert done.returncode == 1 and "must be an HTML comment" in done.stdout
+
+
+# --------------------------------------------------------------------------- #
+# Small repeats: the PR-author identity and setup-repo-python
+# --------------------------------------------------------------------------- #
+
+
+def test_product_lines_sets_the_pr_author_identity_once() -> None:
+    workflow = _load(WORKFLOWS / "product-lines.yml")
+    assert workflow["env"] == {
+        "PR_AUTHOR": "${{ github.event.pull_request.user.login }}",
+        "PR_AUTHOR_ID": "${{ github.event.pull_request.user.id }}",
+        "PR_AUTHOR_TYPE": "${{ github.event.pull_request.user.type }}",
+    }
+    raw = (WORKFLOWS / "product-lines.yml").read_text(encoding="utf-8")
+    assert raw.count("github.event.pull_request.user.id") == 1, "a second copy of the identity triple"
+
+
+def test_setup_repo_python_derives_the_version_from_pyproject() -> None:
+    (step,) = _action("setup-repo-python")["runs"]["steps"]
+    assert str(step["uses"]).startswith("actions/setup-python@")
+    assert step["with"] == {"python-version-file": "pyproject.toml"}
+    callers = sorted((workflow, job) for workflow, job, _ in _calls("setup-repo-python"))
+    assert callers == [
+        ("plugin-ci.yml", "boot-and-test"),
+        ("product-lines.yml", "pins"),
+        ("product-lines.yml", "pr-title"),
+        ("product-lines.yml", "rids"),
+    ]
