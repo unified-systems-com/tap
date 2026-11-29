@@ -140,7 +140,7 @@ def _git(repo: Path, subcommand: str, *revisions: str) -> subprocess.CompletedPr
     checked = [_revision(r.split(":", 1)[0]) + (":" + r.split(":", 1)[1] if ":" in r else "") for r in revisions]
     # NOSONAR (S8705) / nosemgrep — the argv is a list literal of fixed tokens plus revisions that
     # _revision validated just above; shell=False, and --end-of-options stops option parsing.
-    return subprocess.run(  # nosec B603 B607
+    return subprocess.run(  # nosec B603 B607  # NOSONAR (S8705: revisions validated by _revision)
         ["git", "-C", str(repo), subcommand, *_OPTIONS[subcommand], "--end-of-options", *checked],
         capture_output=True,
         text=True,
