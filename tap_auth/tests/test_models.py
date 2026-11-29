@@ -35,7 +35,7 @@ class TestUserModelWiring:
 
         from django.db import migrations
 
-        mod = import_module("tap_auth.migrations.0001_initial")
+        mod = import_module("tap_auth.migrations.0001_baseline")
         created = [op.name for op in mod.Migration.operations if isinstance(op, migrations.CreateModel)]
         assert "User" in created
 

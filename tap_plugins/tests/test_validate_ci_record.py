@@ -14,9 +14,13 @@ import shlex
 import textwrap
 from pathlib import Path
 
+from tap.compat_floor import COMPAT_FLOOR
 from tap_plugins.validate.service import CheckResult, ValidationResult, validate_plugin
 
-_MIN_TOML = 'manifest_version = "0"\nplugin_version = "0.1.0"\nslug = "test_plugin"\nname = "T"\n'
+_MIN_TOML = (
+    'manifest_version = "0"\nplugin_version = "0.1.0"\nslug = "test_plugin"\nname = "T"\n'
+    f'requires_tap = ">={COMPAT_FLOOR}"\n'
+)
 
 
 def _make_plugin(tmp_path: Path, *, toml: str, extra_files: dict[str, str] | None = None) -> Path:
@@ -330,8 +334,8 @@ class TestCoreVersionOverride:
     """The reusable CI validates from the workflow's tooling but checks the floor against the harness."""
 
     def test_explicit_core_version_decides_the_floor_check(self, tmp_path: Path) -> None:
-        plugin = _make_plugin(tmp_path, toml=_MIN_TOML + 'requires_tap = ">=0.1.4,<0.1.5"\n')
-        satisfied = validate_plugin(plugin, core_version="0.1.4")
+        plugin = _make_plugin(tmp_path, toml=_MIN_TOML.replace(f">={COMPAT_FLOOR}", f">={COMPAT_FLOOR},<99"))
+        satisfied = validate_plugin(plugin, core_version=COMPAT_FLOOR)
         assert [c for c in satisfied.checks if c.id == "requires-tap"][0].status == "pass"
-        unsatisfied = validate_plugin(plugin, core_version="0.9.0")
+        unsatisfied = validate_plugin(plugin, core_version="99.0.0")
         assert [c for c in unsatisfied.checks if c.id == "requires-tap"][0].status == "fail"

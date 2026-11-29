@@ -12,7 +12,6 @@ Service writes use the neutral grid_fixtures ``PgNode`` and the ``PG_LINKS__grid
 from __future__ import annotations
 
 import copy
-import importlib
 import json
 import uuid
 from collections.abc import Iterator
@@ -584,12 +583,11 @@ class TestWhatADocumentCarries:
 class TestNoVersionOnARow:
     @AC[2]
     def test_the_migration_touches_the_catalog_and_adds_one_table(self) -> None:
-        migration = importlib.import_module("tap_grid.migrations.0022_model_and_spine_versions").Migration
-        described = [
-            (type(operation).__name__, getattr(operation, "model_name", None) or operation.name.lower())
-            for operation in migration.operations
-        ]
-        assert described == [("AddField", "entitytype"), ("CreateModel", "spineversion")]
+        """Versioning is the catalog's column and one table of tap_grid's own (both in its baseline since the reset)."""
+        from tap_grid.models import EntityType, SpineVersion
+
+        assert EntityType._meta.get_field("model_version").model is EntityType
+        assert SpineVersion._meta.app_label == "tap_grid"
 
     @AC[2]
     def test_no_row_and_no_typed_table_carries_a_version(self) -> None:

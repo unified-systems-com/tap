@@ -226,12 +226,28 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
     DeclaredSurface(
         surface="Plugin compatibility floor (requires_tap)",
         rid="req-tap-plugin-extdev-compat-floor",
-        cadence="Pre-boot (`python -m tap.preboot`) + author-time (`validate_plugin`)",
+        cadence=(
+            "Pre-boot (`python -m tap.preboot`) + author-time (`validate_plugin`) + plugin CI "
+            "(`tap.ci_harness`) + plugin release (`python -m tap.compat_floor`)"
+        ),
         status="CI-guarded",
         enforced_by=(
-            "`tap.preboot._requires_tap_gate` (reject-at-boot) + the `requires-tap` "
-            "`validate_plugin` check; unit-guarded by `tap/tests/test_core_version.py` and "
-            "`tap/tests/test_preboot.py`, exercised end-to-end by the cold-boot gate (grid_fixtures declares a floor)"
+            "`tap.preboot._requires_tap_gate` (reject-at-boot, refusing an absent floor or one below "
+            "`COMPAT_FLOOR`) + the `requires-tap` `validate_plugin` check + `tap.ci_harness` and "
+            "`plugin-release-sbom.yml` refusing a floor below `COMPAT_FLOOR`; unit-guarded by "
+            "`tap/tests/test_core_version.py`, `tap/tests/test_compat_floor.py`, `tap/tests/test_ci_harness.py` "
+            "and `tap/tests/test_preboot.py`, exercised end-to-end by the cold-boot gate (grid_fixtures declares a floor)"
+        ),
+    ),
+    DeclaredSurface(
+        surface="Schema floor preflight (a pre-reset database is refused)",
+        rid="req-boot-schema-floor",
+        cadence="Per container start (entrypoint, before the road is chosen) + pre-push (`cold_boot_gate`)",
+        status="CI-guarded units; fail-closed at boot",
+        enforced_by=(
+            "`manage.py check_schema_floor` (`tap_boot.schema_floor`) in `docker/entrypoint.sh` and the "
+            "`cold_boot_gate` step `schema:migrate`; unit-guarded by `tap_boot/tests/test_schema_floor.py` and "
+            "`tap/tests/test_schema_from_models_wiring.py`"
         ),
     ),
     DeclaredSurface(

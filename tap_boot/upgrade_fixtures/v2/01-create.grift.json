@@ -1,0 +1,129 @@
+{
+  "metadata": {
+    "grift_version": "1",
+    "spine_version": 2,
+    "type_versions": {
+      "SAMPLE_LINK__validation_sample": 1,
+      "batch": 2,
+      "validation_sample__sample_node": 1
+    }
+  },
+  "_reserved": {},
+  "batches": [
+    {
+      "batch_entity": {
+        "entity_id": "01a223c0-f131-7598-a5ea-a7a9430ea59a",
+        "entity_type": "batch",
+        "name": "TAP upgrade fixture v2: create",
+        "dimensions": {}
+      },
+      "batch_node": {
+        "source": "tap_boot.upgrade_fixture.v2",
+        "name": "TAP upgrade fixture v2: create",
+        "description": "The populated upgrade fixture's first batch (req-boot-upgrade-parity): four sample nodes carrying a dimension, and three edges between them and the validation_sample seed. Fixed ids, so a fixture minted at one release is recognised at a later one."
+      },
+      "nodes": [
+        {
+          "entity": {
+            "entity_id": "01a223c0-f131-7598-a5ea-a7aa79163f8f",
+            "entity_type": "validation_sample__sample_node",
+            "name": "Upgrade Fixture Alpha",
+            "dimensions": {
+              "tap.fixture": "upgrade_fixture"
+            }
+          },
+          "node": {
+            "name": "Upgrade Fixture Alpha",
+            "description": "Changed again by the fixture's second GRIFT batch."
+          }
+        },
+        {
+          "entity": {
+            "entity_id": "01a223c0-f131-7598-a5ea-a7ab9fdd60d4",
+            "entity_type": "validation_sample__sample_node",
+            "name": "Upgrade Fixture Beta",
+            "dimensions": {
+              "tap.fixture": "upgrade_fixture"
+            }
+          },
+          "node": {
+            "name": "Upgrade Fixture Beta",
+            "description": "Written once and never changed."
+          }
+        },
+        {
+          "entity": {
+            "entity_id": "01a223c0-f131-7598-a5ea-a7acd3bf2629",
+            "entity_type": "validation_sample__sample_node",
+            "name": "Upgrade Fixture Gamma",
+            "dimensions": {
+              "tap.fixture": "upgrade_fixture"
+            }
+          },
+          "node": {
+            "name": "Upgrade Fixture Gamma",
+            "description": "Patched twice through the service layer."
+          }
+        },
+        {
+          "entity": {
+            "entity_id": "01a223c0-f131-7598-a5ea-a7ad64e796c5",
+            "entity_type": "validation_sample__sample_node",
+            "name": "Upgrade Fixture Delta",
+            "dimensions": {
+              "tap.fixture": "upgrade_fixture"
+            }
+          },
+          "node": {
+            "name": "Upgrade Fixture Delta",
+            "description": "Tombstoned through the service layer."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "entity": {
+            "entity_id": "01a223c0-f131-7598-a5ea-a7aed05a467f",
+            "entity_type": "edge",
+            "name": "SAMPLE_LINK__validation_sample",
+            "dimensions": {}
+          },
+          "edge": {
+            "from_entity_id": "01a223c0-f131-7598-a5ea-a7aa79163f8f",
+            "to_entity_id": "01a223c0-f131-7598-a5ea-a7ab9fdd60d4",
+            "edge_type": "SAMPLE_LINK__validation_sample",
+            "properties": {}
+          }
+        },
+        {
+          "entity": {
+            "entity_id": "01a223c0-f132-73da-bdba-7c59e549d6ad",
+            "entity_type": "edge",
+            "name": "SAMPLE_LINK__validation_sample",
+            "dimensions": {}
+          },
+          "edge": {
+            "from_entity_id": "01a223c0-f131-7598-a5ea-a7ab9fdd60d4",
+            "to_entity_id": "01a223c0-f131-7598-a5ea-a7acd3bf2629",
+            "edge_type": "SAMPLE_LINK__validation_sample",
+            "properties": {}
+          }
+        },
+        {
+          "entity": {
+            "entity_id": "01a223c0-f132-73da-bdba-7c5a3de8bd23",
+            "entity_type": "edge",
+            "name": "SAMPLE_LINK__validation_sample",
+            "dimensions": {}
+          },
+          "edge": {
+            "from_entity_id": "01a223c0-f131-7598-a5ea-a7acd3bf2629",
+            "to_entity_id": "01a0da4f-6389-73cf-998f-51dab3e05b09",
+            "edge_type": "SAMPLE_LINK__validation_sample",
+            "properties": {}
+          }
+        }
+      ]
+    }
+  ]
+}

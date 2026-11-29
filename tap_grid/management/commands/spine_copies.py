@@ -49,6 +49,6 @@ class Command(BaseCommand):
                 "out of step or a table with no trigger: run spine_copies --repair. A table missing a column (boot "
                 "refuses to start on one): regenerate its app's migrations against this core (manage.py "
                 f"makemigrations {' '.join(sorted({gap.app_label for gap in missing})) or '<app>'}, depending on "
-                "tap_grid 0023_spine_copies, and 0024_history_event_time for a history table), raise the plugin's "
+                "tap_grid 0001_baseline), raise the plugin's "
                 "requires_tap to this core, and migrate. A table that does not exist: migrate the app that owns it."
             )

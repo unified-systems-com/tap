@@ -159,7 +159,7 @@ Required:
 Optional:
 
 - `description`: string
-- `requires_tap`: string — a PEP 440 version specifier naming the range of TAP core (`tap`) versions this plugin supports (e.g. `">=0.1,<0.2"`). The compatibility floor; see `req-tap-plugin-extdev-compat-floor` in `spec-tap-plugin-external-development.md`. Absent means no declared floor (allowed in v0). A malformed specifier is rejected at parse time. The pre-boot compatibility gate refuses a plugin whose declared range excludes the running core — reject-at-boot, not run-then-crash.
+- `requires_tap`: string — a PEP 440 version specifier naming the range of TAP core (`tap`) versions this plugin supports (e.g. `">=0.1,<0.2"`). The compatibility floor; see `req-tap-plugin-extdev-compat-floor` in `spec-tap-plugin-external-development.md`. The parser accepts a manifest without it, and every gate refuses one: the pre-boot gate, plugin CI, the plugin release lane and `validate_plugin` each refuse a plugin that declares no `requires_tap` or a floor below `COMPAT_FLOOR` (`req-tap-plugin-extdev-compat-floor-4`, `req-tap-plugin-validate-compat-1`). A malformed specifier is rejected at parse time. The pre-boot compatibility gate refuses a plugin whose declared range excludes the running core — reject-at-boot, not run-then-crash.
 
 Optional sections:
 

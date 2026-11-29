@@ -10,8 +10,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/grid-fixtures-tap",
-          "rev": "38fbce50f59d2d4ddbcb22c657db59438982457b",
-          "commit": "38fbce50f59d2d4ddbcb22c657db59438982457b"
+          "rev": "b9618c0107a8bc42ecf20c17e782d75582b5f4b6",
+          "commit": "b9618c0107a8bc42ecf20c17e782d75582b5f4b6"
         },
         "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed beyond the canary's run configuration, no cross-plugin deps. The only thing above the core baseline in this tier."
       }

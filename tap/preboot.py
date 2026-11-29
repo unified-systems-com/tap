@@ -1087,16 +1087,18 @@ def _conformance_gate(entries: list[dict[str, Any]], discovered: dict[str, str])
 
 
 def _requires_tap_gate(entries: list[dict[str, Any]]) -> None:
-    """Fail closed unless the running core satisfies every plugin's ``requires_tap``.
+    """Fail closed unless every plugin declares a ``requires_tap`` at or above the floor, satisfied by this core.
 
-    A plugin's manifest may declare ``requires_tap`` — a PEP 440 range of core (``tap``)
-    versions it supports. This gate reads each shipped manifest (import-free) and refuses
-    to proceed when the running core version falls outside a declared range — the VS Code
-    ``engines.vscode`` model: reject at boot with a legible message, never load-then-crash
-    deep in operation. Plugins that declare no floor are skipped (allowed in v0). The core
-    version is resolved lazily and only when a plugin actually declares a floor, so a
-    profile of floor-less plugins never depends on it. See ``spec-tap-plugin-external-development.md``.
+    A plugin's manifest declares ``requires_tap`` — a PEP 440 range of core (``tap``) versions it
+    supports. This gate reads each shipped manifest (import-free) and refuses to proceed, naming
+    what to declare, when a plugin declares no range, when its range's lower bound is below TAP's
+    compatibility floor (``tap.compat_floor.COMPAT_FLOOR``), or when the running core falls outside
+    it — the VS Code ``engines.vscode`` model: reject at boot with a legible message, never
+    load-then-crash deep in operation. Nothing is inferred from an absent floor. The core version
+    is resolved once, for the first plugin whose floor passes. See
+    ``spec-tap-plugin-external-development.md`` ``req-tap-plugin-extdev-compat-floor``.
     """
+    from tap.compat_floor import requires_tap_problem
     from tap.core_version import CoreVersionError, core_satisfies_requires_tap, core_tap_version
 
     checked = 0
@@ -1109,8 +1111,9 @@ def _requires_tap_gate(entries: list[dict[str, Any]]) -> None:
             # distribution; nothing to add here.
             continue
         requires_tap = _read_manifest_requires_tap(_manifest_path_for(entry, dist))
-        if requires_tap is None:
-            continue
+        problem = requires_tap_problem(requires_tap)
+        if requires_tap is None or problem is not None:  # an absent floor always has a problem
+            raise PrebootError(f"compatibility gate: plugin '{slug}' {problem} — not loading.")
 
         if core_version is None:
             try:
@@ -1135,7 +1138,7 @@ def _requires_tap_gate(entries: list[dict[str, Any]]) -> None:
             )
         checked += 1
 
-    logger.info("[c96b] pre-boot compatibility gate passed: %d plugin(s) with a requires_tap floor satisfied", checked)
+    logger.info("[c96b] pre-boot compatibility gate passed: %d plugin(s), each requires_tap floor satisfied", checked)
 
 
 # =============================================================================
@@ -1350,19 +1353,20 @@ def _maybe_snapshot(profile: dict[str, Any]) -> Path | None:
 def resolve_schema_from_models(profile_id: str) -> ResolvedVar:
     """Resolve ``install.schema_from_models``: build an empty database from the models (tap#1258).
 
-    Default FALSE on absence, the opposite of the snapshot switch and for the same reason seen
-    from the other side: a real install keeps the real migrations unless its profile or
-    environment says otherwise, while CI and dev stacks opt in through the env override
-    (``TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS``, set by docker-compose.ci.yml and by
-    scripts/spawn-session.sh into .env.local). Read by the entrypoint before it builds the
-    schema and by the cold-boot gate (`req-boot-schema-from-models-2`).
+    Default TRUE on absence, for every install (D3 of the 0.6.0 compatibility break): no install
+    anywhere replays the migration history from zero, so an empty database is built from the
+    models and every other database is checked against the compatibility floor and migrated
+    normally. The profile field or the env override (``TAP_BOOT_INSTALL__SCHEMA_FROM_MODELS``)
+    sets it false, which is how the nightly parity job replays the real migrations. Read by the
+    entrypoint before it builds the schema and by the cold-boot gate
+    (`req-boot-schema-from-models-2`).
     """
     install_section = _read_profile(profile_id).get("install") or {}
     resolved = resolve_var(
         "install",
         "schema_from_models",
         profile_section=install_section,
-        default=False,
+        default=True,
         is_bool=True,
     )
     logger.info("[a7f9] schema_from_models = %s (source: %s)", resolved.value, resolved.source)

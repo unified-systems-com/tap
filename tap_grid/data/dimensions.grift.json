@@ -1,9 +1,9 @@
 {
   "metadata": {
     "grift_version": "1",
-    "spine_version": 1,
+    "spine_version": 2,
     "type_versions": {
-      "batch": 1,
+      "batch": 2,
       "dimension": 1
     }
   },

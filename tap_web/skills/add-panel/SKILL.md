@@ -241,7 +241,7 @@ In the **consuming plugin's** GRIFT directory (e.g. `plugins/genericom/grift/pag
 
 ```json
 {
-  "metadata": {"grift_version": "0"},
+  "metadata": {"grift_version": "1", "spine_version": 2, "type_versions": {"<each type the bundle carries or names>": 1}},
   "_reserved": {},
   "batches": [
     {

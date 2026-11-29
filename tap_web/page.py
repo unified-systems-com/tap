@@ -268,7 +268,7 @@ def resolve_landing(config: dict[str, Any] | None = _UNSET) -> LandingResolution
     the entity id — the slug is only checked, never used to look a page up, so a
     replacement page at the old slug can never inherit `/` (req-web-page-landing-10).
 
-    TAP-IMPLEMENTS: req-web-page-landing@897e92169831/79689db95d77 (derivation) — the single derivation the
+    TAP-IMPLEMENTS: req-web-page-landing@b93ae209071c/79689db95d77 (derivation) — the single derivation the
         root route, the boot verification and the health probe consume (req-web-page-landing-12).
     """
     cfg = settings.TAP_WEB_LANDING if config is _UNSET else config

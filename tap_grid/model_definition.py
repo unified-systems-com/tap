@@ -798,8 +798,8 @@ def _edge_step_problems(
 def link_problems(state: TypeState, entries: list[dict[str, Any]]) -> list[str]:
     """What is wrong between a type's consecutive versions and the links declared for them.
 
-    Rule 16: a version after the first with no link is a problem, whether or not the type has a
-    committed record. Rule 15: where two consecutive entries are recorded and the link between
+    Rule 16: a version after the type's floor (its oldest version still imported, rule 17) with no
+    link is a problem, whether or not the type has a committed record. Rule 15: where two consecutive entries are recorded and the link between
     them is a step, a field removed, a type narrowed, a field made required and a natural key
     changed must each be declared on the step. A declared break excuses any difference. The
     spine's chain is checked for its links only: its definition is three tables, not one list of
@@ -816,7 +816,8 @@ def link_problems(state: TypeState, entries: list[dict[str, Any]]) -> list[str]:
     by_version = {entry["version"]: entry["definition"] for entry in entries}
     by_version.setdefault(state.version, state.definition)
     chain = version_links.links_for(slug)
-    for version in range(FIRST_VERSION + 1, state.version + 1):
+    # From the type's floor, as declaration_problems reads it: no link is crossed below it.
+    for version in range(chain.oldest + 1, state.version + 1):
         link = chain.links.get(version)
         before, after = by_version.get(version - 1), by_version.get(version)
         if not isinstance(link, version_links.Step) or before is None or after is None:

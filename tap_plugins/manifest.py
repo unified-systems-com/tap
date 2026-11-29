@@ -217,7 +217,7 @@ class FileStoreDeclaration:
 class PluginManifest:
     """Parsed and validated contents of a tap-plugin.toml file.
 
-    TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-top@a38a1d4a1fc2/74c0acf2f96c (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-top@f50fe4f45f37/74c0acf2f96c (derivation) — the
         v0 top-level manifest shape IS this model.
     TAP-IMPLEMENTS: req-tap-plugin-arch-surfaces@f3fcb3d4b6b1/74c0acf2f96c (derivation) — the
         declared surfaces (models, edges, editors, searches, grift) are exactly this

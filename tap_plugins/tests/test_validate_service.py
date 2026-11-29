@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tap.compat_floor import COMPAT_FLOOR
 from tap.plugin_testing import requires_plugins
 from tap_plugins.validate.service import (
     CheckResult,
@@ -55,25 +56,43 @@ _MIN_TOML = 'manifest_version = "0"\nplugin_version = "0.1.0"\nslug = "test_plug
 
 
 class TestRequiresTapCheck:
-    """The compatibility-floor structure check (req-tap-plugin-extdev-compat-floor)."""
+    """The compatibility-floor structure check (req-tap-plugin-extdev-compat-floor, req-tap-plugin-validate-compat)."""
 
-    def test_absent_is_informational_not_fatal(self, tmp_path: Path) -> None:
-        # requires_tap is optional in v0: absence must not fail, not even under --strict
-        # (the reusable-CI conformance gate runs strict). Info, not warn.
+    @pytest.mark.spec("req-tap-plugin-validate-compat-1")
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_absent_fails_naming_the_floor(self, tmp_path: Path, strict: bool) -> None:
+        # Nothing is inferred from an absent floor: the same refusal boot, plugin CI and release make.
         plugin = _make_plugin(tmp_path, toml=_MIN_TOML)
-        check = _named_check(validate_plugin(plugin, strict=True), "requires-tap")
-        assert check.status == "pass"
-        assert any("optional in v0" in m.text for m in check.messages)
+        result = validate_plugin(plugin, strict=strict)
+        assert not result.ok
+        check = _named_check(result, "requires-tap")
+        assert check.status == "fail"
+        assert any("declares no requires_tap" in m.text and COMPAT_FLOOR in m.text for m in check.messages)
 
+    @pytest.mark.spec("req-tap-plugin-validate-compat-1")
+    @pytest.mark.parametrize("requires_tap", [">=0.5", ">=0.1,<0.7", "<0.7"])
+    def test_below_the_floor_or_no_lower_bound_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires_tap: str
+    ) -> None:
+        monkeypatch.setattr("tap.core_version.core_tap_version", lambda: COMPAT_FLOOR)
+        plugin = _make_plugin(tmp_path, toml=_MIN_TOML + f'requires_tap = "{requires_tap}"\n')
+        result = validate_plugin(plugin)
+        assert not result.ok
+        check = _named_check(result, "requires-tap")
+        assert check.status == "fail"
+        assert any(COMPAT_FLOOR in m.text for m in check.messages), check.messages
+
+    @pytest.mark.spec("req-tap-plugin-validate-compat-2")
     def test_satisfied_passes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("tap.core_version.core_tap_version", lambda: "0.1.0")
-        plugin = _make_plugin(tmp_path, toml=_MIN_TOML + 'requires_tap = ">=0.1,<0.2"\n')
+        monkeypatch.setattr("tap.core_version.core_tap_version", lambda: COMPAT_FLOOR)
+        plugin = _make_plugin(tmp_path, toml=_MIN_TOML + f'requires_tap = ">={COMPAT_FLOOR}"\n')
         check = _named_check(validate_plugin(plugin), "requires-tap")
         assert check.status == "pass", check.messages
 
+    @pytest.mark.spec("req-tap-plugin-validate-compat-3")
     def test_unsatisfied_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("tap.core_version.core_tap_version", lambda: "0.1.0")
-        plugin = _make_plugin(tmp_path, toml=_MIN_TOML + 'requires_tap = ">=0.5"\n')
+        monkeypatch.setattr("tap.core_version.core_tap_version", lambda: COMPAT_FLOOR)
+        plugin = _make_plugin(tmp_path, toml=_MIN_TOML + 'requires_tap = ">=99.0"\n')
         result = validate_plugin(plugin)
         assert not result.ok
         assert _named_check(result, "requires-tap").status == "fail"
@@ -211,6 +230,7 @@ class TestStrictMode:
                 plugin_version = "0.1.0"
                 slug = "test"
                 name = "Test"
+                requires_tap = ">=0.6.0"
             """,
             extra_files={
                 "edges/STRAY.edge.json": json.dumps(
@@ -368,6 +388,7 @@ class TestStructuralFailures:
             plugin_version = "0.1.0"
             slug = "test"
             name = "Test"
+            requires_tap = ">=0.6.0"
         """,
         )
         result = validate_plugin(plugin_dir)
@@ -421,6 +442,7 @@ class TestSummary:
             plugin_version = "0.1.0"
             slug = "test"
             name = "Test"
+            requires_tap = ">=0.6.0"
         """,
         )
         result = validate_plugin(plugin_dir)
@@ -554,13 +576,15 @@ def _make_package_mode_plugin(
     root = tmp_path / f"pkg_{slug}"
     pkg = root / "tap_plugin" / segment
     pkg.mkdir(parents=True)
-    (pkg / "tap-plugin.toml").write_text(textwrap.dedent(f"""\
+    (pkg / "tap-plugin.toml").write_text(
+        textwrap.dedent(f"""\
             manifest_version = "0"
             plugin_version = "0.1.0"
             slug = "{slug}"
             name = "Widget"
             {depends_on}
-            """))
+            """)
+    )
     (pkg / "__init__.py").write_text("")
     (pkg / "apps.py").write_text(
         "from tap_plugins.base import TapPluginConfig\n\n\nclass WidgetConfig(TapPluginConfig):\n    pass\n"
@@ -571,14 +595,16 @@ def _make_package_mode_plugin(
             full.parent.mkdir(parents=True, exist_ok=True)
             full.write_text(content)
     if include_pyproject:
-        (root / "pyproject.toml").write_text(textwrap.dedent(f"""\
+        (root / "pyproject.toml").write_text(
+            textwrap.dedent(f"""\
                 [project]
                 name = "{dist_name}"
                 version = "0.1.0"
 
                 [project.entry-points."tap.plugins"]
                 {ep_key} = "{ep_target}"
-                """))
+                """)
+        )
     return root
 
 

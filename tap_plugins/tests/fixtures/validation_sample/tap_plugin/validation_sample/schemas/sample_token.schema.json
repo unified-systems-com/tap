@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tap.example/validation_sample/sample_token.schema.json",
+  "title": "validation_sample emitter envelope data (fixture)",
+  "type": "object",
+  "required": ["token"],
+  "properties": {"token": {"type": "string", "minLength": 1}},
+  "additionalProperties": false
+}

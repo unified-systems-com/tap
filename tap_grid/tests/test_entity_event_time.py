@@ -9,7 +9,6 @@ is covered at the reader.
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import uuid
@@ -19,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from django.apps import apps
 from tap_plugin.grid_fixtures.models.pg_hub import PgHub
 from tap_plugin.grid_fixtures.models.pg_node import PgNode
 
@@ -868,16 +868,20 @@ class TestSpineSurface:
 
     @AC[13]
     def test_the_migration_touches_the_grids_own_tables_only(self) -> None:
-        migration = importlib.import_module("tap_grid.migrations.0018_entity_event_time").Migration
-        added = [op.name for op in migration.operations if type(op).__name__ == "AddField"]
-        assert sorted(added) == sorted([*THREE, "event_kind"])
-        assert {op.model_name for op in migration.operations} == {"entity", "batchevent"}
-        assert migration.dependencies == [("tap_grid", "0017_entity_batch_pointers")]
-        # The kind left the row for the `tap.time` dimension: the next migration drops that one column.
-        follow_up = importlib.import_module("tap_grid.migrations.0019_entity_event_kind_to_time_dimension").Migration
-        assert [(type(op).__name__, op.model_name, op.name) for op in follow_up.operations] == [
-            ("RemoveField", "entity", "event_kind")
-        ]
+        """The columns are the grid's own: tap_grid's Entity, never a typed table.
+
+        The migrations that added them (and later dropped the kind) were folded into tap_grid's
+        0001_baseline at the reset; what they established is checked on the models instead. A
+        history table carries its own copy (req-grid-history-event-time) and is not a typed table.
+        """
+        carriers = {
+            model._meta.label
+            for model in apps.get_models()
+            if not model._meta.label.split(".")[1].startswith("Historical")
+            and {field.name for field in model._meta.fields} >= set(THREE)
+        }
+        assert carriers == {"tap_grid.Entity"}
+        assert "event_kind" not in {field.name for field in Entity._meta.fields}
 
     @pytest.mark.django_db
     def test_the_envelope_surface_carries_them(self, moment_on_description: None) -> None:
