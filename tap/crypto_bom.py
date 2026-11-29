@@ -29,6 +29,7 @@ import importlib.metadata as importlib_metadata
 import json
 import os
 import sys
+import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -632,6 +633,59 @@ def _dependency_source_roots() -> tuple[Path, ...]:
     return tuple((_VENV_ROOT / "lib").glob("python*/site-packages"))
 
 
+def _norm_dist(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+def core_locked_closure(lock: dict[str, Any]) -> set[str]:
+    """The distributions TAP itself locks: the `tap` package's dependencies, every one of its
+    dependency groups, and the extras those entries ask for, closed transitively over `uv.lock`.
+    A plugin, and anything only a plugin pulls in, is not in it (req-fips-optout-inventory-6)."""
+    packages = {_norm_dist(p["name"]): p for p in lock.get("package", [])}
+    tap = packages.get("tap")
+    if tap is None:
+        raise ValueError("uv.lock has no `tap` package")
+    pending: list[dict[str, Any]] = list(tap.get("dependencies", []))
+    for group in tap.get("dev-dependencies", {}).values():
+        pending.extend(group)
+    closure: set[str] = set()
+    expanded: set[tuple[str, str]] = set()
+    while pending:
+        entry = pending.pop()
+        name = _norm_dist(entry["name"])
+        package = packages.get(name, {})
+        if name not in closure:
+            closure.add(name)
+            pending.extend(package.get("dependencies", []))
+        for extra in entry.get("extra", []):
+            if (name, extra) not in expanded:
+                expanded.add((name, extra))
+                pending.extend(package.get("optional-dependencies", {}).get(extra, []))
+    return closure
+
+
+def _core_dependency_source_roots(lock_path: Path = Path("/app/uv.lock")) -> tuple[Path, ...]:
+    """The installed Python source of TAP's own locked dependency closure (`core_locked_closure`).
+
+    Opt-outs in a plugin or a plugin-only dependency are not inventoried until a plugin can carry
+    its own reviewed exemptions in its own repository; core records nothing about a plugin
+    (req-fips-optout-inventory-6). Without a readable lock the scan falls back to every installed
+    distribution, so a missing lock widens the inventory and never narrows it."""
+    try:
+        closure = core_locked_closure(tomllib.loads(lock_path.read_text(encoding="utf-8")))
+    except OSError, ValueError, KeyError, tomllib.TOMLDecodeError:
+        return _dependency_source_roots()
+    roots: list[Path] = []
+    for dist in importlib_metadata.distributions():
+        name = dist.metadata["Name"]
+        if not name or _norm_dist(name) not in closure:
+            continue
+        for file in dist.files or ():
+            if file.suffix == ".py":
+                roots.append(Path(str(dist.locate_file(file))))
+    return tuple(roots)
+
+
 def _wasm_dist_findings(dist_names: Iterable[str]) -> list[Finding]:
     """A WASM-runtime distribution is installed → the same tripwire as an imported runtime."""
     findings: list[Finding] = []
@@ -700,7 +754,7 @@ def core_report() -> Report:
         libcrypto_roots=_LIBCRYPTO_ROOTS,
         jvm_roots=(_VENV_ROOT, *_BINARY_ROOTS, *_LIBCRYPTO_ROOTS),
         source_roots=(*core_src, *_plugin_source_roots()),
-        optout_roots=(*core_src, *_dependency_source_roots()),
+        optout_roots=(*core_src, *_core_dependency_source_roots()),
         optout_own_test_roots=core_src,
     )
 
@@ -775,7 +829,9 @@ def scan_plugin(plugin_root: Path, dist_names: Iterable[str] = (), extra_native_
         libcrypto_roots=(root,),
         jvm_roots=(root, *extra),
         source_roots=(root,),
-        optout_roots=(root,),
+        # No opt-out inventory for a plugin until it can carry its own exemptions
+        # (req-fips-optout-inventory-6).
+        optout_roots=(),
     )
 
 

@@ -5,7 +5,8 @@ Both images load OpenSSL's `default` provider beside `fips` and `base`, under
 request that opts out (`usedforsecurity=False`, a `-fips` / `fips=no` / `provider=default` property
 query) reaches `default`, and from there it can reach ANY algorithm. So the posture holds only if no
 opt-out serves a security function, and that is checked, not assumed: the crypto-BOM inventories
-every opt-out in TAP, plugin and installed dependency source, and each needs a reviewed reason.
+every opt-out in TAP source and in TAP's own locked dependencies, and each needs a reviewed reason.
+A plugin and what only a plugin pulls in are not inventoried until tap#1413 (-6).
 
 The runtime probes run in a fresh subprocess, for the reason tap/tests/test_fips_pedantic.py gives:
 a refused fetch poisons the process's default library context (L18).
@@ -351,3 +352,57 @@ def test_only_an_explicit_opt_out_reaches_md5() -> None:
         [sys.executable, "-c", PROBE], capture_output=True, text=True, timeout=120
     )
     assert result.returncode == 0, f"{result.stdout}{result.stderr}"
+
+
+SCOPE = pytest.mark.spec("req-fips-optout-inventory-6")
+
+_LOCK = {
+    "package": [
+        {
+            "name": "tap",
+            "dependencies": [{"name": "Django"}, {"name": "psycopg", "extra": ["c"]}],
+            "dev-dependencies": {"dev": [{"name": "coverage"}]},
+        },
+        {"name": "django", "dependencies": [{"name": "asgiref"}]},
+        {"name": "asgiref"},
+        {"name": "psycopg", "optional-dependencies": {"c": [{"name": "psycopg-c"}], "s3": [{"name": "boto3"}]}},
+        {"name": "psycopg-c"},
+        {"name": "coverage"},
+        {"name": "boto3", "dependencies": [{"name": "botocore"}]},
+        {"name": "botocore"},
+    ]
+}
+
+
+@SCOPE
+def test_the_core_closure_follows_dependencies_groups_and_requested_extras_only() -> None:
+    closure = crypto_bom.core_locked_closure(_LOCK)
+    assert closure == {"django", "asgiref", "psycopg", "psycopg-c", "coverage"}
+    assert "botocore" not in closure, "an extra nobody requested is not core's"
+
+
+@SCOPE
+def test_a_lock_without_tap_is_refused() -> None:
+    with pytest.raises(ValueError):
+        crypto_bom.core_locked_closure({"package": [{"name": "django"}]})
+
+
+@SCOPE
+def test_an_unreadable_lock_widens_the_inventory(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(crypto_bom, "_dependency_source_roots", lambda: (tmp_path,))
+    assert crypto_bom._core_dependency_source_roots(tmp_path / "missing.lock") == (tmp_path,)
+
+
+@SCOPE
+def test_a_plugin_s_opt_out_is_not_inventoried(tmp_path) -> None:
+    _pyfile(tmp_path, "collector.py", "import hashlib\n\ndef f(b):\n    return hashlib.md5(b, usedforsecurity=False)\n")
+    report = crypto_bom.scan_plugin(tmp_path)
+    assert not [f for f in report.findings if f.provider == FIPS_OPT_OUT]
+
+
+@SCOPE
+@pytest.mark.skipif(not Path("/app/uv.lock").is_file(), reason="needs the image's installed environment")
+def test_the_installed_core_closure_is_read_from_the_lock() -> None:
+    roots = crypto_bom._core_dependency_source_roots()
+    assert any("/django/" in str(r) for r in roots), "django is core's and must be inventoried"
+    assert not any("/tap_plugin/" in str(r) or "/botocore/" in str(r) for r in roots)
