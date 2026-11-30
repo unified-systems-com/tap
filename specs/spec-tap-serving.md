@@ -63,6 +63,7 @@ reachable before release.
 | req-tap-serving-budgets | [The Four Time Budgets](#the-four-time-budgets) | Implemented | Statement bound, worker watchdog, graceful drain, container stop allowance — one ordered policy; the watchdog derives from the statement bound |
 | req-tap-serving-server-crypto | [The Server Introduces No Crypto Provider](#the-server-introduces-no-crypto-provider) | Proposed | Standing constraint on this and any future server swap; the deciding factor against granian |
 | req-tap-serving-connection-budget | [The Connection Budget Is Derived](#the-connection-budget-is-derived) | Implemented | `max_connections` derived from worker count + queue threads + alias count; the behaviour under load is NOT OBSERVED |
+| req-tap-serving-db-shared-memory | [The Database Has Room For Shared Memory](#the-database-has-room-for-shared-memory) | Implemented | The db container's `/dev/shm` defaults to 1GB, not Docker's 64MB, with an environment override |
 | req-tap-serving-conn-max-age | [Persistent Connections Require Bounded Holders](#persistent-connections-require-bounded-holders) | Implemented | `TAP_DB_CONN_MAX_AGE`, default 0; the precondition is stated, not assumed |
 | req-tap-serving-static | [Static Assets Without Debug](#static-assets-without-debug) | Implemented | WhiteNoise over the finders in BOTH environments; nothing is collected |
 | req-tap-serving-static-plugins | [Plugin Assets Are Withdrawn From Collection](#plugin-assets-are-withdrawn-from-collection) | Retired | **Withdrawn, not resolved.** Its fork has no answer to get wrong once nothing is collected |
@@ -619,6 +620,28 @@ arithmetic about demand, not evidence about behaviour, and must not be read as t
 | req-tap-serving-connection-budget-2 | Budget Holds Under Combined Load | Proposed | Under sustained page navigation **concurrent with a collection run**, `count(*) FROM pg_stat_activity WHERE backend_type='client backend'` stays below the derived ceiling and does not grow monotonically. | The 2026-09-15 signature; NOT OBSERVED — needs a loaded instance |
 | req-tap-serving-connection-budget-3 | Queue Threads Counted | Implemented | The derivation reads steady_queue's per-worker `threads` values; changing `threads=3` to another value changes the computed ceiling. | Guards the per-process undercount; settings builds the queue from the same constants |
 | req-tap-serving-connection-budget-4 | Restart Overlap Survives | Proposed | A rolling restart under load does not exhaust connections while old and new workers coexist. | The factor of 2 is in the derivation; the survival is NOT OBSERVED |
+
+### The Database Has Room For Shared Memory
+----
+RID: `req-tap-serving-db-shared-memory`
+
+Status: `Implemented`
+
+PostgreSQL keeps its dynamic shared memory (parallel query workers, large hash joins and sorts) in
+`/dev/shm`. Docker sizes a container's `/dev/shm` at 64MB unless the service says otherwise, and on a
+grid of any size that is exhausted mid-query: the query fails with `could not resize shared memory
+segment`, which reads as a broken page rather than a resource limit. So the `db` service in
+`docker-compose.yml` declares `shm_size`, defaulting to 1GB (owner ruling 2026-11-29), and a host that
+needs another size sets `TAP_DB_SHM_SIZE` in `.env.local` or its deployment environment. The overlays
+(`docker-compose.ci.yml`, `docker-compose.codespaces.yml`, `docker-compose.build.yml`) inherit it and
+none sets a smaller one.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-serving-db-shared-memory-1 | One Gigabyte By Default | Implemented | The base compose file's `db` service declares `shm_size: "${TAP_DB_SHM_SIZE:-1g}"`: 1GB when the variable is unset, the variable's value when it is set. | |
+| req-tap-serving-db-shared-memory-2 | No Overlay Shrinks It | Implemented | No compose overlay sets `shm_size` on `db`, so every stack built from these files gets the base default or the operator's override. | |
 
 ### Persistent Connections Require Bounded Holders
 ----
