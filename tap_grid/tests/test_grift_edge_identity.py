@@ -300,7 +300,7 @@ class TestALookupIsARead:
         asked: list[str] = []
 
         def refuse_read(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
-            if capability == READ_CAPABILITY and kwargs.get("operation") == "grift_import_edge_identity":
+            if capability == READ_CAPABILITY and kwargs.get("operation") == "resolve_edge_identities":
                 asked.append(capability)
                 raise PermissionError("grid.read refused for this test")
             return real_authorize(ctx, capability, *args, **kwargs)
@@ -325,7 +325,7 @@ class TestALookupIsARead:
 
         def refuse_read(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
             if capability == READ_CAPABILITY and kwargs.get("operation") in (
-                "grift_import_edge_identity",
+                "resolve_edge_identities",
                 "resolve_edge_identity",
             ):
                 raise PermissionError("grid.read refused for this test")
@@ -349,7 +349,7 @@ class TestALookupIsARead:
         real_authorize = policy.authorize
 
         def refuse_node_ref_read(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
-            if capability == READ_CAPABILITY and kwargs.get("operation") == "grift_import_ref_identity":
+            if capability == READ_CAPABILITY and kwargs.get("operation") == "resolve_identities":
                 raise PermissionError("grid.read refused for this test")
             return real_authorize(ctx, capability, *args, **kwargs)
 
@@ -387,7 +387,7 @@ class TestALookupIsARead:
         asked: list[str] = []
 
         def record(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
-            if capability == READ_CAPABILITY and kwargs.get("operation") == "grift_import_edge_identity":
+            if capability == READ_CAPABILITY and kwargs.get("operation") == "resolve_edge_identities":
                 asked.append(capability)
             return real_authorize(ctx, capability, *args, **kwargs)
 

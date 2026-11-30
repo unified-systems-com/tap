@@ -33,7 +33,7 @@ Batch records should also be legible as first-class change events. They need eno
 | req-grid-service-batch-occ | [Optimistic Concurrency Per Operation](#optimistic-concurrency-per-operation) | Approved for Development | `WriteOperation.entity_expected_version` declares the local `Entity.version` an op expects; the verb performs an atomic check-and-mutate and surfaces `entity_version_conflict` |
 | req-grid-service-batch-caller-name | [Caller-Named Service Batches](#caller-named-service-batches) | Implemented | `write_batch` and every single-operation verb accept `batch_name` / `batch_description` for the batch the call mints; made mandatory by `req-grid-service-batch-label-required` |
 | req-grid-service-batch-label-required | [A Minted Batch Must Say What The Change Is](#a-minted-batch-must-say-what-the-change-is) | Implemented | A service write that mints its batch without a name and description is refused with `batch_label_required`, nothing written; joining an existing batch is exempt |
-| req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | Proposed | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
+| req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | In Development | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
 
 
 ### Batch Model
@@ -689,7 +689,7 @@ Best-effort recording was reasonable while the event log was a convenience. It b
 ----
 RID: `req-grid-service-batch-setbased`
 
-Status: `Proposed`
+Status: `In Development`
 
 `write_batch` runs every operation through `_execute_write_pipeline` one at a time. Each one loads its target, takes its own locks, checks the caller's capability, runs a savepoint, saves its typed row through `save()`, writes its history row and its batch event, and reloads the batch to record it. That is about eighteen statements and ten milliseconds per written row, whatever the batch size. A collector run of 20,000 Qualys detections (141,606 rows) takes 25 minutes to load and 28 minutes to re-observe unchanged (Issue# 1443 - tap, measured 2026-11-29 on a synthetic load through `qualys_load`). The cost is linear in rows. No batch size, chunking or parallelism in a plugin can reduce it, because the work is per row inside core.
 
@@ -699,7 +699,7 @@ This is the fix for Issue# 1443 - tap. Every collector that imports through GRIF
 
 #### Status Details
 
-Proposed (make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day). Not built. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
+In Development (make-it-fast, 2026-11-30). Proposed by make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day. Build step 1, set-based resolution (`req-grid-import-grift-setresolve`), is built down-scoped: batched lookups under one authorisation per capability, the identity locks in one statement, and the per-object search kept. Its single-statement set search is backlogged with the rest (make-it-fast Q103a). Steps 2 to 4, the engine itself, are backlogged as Issue# 1449 - tap (make-it-fast Q99b, 2026-11-30). Two gates come before they are built: a measurement of the share of real batches the engine could take, and a trial of step 2 alone against a real load. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
 
 #### Implementation
 
@@ -716,7 +716,7 @@ Proposed (make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the
 
    The precise effect of a revocation:
    - committed before the batch's commit-time backstop: it rejects the whole batch, and nothing is written;
-   - committed after it: it applies from the next batch.
+   - committed after it: it applies from the next batch, including a revocation that lands in the gap between the backstop and the transaction's commit.
 
    A revocation never splits a batch, because a batch is all-or-nothing (`req-grid-service-batch-tx`). The per-operation engine keeps its per-row checks and its commit backstop, so on both engines the batch rolls back whole when the revocation is committed before the commit backstop. A batch is the unit of authorization, as it is already the unit of commit and rollback (ruled 2026-11-29, make-it-fast Q92b; decision points made precise after PR# 1444 - tap, Codex).
 6. **Read the batch row once.** The batch's `Batch` row is read once, and every event the batch records names it. `record_batch_event` is not called per operation.
@@ -778,7 +778,7 @@ Each step lands with its share of the differential corpus and its own measuremen
 | req-grid-service-batch-setbased-2 | Eligibility From The Class | Proposed | A type is set-eligible exactly when its model inherits every hook rule 2 names unchanged, declares no hotlinks, uses only allowlisted field validators, and has no save or delete receiver other than the history recorder. `Dimension` is ineligible, and the reason names its `validate()` override. | Rule 2. PR# 1444 - tap reviews 2 (Grok) and 3 (Codex). |
 | req-grid-service-batch-setbased-3 | The Engine Is Reported | Proposed | `BatchWriteResult.engine` and the batch's `description_json` name the engine that ran and, for `per_operation`, the first reason the set engine declined. | Rule 3. No silent fallback. |
 | req-grid-service-batch-setbased-4 | The Engine Can Be Forced | Proposed | `TAP_GRID_WRITE_ENGINE=per_operation` runs every batch per operation. With `set`, a batch the set engine cannot take fails with `set_engine_declined` and its reason, and writes nothing. | Rule 4. |
-| req-grid-service-batch-setbased-5 | One Authorization Per Capability | Proposed | A set-engine batch calls `policy.authorize` once per capability before its first read, and the backstop re-checks once per capability at commit. An actor without the capability is refused with nothing written. A revocation committed while the batch runs, before its commit, rejects the whole batch on either engine. One committed after the commit applies to the next batch. | Rule 5. Ruled Q92b, 2026-11-29. Includes a revocation-during-batch test on both engines. |
+| req-grid-service-batch-setbased-5 | One Authorization Per Capability | Proposed | A set-engine batch calls `policy.authorize` once per capability before its first read, and the backstop re-checks once per capability at commit. An actor without the capability is refused with nothing written. A revocation committed before the batch's commit-time backstop rejects the whole batch on either engine. One committed after that backstop applies to the next batch. | Rule 5. Ruled Q92b, 2026-11-29. Includes a revocation-during-batch test on both engines. |
 | req-grid-service-batch-setbased-6 | Locks In One Statement, In Order | Proposed | Identity advisory locks are taken in one statement in ascending key order, and row locks in one statement in ascending id order across the whole batch. Each holds the same set of locks the per-operation engine would. Two set-engine batches over the same rows in opposite operation orders both commit, with no deadlock. | Rule 7. |
 | req-grid-service-batch-setbased-7 | Same Grid, Either Engine | Proposed | The differential test runs its corpus through both engines on fresh grids and finds the same results and the same committed rows, generated ids and timestamps excepted. | Rule 13. |
 | req-grid-service-batch-setbased-8 | Suites Pass On Both Engines | Proposed | The service write, batch, history, FLIP, hotlink and GRIFT import suites pass with `TAP_GRID_WRITE_ENGINE=set` forced where the set engine can take the batch, and with `per_operation`. | Rule 13. |

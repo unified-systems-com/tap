@@ -380,7 +380,7 @@ class TestResolutionIsARead:
         asked: list[str] = []
 
         def refuse_read(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
-            if capability == READ_CAPABILITY and kwargs.get("operation") == "grift_import_ref_identity":
+            if capability == READ_CAPABILITY and kwargs.get("operation") == "resolve_identities":
                 asked.append(capability)
                 raise PermissionError("grid.read refused for this test")
             return real_authorize(ctx, capability, *args, **kwargs)
