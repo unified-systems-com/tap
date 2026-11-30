@@ -1,0 +1,205 @@
+# Resolve the SUPPORTED core release and pull its tap-web and tap-db images, provenance-verified
+# (tap#1420, the 0.6.0 compatibility-break plan's step 8).
+#
+# The upgrade roads (core-ci.yml `upgrade`, plugin-ci.yml's upgrade road) start from a database
+# made by an older release's own code on that release's own images. No baseline database is kept
+# anywhere, so each run mints one: this action says which release, and loads its two images.
+#
+# Which release, declared by the caller, never inferred (`from`):
+#   latest-release    GitHub's "latest" release of unified-systems-com/tap, as trivy-nightly.yml
+#                     resolves the supported release. Every PR, nightly and dispatch road.
+#   previous-release  the newest vX.Y.Z tag strictly behind the checked-out commit
+#                     (`git describe` of HEAD^). The release gate: there, "latest" already names
+#                     the release being gated, whose version tags are not promoted yet. Needs the
+#                     history and tags (`fetch-depth: 0`).
+#   main-tip          not a release: the pair publish-images last promoted to `:latest`
+#                     (product-health.yml, which asks whether a product boots against what core
+#                     has shipped; tap#1424). The commit is the one tap-web:latest's provenance
+#                     names, read off its verified certificate; `tag` is `latest`.
+#   commit            not a release: the `:sha-<short>` pair publish-images minted for the commit
+#                     the caller names in `commit` (the publish-time scan, the release CVE gate).
+#                     `tag` is `sha-<short>`.
+# For a release only a whole-string `vX.Y.Z` leaves this action, and the tag's commit is read from
+# the forge (peeled, so an annotated tag names its commit, as tap.git_pin reads one). For main-tip
+# exactly one main commit must be named by tap-web:latest's verified provenance, or nothing leaves.
+# The pull below then demands BOTH images be attested for that commit, so a pair caught mid-move
+# (`:latest` moves per image) fails rather than booting a web and a db from different commits.
+#
+# PULLED ONLY WHEN ITS PROVENANCE VERIFIES (req-cicd-supply-chain-provenance-1), as ci-web-image
+# pulls core's main images: each `<image>:X.Y.Z` is resolved ONCE to its index digest, hashed from
+# the bytes the registry served; the provenance of THAT digest must verify as publish-images.yml on
+# core's main at exactly the release's commit, on a GitHub-hosted runner; and the pull, and every
+# later use (the outputs are `image@digest`), is by that digest. publish-release-tags.yml promotes
+# `:X.Y.Z` from that same attested `:sha-<short>` manifest, so a released image always verifies.
+#
+# NO FALLBACK. A release with no promoted image (a failed retag, or the minutes between a release
+# and its promotion), or one whose provenance does not verify, fails here with the reason: the
+# road would otherwise start from something other than the supported release and prove nothing
+# about upgrading from it. A main-tip image that is not published or does not verify fails the
+# same way, never falling back to the tag.
+#
+# WHICH IMAGES, declared by the caller (`images`): both, for a stack to boot; one, for a scan that
+# runs per image (trivy-nightly, publish-images `scan`, publish-release-tags `release-cve-scan`,
+# tap#1424). A scanner then reads the `image@digest` this action verified and pulled, never a tag.
+name: ci-release-images
+description: "Resolve the supported tap release (or main's published tip, or a named main commit) and pull its tap-web and/or tap-db images by verified digest."
+
+inputs:
+  from:
+    description: "'latest-release', 'previous-release', 'main-tip' or 'commit' (see the header). Required: the caller declares which."
+    required: true
+  commit:
+    description: "The full commit SHA, with `from: commit` and only then."
+    required: false
+    default: ""
+  images:
+    description: "'tap-web tap-db', 'tap-web' or 'tap-db': which to verify and pull. Required: the caller declares which."
+    required: true
+  github-token:
+    description: "Any token: the releases, the packages and their attestations are public; gh only needs one to start."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  tag:
+    description: "The release tag, vX.Y.Z; `latest` for main-tip; `sha-<short>` for commit."
+    value: ${{ steps.resolve.outputs.tag }}
+  commit:
+    description: "The full commit SHA the tag names (for main-tip, the one tap-web:latest's provenance names)."
+    value: ${{ steps.resolve.outputs.commit }}
+  web-image:
+    description: "ghcr.io/unified-systems-com/tap-web@<verified index digest>, already pulled."
+    value: ${{ steps.pull.outputs.web }}
+  db-image:
+    description: "ghcr.io/unified-systems-com/tap-db@<verified index digest>, already pulled."
+    value: ${{ steps.pull.outputs.db }}
+  pulled:
+    description: "Every image pulled, as image@<verified index digest>, space-separated in the order of `images`."
+    value: ${{ steps.pull.outputs.pulled }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve which images (${{ inputs.from }})
+      id: resolve
+      shell: bash
+      env:
+        FROM: ${{ inputs.from }}
+        COMMIT_IN: ${{ inputs.commit }}
+        IMAGES: ${{ inputs.images }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -uo pipefail
+        case "$IMAGES" in
+          "tap-web tap-db"|tap-web|tap-db) ;;
+          *) echo "::error::ci-release-images: images must be 'tap-web tap-db', 'tap-web' or 'tap-db', got '$IMAGES'"; exit 1 ;;
+        esac
+        if [ "$FROM" = commit ] && ! printf '%s' "$COMMIT_IN" | grep -Eqx '[0-9a-f]{40}'; then
+          echo "::error::ci-release-images: from: commit needs a full 40-hex commit SHA, got '$COMMIT_IN'"
+          exit 1
+        fi
+        if [ "$FROM" != commit ] && [ -n "$COMMIT_IN" ]; then
+          echo "::error::ci-release-images: commit is read only with from: commit, not with from: $FROM"
+          exit 1
+        fi
+        case "$FROM" in
+          latest-release)
+            tag="$(gh api repos/unified-systems-com/tap/releases/latest --jq .tag_name)" \
+              || { echo "::error::ci-release-images: the latest release could not be read"; exit 1; }
+            ;;
+          previous-release)
+            tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)" \
+              || { echo "::error::ci-release-images: no vX.Y.Z tag behind HEAD (is the checkout's history and tags fetched?)"; exit 1; }
+            ;;
+          main-tip)
+            # The commit is read off tap-web:latest's verified certificate, not off main's head:
+            # `:latest` lags main while publish-images is in flight or red. The digest is hashed
+            # from the bytes served, as in the pull below.
+            image="ghcr.io/unified-systems-com/tap-web"
+            raw="$RUNNER_TEMP/tap-web-main-tip-index.json"
+            if ! docker buildx imagetools inspect --raw "$image:latest" > "$raw" 2>/dev/null || [ ! -s "$raw" ]; then
+              echo "::error::ci-release-images: $image:latest could not be read from the registry"
+              exit 1
+            fi
+            index="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+            commit="$(gh attestation verify "oci://$image@$index" \
+                --repo unified-systems-com/tap \
+                --signer-workflow unified-systems-com/tap/.github/workflows/publish-images.yml \
+                --source-ref refs/heads/main \
+                --predicate-type https://slsa.dev/provenance/v1 \
+                --deny-self-hosted-runners \
+                --format json \
+                --jq '[.[].verificationResult.signature.certificate.sourceRepositoryDigest] | unique | if length == 1 then .[0] else "" end')" \
+              || { echo "::error::ci-release-images: the provenance of $image@$index ($image:latest) does not verify as publish-images on main"; exit 1; }
+            # The filter prints "" unless the certificates name exactly one commit.
+            [ -n "$commit" ] \
+              || { echo "::error::ci-release-images: $image@$index's provenance does not name exactly one main commit"; exit 1; }
+            tag="latest"
+            ;;
+          commit)
+            commit="$COMMIT_IN"
+            tag="sha-${commit:0:7}"
+            ;;
+          *) echo "::error::ci-release-images: from must be latest-release, previous-release, main-tip or commit, got '$FROM'"; exit 1 ;;
+        esac
+        if [ "$FROM" != main-tip ] && [ "$FROM" != commit ]; then
+          # A whole-string match, so a value carrying a second line cannot ride a valid first line
+          # into the output file or a ref.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::ci-release-images: the supported release's tag is not vX.Y.Z; refusing to use it"
+            exit 1
+          fi
+          refs="$(git ls-remote https://github.com/unified-systems-com/tap "refs/tags/${tag}" "refs/tags/${tag}^{}")" \
+            || { echo "::error::ci-release-images: the forge could not be asked which commit ${tag} names"; exit 1; }
+          commit="$(printf '%s\n' "$refs" | awk -v peeled="refs/tags/${tag}^{}" '$2 == peeled { print $1 }')"
+          [ -n "$commit" ] || commit="$(printf '%s\n' "$refs" | awk -v direct="refs/tags/${tag}" '$2 == direct { print $1 }')"
+        fi
+        if ! printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}'; then
+          echo "::error::ci-release-images: ${tag} does not name a commit at unified-systems-com/tap"
+          exit 1
+        fi
+        {
+          echo "tag=$tag"
+          echo "commit=$commit"
+        } >> "$GITHUB_OUTPUT"
+        echo "- images to pull: \`$tag\` at \`$commit\` ($FROM)" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Pull the images (provenance-verified)
+      id: pull
+      shell: bash
+      env:
+        TAG: ${{ steps.resolve.outputs.tag }}
+        COMMIT: ${{ steps.resolve.outputs.commit }}
+        IMAGES: ${{ inputs.images }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -uo pipefail
+        pulled=""
+        # IMAGES was checked against the three allowed values in the resolve step.
+        for name in $IMAGES; do
+          image="ghcr.io/unified-systems-com/$name"
+          ref="$image:${TAG#v}"
+          raw="$RUNNER_TEMP/$name-release-index.json"
+          if ! docker buildx imagetools inspect --raw "$ref" > "$raw" 2>/dev/null || [ ! -s "$raw" ]; then
+            echo "::error::$ref is not published (for a release: did publish-release-tags fail its retag?)"
+            exit 1
+          fi
+          index="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+          if ! gh attestation verify "oci://$image@$index" \
+              --repo unified-systems-com/tap \
+              --signer-workflow unified-systems-com/tap/.github/workflows/publish-images.yml \
+              --source-ref refs/heads/main \
+              --source-digest "$COMMIT" \
+              --predicate-type https://slsa.dev/provenance/v1 \
+              --deny-self-hosted-runners > "$RUNNER_TEMP/$name-release-attestation.log" 2>&1; then
+            tail -n 5 "$RUNNER_TEMP/$name-release-attestation.log"
+            echo "::error::the provenance of $image@$index ($ref) does not verify as publish-images on main at $COMMIT"
+            exit 1
+          fi
+          docker pull --quiet "$image@$index" || { echo "::error::pulling $image@$index failed"; exit 1; }
+          key="${name#tap-}"
+          echo "$key=$image@$index" >> "$GITHUB_OUTPUT"
+          pulled="${pulled:+$pulled }$image@$index"
+          echo "- $name: pulled \`$image@$index\` ($ref), provenance verified as publish-images on main at \`$COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
+        done
+        echo "pulled=$pulled" >> "$GITHUB_OUTPUT"

@@ -8,7 +8,7 @@ them unchanged. None of them writes, and none caps or pages what it reads: pagin
 
 - `run_status`: per configuration, the last successful run, the last run's status and the current
   failure streak (-web-5). Only full runs count: a self-test-only job is a readiness probe, not a
-  run of the configuration's work. A start refused at a limit (`overlap_refused`) never ran, so it
+  run of the configuration's work (owner ruling 2026-11-29, cares-config Q28a). A start refused at a limit (`overlap_refused`) never ran, so it
   is not the last run, does not add to the streak and does not reset it (owner ruling 2026-11-27).
   Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c):
   the streak is the number of failed runs enqueued after the last success, whenever each finished;
@@ -217,7 +217,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@859af3a12691/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@7a6188572179/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
@@ -269,10 +269,15 @@ def revisions_of(configuration: RunConfiguration) -> QuerySet[Any]:
 def state_of(configuration: RunConfiguration) -> ConfigurationState:
     """Whether `configuration` is valid, contradictory or awaits migration; writes nothing.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/87873c985f0d (derivation) — the list and the page judge a
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/981acaa0841a (derivation) — the list and the page judge a
         configuration on its settings migrated in memory, never written.
     """
-    from tap_cares.run_configuration import SettingsInvalidError, migrate_settings, validation_errors
+    from tap_cares.run_configuration import (
+        SettingsInvalidError,
+        migrate_settings,
+        secret_scope_problem,
+        validation_errors,
+    )
     from tap_cares.run_configuration_consistency import component_of
 
     component = component_of(configuration)
@@ -323,6 +328,10 @@ def state_of(configuration: RunConfiguration) -> ConfigurationState:
             problems.extend(
                 (f"settings.{p}" if p else "settings", m) for p, m in validation_errors(declaration, stored)
             )
+        # An envelope outside the component's scopes makes it invalid (req-tap-cares-runconfig-credential-9).
+        out_of_scope = secret_scope_problem(component.registry_key, configuration.secret_ref or "", declaration)
+        if out_of_scope:
+            problems.append(("secret_ref", out_of_scope))
     return ConfigurationState(
         configuration_id=configuration.entity_id,
         component_registry_key=component.registry_key if component is not None else "",
@@ -439,3 +448,28 @@ def names_of(config_ids: Iterable[uuid.UUID | str]) -> dict[uuid.UUID, Configura
         "entity_id", "name", "configurability", "entity__deleted_at"
     )
     return {row[0]: ConfigurationName(*row) for row in rows}
+
+
+def active_runs_of(schedule: Any) -> int:
+    """How many runs this schedule triggered still occupy a slot (req-tap-cares-scheduler-concurrency-2).
+
+    Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or -TRIGGERED_EMISSION->
+    EmissionJob) and counts the runs that occupy capacity by the same occupancy predicates admission
+    reads (req-tap-cares-runconfig-concurrency-6): a non-terminal collection job, and a running
+    emission or one abandoned for its deadline whose task still runs (req-tap-cares-run-mopup-4).
+    The scheduler's overlap check and the pages both read this one count.
+    """
+    from tap_cares.models import CollectionJob
+    from tap_cares.run_record import live_emission_jobs, occupying_statuses
+    from tap_grid.models import Edge
+
+    fire_ids = Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
+        from_entity_id=schedule.entity_id, edge_type="HAS_FIRED"
+    ).values_list("to_entity_id", flat=True)
+    ids = list(
+        Edge.objects.filter(  # type: ignore[misc]
+            from_entity_id__in=list(fire_ids), edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION")
+        ).values_list("to_entity_id", flat=True)
+    )
+    collections = CollectionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses()).count()
+    return int(collections) + int(live_emission_jobs().filter(entity_id__in=ids).count())

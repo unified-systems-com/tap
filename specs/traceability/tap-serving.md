@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 12 |
+| mapped | 13 |
 | unbuilt | 8 |
 | retired | 1 |
 | 0-ACID (payable) | 0 |
@@ -17,6 +17,7 @@
 | `req-tap-serving-codespace` | Proposed | Tested | — | `req-tap-serving-codespace-5`, `req-tap-serving-codespace-7`, `req-tap-serving-codespace-8`, `req-tap-serving-codespace-9` |
 | `req-tap-serving-conn-max-age` | Implemented | Tested | — | `req-tap-serving-conn-max-age-1`, `req-tap-serving-conn-max-age-2`, `req-tap-serving-conn-max-age-3` |
 | `req-tap-serving-connection-budget` | Implemented | Tested | — | `req-tap-serving-connection-budget-1`, `req-tap-serving-connection-budget-3` |
+| `req-tap-serving-db-shared-memory` | Implemented | Tested | — | `req-tap-serving-db-shared-memory-1`, `req-tap-serving-db-shared-memory-2` |
 | `req-tap-serving-debug-scope` | Proposed | Tested | — | `req-tap-serving-debug-scope-1` |
 | `req-tap-serving-delta` | Implemented | Tested | — | `req-tap-serving-delta-2` |
 | `req-tap-serving-fail-closed` | Implemented | Tested | — | `req-tap-serving-fail-closed-1`, `req-tap-serving-fail-closed-2`, `req-tap-serving-fail-closed-3`, `req-tap-serving-fail-closed-5` |

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.3](https://github.com/unified-systems-com/tap/compare/v0.6.2...v0.6.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ci:** keep the shared actions' checkout to the end of plugin-ci's job ([2ed0acf](https://github.com/unified-systems-com/tap/commit/2ed0acf77f25df5e837c8fac74d18cddf7829255))
+* **ci:** keep the shared actions' checkout to the end of plugin-ci's job [via hard-things.ciactions] ([2379f9d](https://github.com/unified-systems-com/tap/commit/2379f9d2022e0fdeb82d6bfaeab455f8c52cda74))
+
 ## [0.6.2](https://github.com/unified-systems-com/tap/compare/v0.6.1...v0.6.2) (2026-11-29)
 
 

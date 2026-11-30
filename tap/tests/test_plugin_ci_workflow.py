@@ -300,9 +300,10 @@ def test_the_reusable_nightly_probes_core_main(plugin_nightly: dict[str, Any]) -
     assert str(main["uses"]).endswith("plugin-ci.yml")
     assert main["with"]["harness_ref"] == "main"
     owner = plugin_nightly["jobs"]["owner-issue"]
-    assert owner["needs"] == ["main", "latest", "migrations"]
+    assert owner["needs"] == ["main", "latest", "migration-rows"]
     assert owner["with"]["result"] == "${{ needs.main.result }}"
-    assert owner["with"]["secondary_result"] == "${{ needs.migrations.result }}"
+    # Re-keyed by tap#1420: the migration rows' one verdict, not the retired from-zero row.
+    assert owner["with"]["secondary_result"] == "${{ needs.migration-rows.result }}"
     assert owner["with"]["fail_on_red"] is True
 
 
@@ -616,7 +617,10 @@ def test_the_parallel_suite_clones_one_template_and_has_a_serial_road() -> None:
     start = steps[names.index("Start the test-DB template build (background)")]
     assert start["uses"] == "./.tap-ci-actions/.github/actions/ci-test-template"
     assert start["with"] == {"background": "true"}
-    assert start["if"] == "${{ !inputs.schema_parity && steps.template.outputs.mode == 'parallel' }}"
+    assert (
+        start["if"]
+        == "${{ !inputs.schema_parity && inputs.upgrade == '' && steps.template.outputs.mode == 'parallel' }}"
+    )
     assert names.index(decide["name"]) < names.index(start["name"])
     suite = steps[names.index("Run the plugin's in-package tests")]["run"]
     assert "TAP_TEST_DB_TEMPLATE=tap_test_template" in suite
@@ -969,7 +973,7 @@ def test_the_secrets_root_is_cleared_before_the_image_and_filled_after() -> None
 # The migrations road (tap#1262). Every other database plugin CI makes is built from the models
 # (tap#1258), so these hold the one road that still replays a plugin's migrations from zero.
 
-_NOT_PARITY = "${{ !inputs.schema_parity }}"
+_NOT_PARITY = "${{ !inputs.schema_parity && inputs.upgrade == '' }}"
 
 
 def _inputs(path: Path) -> dict[str, Any]:
@@ -1014,7 +1018,7 @@ def test_the_migrations_road_runs_no_suite_and_its_summary_needs_the_parity_step
     template = steps[names.index("Start the test-DB template build (background)")]
     assert str(template["if"]).startswith("${{ !inputs.schema_parity && "), "no template on the migrations road"
     after = steps[names.index("After-tests command (caller-supplied)")]
-    assert after["if"] == "${{ inputs.after_tests_command != '' && !inputs.schema_parity }}"
+    assert after["if"] == "${{ inputs.after_tests_command != '' && !inputs.schema_parity && inputs.upgrade == '' }}"
     summary = steps[names.index("Summary (fails on zero executed tests)")]
     assert summary["env"]["PARITY_OUTCOME"] == "${{ steps.parity.outcome || 'not reached' }}"
     run = summary["run"]
@@ -1024,17 +1028,145 @@ def test_the_migrations_road_runs_no_suite_and_its_summary_needs_the_parity_step
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-17")
-def test_the_nightly_runs_the_migrations_row_against_core_main(plugin_nightly: dict[str, Any]) -> None:
-    row = plugin_nightly["jobs"]["migrations"]
+def test_the_nightly_runs_from_zero_against_core_main_on_a_trigger_only(plugin_nightly: dict[str, Any]) -> None:
+    row = plugin_nightly["jobs"]["from-zero"]
     assert str(row["uses"]).endswith("plugin-ci.yml")
-    assert row["if"] == "${{ inputs.migrations }}"
+    assert row["needs"] == "migration-triggers"
+    assert row["if"] == "${{ inputs.migrations && needs.migration-triggers.outputs.from_zero == 'true' }}"
     assert row["with"]["harness_ref"] == "main"
     assert row["with"]["schema_parity"] is True
     assert row["with"]["boot_and_test_timeout_minutes"] == "${{ inputs.migrations_timeout_minutes }}"
     assert row["permissions"] == plugin_nightly["jobs"]["main"]["permissions"]
     inputs = _inputs(PLUGIN_NIGHTLY)
-    assert inputs["migrations"]["default"] is True, "on by default: it is the only road that replays them"
+    assert inputs["migrations"]["default"] is True, "on by default: they are the only roads that run them"
     assert inputs["migrations_timeout_minutes"]["default"] > inputs["boot_and_test_timeout_minutes"]["default"]
+    decide = next(s for s in plugin_nightly["jobs"]["migration-triggers"]["steps"] if s.get("id") == "decide")
+    assert "python3 -m tap.ci_triggers --repo . --base" in decide["run"], "core main since core's latest release"
+    assert "python3 -m tap.ci_triggers --repo _plugin --scope plugin" in decide["run"], "the plugin since its release"
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+def test_the_nightly_runs_both_upgrade_rows_every_night(plugin_nightly: dict[str, Any]) -> None:
+    """Plugin head, and the released plugin unchanged (D12), each from the supported release onto core main."""
+    for job_id, road in (("upgrade", "plugin-head"), ("released-plugin", "released-plugin")):
+        row = plugin_nightly["jobs"][job_id]
+        assert str(row["uses"]).endswith("plugin-ci.yml") and row["if"] == "${{ inputs.migrations }}"
+        assert row["with"]["harness_ref"] == "main" and row["with"]["upgrade"] == road
+        assert "schema_parity" not in row["with"]
+        assert row["with"]["boot_and_test_timeout_minutes"] == "${{ inputs.migrations_timeout_minutes }}"
+    verdict = plugin_nightly["jobs"]["migration-rows"]
+    assert verdict["needs"] == ["migration-triggers", "upgrade", "released-plugin", "from-zero"]
+    assert verdict["if"] == "always()"
+    run = "\n".join(s.get("run", "") for s in verdict["steps"])
+    assert '[ "$R_UPGRADE" = success ] || die' in run and '[ "$R_RELEASED" = success ] || die' in run
+    assert '[ "$FROM_ZERO" = false ] || die' in run, "from zero may skip only where its trigger did not fire"
+
+
+def _migration_rows(plugin_nightly: dict[str, Any], **env: str) -> subprocess.CompletedProcess[str]:
+    run = "\n".join(s.get("run", "") for s in plugin_nightly["jobs"]["migration-rows"]["steps"])
+    return subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed verdict step's own body IS the test; argv list, no shell
+        ["bash", "-c", run], env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+@pytest.mark.parametrize(
+    ("enabled", "triggers", "upgrade", "released", "from_zero", "fired", "green"),
+    [
+        ("true", "success", "success", "success", "skipped", "false", True),
+        ("true", "success", "success", "success", "success", "true", True),
+        ("true", "success", "success", "success", "skipped", "true", False),
+        ("true", "success", "failure", "success", "skipped", "false", False),
+        ("true", "success", "success", "skipped", "skipped", "false", False),
+        ("true", "failure", "success", "success", "skipped", "", False),
+        ("false", "skipped", "skipped", "skipped", "skipped", "", True),
+        ("false", "skipped", "success", "skipped", "skipped", "", False),
+    ],
+)
+def test_the_migration_rows_verdict(
+    plugin_nightly: dict[str, Any],
+    enabled: str,
+    triggers: str,
+    upgrade: str,
+    released: str,
+    from_zero: str,
+    fired: str,
+    green: bool,
+) -> None:
+    done = _migration_rows(
+        plugin_nightly,
+        ENABLED=enabled,
+        R_TRIGGERS=triggers,
+        R_UPGRADE=upgrade,
+        R_RELEASED=released,
+        R_FROM_ZERO=from_zero,
+        FROM_ZERO=fired,
+    )
+    assert (done.returncode == 0) is green, done.stdout + done.stderr
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+def test_the_upgrade_road_mints_on_the_release_composition_and_upgrades_on_the_harness() -> None:
+    inputs = _inputs(PLUGIN_CI)
+    assert inputs["upgrade"]["type"] == "string" and inputs["upgrade"]["default"] == ""
+    steps, names = _boot_steps()
+    by_id = {s.get("id"): s for s in steps if s.get("id")}
+    assert by_id["release"]["uses"] == "./.tap-ci-actions/.github/actions/ci-release-images"
+    assert by_id["release"]["with"]["from"] == "latest-release"
+    plugin = steps[names.index("Checkout plugin into the harness tree")]
+    assert plugin["with"]["ref"] == (
+        "${{ inputs.upgrade == 'released-plugin' && needs.conformance.outputs.plugin_release_commit || '' }}"
+    ), "the released-plugin row runs the release unchanged; every other road the caller's ref"
+    source = steps[names.index("Checkout the plugin's latest release into it (upgrade road)")]
+    assert source["with"]["ref"] == "${{ needs.conformance.outputs.plugin_release_commit }}"
+    mint = steps[names.index("Mint the populated fixture with the release's own code (upgrade road)")]
+    assert mint["working-directory"] == "_upgrade-from" and "--mint-fixture" in mint["run"]
+    parity = by_id["upgrade_parity"]
+    assert parity["if"] == "${{ inputs.upgrade != '' }}" and "--upgraded --source-dump" in parity["run"]
+    order = [
+        "Pull the published web image for the harness SHA (provenance-verified), else build",
+        "Checkout core's supported release (upgrade road)",
+        "Remove the release composition, keeping only the dump (upgrade road)",
+        "Boot the plugin profile",
+        "Upgrade parity — the release composition's database upgraded to this harness",
+    ]
+    assert [names.index(name) for name in order] == sorted(names.index(name) for name in order)
+    for step in steps:
+        uses = str(step.get("uses", ""))
+        if ".github/actions/" in uses:
+            assert uses.startswith("./.tap-ci-actions/.github/actions/"), uses
+    summary = steps[names.index("Summary (fails on zero executed tests)")]
+    assert '[ "$UPGRADE_OUTCOME" != success ]' in summary["run"]
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+@pytest.mark.parametrize(
+    ("upgrade", "parity", "boot_profile", "ok"),
+    [
+        ("", "false", "", True),
+        ("plugin-head", "false", "", True),
+        ("released-plugin", "false", "", True),
+        ("head", "false", "", False),
+        ("plugin-head", "true", "", False),
+        ("plugin-head", "false", "ci/x.boot.json", False),
+    ],
+)
+def test_the_road_inputs_are_declared_and_exclusive(upgrade: str, parity: str, boot_profile: str, ok: bool) -> None:
+    steps = _steps(_load(PLUGIN_CI)["jobs"]["conformance"])
+    check = next(s for s in steps if s.get("name") == "Check the migration road inputs")
+    done = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed step's own body IS the test; argv list, no shell
+        ["bash", "-c", check["run"]],
+        env={
+            "PATH": os.environ["PATH"],
+            "UPGRADE": upgrade,
+            "SCHEMA_PARITY": parity,
+            "BOOT_PROFILE_PATH": boot_profile,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode == 0) is ok, done.stdout
 
 
 def _owner_issue(
@@ -1086,7 +1218,7 @@ def _owner_issue(
         "SUBJECT": caller["subject"],
         "HEADLINE": caller["headline"],
         "EXPLANATION": caller["explanation"],
-        "DETAIL": f"latest release row: success; migrations row: {migrations}",
+        "DETAIL": f"latest release row: success; migration rows: {migrations}",
         "FAIL_ON_RED": "true",
         "LIMIT": "1000",
     }
@@ -1120,7 +1252,7 @@ def test_a_red_migrations_row_files_the_owner_issue(
     assert (code != 0) is red, stderr
     assert ("issue create" in writes) is red
     if red:
-        assert f"migrations row: {migrations}" in writes
+        assert f"migration rows: {migrations}" in writes
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-17")

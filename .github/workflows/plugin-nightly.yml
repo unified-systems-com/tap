@@ -77,21 +77,25 @@ on:
         default: 25
       migrations:
         description: >-
-          Run the `migrations` row (tap#1262, req-tap-plugin-extdev-repo-ci-17): boot against core
-          `main` with the plugin's real migrations replayed from zero, then prove a migrated
-          database equals a model-built one. Every PR and the other two rows build the schema from
-          the models, so this row is the only place a plugin migration that no longer applies, or
-          that has drifted from its models, is seen before a real install. On by default; false
-          only for a repository that ships no migrations.
+          Run the migration rows (tap#1262, tap#1420; req-tap-plugin-extdev-repo-ci-17, -19), every
+          one against core `main`. Every PR and the main and release rows build the schema from the
+          models, so these rows are the only place a plugin's migrations meet a real database:
+            upgrade          every night: core's supported release with the plugin's latest
+                             release, populated and upgraded to core main with the plugin's head;
+            released-plugin  every night: the same, but the plugin's release stays unchanged on
+                             core main, against the upgraded database (D12);
+            from-zero        only on a trigger (the `migration-triggers` job): the plugin's real
+                             migrations replayed from zero against a model-built database.
+          On by default; false only for a repository that ships no migrations.
         required: false
         type: boolean
         default: true
       migrations_timeout_minutes:
         description: >-
-          Job timeout for the migrations row. It migrates from zero twice over (the boot, then
-          tap.schema_parity's two migrated builds, which run alongside its model build), so it
-          is longer than the suite rows' timeout: aws_core's migrate alone took about 13 minutes
-          on the free runner before tap#1258.
+          Job timeout for each migration row. From zero migrates twice over (the boot, then
+          tap.schema_parity's two migrated builds, which run alongside its model build), so it is
+          longer than the suite rows' timeout: aws_core's migrate alone took about 13 minutes on the
+          free runner before tap#1258. The upgrade rows reuse it: two boots, a mint and an upgrade.
         required: false
         type: number
         default: 90
@@ -196,16 +200,113 @@ jobs:
     secrets:
       plugins_ro_pat: ${{ secrets.plugins_ro_pat }}
 
-  # The migrations row (tap#1262). Since tap#1258 every other database CI makes, this lane's two
-  # rows included, is built from the models, so nothing else replays a plugin's migrations. Core's
-  # own `migrations` job (product-lines.yml) replays core's and the core_ci fixture plugins'
-  # only. This row boots against core `main` with the migrations switched back on and runs
-  # tap.schema_parity (plugin-ci's `schema_parity` road). It is not informational: a red here
-  # files the owner issue as a red `main` row does, because it is the field's road, and
-  # nothing else will notice it breaking.
-  migrations:
-    name: migrations from zero vs core main
+  # Which nights replay the plugin's migrations from zero (tap#1420). Upgrade parity runs every
+  # night; from zero runs only where a change could break what it proves, measured fresh each
+  # night with nothing remembered between nights:
+  #   - the plugin: a migration file changed between its latest release and its head (a merged
+  #     migration PR, until the release that ships it), or the plugin has no release yet;
+  #   - core: a from-zero trigger (tap.ci_triggers: a migration file, the Django version, the
+  #     code that replays or builds a schema) on core main since core's latest release.
+  # A measurement that cannot be made triggers (tap.ci_triggers fails closed). Read-only: it
+  # checks out the plugin and core's history, and builds and runs nothing of either.
+  migration-triggers:
+    name: decide which migration rows run
     if: ${{ inputs.migrations }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      from_zero: ${{ steps.decide.outputs.from_zero }}
+    steps:
+      # The trigger logic is WORKFLOW logic, so core is checked out at this file's own commit, at
+      # the workspace root (where setup-repo-python reads its pyproject.toml); core main's history
+      # is fetched into the same checkout for the core side.
+      - name: Checkout core (this workflow's commit), with its history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: unified-systems-com/tap
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Checkout the plugin, with its history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          path: _plugin
+      - uses: ./.github/actions/setup-repo-python
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin main
+          core_tag="$(gh api repos/unified-systems-com/tap/releases/latest --jq .tag_name)" || core_tag=""
+          plugin_tag="$(gh api "repos/$PLUGIN_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null)" || plugin_tag=""
+          for tag in "$core_tag" "$plugin_tag"; do
+            if [ -n "$tag" ] && [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::a latest release tag is not vX.Y.Z; refusing to use it"; exit 1
+            fi
+          done
+          # An empty tag is no base at all, which tap.ci_triggers reads as "cannot measure": run.
+          echo "core: main since ${core_tag:-no release}"
+          python3 -m tap.ci_triggers --repo . --base "refs/tags/${core_tag:-none}" --head FETCH_HEAD | tee core.txt
+          echo "plugin: head since ${plugin_tag:-no release}"
+          python3 -m tap.ci_triggers --repo _plugin --scope plugin --base "refs/tags/${plugin_tag:-none}" --head HEAD | tee plugin.txt
+          if grep -qx 'from_zero=true' core.txt plugin.txt; then from_zero=true; else from_zero=false; fi
+          echo "from_zero=$from_zero" >> "$GITHUB_OUTPUT"
+          echo "from-zero row: $from_zero (core since ${core_tag:-no release}; plugin since ${plugin_tag:-no release})" >> "$GITHUB_STEP_SUMMARY"
+
+  # The upgrade row (tap#1420, req-tap-plugin-extdev-repo-ci-19): plugin-ci's upgrade road with
+  # the plugin's head on core main. Not informational: a red here files the owner issue as a red
+  # `main` row does, because upgrading is the field's road and nothing else will notice it breaking.
+  upgrade:
+    name: upgrade from the supported release vs core main
+    if: ${{ inputs.migrations }}
+    uses: ./.github/workflows/plugin-ci.yml
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      plugin_slug: ${{ inputs.plugin_slug }}
+      plugin_subdir: ${{ inputs.plugin_subdir }}
+      harness_ref: main
+      upgrade: plugin-head
+      boot_and_test_timeout_minutes: ${{ inputs.migrations_timeout_minutes }}
+    secrets:
+      plugins_ro_pat: ${{ secrets.plugins_ro_pat }}
+
+  # The released-plugin row (D12): the plugin's latest release, UNCHANGED, upgraded onto core
+  # main. A storage shape every TAP model inherits is a plugin contract from the reset release; a
+  # core change to it must carry its own upgrade for existing plugin tables, and this is the row
+  # that sees one that does not.
+  released-plugin:
+    name: released plugin, unchanged, on core main
+    if: ${{ inputs.migrations }}
+    uses: ./.github/workflows/plugin-ci.yml
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      plugin_slug: ${{ inputs.plugin_slug }}
+      plugin_subdir: ${{ inputs.plugin_subdir }}
+      harness_ref: main
+      upgrade: released-plugin
+      boot_and_test_timeout_minutes: ${{ inputs.migrations_timeout_minutes }}
+    secrets:
+      plugins_ro_pat: ${{ secrets.plugins_ro_pat }}
+
+  # The from-zero row (tap#1262), on a trigger only (tap#1420): core `main` with the migrations
+  # switched back on, then tap.schema_parity (plugin-ci's `schema_parity` road).
+  from-zero:
+    name: migrations from zero vs core main
+    needs: migration-triggers
+    if: ${{ inputs.migrations && needs.migration-triggers.outputs.from_zero == 'true' }}
     uses: ./.github/workflows/plugin-ci.yml
     permissions:
       contents: read
@@ -219,6 +320,44 @@ jobs:
     secrets:
       plugins_ro_pat: ${{ secrets.plugins_ro_pat }}
 
+  # One verdict for the migration rows, which the owner issue reads as its second row. Each row
+  # must succeed where it runs; a skip passes only where nothing asked for the row: every row when
+  # the caller turned `migrations` off, the from-zero row when its trigger is "false".
+  migration-rows:
+    name: migration rows verdict
+    needs: [migration-triggers, upgrade, released-plugin, from-zero]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every migration row succeeded, or skipped where nothing asked for it
+        env:
+          ENABLED: ${{ inputs.migrations }}
+          R_TRIGGERS: ${{ needs.migration-triggers.result }}
+          R_UPGRADE: ${{ needs.upgrade.result }}
+          R_RELEASED: ${{ needs.released-plugin.result }}
+          R_FROM_ZERO: ${{ needs.from-zero.result }}
+          FROM_ZERO: ${{ needs.migration-triggers.outputs.from_zero }}
+        run: |
+          echo "migrations=$ENABLED triggers=$R_TRIGGERS upgrade=$R_UPGRADE released-plugin=$R_RELEASED from-zero=$R_FROM_ZERO (from_zero=$FROM_ZERO)"
+          die() { echo "::error::$1"; exit 1; }
+          if [ "$ENABLED" != true ]; then
+            for r in "$R_TRIGGERS" "$R_UPGRADE" "$R_RELEASED" "$R_FROM_ZERO"; do
+              [ "$r" = skipped ] || die "a migration row ran with migrations off ('$r')"
+            done
+            exit 0
+          fi
+          [ "$R_TRIGGERS" = success ] || die "migration-triggers finished '$R_TRIGGERS'"
+          [ "$R_UPGRADE" = success ] || die "the upgrade row finished '$R_UPGRADE'"
+          [ "$R_RELEASED" = success ] || die "the released-plugin row finished '$R_RELEASED'"
+          case "$R_FROM_ZERO" in
+            success) : ;;
+            skipped) [ "$FROM_ZERO" = false ] || die "the from-zero row skipped where its trigger fired (from_zero='$FROM_ZERO')" ;;
+            *) die "the from-zero row finished '$R_FROM_ZERO'" ;;
+          esac
+          echo "migration rows GREEN"
+
   # The owner issue. A red night nobody hears about is the failure tap#367 describes. The job body
   # is `owner-issue.yml`, shared with core main's nightly (tap#1421), and it carries the fixes for
   # the three defects the 15 hand-written copies had (found 2026-09-26): an explicit `--limit`
@@ -227,19 +366,20 @@ jobs:
   # exits on a fork, whose issues GitHub creates switched off.
   #
   # `./` resolves against THIS file's repository and commit, so a plugin's pin of this file pins
-  # the reporter too. The verdict is the `main` row's, unless the migrations row failed while
-  # `main` passed (tap#1262): then the night is red too.
+  # the reporter too. The verdict is the `main` row's, unless the migration rows' verdict failed
+  # while `main` passed (tap#1262, re-keyed to the upgrade rows by tap#1420): then the night is
+  # red too.
   owner-issue:
     name: file or close the owner issue
-    needs: [main, latest, migrations]
+    needs: [main, latest, migration-rows]
     if: always()
     permissions:
       issues: write
     uses: ./.github/workflows/owner-issue.yml
     with:
       result: ${{ needs.main.result }}
-      secondary_result: ${{ needs.migrations.result }}
-      secondary_name: migrations row
+      secondary_result: ${{ needs.migration-rows.result }}
+      secondary_name: migration rows
       title: ${{ inputs.issue_title }}
       marker: "<!-- tap-plugin-nightly-owner-issue -->"
       assignee: ${{ inputs.assignee }}
@@ -248,8 +388,10 @@ jobs:
       headline: "The nightly run of this plugin against core `main`"
       explanation: >-
         The push/PR lane proves the declared floor; the main row proves the next core, and the
-        migrations row proves the plugin's migrations still apply from zero and match its models.
+        migration rows prove a populated database upgrades from the supported release to core main,
+        with the plugin's head and with its release unchanged, and, when a change asks for it, that
+        the plugin's migrations still apply from zero and match its models.
         Owner: fix the plugin (keep the floor), or raise the floor if the fix needs a newer core.
         This issue is updated by each red nightly and closed by the next green one (tap#367).
-      detail: "latest release row: ${{ needs.latest.result }}; migrations row: ${{ needs.migrations.result }}"
+      detail: "latest release row: ${{ needs.latest.result }}; migration rows: ${{ needs.migration-rows.result }}"
       fail_on_red: true

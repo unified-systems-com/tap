@@ -1,6 +1,6 @@
 """Where schema-from-models is switched on, and where the real migrations still run (tap#1258).
 
-On in CI and dev stacks, off in a real install, replayed nightly: each of those is a line in a
+On in CI and dev stacks and every install, replayed on a trigger: each of those is a line in a
 file that is easy to lose in an edit, so each is pinned here against the requirement it serves.
 """
 
@@ -80,22 +80,62 @@ def test_the_test_template_is_built_from_the_models() -> None:
 
 
 @pytest.mark.spec("req-boot-schema-from-models-5")
-def test_one_nightly_job_replays_the_real_migrations_and_proves_parity() -> None:
+def test_one_lane_replays_the_real_migrations_on_a_trigger_and_proves_parity() -> None:
+    """core-ci.yml's `from-zero` lane, run by product-lines on its trigger and by every release (tap#1420)."""
+    lane = yaml.safe_load((ROOT / ".github/workflows/core-ci.yml").read_text(encoding="utf-8"))["jobs"]["from-zero"]
+    assert lane["env"][ENV] == "false" and lane["env"]["TAP_BOOT_PROFILE"] == "core_ci"
+    runs = "\n".join(str(step.get("run", "")) for step in lane["steps"])
+    assert "python -m tap.schema_parity'" in runs and "--upgraded" not in runs
     workflow = yaml.safe_load((ROOT / ".github/workflows/product-lines.yml").read_text(encoding="utf-8"))
-    job = workflow["jobs"]["migrations"]
+    job = workflow["jobs"]["from-zero"]
+    assert job["if"] == "needs.setup.outputs.from_zero == 'true'", "on its trigger only, every event"
+    assert job["with"] == {"lane": "from-zero"}
+    gate = workflow["jobs"]["gate"]
+    assert "from-zero" in gate["needs"]
+    verdict = "\n".join(str(step.get("run", "")) for step in gate["steps"])
+    arm = verdict[verdict.index('case "$R_FROM_ZERO" in') :]
+    arm = arm[: arm.index("esac")]
+    assert '[ "$FROM_ZERO" = "false" ] || die' in arm, "a skip passes only where the trigger did not fire"
+    triggers = next(step for step in workflow["jobs"]["setup"]["steps"] if step.get("id") == "triggers")
+    assert "python3 -m tap.ci_triggers --base origin/main --head HEAD" in triggers["run"]
+    release = yaml.safe_load((ROOT / ".github/workflows/publish-release-tags.yml").read_text(encoding="utf-8"))
+    assert release["jobs"]["core-ci-from-zero"]["with"]["lane"] == "from-zero"
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-7")
+def test_one_lane_upgrades_the_supported_releases_database_to_head() -> None:
+    """core-ci.yml's `upgrade` lane: mint on the release's own code and images, upgrade on head (tap#1420)."""
+    lane = yaml.safe_load((ROOT / ".github/workflows/core-ci.yml").read_text(encoding="utf-8"))["jobs"]["upgrade"]
+    steps = lane["steps"]
+    uses = [str(step.get("uses", "")) for step in steps]
+    release = uses.index("./.github/actions/ci-release-images")
+    assert steps[release]["with"]["from"] == "${{ inputs.upgrade_from }}"
+    checkout = steps[release + 1]
+    assert (
+        checkout["with"]["ref"] == "${{ steps.release.outputs.commit }}" and checkout["with"]["path"] == "upgrade-from"
+    )
+    runs = [str(step.get("run", "")) for step in steps]
+    mint = next(i for i, r in enumerate(runs) if "--mint-fixture" in r)
+    assert steps[mint]["working-directory"] == "upgrade-from", "the release's own code mints the fixture"
+    assert (
+        steps[mint]["env"]["COMPOSE_FILE"] == "docker-compose.yml"
+    ), "on the release's own compose, not the CI overlay"
+    assert steps[mint]["env"]["TAP_WEB_IMAGE"] == "${{ steps.release.outputs.web-image }}"
+    assert steps[mint]["env"]["TAP_DB_IMAGE"] == "${{ steps.release.outputs.db-image }}"
+    parity = next(i for i, r in enumerate(runs) if "--upgraded --source-dump" in r)
+    assert mint < parity and "rm -rf upgrade-from" in "\n".join(runs[mint:parity])
+    assert (
+        uses.index("./.github/actions/ci-web-image") < release
+    ), "the head image is built before the release tree exists"
+    workflow = yaml.safe_load((ROOT / ".github/workflows/product-lines.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["upgrade"]
     assert job["if"] == (
         "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
-        " || needs.setup.outputs.migrations_changed == 'true'"
+        " || needs.setup.outputs.upgrade == 'true'"
     )
-    assert job["env"][ENV] == "false" and job["env"]["TAP_BOOT_PROFILE"] == "core_ci"
-    runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
-    assert "python -m tap.schema_parity" in runs
-    gate = workflow["jobs"]["gate"]
-    assert "migrations" in gate["needs"]
-    verdict = "\n".join(str(step.get("run", "")) for step in gate["steps"])
-    arm = verdict[verdict.index('case "$R_MIGRATIONS" in') :]
-    arm = arm[: arm.index('*) die "migrations finished')]
+    assert job["with"] == {"lane": "upgrade", "upgrade_from": "latest-release"}
+    verdict = "\n".join(str(step.get("run", "")) for step in workflow["jobs"]["gate"]["steps"])
+    arm = verdict[verdict.index('case "$R_UPGRADE" in') :]
+    arm = arm[: arm.index('*) die "upgrade finished')]
     assert "schedule | workflow_dispatch) die" in arm, "a skip on the nightly must not read green"
-    assert 'if [ "$MIGRATIONS_CHANGED" = "true" ]; then die' in arm, "a skip on a migration diff must not read green"
-    pick = "\n".join(str(step.get("run", "")) for step in workflow["jobs"]["setup"]["steps"])
-    assert "migrations_changed=" in pick and "migrations/" in pick
+    assert '[ "$UPGRADE" = "false" ] || die' in arm, "a skip where the trigger fired must not read green"

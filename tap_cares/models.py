@@ -906,7 +906,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/648ae718eaea (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/c8197845c058 (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1103,7 +1103,12 @@ class RunConfiguration(BaseModel):
                     "a cap is allowed only where the component declares OVERLAP_WITHIN_CONFIGURATION = True"
                 )
             if self.secret_ref and "secret_ref" not in errors:
-                problem = _secret_ref_problem(self.secret_ref, declaration.secret_kinds)
+                from tap_cares.run_configuration import secret_scope_problem
+
+                # The scope first: an envelope outside it is refused before it is looked up (-credential-7).
+                problem = secret_scope_problem(
+                    component.registry_key, self.secret_ref, declaration  # type: ignore[union-attr]
+                ) or _secret_ref_problem(self.secret_ref, declaration.secret_kinds)
                 if problem:
                     errors.setdefault("secret_ref", []).append(problem)
         if errors:

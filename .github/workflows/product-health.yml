@@ -24,6 +24,16 @@
 # needs no `contents: write`, no image-build permissions, and no PAT: the harness
 # checkout is for `docker-compose.yml` / `.env` only, and the image is already public.
 #
+# The tags are only a lookup (tap#1424). `.github/actions/ci-release-images` (`from: main-tip`)
+# resolves `:latest` of both images once to their digests, requires each digest's provenance to
+# verify as publish-images on core's main at the one commit tap-web:latest names, and pulls by
+# digest; the stack boots those `image@digest` refs. An image that does not verify fails the job.
+#
+# The tags are only a lookup (tap#1424). `.github/actions/ci-release-images` (`from: main-tip`)
+# resolves `:latest` of both images once to their digests, requires each digest's provenance to
+# verify as publish-images on core's main at the one commit tap-web:latest names, and pulls by
+# digest; the stack boots those `image@digest` refs. An image that does not verify fails the job.
+#
 # `manage.py health --set readiness` is the same readiness gate `core_ci`'s own gate
 # (`scripts/gate`) and `plugin-ci.yml`'s boot-and-test job already poll — reused here,
 # not reinvented.
@@ -46,7 +56,7 @@ on:
         type: string
         default: unified-systems-com/tap
       harness_ref:
-        description: "Core ref to check out for compose files. The booted IMAGE is always :latest, published from this ref's tip by publish-images.yml — not built here."
+        description: "Core ref to check out for compose files. The booted IMAGES are always main's published :latest pair, provenance-verified and pulled by digest — not built here."
         required: false
         type: string
         default: main
@@ -112,11 +122,18 @@ jobs:
       - name: Align the container uid with the runner (the published image runs as nonroot)
         uses: ./.tap-ci-actions/.github/actions/ci-container-uid
 
+      - name: Resolve main's published images and pull them (provenance-verified)
+        id: images
+        uses: ./.tap-ci-actions/.github/actions/ci-release-images
+        with:
+          from: main-tip
+          images: tap-web tap-db
+
       - name: Boot the product's profile against the currently-published image
         uses: ./.tap-ci-actions/.github/actions/ci-boot-wait
         env:
-          TAP_WEB_IMAGE: ghcr.io/unified-systems-com/tap-web:latest
-          TAP_DB_IMAGE: ghcr.io/unified-systems-com/tap-db:latest
+          TAP_WEB_IMAGE: ${{ steps.images.outputs.web-image }}
+          TAP_DB_IMAGE: ${{ steps.images.outputs.db-image }}
           TAP_BOOT_PROFILE: ${{ inputs.product_slug }}
           TAP_BOOT_INSTALL__SNAPSHOT_BEFORE_MIGRATE: "false"
         with:
@@ -127,7 +144,7 @@ jobs:
           interval-seconds: "10"
           failure-log-lines: "150"
           # An input, not spliced into a script: the action hands it to its shell through env.
-          timeout-message: "product '${{ inputs.product_slug }}' did not become healthy within the timeout, booting ghcr.io/unified-systems-com/tap-web:latest"
+          timeout-message: "product '${{ inputs.product_slug }}' did not become healthy within the timeout, booting ${{ steps.images.outputs.web-image }}"
 
       - name: Summary
         env:
@@ -137,9 +154,11 @@ jobs:
           # is a command-injection footgun for anything but a hardcoded literal).
           PRODUCT_REPO: ${{ inputs.product_repo || github.repository }}
           HARNESS_REF: ${{ inputs.harness_ref }}
+          WEB_IMAGE: ${{ steps.images.outputs.web-image }}
+          IMAGES_COMMIT: ${{ steps.images.outputs.commit }}
         run: |
           {
             printf '### product-health — %s\n' "$TAP_BOOT_PROFILE"
-            printf 'Booted `%s` (%s) against `ghcr.io/unified-systems-com/tap-web:latest` (core @ %s): healthy.\n' \
-              "$TAP_BOOT_PROFILE" "$PRODUCT_REPO" "$HARNESS_REF"
+            printf 'Booted `%s` (%s) against `%s` (published from core main @ %s; compose from %s): healthy.\n' \
+              "$TAP_BOOT_PROFILE" "$PRODUCT_REPO" "$WEB_IMAGE" "$IMAGES_COMMIT" "$HARNESS_REF"
           } >> "$GITHUB_STEP_SUMMARY"

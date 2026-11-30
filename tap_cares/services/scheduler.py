@@ -30,7 +30,6 @@ from django.db.models import Q
 from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, gates_per_operation, requires_capability
 from tap_cares.models import (
-    CollectionJob,
     RunConfiguration,
     Schedule,
     ScheduleFire,
@@ -38,7 +37,7 @@ from tap_cares.models import (
 )
 from tap_grid.batch import close_batch, create_batch, fail_batch
 from tap_grid.caller_context import CallerContext
-from tap_grid.models import Batch, BatchStatus, Edge, Entity, clamp_to_fields
+from tap_grid.models import Batch, BatchStatus, Entity, clamp_to_fields
 from tap_grid.services import (
     _create_edge_internal,
     _create_node_internal,
@@ -241,29 +240,14 @@ def _target_configuration(schedule: Schedule) -> tuple[Any, RunConfiguration]:
 
 
 def _active_run_count(schedule: Schedule) -> int:
-    """Count in-flight runs triggered by this schedule.
+    """Count in-flight runs triggered by this schedule (req-tap-cares-scheduler-concurrency-2).
 
-    Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or
-    -TRIGGERED_EMISSION-> EmissionJob) and counts the runs that occupy a slot
-    (req-tap-cares-scheduler-concurrency-2, req-tap-cares-v0-emitter).
+    The count is `tap_cares.run_configuration_status.active_runs_of`, the one predicate the
+    scheduler's overlap check and the public `schedule_active_runs` read share.
     """
-    fire_ids = Edge.objects.filter(
-        from_entity_id=schedule.entity_id,
-        edge_type="HAS_FIRED",
-    ).values_list("to_entity_id", flat=True)
+    from tap_cares.run_configuration_status import active_runs_of
 
-    job_ids = Edge.objects.filter(
-        from_entity_id__in=list(fire_ids),
-        edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION"),
-    ).values_list("to_entity_id", flat=True)
-
-    from tap_cares.run_record import live_emission_jobs, occupying_statuses
-
-    # The same occupancy predicates admission reads (req-tap-cares-runconfig-concurrency-6); an
-    # emission abandoned for its deadline holds its slot while its task still runs (-mopup-4).
-    ids = list(job_ids)
-    collections = CollectionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses()).count()
-    return int(collections) + int(live_emission_jobs().filter(entity_id__in=ids).count())
+    return active_runs_of(schedule)
 
 
 @gates_per_operation

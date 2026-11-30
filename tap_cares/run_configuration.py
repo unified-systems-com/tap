@@ -112,6 +112,9 @@ class Declaration:
     # The envelope kinds a configuration may name, each with the JSON Schema of its data, or None
     # for no data schema (req-tap-cares-runconfig-credential). Empty: no secret_ref is allowed.
     secret_kinds: Mapping[str, dict[str, Any] | None] = field(default_factory=dict)
+    # Envelope scopes beyond the component's own plugin scope that a configuration may name, each
+    # declared by the class (SECRET_SCOPES); empty: only its own (req-tap-cares-runconfig-credential).
+    secret_scopes: frozenset[str] = frozenset()  # TAP-SECRET-FLOW: envelope scope names, never secret material
 
     @property
     def configurable(self) -> bool:
@@ -328,6 +331,24 @@ def check_declaration(cls: type) -> Declaration:
             else:
                 secret_kinds[kind] = kind_schema
 
+    secret_scopes: frozenset[str] = frozenset()
+    if hasattr(cls, "SECRET_SCOPES"):
+        raw_scopes = cls.SECRET_SCOPES
+        if not isinstance(raw_scopes, tuple):
+            problems.append(f"SECRET_SCOPES is {raw_scopes!r}; it must be a tuple of envelope scopes")
+        else:
+            bad = [s for s in raw_scopes if not isinstance(s, str) or not s or ":" in s]
+            if bad:
+                problems.append(f"SECRET_SCOPES names {bad!r}; each entry is one envelope scope, such as 'shared'")
+            elif not raw_scopes:
+                problems.append(
+                    "SECRET_SCOPES is empty; declare the extra scopes, or leave it out for the own scope only"
+                )
+            else:
+                secret_scopes = frozenset(raw_scopes)
+        if not secret_kinds:
+            problems.append("SECRET_SCOPES is declared on a component that declares no secret kind")
+
     if problems:
         raise ConfigurationDeclarationError(f"{name}: run-configuration declaration refused: " + "; ".join(problems))
 
@@ -345,6 +366,33 @@ def check_declaration(cls: type) -> Declaration:
         overlap_within_configuration=cls.OVERLAP_WITHIN_CONFIGURATION,  # type: ignore[attr-defined]
         overlap_across_configurations=cls.OVERLAP_ACROSS_CONFIGURATIONS,  # type: ignore[attr-defined]
         secret_kinds=secret_kinds,
+        secret_scopes=secret_scopes,
+    )
+
+
+def secret_scope_problem(registry_key: str, secret_ref: str, declaration: Declaration) -> str:
+    """Why `secret_ref` is outside the scopes a configuration of `registry_key` may name; "" when inside.
+
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-credential@6f3e6be9c19a/1414bb5983e7 (enforcement) — the one scope rule every write
+        path, the list and the run-start check call.
+
+    req-tap-cares-runconfig-credential (owner ruling 2026-11-29, cares-config Q31): a configuration
+    names an envelope of its component's own plugin scope (the scope half of the component's
+    `scope:key` registry key), or of a scope the component declares in `SECRET_SCOPES`. Nothing is
+    shared by inference and there is no default allow-list.
+    """
+    if not secret_ref or ":" not in secret_ref:
+        return ""
+    scope = secret_ref.rsplit(":", 1)[0]
+    own = registry_key.rsplit(":", 1)[0]
+    allowed = {own, *declaration.secret_scopes}
+    if scope in allowed:
+        return ""
+    return (
+        f"secret_ref {secret_ref} is in scope {scope!r}; a configuration of {registry_key} names an envelope of "
+        f"scope {', '.join(repr(a) for a in sorted(allowed))}, its plugin's own"
+        + (" or one it declares in SECRET_SCOPES" if declaration.secret_scopes else "")
+        + " (req-tap-cares-runconfig-credential-7)"
     )
 
 

@@ -903,7 +903,10 @@ def test_the_schema_carries_the_facts_at_a_higher_version(pd: Any) -> None:
         "mode": "package",
         "app_config": "x.Y",
         "load_health": {"loaded": True, "manifest_valid": True, "detail": ""},
-        "surfaces": {k: {"declared": 0, "loaded": None} for k in ("models", "edges", "editors", "searches", "grift")},
+        "surfaces": {
+            k: {"declared": 0, "loaded": None}
+            for k in ("models", "edges", "editors", "searches", "grift", "collectors", "emitters")
+        },
         "dependencies": {
             "depends_on": [],
             "required_by": [],

@@ -113,3 +113,44 @@ def test_get_plugin_report_denies_capabilityless_caller() -> None:
     _set_caller(None)
     with pytest.raises(AuthzError):
         get_plugin_report()
+
+
+@requires_plugins("grid_fixtures")
+@pytest.mark.spec("req-tap-plugin-arch-install-registry-3")
+def test_surfaces_count_the_collectors_and_emitters_a_plugin_registers_under_its_slug() -> None:
+    """Issue# 1436 - tap: a plugin's collectors and emitters are its own registry entries, scoped by slug."""
+    from typing import Any, ClassVar
+
+    from tap.pytest_harness import isolated_registry
+    from tap_cares import NOT_CONFIGURABLE
+    from tap_cares.emitters import EmitterBase
+    from tap_cares.registry import (
+        _EMITTER_NODE_METADATA,
+        collector_registry,
+        emitter_registry,
+        register_collector,
+        register_emitter,
+    )
+    from tap_cares.tests.fakes import FakeEmitterDeclarations, HappyCollector
+
+    class _Emitter(FakeEmitterDeclarations, EmitterBase):
+        RUN_CONFIGURATION = NOT_CONFIGURABLE
+        EMITTER_VERSION: ClassVar[int] = 1
+
+        def emit(self, ctx: Any) -> None:
+            return None
+
+    saved = dict(_EMITTER_NODE_METADATA)
+    try:
+        with isolated_registry(collector_registry), isolated_registry(emitter_registry):
+            for key in ("one", "two"):
+                register_collector(key=key, cls=HappyCollector, scope="grid_fixtures", name=key, description="d")
+            register_collector(key="other", cls=HappyCollector, scope="not_a_plugin", name="o", description="d")
+            register_emitter("send", _Emitter, scope="grid_fixtures", name="Send", description="d")
+            surfaces = {p["slug"]: p["surfaces"] for p in build_report()["plugins"]}
+    finally:
+        _EMITTER_NODE_METADATA.clear()
+        _EMITTER_NODE_METADATA.update(saved)
+    assert surfaces["grid_fixtures"]["collectors"] == {"declared": 2, "loaded": None}
+    assert surfaces["grid_fixtures"]["emitters"] == {"declared": 1, "loaded": None}
+    assert all(s["collectors"]["declared"] == 0 for slug, s in surfaces.items() if slug != "grid_fixtures")

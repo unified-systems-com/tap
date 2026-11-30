@@ -55,34 +55,43 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7   # for .trivyignore
         with:
           persist-credentials: false  # never leave the job token readable in .git config
-      - name: Resolve the image to scan
+      # The tag is only a lookup (tap#1424): ci-release-images resolves it once to the index
+      # digest, verifies that digest's provenance as publish-images on main, and pulls it; the
+      # scan reads that `image@digest`. An image that does not verify fails the job, so the
+      # nightly never reports on bytes nobody published. `latest` is main's published tip
+      # (`main-tip`), `release` the supported release (`latest-release`, the same GitHub
+      # "latest release" this step used to read itself).
+      - name: Resolve the image to scan, and pull it (provenance-verified)
+        id: images
+        uses: ./.github/actions/ci-release-images
+        with:
+          from: ${{ matrix.target == 'latest' && 'main-tip' || 'latest-release' }}
+          images: ${{ matrix.image }}
+      - name: Name the scan, and take the release's waivers
         id: target
         env:
-          GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
           IMAGE: ${{ matrix.image }}
+          TAG: ${{ steps.images.outputs.tag }}
+          PULLED: ${{ steps.images.outputs.pulled }}
         run: |
           set -euo pipefail
+          echo "ref=${PULLED}" >> "$GITHUB_OUTPUT"
           if [ "$TARGET" = latest ]; then
-            echo "ref=ghcr.io/unified-systems-com/${IMAGE}:latest" >> "$GITHUB_OUTPUT"
             echo "category=trivy-${IMAGE}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
-          # A whole-string match, so a value carrying a second line cannot ride a valid first
-          # line into the output file or the git ref below.
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::the latest release's tag is not vX.Y.Z; refusing to use it"
+          # ci-release-images lets only a whole-string vX.Y.Z out for a release; checked again here,
+          # where it becomes a git ref.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the supported release's tag is not vX.Y.Z; refusing to use it"
             exit 1
           fi
           # The waivers the release shipped with: the tagged commit's .trivyignore, not main's.
-          git fetch --quiet --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
-          git show "${tag}:.trivyignore" > .trivyignore
-          {
-            echo "ref=ghcr.io/unified-systems-com/${IMAGE}:${tag#v}"
-            echo "category=trivy-supported-${IMAGE}"
-          } >> "$GITHUB_OUTPUT"
-          echo "supported release: ${tag} (${IMAGE}:${tag#v}), waivers from ${tag}" >> "$GITHUB_STEP_SUMMARY"
+          git fetch --quiet --depth 1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git show "${TAG}:.trivyignore" > .trivyignore
+          echo "category=trivy-supported-${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "supported release: ${TAG} (${PULLED}), waivers from ${TAG}" >> "$GITHUB_STEP_SUMMARY"
       # guard-allow: req-cicd-runner-least-privilege — security-events:write is the minimum
       # for the first-party SARIF upload below. Stated accurately: job-level permissions
       # apply to EVERY step, so that write scope is reachable by the third-party scanner
