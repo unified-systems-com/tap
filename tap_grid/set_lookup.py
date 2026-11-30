@@ -92,7 +92,7 @@ def _transport_type(field: Any) -> str:
     type, which compares exactly as the column does and keeps its index (``bpchar`` for a ``char`` column,
     since a bare ``char`` is ``char(1)``).
     """
-    base = re.sub(r"\s*\(.*\)", "", field.db_type(connection)).strip()
+    base = re.sub(r"\([^)]*\)", "", field.db_type(connection)).strip()
     return "bpchar" if base in ("char", "character") else base
 
 
@@ -124,7 +124,7 @@ def _per_object(
     # The statement text is model metadata only: quoted identifiers, unbounded type names, the entry count
     # and Django's compiled live queryset. Every value is a bound parameter.
     statement = (  # nosec B608  # nosemgrep  # NOSONAR
-        f"SELECT keys.n, found.entity_id FROM unnest({', '.join(f'%s::{e.cast}[]' for e in entries)}) "
+        f"SELECT keys.n, found.entity_id FROM unnest({', '.join(f'%s::{e.cast}[]' for e in entries)}) "  # nosec B608
         f"WITH ORDINALITY AS keys({columns}, n) CROSS JOIN LATERAL ("
         f"{sql} AND {' AND '.join(e.predicate.format(k=f'keys.k{i}') for i, e in enumerate(entries))} "
         f"ORDER BY {order_by} LIMIT %s) AS found"
