@@ -772,6 +772,7 @@ Proposed (make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the
 
 Batches with deletes, retirements and cascades stay on the per-operation engine. A set path for them is a later requirement, written when a measured load needs it.
 
+## Status Vocabulary
 
 | Status States |  |
 | --- | --- |
