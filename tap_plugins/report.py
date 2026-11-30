@@ -34,7 +34,7 @@ from tap_plugins.datadir import _report as datadir_report
 logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "plugin-report.schema.json"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _provenance(dist_name: str) -> dict[str, Any]:
@@ -148,6 +148,13 @@ def build_report() -> dict[str, Any]:
     # false alarm on legitimate core-reuse.
     registered_slugs: set[str] = set(EntityType.objects.all().values_list("slug", flat=True))
 
+    # Collectors and emitters a plugin registers, as `scope:key` under its slug (process metadata,
+    # like the rest of this report; no grid read). Registration in code is their declaration.
+    from tap_cares.registry import collector_registry, emitter_registry
+
+    collectors_by_scope = collector_registry.all()
+    emitters_by_scope = emitter_registry.all()
+
     plugins: list[dict[str, Any]] = []
     for ac in configs:
         slug = ac.label
@@ -200,6 +207,8 @@ def build_report() -> dict[str, Any]:
                     "editors": _surface_counts(n_editors, None),
                     "searches": _surface_counts(n_searches, None),
                     "grift": _surface_counts(n_grift, None),
+                    "collectors": _surface_counts(len(collectors_by_scope.get(slug, {})), None),
+                    "emitters": _surface_counts(len(emitters_by_scope.get(slug, {})), None),
                 },
                 "data_directory": datadir_report.plugin_section(
                     slug, getattr(manifest, "data_directory", None) if manifest is not None else None

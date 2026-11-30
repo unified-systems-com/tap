@@ -211,6 +211,22 @@ class TestOverlap:
         tick(2)
         assert _fire_status(sched) == ["TRIGGERED", "SKIPPED", "TRIGGERED"]
 
+    def test_schedule_active_runs_counts_what_the_scheduler_counts(self, world, queue):
+        """Issue# 1437 - tap: the public read is the scheduler's own overlap count, for an emitter schedule too."""
+        from tap_cares.services import schedule_active_runs
+
+        config = _armed(world, _parked_script("count"))
+        sched = schedule(config)
+        assert schedule_active_runs(sched) == 0
+        tick(0)
+        worker = Worker("w1")
+        worker.run_in_thread(queue)
+        wait_parked("count")
+        assert schedule_active_runs(sched) == 1  # its emission is running: it holds the slot
+        release("count")
+        worker.join()
+        assert schedule_active_runs(sched) == 0
+
     def test_max_active_runs_above_one_is_still_bounded_by_the_emitters_overlap(self, world, queue):
         # The schedule allows two, but ScriptedEmitter forbids overlap within a configuration:
         # admission refuses the second start and the fire is skipped naming the blocking run.

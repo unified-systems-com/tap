@@ -556,7 +556,7 @@ Status: `In Development`
 
 The pages are hosted by the Administrivia plugin (`req-tap-cares-administrivia-ownership`).
 
-**CARES owns what the pages show.** The pages call `tap_cares` service functions, each gated on `grid.read`, and reimplement none of the rules (owner ruling 2026-11-29, cares-config Q26c: the panels call them directly, with no Search runner). The functions are `run_status`, `runs_of_configuration`, `configuration_revisions`, `configuration_state(s)`, `admission_blocker`, `schedule_target` and `configurations_by_id` in `tap_cares.services`; the rules they share are in `tap_cares/run_configuration_status.py`. None of them writes, and none caps or pages what it reads.
+**CARES owns what the pages show.** The pages call `tap_cares` service functions, each gated on `grid.read`, and reimplement none of the rules (owner ruling 2026-11-29, cares-config Q26c: the panels call them directly, with no Search runner). The functions are `run_status`, `runs_of_configuration`, `configuration_revisions`, `configuration_state(s)`, `admission_blocker`, `schedule_target`, `schedule_active_runs` (the scheduler's own overlap count, Issue# 1437 - tap) and `configurations_by_id` in `tap_cares.services`; the rules they share are in `tap_cares/run_configuration_status.py`. None of them writes, and none caps or pages what it reads.
 
 **Status on the list (-5).**
 

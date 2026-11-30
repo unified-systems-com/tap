@@ -63,7 +63,12 @@ services:
     # half (tap-web:ci) and dev sessions (.env.local :latest). Known, pre-existing
     # gap this does NOT change: a PR editing docker/postgres/Dockerfile is not
     # exercised by CI either way (the db image is never built from the PR tree).
-    image: ghcr.io/unified-systems-com/tap-db:latest
+    # The tag is only a lookup (tap#1424): .github/actions/ci-web-image resolves `:latest` once
+    # to its digest, verifies that digest's provenance as publish-images on main, pulls it by
+    # digest and tags it `tap-db:ci`. Compose never reaches a registry for it, so a lane that
+    # skipped the action fails at `up` instead of booting an unverified pull.
+    image: tap-db:ci
+    pull_policy: never
     # This overlay REPLACES the base file's `command`, so the derived connection ceiling
     # has to be restated here or CI silently runs on PostgreSQL's default of 100 while the
     # dev stack runs on the budget (req-tap-serving-connection-budget). Same declare-and-

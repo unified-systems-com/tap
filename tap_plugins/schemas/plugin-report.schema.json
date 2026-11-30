@@ -8,9 +8,9 @@
   "required": ["schema_version", "plugin_count", "plugins", "plugin_data"],
   "properties": {
     "schema_version": {
-      "description": "Report schema version. 1 for v0; 2 adds the plugin data directory facts (`data_directory` per plugin, `plugin_data` for the instance; tap_plugins/specs/spec-tap-plugin-data-directory.md, req-tap-plugin-datadir-report).",
+      "description": "Report schema version. 1 for v0; 2 adds the plugin data directory facts (`data_directory` per plugin, `plugin_data` for the instance; tap_plugins/specs/spec-tap-plugin-data-directory.md, req-tap-plugin-datadir-report); 3 adds `collectors` and `emitters` to each plugin's `surfaces` (Issue# 1436 - tap).",
       "type": "integer",
-      "const": 2
+      "const": 3
     },
     "plugin_data": { "$ref": "#/$defs/plugin_data" },
     "plugin_count": {
@@ -94,16 +94,18 @@
             }
           },
           "surfaces": {
-            "description": "Declared-vs-loaded counts for each TAP surface. `declared` is the manifest count; `loaded` (where derivable) is what actually registered — models/edges register EntityType rows tagged with this plugin, so a declared>loaded gap is a visible load problem.",
+            "description": "Declared-vs-loaded counts for each TAP surface. `declared` is the manifest count; `loaded` (where derivable) is what actually registered — models/edges register EntityType rows tagged with this plugin, so a declared>loaded gap is a visible load problem. `collectors` and `emitters` count what the plugin registers under its own slug as scope; registering one in code is its declaration, so `declared` is that count and `loaded` is null.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["models", "edges", "editors", "searches", "grift"],
+            "required": ["models", "edges", "editors", "searches", "grift", "collectors", "emitters"],
             "properties": {
               "models": { "$ref": "#/$defs/surface_counts" },
               "edges": { "$ref": "#/$defs/surface_counts" },
               "editors": { "$ref": "#/$defs/surface_counts" },
               "searches": { "$ref": "#/$defs/surface_counts" },
-              "grift": { "$ref": "#/$defs/surface_counts" }
+              "grift": { "$ref": "#/$defs/surface_counts" },
+              "collectors": { "$ref": "#/$defs/surface_counts" },
+              "emitters": { "$ref": "#/$defs/surface_counts" }
             }
           },
           "data_directory": { "$ref": "#/$defs/data_directory" },
@@ -272,7 +274,7 @@
       "additionalProperties": false,
       "required": ["declared", "loaded"],
       "properties": {
-        "declared": { "description": "Count declared in the manifest.", "type": "integer", "minimum": 0 },
+        "declared": { "description": "Count declared in the manifest; for collectors and emitters, the count the plugin registers under its slug.", "type": "integer", "minimum": 0 },
         "loaded": { "description": "Count actually registered for this plugin, or null when not tracked per-plugin.", "type": ["integer", "null"], "minimum": 0 }
       }
     }

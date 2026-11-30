@@ -4,10 +4,10 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 9 |
+| mapped | 10 |
 | excluded | 3 |
 | disputed | 1 |
-| unbuilt | 14 |
+| unbuilt | 13 |
 | 0-ACID (payable) | 0 |
 
 ## Exclusions
@@ -25,6 +25,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-tap-plugin-arch-django` | Implemented | Implemented | `TapPluginConfig` | — |
+| `req-tap-plugin-arch-install-registry` | Proposed | Tested | — | `req-tap-plugin-arch-install-registry-3` |
 | `req-tap-plugin-arch-iterative-dev` | Implemented | Implemented | `_run_preflight` | — |
 | `req-tap-plugin-arch-layout` | Implemented | Implemented | `_check_core_files` | — |
 | `req-tap-plugin-arch-manifest` | Implemented | Implemented | `TapPluginConfig._load_and_validate_manifest` | — |

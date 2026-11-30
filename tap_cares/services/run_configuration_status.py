@@ -92,3 +92,9 @@ def configurations_by_id(
 ) -> dict[uuid.UUID, ConfigurationName]:
     """Name, configurability and `deleted_at` per configuration id, retired configurations included (-web-4)."""
     return rules.names_of(config_ids)
+
+
+@requires_capability(READ_CAPABILITY)
+def schedule_active_runs(schedule: Any, *, caller_context: CallerContext | None = None) -> int:
+    """How many runs this schedule triggered still occupy a slot: the scheduler's own overlap count."""
+    return rules.active_runs_of(schedule)
