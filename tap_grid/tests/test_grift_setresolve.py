@@ -23,7 +23,6 @@ import pytest
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
-from tap_grid import set_lookup
 from tap_grid.edge_identity import _edge_identity_registry, register_edge_identity
 from tap_grid.grift import grift_import
 from tap_grid.models import Edge
@@ -317,22 +316,25 @@ class TestOneQueryPerType:
                 lambda verb=verb, make=make: verb(make(1000))
             )
 
-    def test_a_count_differs_only_by_its_chunks(self, grid: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-        """A small bound makes chunks of ten objects: one more object is one more statement."""
-        from tap_grid.models import Edge as EdgeModel
-        from tap_grid.registry import get_model_class
-
-        node_fixed = set_lookup._fixed_parameters(cast(Any, get_model_class(NODE)).objects.live())
-        edge_fixed = set_lookup._fixed_parameters(EdgeModel.objects.all())
+    def test_one_statement_per_type_however_many_objects(self, grid: dict[str, Any]) -> None:
+        """The values travel as one array per entry, so 10, 1,000 and 1,001 objects cost the same statements."""
         a = grid["nodes"][0]
+        for n in (10, 1000, 1001):
+            assert _count(lambda n=n: resolve_identities(self._nodes(n))) == _count(
+                lambda: resolve_identities(self._nodes(10))
+            )
+            assert _count(lambda n=n: resolve_edge_identities(self._edges(n, a))) == _count(
+                lambda: resolve_edge_identities(self._edges(10, a))
+            )
 
-        monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", node_fixed + 10)
-        ten, eleven, thousand = (_count(lambda n=n: resolve_identities(self._nodes(n))) for n in (10, 11, 1000))
-        assert (eleven - ten, thousand - ten) == (1, 99)
-
-        monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", edge_fixed + 30)
-        ten, eleven, thousand = (_count(lambda n=n: resolve_edge_identities(self._edges(n, a))) for n in (10, 11, 1000))
-        assert (eleven - ten, thousand - ten) == (1, 99)
+    def test_a_crowded_key_returns_eleven_rows_from_the_database(self) -> None:
+        """Codex and Grok on PR# 1446 - tap: the cap is in the statement, not applied after a full fetch."""
+        _write(*(_node("k-many") for _ in range(30)))
+        with transaction.atomic(), CaptureQueriesContext(connection) as captured:
+            (answer,) = resolve_identities([IdentityLookup(NODE, {"kind": "k-many"}, provisional=uuid.uuid7())])
+        assert isinstance(answer, AmbiguousIdentity) and len(answer.candidates) == 11
+        (search_sql,) = [q["sql"] for q in captured.captured_queries if "LATERAL" in q["sql"]]
+        assert "LIMIT 11" in search_sql and "ORDER BY" in search_sql
 
 
 @SPEC[3]
@@ -375,6 +377,41 @@ class TestOneReadAuthorisationPerKind:
         assert result.success, result.errors
         assert reads == Counter({"resolve_identities": 1, "find_by_natural_keys": 1, "resolve_edge_identities": 1})
         assert Edge.objects.filter(edge_type=PLAIN, to_entity_id=grid["found"]).count() == 25
+
+    def test_a_read_refusal_comes_before_any_endpoint_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Codex on PR# 1446 - tap: the endpoint keys are read only after grid.read is authorised."""
+        from tap_auth import policy
+        from tap_auth.capabilities import READ_CAPABILITY
+        from tap_grid.grift import importer
+
+        real_authorize, real_in_batch = policy.authorize, importer._node_key_in_batch
+        refused: list[bool] = []
+        read: list[str] = []
+
+        def refuse_read(ctx: Any, capability: str, *args: Any, **kwargs: Any) -> Any:
+            if capability == READ_CAPABILITY and kwargs.get("operation") == "find_by_natural_keys":
+                refused.append(True)
+                raise PermissionError("grid.read refused for this test")
+            return real_authorize(ctx, capability, *args, **kwargs)
+
+        def record(entity_type: str, *args: Any) -> Any:
+            read.append(entity_type)
+            return real_in_batch(entity_type, *args)
+
+        monkeypatch.setattr(policy, "authorize", refuse_read)
+        monkeypatch.setattr(importer, "_node_key_in_batch", record)
+        edge = {
+            "entity": {"ref": "e", "entity_type": "edge", "dimensions": {}},
+            "edge": {
+                "edge_type": PLAIN,
+                "from_key": {"entity_type": NODE, "key": {"kind": "a"}},
+                "to_key": {"entity_type": NODE, "key": {"kind": "b"}},
+                "properties": {},
+            },
+        }
+        result = grift_import(_minimal_doc([_batch_container(_batch_entity_id(), edges=[edge])]))
+        assert not result.success and refused == [True]
+        assert read == [], "no endpoint is read before the read refusal"
 
 
 @SPEC[4]

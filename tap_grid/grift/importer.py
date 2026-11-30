@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/9a9ae8fe466a (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/8baba1424aa8 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -4195,7 +4195,7 @@ def _resolve_endpoint_keys(
     anything; the answers are then applied in the batch's edge order, so the first failure and its
     path are the per-object order's (req-grid-import-grift-setresolve rule 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-edge-endpoints@95496010e8c8/2f5b805c31c2 (derivation) —
+    TAP-IMPLEMENTS: req-grid-import-grift-edge-endpoints@95496010e8c8/849aaf545905 (derivation) —
         the resolution of a key endpoint: batch first, then the live grid, ambiguity refused,
         nothing minted, an unresolved endpoint left to the dangling-edge mode, under grid.read.
     """
@@ -4205,32 +4205,41 @@ def _resolve_endpoint_keys(
     keyed = [e for e in edges if "from_key" in e["edge"] or "to_key" in e["edge"]]
     if not keyed:
         return {}
-    batch_keys = _batch_node_keys(batch_container)
-
     # Each endpoint in edge order: the batch's own answer, or its place in the one grid lookup.
     endpoints: list[tuple[int, str, str, str, str, dict[str, Any], dict[str, Any], str | list[str] | int]] = []
-    grid_lookups: list[tuple[str, dict[str, Any]]] = []
-    for edge_idx, edge_obj in enumerate(edges):
-        payload = edge_obj["edge"]
-        for side, id_field, key_field in _EDGE_ENDPOINT_FORMS:
-            if key_field not in payload:
-                continue
-            endpoint = payload[key_field]
-            entity_type = endpoint["entity_type"]
-            model_cls: Any = get_model_class(entity_type)
-            properties = {name: endpoint["key"][name] for name in model_cls.NATURAL_KEY}
-            searched, in_batch = _node_key_in_batch(entity_type, properties, batch_keys)
-            if in_batch:
-                answer: str | list[str] | int = in_batch if len(in_batch) > 1 else in_batch[0]
-            else:
-                answer = len(grid_lookups)
-                grid_lookups.append((entity_type, searched))
-            endpoints.append((edge_idx, side, id_field, key_field, entity_type, properties, searched, answer))
-    # One read authorisation for the batch, before the grid is read, whether or not any endpoint
-    # needs it: the batch carries keyed endpoints, so it is refused without read as before.
-    from_grid = find_by_natural_keys(
-        grid_lookups, caller_context=ctx
-    )  # TAP-AUTHZ-COV: gated by grift_import; the verb authorises grid.read
+
+    def grid_lookups() -> Iterator[tuple[str, dict[str, Any]]]:
+        """Read every keyed endpoint, yielding the ones the batch does not answer itself.
+
+        A generator, so the verb consumes it after it has authorised grid.read: nothing about an
+        endpoint is read, normalised or refused before the read refusal, as when the importer
+        authorised first (PR# 1446 - tap review 3, Codex).
+        """
+        batch_keys = _batch_node_keys(batch_container)
+        looked_up = 0
+        for edge_idx, edge_obj in enumerate(edges):
+            payload = edge_obj["edge"]
+            for side, id_field, key_field in _EDGE_ENDPOINT_FORMS:
+                if key_field not in payload:
+                    continue
+                endpoint = payload[key_field]
+                entity_type = endpoint["entity_type"]
+                model_cls: Any = get_model_class(entity_type)
+                properties = {name: endpoint["key"][name] for name in model_cls.NATURAL_KEY}
+                searched, in_batch = _node_key_in_batch(entity_type, properties, batch_keys)
+                answer: str | list[str] | int
+                if in_batch:
+                    answer = in_batch if len(in_batch) > 1 else in_batch[0]
+                else:
+                    answer, looked_up = looked_up, looked_up + 1
+                    yield entity_type, searched
+                endpoints.append((edge_idx, side, id_field, key_field, entity_type, properties, searched, answer))
+
+    # One read authorisation for the batch, before anything about an endpoint is read, whether or not
+    # any endpoint needs the grid: the batch carries keyed endpoints, so it is refused without read.
+    from_grid = find_by_natural_keys(  # TAP-AUTHZ-COV: gated by grift_import; the verb authorises grid.read
+        grid_lookups(), caller_context=ctx
+    )
 
     unresolved: dict[str, list[dict[str, Any]]] = {}
     strict_unresolved = False

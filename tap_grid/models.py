@@ -1591,7 +1591,7 @@ class BaseModel(models.Model):
         match or a hole, or the exception it would have raised (:class:`AmbiguousIdentity` with its
         candidates, or the refusal of a malformed key), returned rather than raised so the caller
         reports the first one in its own order. The search is :func:`tap_grid.set_lookup.search_many`:
-        the same declared entries, live rows only.
+        the same declared entries, live rows only, in entity-id order and capped as the per-object search is.
         """
         from tap_grid.set_lookup import search_many
 
@@ -1615,7 +1615,9 @@ class BaseModel(models.Model):
                 answers[position] = exc
             return answers
         for position, ids in zip(positions, candidates, strict=True):
-            if len(ids) > 1:
+            if isinstance(ids, Exception):  # a value its column cannot hold, as the per-object search raises
+                answers[position] = ids
+            elif len(ids) > 1:
                 answers[position] = AmbiguousIdentity(cls.ENTITY_TYPE, searched[position], list[object](ids))
             else:
                 answers[position] = ids[0] if ids else None

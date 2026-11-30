@@ -2086,22 +2086,25 @@ def resolve_identities(
 
 @requires_capability(READ_CAPABILITY, operation="find_by_natural_keys")
 def find_by_natural_keys(
-    lookups: Sequence[tuple[str, Mapping[str, Any]]], *, caller_context: CallerContext | None = None
+    lookups: Iterable[tuple[str, Mapping[str, Any]]], *, caller_context: CallerContext | None = None
 ) -> list[uuid.UUID | None | Exception]:
     """:func:`find_by_natural_key` for many ``(type_slug, properties)`` at once. Never creates a row.
 
-    The same refusals per object, then one search per type and chunk over live rows.
+    The same refusals per object, then one search per type and chunk over live rows. ``lookups`` is
+    read only after ``grid.read`` is authorised, so a caller may pass a generator that reads its input
+    lazily, and nothing it does runs for an actor without read.
 
     Returns:
         At each position, the live row's entity id, ``None`` when nothing matches, or the
         ``ServiceValidationError`` / ``AmbiguousIdentity`` :func:`find_by_natural_key` would raise.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@66b3f425bada/a7ce4cdcf3fa (derivation) — the key-endpoint half
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@66b3f425bada/3fac73ed96c7 (derivation) — the key-endpoint half
         of the set-based resolution: one read authorisation and one search per type for the batch.
     """
     from tap_grid.natural_key import AmbiguousIdentity
     from tap_grid.registry import get_model_class
 
+    lookups = list(lookups)
     answers: list[uuid.UUID | None | Exception] = [None] * len(lookups)
     by_type: dict[type[BaseModel], list[int]] = {}
     for position, (type_slug, properties) in enumerate(lookups):
