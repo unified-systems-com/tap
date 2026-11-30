@@ -32,7 +32,7 @@ Status messages and richer event records remain backlog (`req-tap-cares-collecto
 | req-tap-cares-collector-registry | [Collector Registry](#collector-registry) | Implemented | Scoped registry mapping collector keys to registered runner code |
 | req-tap-cares-collector-registration | [Collector Registration](#collector-registration) | Proposed | `register_collector(...)` registers the runner read-only at `ready()`; `reconcile_collector_nodes()` materializes the on-grid Collector node under a bound actor |
 | req-tap-cares-collector-concurrency | [Collector Concurrency Policy](#collector-concurrency-policy) | Deprecated | Superseded by `req-tap-cares-runconfig-concurrency`: declared overlap, a tighten-only per-configuration cap |
-| req-tap-cares-collector-module-class | [Collector Module Class](#collector-module-class) | Implemented | Registered collector classes instantiated by tap-cares |
+| req-tap-cares-collector-module-class | [Collector Module Class](#collector-module-class) | Implemented | Registered collector classes instantiated by tap-cares; `run(self)` becomes `run(self, ctx)` with the run report (`req-tap-cares-run-report`) |
 | req-tap-cares-collector-packaging | [Collector Packaging](#collector-packaging) | Refactoring | Each collector is a self-contained `collectors/<name>_collector/` package |
 | req-tap-cares-collector-config | [CollectorConfig](#collectorconfig) | Implemented | JSON-safe collector configuration object |
 | req-tap-cares-collector-self-test | [Collector Self-Test And Readiness](#collector-self-test-and-readiness) | Approved for Development | Synchronous readiness diagnostic run as collection phase 1; result stored on `CollectionJob.self_test`; `full` vs `self_test_only` run modes; failed self-test = standard failure mode |
@@ -40,14 +40,14 @@ Status messages and richer event records remain backlog (`req-tap-cares-collecto
 | req-tap-cares-collector-task-execution | [Collector Task Execution](#collector-task-execution) | Refactoring | Django Tasks worker-process execution boundary; tasks fire only via `run_collection` |
 | req-tap-cares-collector-read-boundary | [Collector Read Boundary](#collector-read-boundary) | Refactoring | Collector modules read through approved search/read surfaces and only submit result mutations through GRIFT import |
 | req-tap-cares-collector-grift-import | [Collector GRIFT Import Surface](#collector-grift-import-surface) | Refactoring | Collector result grid mutations route through the GRIFT importer; batch tracking accumulates on the collector instance |
-| req-tap-cares-collector-job-model | [CollectionJob Model](#collectionjob-model) | Refactoring | INTERNAL_ONLY execution record; `results` + `self_test` accumulators; produced batches via `PRODUCED_BATCH` edges |
+| req-tap-cares-collector-job-model | [CollectionJob Model](#collectionjob-model) | Refactoring | INTERNAL_ONLY execution record; `results` + `self_test` accumulators; produced batches via `PRODUCED_BATCH` edges; to be replaced by `RunMixin` (`req-tap-cares-run-collection-job`), with `summary` and `results` moving into the run report (`req-tap-cares-run-report`) |
 | req-tap-cares-collector-job-sole-writer | [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant) | Proposed | Only `run_collection` and the task body write to CollectionJob; helpers accumulate in-memory |
 | req-tap-cares-collector-job-reaper | [CollectionJob Stale-Run Reaper](#collectionjob-stale-run-reaper) | Implemented | Reconciles a RUNNING row whose owning task died, so a dead worker cannot block a schedule forever. Extended to runs (cascade to runs of a reaped or terminal job, abort clean-up enqueue) by `req-tap-cares-run-mopup` and `req-tap-cares-run-abort-cleanup` in `spec-tap-cares-run.md` |
 | req-tap-cares-collector-job-edge | [Collector HAS_COLLECTION_JOB Edge](#collector-has_job-edge) | Implemented | Graph relationship from Collector root node to its CollectionJob nodes |
-| req-tap-cares-collector-job-lifecycle | [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status) | Implemented | Job status reflects Django Tasks lifecycle states |
+| req-tap-cares-collector-job-lifecycle | [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status) | Implemented | Job status reflects Django Tasks lifecycle states; to be replaced by the run convention's four states (`req-tap-cares-run-collection-job`) |
 | req-tap-cares-collector-version | [Collector Version On The Run](#collector-version-on-the-run) | Proposed | Each run records the installed build and the collector's own `COLLECTOR_VERSION`, a source hash and optional source versions; each batch it imports, and its lifecycle batch, carries a copy in `metadata.collector` |
-| req-tap-cares-collector-failure-mode | [Collector Failure Mode](#collector-failure-mode) | Proposed | Framework convention for how a collector signals failure; KSI and other collectors follow this protocol rather than re-specifying it |
-| req-tap-cares-collector-job-logs | [Collection Job Status Messages And Logs](#collection-job-status-messages-and-logs) | Backlog | Deferred richer in-process status/log/event stream |
+| req-tap-cares-collector-failure-mode | [Collector Failure Mode](#collector-failure-mode) | Proposed | Framework convention for how a collector signals failure; KSI and other collectors follow this protocol rather than re-specifying it; the run report adds a stated conclusion and per-scope status beside the raise (`req-tap-cares-run-conclusion`) |
+| req-tap-cares-collector-job-logs | [Collection Job Status Messages And Logs](#collection-job-status-messages-and-logs) | Backlog | Deferred richer in-process status/log/event stream; the open question is answered: the run report is the record, and any progress stream is advisory (`req-tap-cares-run-backlog`) |
 | req-tap-cares-collector-strict-isolation | [Strict Collector Isolation](#strict-collector-isolation) | Backlog | Future stronger isolation for untrusted or high-risk collector execution |
 | req-tap-cares-collector-runtime-helpers | [Shared Collector Runtime Helpers](#shared-collector-runtime-helpers) | Backlog | Standard helper modules (git, http, archive, …) collectors can compose from |
 
@@ -1041,6 +1041,8 @@ RID: `req-tap-cares-collector-job-model`
 
 Status: `Refactoring`
 
+> **Planned replacement (owner ruling 2026-11-30, Q101).** `CollectionJob` adopts `RunMixin` (`req-tap-cares-run-collection-job` in `spec-tap-cares-run.md`). `summary` and `results` move into the run report, which core seals from a core-owned context rather than reading the collector instance (`req-tap-cares-run-report`, `req-tap-cares-run-diagnostics`). The text below describes the model until that build lands.
+
 `CollectionJob` is the on-grid execution record for one collector run.
 
 A `Collector` is the root/capability node. A `CollectionJob` is a subordinate run instance that records the current lifecycle state of one attempted execution of that collector. The job exists so humans, management surfaces, schedulers, and future agents can see that collector execution is happening on the grid rather than inside an invisible background subsystem.
@@ -1425,6 +1427,8 @@ RID: `req-tap-cares-collector-failure-mode`
 
 Status: `Proposed`
 
+> **Planned extension (owner ruling 2026-11-30, Q101c).** Raising stays how a collector fails its code, but whether a run did what it was asked becomes a stated `conclusion` with per-scope terminal status (`req-tap-cares-run-conclusion`), so a run that read part of its scope is `partial`, not `SUCCESSFUL` with warnings.
+
 How a collector signals a failed run is a framework convention, not a per-collector decision. Individual collectors specify *which conditions* trigger failure (their safety checks, threshold values, vocabulary of error codes) but they all use this single protocol to communicate failure to the runtime.
 
 #### Failure protocol (collector side)
@@ -1475,6 +1479,8 @@ The `run_collector` task body:
 RID: `req-tap-cares-collector-job-logs`
 
 Status: `Backlog`
+
+> **Answered (owner ruling 2026-11-30, Q101).** The durable record of how a run went is the run report (`req-tap-cares-run-report`). A progress stream, if built, is advisory and never its source (`req-tap-cares-run-backlog`).
 
 Richer in-process job status messages, logs, warnings, and incremental progress events are deferred.
 
