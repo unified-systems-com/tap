@@ -185,11 +185,16 @@ def test_the_nightly_rescans_the_supported_release_with_its_own_waivers() -> Non
     """SECURITY.md supports the latest tagged release line; the nightly rescans it, not only `:latest`."""
     job = yaml.safe_load((WORKFLOWS / "trivy-nightly.yml").read_text(encoding="utf-8"))["jobs"]["scan"]
     assert job["strategy"]["matrix"]["target"] == ["latest", "release"]
+    # The release is resolved, verified and pulled by ci-release-images (`latest-release`, which
+    # reads GitHub's latest release; tap#1424), and its tag reaches this step as env.
+    images = next(s for s in job["steps"] if s.get("id") == "images")
+    assert str(images["uses"]).endswith("/ci-release-images")
+    assert "'latest-release'" in images["with"]["from"]
     resolve = next(s for s in job["steps"] if s.get("id") == "target")
     run = resolve["run"]
-    assert "releases/latest" in run and "${{" not in run
+    assert resolve["env"]["TAG"] == "${{ steps.images.outputs.tag }}" and "${{" not in run
     assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in run, "only vX.Y.Z may become a ref"
-    assert 'git show "${tag}:.trivyignore" > .trivyignore' in run, "the release's waivers, not main's"
+    assert 'git show "${TAG}:.trivyignore" > .trivyignore' in run, "the release's waivers, not main's"
     assert "trivy-supported-" in run, "its own SARIF category"
     upload = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("github/codeql-action/upload-sarif@"))
     assert upload["with"]["category"] == "${{ steps.target.outputs.category }}"

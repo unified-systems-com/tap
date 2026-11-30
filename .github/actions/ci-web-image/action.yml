@@ -31,13 +31,25 @@
 # images to the same digest on mirror.gcr.io (ECR Public's anonymous cap outlasts the retry; a
 # digest names content, not a location). If no attempt succeeds, the last step fails the action.
 #
+# THE DB IMAGE (tap#1424). The same lanes boot tap-db from docker-compose.ci.yml, and until
+# tap#1424 compose pulled `tap-db:latest` by tag with no check at all. CI never builds the db
+# image, so this action loads it too, always, the one way: `:latest` resolved once to the index
+# digest hashed from the bytes served, its provenance verified as publish-images.yml on core's
+# main on a GitHub-hosted runner, the pull by that digest, tagged `tap-db:ci`. It is NOT a miss
+# like the web image's: with nothing to build, an image that does not verify fails the action.
+# The check names no commit: an unchanged tap-db index is re-attested by every publish (the one
+# `:latest` named on 2026-11-29 carried five commits' attestations), and `:latest` lags main
+# while publish-images is in flight or red, so no one commit is the right one to demand. CI's
+# contract for the db stays "main-tip infrastructure" (docker-compose.ci.yml); what changes is
+# that the bytes are proven to be main's.
+#
 # Resolution for callers in another repository: a reusable workflow running in a plugin's or a
 # product's repository checks this repository out at its own `job.workflow_sha` and calls
 # `./<that dir>/.github/actions/ci-web-image` — see plugin-ci.yml. A bare `./.github/actions/...`
 # there would resolve in the caller's workspace (the harness tree, at the plugin's floor), which
 # may predate this file.
 name: ci-web-image
-description: "Load tap-web:ci: the provenance-verified published image when one fits, else a retried build."
+description: "Load tap-web:ci (the provenance-verified published image when one fits, else a retried build) and tap-db:ci (provenance-verified, never built)."
 
 inputs:
   harness-sha:
@@ -62,6 +74,9 @@ outputs:
   pulled:
     description: "'true' when the verified published image was pulled, else 'false' (built)."
     value: ${{ steps.prebuilt.outputs.pulled }}
+  db-image:
+    description: "ghcr.io/unified-systems-com/tap-db@<verified index digest>, already pulled and tagged tap-db:ci."
+    value: ${{ steps.db.outputs.image }}
 
 runs:
   using: composite
@@ -75,6 +90,41 @@ runs:
           1|2|3) echo "build attempts on a miss: $ATTEMPTS" ;;
           *) echo "::error::ci-web-image: build-attempts must be 1, 2 or 3, got '$ATTEMPTS'"; exit 1 ;;
         esac
+
+    # First, so a db image that does not verify stops the lane before any web build starts.
+    - name: Pull the published db image (provenance-verified)
+      id: db
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -uo pipefail
+        image="ghcr.io/unified-systems-com/tap-db"
+        raw="$RUNNER_TEMP/db-index.json"
+        if ! docker buildx imagetools inspect --raw "$image:latest" > "$raw" 2>/dev/null || [ ! -s "$raw" ]; then
+          echo "::error::$image:latest could not be read from the registry; CI never builds the db image, so there is no other road"
+          exit 1
+        fi
+        index="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+        if ! gh attestation verify "oci://$image@$index" \
+            --repo unified-systems-com/tap \
+            --signer-workflow unified-systems-com/tap/.github/workflows/publish-images.yml \
+            --source-ref refs/heads/main \
+            --predicate-type https://slsa.dev/provenance/v1 \
+            --deny-self-hosted-runners > "$RUNNER_TEMP/db-attestation.log" 2>&1; then
+          tail -n 5 "$RUNNER_TEMP/db-attestation.log"
+          echo "::error::the provenance of $image@$index ($image:latest) does not verify as publish-images on main"
+          exit 1
+        fi
+        docker pull --quiet "$image@$index" || { echo "::error::pulling $image@$index failed"; exit 1; }
+        docker tag "$image@$index" tap-db:ci || { echo "::error::tagging $image@$index as tap-db:ci failed"; exit 1; }
+        # A plugin's harness at an older floor brings its own docker-compose.ci.yml, which names
+        # `$image:latest` under compose's default pull policy (pull only when missing). Pointing
+        # that local name at the verified digest means such an overlay boots these bytes too,
+        # instead of compose pulling the tag itself.
+        docker tag "$image@$index" "$image:latest" || { echo "::error::tagging $image@$index as $image:latest failed"; exit 1; }
+        echo "image=$image@$index" >> "$GITHUB_OUTPUT"
+        echo "- db image: pulled \`$image@$index\` ($image:latest), provenance verified as publish-images on main" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Decide which published commit to try
       id: decide
