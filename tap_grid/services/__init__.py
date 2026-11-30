@@ -1685,11 +1685,22 @@ def resolve_identity(
         ServiceValidationError: unknown type, undeclared key, or no open transaction.
         AmbiguousIdentity: more than one live row matches.
 
-    TAP-IMPLEMENTS: req-grid-entity-natural-key@2974abe9ab69/d7f0d1307933 (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-entity-natural-key@2974abe9ab69/f6f844059d20 (derivation) — the one
         place a source object's declared values become the id written under: the lock, the
         generated search and the assignment on a miss all happen here, inside the caller's
         transaction (acceptance -9, -13).
     """
+    return _resolve_identity(type_slug, payload, provisional=provisional, dimensions=dimensions)
+
+
+def _resolve_identity(
+    type_slug: str,
+    payload: Mapping[str, Any],
+    *,
+    provisional: str | uuid.UUID | None,
+    dimensions: Mapping[str, Any] | None,
+) -> IdentityResolution:
+    """The body of :func:`resolve_identity`, for a caller already inside its gates (:func:`resolve_identities`)."""
     from tap_grid.natural_key import (
         AmbiguousIdentity,
         Keyless,
@@ -1768,6 +1779,11 @@ def find_by_natural_key(
         ServiceValidationError: Unknown type, or a type that declares no natural key.
         AmbiguousIdentity: More than one live row matches.
     """
+    return _find_by_natural_key(type_slug, properties)
+
+
+def _find_by_natural_key(type_slug: str, properties: Mapping[str, Any]) -> uuid.UUID | None:
+    """The body of :func:`find_by_natural_key`, for a caller already inside its gates (:func:`find_by_natural_keys`)."""
     from tap_grid.registry import get_model_class
 
     try:
@@ -1823,7 +1839,7 @@ def resolve_edge_identity(
     it found (an id, or every candidate), so a caller that may write but not read is refused here
     whoever calls it, not only when the importer remembers to ask (``req-grid-edge-identity-13``).
 
-    TAP-IMPLEMENTS: req-grid-edge-identity@3d07c18ed609/60d4179c54e3 (derivation) — the one place
+    TAP-IMPLEMENTS: req-grid-edge-identity@3d07c18ed609/cbd79ca8131a (derivation) — the one place
         a relationship's declared identity becomes the id written under: incomplete-key refusal,
         the lock before any read, the bound search among live edges and the assignment on a
         miss all happen here, inside the caller's transaction.
@@ -1845,6 +1861,18 @@ def resolve_edge_identity(
         KeylessEdgeExists: The type is keyless and the pair already has a live edge of it.
         AmbiguousIdentity: More than one live edge matches.
     """
+    return _resolve_edge_identity(edge_type, from_id, to_id, properties, provisional=provisional)
+
+
+def _resolve_edge_identity(
+    edge_type: str,
+    from_id: str | uuid.UUID,
+    to_id: str | uuid.UUID,
+    properties: Mapping[str, Any],
+    *,
+    provisional: str | uuid.UUID | None,
+) -> EdgeIdentityResolution:
+    """The body of :func:`resolve_edge_identity`, for a caller already inside its gates (:func:`resolve_edge_identities`)."""
     from tap_grid.edge_identity import (
         IncompleteEdgeKey,
         KeylessEdgeExists,
@@ -1976,16 +2004,17 @@ def find_edge_by_identity(
 
 
 # ---------------------------------------------------------------------------
-# Set-based resolution (req-grid-import-grift-setresolve)
+# Batched resolution (req-grid-import-grift-setresolve)
 #
-# The per-object verbs above each answer one object with one query and one authorization. A batch
-# names thousands, so each of these twins answers all of one batch's objects of a kind at once:
-# one authorization per capability per call, the identity locks in one statement, and one search
-# per entity type per chunk (tap_grid.set_lookup). Each returns, at every object's position, what
-# its per-object verb would have returned for that object, or the exception it would have raised,
-# as a value. The caller reports the first failure in its own order, so the failure and its path
-# are the ones the per-object loop would have reported (rule 2). Grid read is checked before grid
-# write, the order a caller that authorised read first and then called the per-object verb met them.
+# The per-object verbs above each answer one object under one authorization. A batch names
+# thousands, and each of those checks is a database query, so each of these twins answers all of
+# one batch's objects of a kind under one authorization per capability per call (make-it-fast Q92b).
+# Each object is still answered by its per-object verb's own body, so there is one search and one
+# lock path; a single-statement set search is backlogged (Issue# 1449 - tap). Each returns, at every
+# object's position, what its per-object verb would have returned, or the exception it would have
+# raised, as a value. The caller reports the first failure in its own order, so the failure and its
+# path are the ones the per-object loop would have reported (rule 2). Grid read is checked before
+# grid write, the order a caller that authorised read first and then called the per-object verb met them.
 # ---------------------------------------------------------------------------
 
 
@@ -1994,12 +2023,14 @@ def find_edge_by_identity(
 def resolve_identities(
     lookups: Sequence[IdentityLookup], *, caller_context: CallerContext | None = None
 ) -> list[IdentityResolution | Exception]:
-    """:func:`resolve_identity` for every object of a batch at once, under its locks.
+    """:func:`resolve_identity` for every object of a batch, authorised once per capability.
 
-    Each object is read against its type's declaration as :func:`resolve_identity` reads it, every
-    identity lock is then taken in one statement in ascending key order, and each type's objects
-    are searched in one query per chunk (:meth:`BaseModel.find_existing_ids`). Must run inside the
-    caller's transaction, as the per-object verb must.
+    Each object is answered by the per-object verb's own body, in order, so there is one search
+    implementation and its answers are the per-object answers by construction. What the batch form
+    removes is the per-object authorisation: ``grid.read`` and ``grid.write`` are checked once, at
+    this call (``req-grid-import-grift-setresolve`` rule 3, make-it-fast Q92b). A single-statement
+    set search is backlogged (Issue# 1449 - tap). Must run inside the caller's transaction, as the
+    per-object verb must.
 
     Args:
         lookups: One :class:`IdentityLookup` per object.
@@ -2010,77 +2041,20 @@ def resolve_identities(
         return, or the ``ServiceValidationError`` / ``AmbiguousIdentity`` (or other exception) it
         would raise.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@66b3f425bada/140bdb0bd48c (derivation) — the node half of the
-        set-based resolution: per-object answers from one lock statement and one search per type,
-        authorised once per capability per call (rules 1, 3, 4).
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@61f6a7e09c3f/728d354e4c47 (derivation) — the node half of the
+        batched resolution: per-object answers under one authorisation per capability per call
+        (rules 1, 3).
     """
-    from tap_grid.natural_key import (
-        AmbiguousIdentity,
-        Keyless,
-        constituting_properties,
-        identity_lock_key,
-        normalized_key_values,
-    )
-    from tap_grid.registry import get_model_class
-    from tap_grid.set_lookup import take_identity_locks
-
     answers: list[IdentityResolution | Exception] = []
-    pending: dict[int, tuple[type[BaseModel], dict[str, Any], uuid.UUID, str | None]] = {}
-    for position, lookup in enumerate(lookups):
+    for lookup in lookups:
         try:
-            try:
-                model_cls = cast(type[BaseModel], get_model_class(lookup.type_slug))
-            except KeyError as exc:
-                raise ServiceValidationError(f"Unknown entity type {lookup.type_slug!r}.") from exc
-            declared = model_cls.NATURAL_KEY
-            if declared is None:
-                raise ServiceValidationError(
-                    f"{lookup.type_slug} declares no NATURAL_KEY, so a ref to it cannot be resolved: undeclared is "
-                    "never keyless (req-grid-entity-natural-key-5). Declare the constituting properties, or "
-                    "KEYLESS with a reason."
+            answers.append(
+                _resolve_identity(
+                    lookup.type_slug, lookup.payload, provisional=lookup.provisional, dimensions=lookup.dimensions
                 )
-            assigned = _coerce_uuid(lookup.provisional) if lookup.provisional is not None else None
-            if assigned is None:
-                assigned = uuid.uuid7()
-            if isinstance(declared, Keyless):
-                answers.append(IdentityResolution(entity_id=assigned, found=False, keyless=True))
-                continue
-            if not connection.in_atomic_block:
-                raise ServiceValidationError(
-                    "resolve_identities must run inside the caller's transaction: its locks are transaction-scoped, "
-                    "so resolution and the write it precedes commit together."
-                )
-            key_dimensions = model_cls.writer_key_dimensions(lookup.dimensions)
-            try:
-                properties = normalized_key_values(
-                    model_cls, constituting_properties(declared, lookup.payload, key_dimensions)
-                )
-                key = identity_lock_key(lookup.type_slug, properties)
-            except LookupError as exc:  # an undeclared or ambiguous key dimension (-29)
-                raise ServiceValidationError(str(exc)) from exc
+            )
         except Exception as exc:  # noqa: BLE001 — returned to its object, raised by the caller in order
             answers.append(exc)
-            continue
-        answers.append(IdentityResolution(entity_id=assigned, found=False, key=key))  # replaced below
-        pending[position] = (model_cls, properties, assigned, key)
-    take_identity_locks(key for _, _, _, key in pending.values() if key is not None)
-    by_type: dict[type[BaseModel], list[int]] = {}
-    for position, (model_cls, _, _, _) in pending.items():
-        by_type.setdefault(model_cls, []).append(position)
-    for model_cls, positions in by_type.items():
-        found = model_cls.find_existing_ids([pending[p][1] for p in positions])
-        for position, row_id in zip(positions, found, strict=True):
-            _, _, assigned, key = pending[position]
-            if isinstance(row_id, Exception) and not isinstance(row_id, AmbiguousIdentity):
-                if isinstance(row_id, LookupError | ValueError):
-                    row_id = ServiceValidationError(str(row_id))  # an ineligible key dimension (-29)
-                answers[position] = row_id
-            elif isinstance(row_id, Exception):
-                answers[position] = row_id
-            elif row_id is None:
-                answers[position] = IdentityResolution(entity_id=assigned, found=False, key=key)
-            else:
-                answers[position] = IdentityResolution(entity_id=row_id, found=True, key=key)
     return answers
 
 
@@ -2090,46 +2064,23 @@ def find_by_natural_keys(
 ) -> list[uuid.UUID | None | Exception]:
     """:func:`find_by_natural_key` for many ``(type_slug, properties)`` at once. Never creates a row.
 
-    The same refusals per object, then one search per type and chunk over live rows. ``lookups`` is
-    read only after ``grid.read`` is authorised, so a caller may pass a generator that reads its input
-    lazily, and nothing it does runs for an actor without read.
+    Each pair is answered by the per-object verb's own body, under one ``grid.read`` authorisation
+    for the call. ``lookups`` is read only after that authorisation, so a caller may pass a
+    generator that reads its input lazily, and nothing it does runs for an actor without read.
 
     Returns:
         At each position, the live row's entity id, ``None`` when nothing matches, or the
         ``ServiceValidationError`` / ``AmbiguousIdentity`` :func:`find_by_natural_key` would raise.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@66b3f425bada/3fac73ed96c7 (derivation) — the key-endpoint half
-        of the set-based resolution: one read authorisation and one search per type for the batch.
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@61f6a7e09c3f/d48d0dd76142 (derivation) — the key-endpoint half
+        of the batched resolution: one read authorisation for the batch's endpoints.
     """
-    from tap_grid.natural_key import AmbiguousIdentity
-    from tap_grid.registry import get_model_class
-
-    lookups = list(lookups)
-    answers: list[uuid.UUID | None | Exception] = [None] * len(lookups)
-    by_type: dict[type[BaseModel], list[int]] = {}
-    for position, (type_slug, properties) in enumerate(lookups):
+    answers: list[uuid.UUID | None | Exception] = []
+    for type_slug, properties in lookups:
         try:
-            model_cls = cast(type[BaseModel], get_model_class(type_slug))
-        except KeyError:
-            answers[position] = ServiceValidationError(f"Unknown entity type {type_slug!r}.")
-            continue
-        if not isinstance(model_cls.NATURAL_KEY, tuple):
-            answers[position] = ServiceValidationError(
-                f"{type_slug} declares no NATURAL_KEY, so nothing can be found by key."
-            )
-            continue
-        if set(properties) != set(model_cls.NATURAL_KEY):
-            answers[position] = ServiceValidationError(
-                f"{type_slug} is found by exactly {list(model_cls.NATURAL_KEY)}; got {sorted(properties)}."
-            )
-            continue
-        by_type.setdefault(model_cls, []).append(position)
-    for model_cls, positions in by_type.items():
-        found = model_cls.find_existing_ids([lookups[p][1] for p in positions])
-        for position, row_id in zip(positions, found, strict=True):
-            if isinstance(row_id, LookupError | ValueError) and not isinstance(row_id, AmbiguousIdentity):
-                row_id = ServiceValidationError(str(row_id))  # an undeclared or ineligible key dimension (-29)
-            answers[position] = row_id
+            answers.append(_find_by_natural_key(type_slug, properties))
+        except Exception as exc:  # noqa: BLE001 — returned to its object, raised by the caller in order
+            answers.append(exc)
     return answers
 
 
@@ -2138,89 +2089,31 @@ def find_by_natural_keys(
 def resolve_edge_identities(
     lookups: Sequence[EdgeIdentityLookup], *, caller_context: CallerContext | None = None
 ) -> list[EdgeIdentityResolution | Exception]:
-    """:func:`resolve_edge_identity` for every relationship of a batch at once, under its locks.
+    """:func:`resolve_edge_identity` for every relationship of a batch, authorised once per capability.
 
-    Each relationship is read against its type's declaration as the per-object verb reads it; every
-    lock is then taken in one statement in ascending key order, before the grid is read, and the
-    live edges between each pair are found in one query per chunk
-    (:func:`tap_grid.set_lookup.find_live_edges_many`). Must run inside the caller's transaction.
+    Each relationship is answered by the per-object verb's own body, in order: its lock before any
+    read, the bound search among live edges, the assignment on a miss. ``grid.read`` and
+    ``grid.write`` are checked once, at this call. Must run inside the caller's transaction.
 
     Returns:
         At each position, the :class:`EdgeIdentityResolution` :func:`resolve_edge_identity` would
         return, or the exception it would raise (``ServiceValidationError``, ``IncompleteEdgeKey``,
         ``KeylessEdgeExists``, ``AmbiguousIdentity``).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@66b3f425bada/abb30b94067b (derivation) — the edge half of the
-        set-based resolution: per-relationship answers from one lock statement and one search per
-        chunk, authorised once per capability per call (rules 1, 3, 4).
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@61f6a7e09c3f/902a71045a79 (derivation) — the edge half of the
+        batched resolution: per-relationship answers under one authorisation per capability per call
+        (rules 1, 3).
     """
-    from tap_grid.edge_identity import (
-        IncompleteEdgeKey,
-        KeylessEdgeExists,
-        edge_identity_values,
-        edge_lock_key,
-        get_edge_identity,
-        incomplete_paths,
-    )
-    from tap_grid.natural_key import AmbiguousIdentity
-    from tap_grid.set_lookup import find_live_edges_many, take_identity_locks
-
     answers: list[EdgeIdentityResolution | Exception] = []
-    pending: dict[int, tuple[Any, uuid.UUID, uuid.UUID, dict[str, object], uuid.UUID, str]] = {}
-    for position, lookup in enumerate(lookups):
+    for lookup in lookups:
         try:
-            assigned = _coerce_uuid(lookup.provisional) if lookup.provisional is not None else None
-            if assigned is None:
-                assigned = uuid.uuid7()
-            try:
-                source, target = _coerce_uuid(lookup.from_id), _coerce_uuid(lookup.to_id)
-            except ValueError as exc:
-                raise ServiceValidationError("from_id and to_id must be entity UUIDs.") from exc
-            if source is None or target is None:
-                raise ServiceValidationError("from_id and to_id must be entity UUIDs.")
-            identity = get_edge_identity(lookup.edge_type)
-            if identity is None:
-                answers.append(EdgeIdentityResolution(entity_id=assigned, found=False, undeclared=True))
-                continue
-            if not connection.in_atomic_block:
-                raise ServiceValidationError(
-                    "resolve_edge_identities must run inside the caller's transaction: its locks are "
-                    "transaction-scoped, so resolution and the write it precedes commit together."
+            answers.append(
+                _resolve_edge_identity(
+                    lookup.edge_type, lookup.from_id, lookup.to_id, lookup.properties, provisional=lookup.provisional
                 )
-            values = edge_identity_values(identity, lookup.properties)
-            holes = incomplete_paths(values)
-            if holes:
-                raise IncompleteEdgeKey(lookup.edge_type, holes)
-            key = edge_lock_key(lookup.edge_type, source, target, values)
+            )
         except Exception as exc:  # noqa: BLE001 — returned to its object, raised by the caller in order
             answers.append(exc)
-            continue
-        answers.append(EdgeIdentityResolution(entity_id=assigned, found=False, key=key))  # replaced below
-        pending[position] = (identity, source, target, values, assigned, key)
-    take_identity_locks(entry[5] for entry in pending.values())
-    positions = list(pending)
-    found = find_live_edges_many(
-        [(lookups[p].edge_type, pending[p][1], pending[p][2], pending[p][3]) for p in positions]
-    )
-    for position, rows in zip(positions, found, strict=True):
-        identity, source, target, values, assigned, key = pending[position]
-        lookup = lookups[position]
-        if identity.keyless:
-            answers[position] = (
-                KeylessEdgeExists(lookup.edge_type, source, target, list[object](rows))
-                if rows
-                else EdgeIdentityResolution(entity_id=assigned, found=False, keyless=True, key=key)
-            )
-        elif len(rows) > 1:
-            answers[position] = AmbiguousIdentity(
-                f"edge {lookup.edge_type}",
-                {"from": str(lookup.from_id), "to": str(lookup.to_id), **values},
-                list[object](rows),
-            )
-        elif not rows:
-            answers[position] = EdgeIdentityResolution(entity_id=assigned, found=False, key=key)
-        else:
-            answers[position] = EdgeIdentityResolution(entity_id=rows[0], found=True, key=key)
     return answers
 
 
@@ -2239,7 +2132,7 @@ def existing_entity_ids(
     Raises:
         ValueError: A target is not a UUID.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@66b3f425bada/dd02ff6477c7 (derivation) — the existence half of
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@61f6a7e09c3f/dd02ff6477c7 (derivation) — the existence half of
         the set-based resolution: one query for a batch's explicit ids, tombstones included.
     """
     from tap_grid.set_lookup import MAX_BIND_PARAMETERS

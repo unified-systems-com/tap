@@ -1,11 +1,11 @@
-"""Set-based resolution answers exactly what the per-object lookups answer (``req-grid-import-grift-setresolve``).
+"""Batched resolution answers exactly what the per-object lookups answer (``req-grid-import-grift-setresolve``).
 
 The importer resolves a batch's ref nodes, key endpoints, ref edges and explicit ids through one call per
 kind: :func:`resolve_identities`, :func:`find_by_natural_keys`, :func:`resolve_edge_identities` and
 :func:`existing_entity_ids` (Issue# 1443 - tap). Each must return, for every object, what its per-object
 verb returns, or the exception it raises. This file holds the two side by side over one corpus (-2),
-counts the statements a set call issues as the batch grows and crosses a chunk boundary (-1), and counts
-the read authorisations an import asks for (-3). The per-object verbs keep their own suites (-4).
+counts the capability checks a batched call makes as the batch grows (-1), and counts the read
+authorisations an import asks for (-3). The per-object verbs keep their own suites (-4).
 
 The playground types are keyed for the length of each test, as the core identity suites key them:
 ``grid_fixtures__node`` by ``kind`` and ``grid_fixtures__leaf`` by the JSON path ``tags.code``, so the
@@ -50,7 +50,6 @@ PLAIN, DISCRIMINATED, KEYLESS_EDGE = (
     "SCHEMA_LINK__grid_fixtures",
     "WILDCARD_LINK__grid_fixtures",
 )
-SPEC = {n: pytest.mark.spec(f"req-grid-import-grift-setresolve-{n}") for n in (1, 2, 3, 4)}
 
 
 @pytest.fixture(autouse=True)
@@ -177,7 +176,7 @@ def _a_keyless_type() -> str:
     )
 
 
-@SPEC[2]
+@pytest.mark.spec("req-grid-import-grift-setresolve-2")
 class TestSameAnswers:
     def test_ref_nodes(self, grid: dict[str, Any]) -> None:
         corpus = _node_corpus()
@@ -199,17 +198,6 @@ class TestSameAnswers:
         assert {str(c) for c in set_based[2].candidates} == {str(t) for t in grid["twins"]}
         s1, s2, s3, _ = grid["leaves"]
         assert [set_based[i].entity_id for i in (7, 8, 9, 10)] == [s1, s2, s3, s2]
-
-    def test_more_than_eleven_candidates_name_the_same_eleven(self) -> None:
-        """Codex on PR# 1446 - tap: both searches cap candidates at eleven, so both must pick the same eleven."""
-        ids = _write(*(_node("k-crowd") for _ in range(13)))
-        lookup = IdentityLookup(NODE, {"kind": "k-crowd"}, provisional=uuid.uuid7())
-        with transaction.atomic():
-            per_object = _outcome(lambda: resolve_identity(NODE, lookup.payload, provisional=lookup.provisional))
-            (set_based,) = resolve_identities([lookup])
-        assert isinstance(per_object, AmbiguousIdentity) and isinstance(set_based, AmbiguousIdentity)
-        assert per_object.candidates == set_based.candidates == sorted(ids)[:11]
-        assert str(per_object) == str(set_based)
 
     def test_scalar_boundaries_match_as_the_column_compares(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Codex on PR# 1446 - tap: an overlong string is not truncated into a match, and an integer outside
@@ -343,53 +331,33 @@ class TestSameAnswers:
             ), f"the tombstone exists, so it is never reported as no entity: {result.errors}"
 
 
-def _count(call: Any) -> int:
+def _capability_checks(call: Any) -> int:
     with transaction.atomic(), CaptureQueriesContext(connection) as captured:
         call()
-    return len(captured.captured_queries)
+    return sum('"auth_permission"' in q["sql"] for q in captured.captured_queries)
 
 
-@SPEC[1]
-class TestOneQueryPerType:
+@pytest.mark.spec("req-grid-import-grift-setresolve-1")
+class TestOneAuthorisationPerCall:
     def _nodes(self, n: int) -> list[IdentityLookup]:
         return [IdentityLookup(NODE, {"kind": f"n-{i}"}, provisional=uuid.uuid7()) for i in range(n)]
 
     def _edges(self, n: int, a: uuid.UUID) -> list[EdgeIdentityLookup]:
         return [EdgeIdentityLookup(PLAIN, a, uuid.uuid7(), {}, uuid.uuid7()) for _ in range(n)]
 
-    def test_the_count_does_not_grow_with_the_batch(self, grid: dict[str, Any]) -> None:
+    def test_capability_checks_do_not_grow_with_the_batch(self, grid: dict[str, Any]) -> None:
+        """Each batched verb checks its capabilities once per call, whether it answers 10 objects or 1,000."""
         a = grid["nodes"][0]
-        for verb, make in (
-            (resolve_identities, self._nodes),
-            (lambda lks: find_by_natural_keys([(lk.type_slug, lk.payload) for lk in lks]), self._nodes),
-            (resolve_edge_identities, lambda n: self._edges(n, a)),
+        for verb, make, expected in (
+            (resolve_identities, self._nodes, 2),
+            (lambda lks: find_by_natural_keys([(lk.type_slug, lk.payload) for lk in lks]), self._nodes, 1),
+            (resolve_edge_identities, lambda n: self._edges(n, a), 2),
         ):
-            assert _count(lambda verb=verb, make=make: verb(make(10))) == _count(
-                lambda verb=verb, make=make: verb(make(1000))
-            )
-
-    def test_one_statement_per_type_however_many_objects(self, grid: dict[str, Any]) -> None:
-        """The values travel as one array per entry, so 10, 1,000 and 1,001 objects cost the same statements."""
-        a = grid["nodes"][0]
-        for n in (10, 1000, 1001):
-            assert _count(lambda n=n: resolve_identities(self._nodes(n))) == _count(
-                lambda: resolve_identities(self._nodes(10))
-            )
-            assert _count(lambda n=n: resolve_edge_identities(self._edges(n, a))) == _count(
-                lambda: resolve_edge_identities(self._edges(10, a))
-            )
-
-    def test_a_crowded_key_returns_eleven_rows_from_the_database(self) -> None:
-        """Codex and Grok on PR# 1446 - tap: the cap is in the statement, not applied after a full fetch."""
-        _write(*(_node("k-many") for _ in range(30)))
-        with transaction.atomic(), CaptureQueriesContext(connection) as captured:
-            (answer,) = resolve_identities([IdentityLookup(NODE, {"kind": "k-many"}, provisional=uuid.uuid7())])
-        assert isinstance(answer, AmbiguousIdentity) and len(answer.candidates) == 11
-        (search_sql,) = [q["sql"] for q in captured.captured_queries if "LATERAL" in q["sql"]]
-        assert "LIMIT 11" in search_sql and "ORDER BY" in search_sql
+            assert _capability_checks(lambda verb=verb, make=make: verb(make(10))) == expected
+            assert _capability_checks(lambda verb=verb, make=make: verb(make(1000))) == expected
 
 
-@SPEC[3]
+@pytest.mark.spec("req-grid-import-grift-setresolve-3")
 class TestOneReadAuthorisationPerKind:
     def test_an_import_asks_for_read_once_per_kind_of_lookup(
         self, grid: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -466,26 +434,7 @@ class TestOneReadAuthorisationPerKind:
         assert read == [], "no endpoint is read before the read refusal"
 
 
-@SPEC[2]
-def test_lookup_values_travel_as_unbounded_types() -> None:
-    """A bounded cast would truncate or round a value into equality; the transport type has no modifier."""
-    from types import SimpleNamespace
-
-    from django.db.models import CharField, DecimalField, IntegerField
-
-    from tap_grid.set_lookup import _transport_type
-
-    char = SimpleNamespace(db_type=lambda connection: "char(2)")
-    assert _transport_type(CharField(max_length=3)) == "varchar"
-    assert _transport_type(DecimalField(max_digits=5, decimal_places=2)) == "numeric"
-    assert _transport_type(IntegerField()) == "integer"
-    assert _transport_type(char) == "bpchar"
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT (%s::varchar[])[1], (%s::numeric[])[1]", [["abcd"], ["1.005"]])
-        assert cursor.fetchone() == ("abcd", __import__("decimal").Decimal("1.005"))
-
-
-@SPEC[4]
+@pytest.mark.spec("req-grid-import-grift-setresolve-4")
 def test_the_per_object_verbs_keep_their_signatures() -> None:
     import inspect
 
