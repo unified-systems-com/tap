@@ -1,7 +1,7 @@
 """The set search compares every key value as the per-object search does, for every column type a key can use.
 
 ``req-grid-import-grift-setresolve`` rule 1: :func:`tap_grid.set_lookup.search_many` answers each object
-exactly as :func:`tap_grid.natural_key.search` (what ``find_existing`` runs) answers it. The corpus in
+exactly as the per-object ``search`` of the natural-key module (what ``find_existing`` runs) answers it. The corpus in
 ``test_grift_setresolve.py`` holds the two side by side on the playground types. Every parity defect the
 reviews of PR# 1446 - tap found came from a column type or value that corpus did not hold: a bounded
 ``varchar`` cast that truncated, an integer outside its column's range (review 4, Codex). So this file
