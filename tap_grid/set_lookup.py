@@ -65,7 +65,7 @@ def _canon(value: Any) -> Any:
     arrays element by element.
     """
     if value is None:
-        return ("null",)
+        return ("null", None)
     if isinstance(value, bool):
         return ("bool", value)
     if isinstance(value, int | float):

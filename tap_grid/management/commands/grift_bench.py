@@ -1,8 +1,8 @@
 """Time a synthetic GRIFT load through the importer and count its database work (Issue# 1443 - tap).
 
 Usage:
-    docker compose exec web uv run --no-sync python manage.py grift_bench --hosts 200 --detections 20
-    docker compose exec web uv run --no-sync python manage.py grift_bench --hosts 50 --out /tmp/grift-bench
+    docker compose exec web uv run --no-sync python manage.py grift_bench --hosts 200 --detections 20 --out <dir>
+    docker compose exec web uv run --no-sync python manage.py grift_bench --hosts 50 --out "$HOME/grift-bench"
 
 The core benchmark for ``req-grid-service-batch-setbased`` rule 14 and ``req-grid-import-grift-setresolve``
 (ruled make-it-fast Q93c: it ships in tap and needs no domain plugin). It builds documents in the shape a
@@ -228,7 +228,11 @@ class Command(BaseCommand):
         parser.add_argument("--hosts", type=int, default=200, help="Hosts to load (default 200).")
         parser.add_argument("--detections", type=int, default=20, help="Detections per host (default 20).")
         parser.add_argument("--qids", type=int, default=200, help="Shared records detections point at (default 200).")
-        parser.add_argument("--out", default="/tmp/grift-bench", help="Directory the JSON result is written to.")
+        parser.add_argument(
+            "--out",
+            required=True,
+            help="Directory the JSON result is written to. No default: a shared temporary directory is not a safe one.",
+        )
         parser.add_argument(
             "--tag", default=None, help="Prefix for every key; a fresh one by default, so runs never meet."
         )
