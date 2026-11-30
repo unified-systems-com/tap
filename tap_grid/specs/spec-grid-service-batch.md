@@ -699,7 +699,7 @@ This is the fix for Issue# 1443 - tap. Every collector that imports through GRIF
 
 #### Status Details
 
-In Development (make-it-fast, 2026-11-30). Proposed by make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day. Build step 1, set-based resolution (`req-grid-import-grift-setresolve`), is built; steps 2 to 4, the engine itself, are not. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
+In Development (make-it-fast, 2026-11-30). Proposed by make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day. Build step 1, set-based resolution (`req-grid-import-grift-setresolve`), is built. Steps 2 to 4, the engine itself, are backlogged as Issue# 1449 - tap (make-it-fast Q99b, 2026-11-30). Two gates come before they are built: a measurement of the share of real batches the engine could take, and a trial of step 2 alone against a real load. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
 
 #### Implementation
 
