@@ -37,7 +37,7 @@ This separation is deliberate. The file format should stay stable and portable, 
 | req-grid-import-grift-provenance | [Import-Side Provenance](#import-side-provenance) | Implemented | Local actor/history behavior |
 | req-grid-import-grift-edge-endpoints | [Edge Endpoints By Natural Key](#edge-endpoints-by-natural-key) | Implemented | An edge endpoint may name a node by type and natural key, resolved against the batch then the live grid; an unresolved endpoint is skipped and recorded as a `skip` event |
 | req-grid-import-grift-edge-removal | [Edge Removal By Identity](#edge-removal-by-identity) | Implemented | A `deletes` target may name an edge by identity and ends whichever live relationship matches at execution time; purges stay id-addressed |
-| req-grid-import-grift-setresolve | [Set-Based Resolution](#set-based-resolution) | Proposed | A batch's ref nodes, ref edges, key endpoints and existing targets are resolved with one query per entity type, under one authorization per capability, with the same ids, failures and records as the per-object lookups |
+| req-grid-import-grift-setresolve | [Set-Based Resolution](#set-based-resolution) | Implemented | A batch's ref nodes, ref edges, key endpoints and existing targets are resolved with one query per entity type, under one authorization per capability, with the same ids, failures and records as the per-object lookups |
 | req-grid-import-grift-results | [Import Results](#import-results) | Implemented | Structured reporting expectations |
 | req-grid-import-grift-ordering | [Deterministic Ordering And Last-Write-Wins](#deterministic-ordering-and-last-write-wins) | Implemented | Three-level ordering contract; last-write-wins per entity; lint surface |
 | req-grid-import-grift-ordering-strict | [Strict-No-Overwrite Mode](#strict-no-overwrite-mode) | Backlog | Optional fail-on-pre-existing-entity mode for production/federation use |
@@ -984,7 +984,7 @@ Implemented (Issue# 915 - tap): the shape is `GriftEdgeRemovalByIdentity` in `gr
 ----
 RID: `req-grid-import-grift-setresolve`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Before a batch writes anything, the importer resolves what the batch names. It does each lookup once per object:
 - `resolve_identity` for every ref node (`req-grid-import-grift-identity-3`);
@@ -996,7 +996,7 @@ Each lookup is a gated service call, so each one also checks the caller's capabi
 
 #### Status Details
 
-Proposed (make-it-fast, Q91a, 2026-11-29). Not built.
+Implemented (make-it-fast, build step 1 of `req-grid-service-batch-setbased`, 2026-11-30). Proposed by make-it-fast, Q91a, 2026-11-29. The set-based verbs are `resolve_identities`, `find_by_natural_keys`, `resolve_edge_identities` and `existing_entity_ids` in `tap_grid/services`, over the searches in `tap_grid/set_lookup.py`. Tests: `tap_grid/tests/test_grift_setresolve.py`. The core benchmark is `manage.py grift_bench`.
 
 #### Implementation
 
@@ -1016,10 +1016,10 @@ Proposed (make-it-fast, Q91a, 2026-11-29). Not built.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-import-grift-setresolve-1 | One Query Per Type | Proposed | Resolving a batch's ref nodes, ref edges, key endpoints and existing targets issues no statement per object. For 10, 1,000 and one more than a chunk boundary of a type, the counts differ only by the number of chunks per entity type and declared search. | Chunked under the backend's bind-parameter bound, as `req-grid-service-batch-setbased` rule 11. PR# 1444 - tap review 3 (Codex). |
-| req-grid-import-grift-setresolve-2 | Same Ids, Same Failures | Proposed | For every case the identity, edge identity and endpoint suites cover, plus a tombstoned row that matches a search (not found) and an explicit id naming a tombstone, with and without `entity_expected_version` (exists, refused as today), the set-based verbs return the ids the per-object verbs return. They also fail the batch with the same code at the same path: found, not found, ambiguous, undeclared, two refs as one object, ref against explicit id, ref against removal target. | Run as a differential test over both. |
-| req-grid-import-grift-setresolve-3 | One Read Authorization Per Kind | Proposed | A batch with ref nodes, key endpoints or ref edges authorizes `grid.read` once per kind of lookup. An actor without it is refused with nothing written and no id disclosed, as `-identity-5` requires. | |
-| req-grid-import-grift-setresolve-4 | Per-Object Verbs Unchanged | Proposed | `resolve_identity`, `resolve_edge_identity` and `find_by_natural_key` keep their signatures and behaviour for every other caller. | |
+| req-grid-import-grift-setresolve-1 | One Query Per Type | Implemented | Resolving a batch's ref nodes, ref edges, key endpoints and existing targets issues no statement per object. For 10, 1,000 and one more than a chunk boundary of a type, the counts differ only by the number of chunks per entity type and declared search. | Chunked under the backend's bind-parameter bound, as `req-grid-service-batch-setbased` rule 11. PR# 1444 - tap review 3 (Codex). |
+| req-grid-import-grift-setresolve-2 | Same Ids, Same Failures | Implemented | For every case the identity, edge identity and endpoint suites cover, plus a tombstoned row that matches a search (not found) and an explicit id naming a tombstone, with and without `entity_expected_version` (exists, refused as today), the set-based verbs return the ids the per-object verbs return. They also fail the batch with the same code at the same path: found, not found, ambiguous, undeclared, two refs as one object, ref against explicit id, ref against removal target. | Run as a differential test over both. |
+| req-grid-import-grift-setresolve-3 | One Read Authorization Per Kind | Implemented | A batch with ref nodes, key endpoints or ref edges authorizes `grid.read` once per kind of lookup. An actor without it is refused with nothing written and no id disclosed, as `-identity-5` requires. | |
+| req-grid-import-grift-setresolve-4 | Per-Object Verbs Unchanged | Implemented | `resolve_identity`, `resolve_edge_identity` and `find_by_natural_key` keep their signatures and behaviour for every other caller. | |
 
 
 ## Import-Side Provenance

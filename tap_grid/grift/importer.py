@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/77c224b5ba6b (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/9a9ae8fe466a (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import jsonschema
-from django.db import connection, transaction
+from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -35,12 +35,14 @@ from tap_grid.grift.refs import resolve_refs, substitute_ids
 from tap_grid.grift.upgrade import FORMATS_READ, upgrade_document
 from tap_grid.models import BaseModel, Entity
 from tap_grid.natural_key import AmbiguousIdentity, Keyless, identity_lock_key, key_values, normalized_key_values
-from tap_grid.service_types import WriteOperation
+from tap_grid.service_types import EdgeIdentityLookup, EdgeIdentityResolution, IdentityLookup, WriteOperation
 from tap_grid.services import (
+    existing_entity_ids,
     find_by_natural_key,
+    find_by_natural_keys,
     find_edge_by_identity,
-    resolve_edge_identity,
-    resolve_identity,
+    resolve_edge_identities,
+    resolve_identities,
     write_batch,
 )
 from tap_grid.write_classification import spine_delta
@@ -2972,7 +2974,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/772b22356f81 (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/933ce5ca045c (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -3197,6 +3199,21 @@ def _execute_grift_batch(
                 )
                 return True
 
+            # Which explicitly addressed objects already have a row, live or tombstoned, for the whole
+            # batch in one query: the create-or-replace decision below (req-grid-import-grift-setresolve).
+            existing = {
+                str(entity_id)
+                for entity_id in existing_entity_ids(  # TAP-AUTHZ-COV: gated by grift_import; the verb re-checks it
+                    [n["entity"]["entity_id"] for n in batch_container.get("nodes", [])]
+                    + [
+                        e["entity"]["entity_id"]
+                        for e in batch_container.get("edges", [])
+                        if e["entity"]["entity_id"] not in dangling_edge_ids
+                    ],
+                    caller_context=ctx,
+                )
+            }
+
             for node_idx, node_obj in enumerate(batch_container.get("nodes", [])):
                 node_entity_id = node_obj["entity"]["entity_id"]
                 entity_type = node_obj["entity"]["entity_type"]
@@ -3211,7 +3228,7 @@ def _execute_grift_batch(
                         continue
                     retire_nodes.append((node_path, node_entity_id, entity_type, node_obj["retirement"]))
 
-                entity_exists = Entity.objects.filter(pk=uuid.UUID(node_entity_id)).exists()
+                entity_exists = str(uuid.UUID(node_entity_id)) in existing
 
                 # req-grift-concurrency-version-7 (Declared Expectation Beats
                 # Missing Entity): an envelope that declares
@@ -3325,7 +3342,7 @@ def _execute_grift_batch(
                     retire_edges.append((edge_path, edge_entity_id, "edge", edge_obj["retirement"]))
 
                 properties = edge.get("properties") or {}
-                edge_exists = Entity.objects.filter(pk=uuid.UUID(edge_entity_id)).exists()
+                edge_exists = str(uuid.UUID(edge_entity_id)) in existing
 
                 # req-grift-concurrency-version-7 — same declared-on-missing
                 # rule as for node envelopes.
@@ -3867,11 +3884,12 @@ def _take_identity_locks(keys: Iterable[str]) -> None:
     batches naming the same relationships in opposite orders would then each hold one lock while
     waiting for the other's, and Postgres would fail one of them. Taken here first, sorted by key,
     every batch acquires the locks it shares with another in the same order. Advisory transaction
-    locks are re-entrant within a session, so each verb's own lock call then returns at once.
+    locks are re-entrant within a session, so each verb's own lock call then returns at once. One
+    statement for all of them (req-grid-import-grift-setresolve rule 4).
     """
-    with connection.cursor() as cursor:
-        for key in sorted(set(keys)):
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [key])
+    from tap_grid.set_lookup import take_identity_locks
+
+    take_identity_locks(keys)
 
 
 def _ref_node_lock_keys(batch_container: dict[str, Any], refs: dict[str, str]) -> list[str]:
@@ -3976,18 +3994,41 @@ def _resolve_ref_identities(
     row to this one — sequential batches, not a collision. Resolving searches the live grid
     and reports what it finds, so a batch with a ref node first authorises ``grid.read``.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-identity@2f2ad067d7b6/83c95c586449 (enforcement) — a ref
+    Every ref node is resolved by one call to :func:`resolve_identities`, which authorises
+    ``grid.read`` (then ``grid.write``) once for the batch, takes the locks in one statement and
+    searches each type once; the results are then applied in the batch's node order, so the first
+    failure reported is the one the per-object order reported (req-grid-import-grift-setresolve).
+
+    TAP-IMPLEMENTS: req-grid-import-grift-identity@2f2ad067d7b6/8fd7f02ad0eb (enforcement) — a ref
         node's search of the live grid runs only after grid.read is authorised (acceptance -5).
     """
     from tap.flaws import HANDLING_ABORT_OPERATION, AppFlaw
-    from tap_auth import policy
-    from tap_auth.capabilities import READ_CAPABILITY
 
     ref_of = {pid: ref for ref, pid in refs.items()}
-    if any(node["entity"]["entity_id"] in ref_of for node in batch_container.get("nodes", [])):
-        # Resolving a ref searches the live grid and reports what it finds, a found row's id or
-        # every candidate on ambiguity, so it is a read (req-grid-import-grift-identity-5).
-        policy.authorize(ctx, READ_CAPABILITY, operation="grift_import_ref_identity")
+    ref_nodes = [
+        (node_idx, node_obj)
+        for node_idx, node_obj in enumerate(batch_container.get("nodes", []))
+        if node_obj["entity"]["entity_id"] in ref_of
+    ]
+    # Resolving a ref searches the live grid and reports what it finds, a found row's id or every
+    # candidate on ambiguity, so it is a read (req-grid-import-grift-identity-5); the set verb
+    # authorises it once, before any search.
+    resolutions = (
+        resolve_identities(  # TAP-AUTHZ-COV: gated by grift_import; the verb authorises grid.read, then grid.write
+            [
+                IdentityLookup(
+                    type_slug=node_obj["entity"]["entity_type"],
+                    payload=node_obj["node"],
+                    provisional=node_obj["entity"]["entity_id"],
+                    dimensions=node_obj["entity"].get("dimensions"),
+                )
+                for _, node_obj in ref_nodes
+            ],
+            caller_context=ctx,
+        )
+        if ref_nodes
+        else []
+    )
     substitutions: dict[str, str] = {}
     taken: set[str] = set()
     keys_seen: dict[str, tuple[str, str | None]] = {}  # identity key -> (who, its entity_id if explicit)
@@ -4010,21 +4051,15 @@ def _resolve_ref_identities(
         if explicit_key is not None:
             explicit_id = node_obj["entity"]["entity_id"]
             keys_seen.setdefault(explicit_key, (f"entity_id {explicit_id}", explicit_id))
-    for node_idx, node_obj in enumerate(batch_container.get("nodes", [])):
+    for (node_idx, node_obj), answer in zip(ref_nodes, resolutions, strict=True):
         provisional = node_obj["entity"]["entity_id"]
-        if provisional not in ref_of:
-            continue
         ref = ref_of[provisional]
         entity_type = node_obj["entity"]["entity_type"]
         path = f"{batch_path}.nodes[{node_idx}].entity.ref"
         try:
-            resolution = resolve_identity(  # TAP-AUTHZ-COV: gated by grift_import + grid.read above
-                entity_type,
-                node_obj["node"],
-                caller_context=ctx,
-                provisional=provisional,
-                dimensions=node_obj["entity"].get("dimensions"),
-            )
+            if isinstance(answer, Exception):
+                raise answer
+            resolution = answer
         except ServiceValidationError as exc:
             issues.append(
                 _issue(
@@ -4155,26 +4190,28 @@ def _resolve_endpoint_keys(
     Resolving a key reads the grid and tells the submitter what it found, so the import
     authorises ``grid.read`` first (``req-grid-import-grift-edge-endpoints-9``).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-edge-endpoints@95496010e8c8/1bce761f7421 (derivation) —
+    Every endpoint the batch does not answer is looked up by one call to
+    :func:`find_by_natural_keys`, which authorises ``grid.read`` once for the batch before it reads
+    anything; the answers are then applied in the batch's edge order, so the first failure and its
+    path are the per-object order's (req-grid-import-grift-setresolve rule 2).
+
+    TAP-IMPLEMENTS: req-grid-import-grift-edge-endpoints@95496010e8c8/2f5b805c31c2 (derivation) —
         the resolution of a key endpoint: batch first, then the live grid, ambiguity refused,
         nothing minted, an unresolved endpoint left to the dangling-edge mode, under grid.read.
     """
-    from tap_auth import policy
-    from tap_auth.capabilities import READ_CAPABILITY
     from tap_grid.registry import get_model_class
 
     edges = batch_container.get("edges", [])
     keyed = [e for e in edges if "from_key" in e["edge"] or "to_key" in e["edge"]]
     if not keyed:
         return {}
-    policy.authorize(ctx, READ_CAPABILITY, operation="grift_import_endpoint_keys")
     batch_keys = _batch_node_keys(batch_container)
 
-    unresolved: dict[str, list[dict[str, Any]]] = {}
-    strict_unresolved = False
+    # Each endpoint in edge order: the batch's own answer, or its place in the one grid lookup.
+    endpoints: list[tuple[int, str, str, str, str, dict[str, Any], dict[str, Any], str | list[str] | int]] = []
+    grid_lookups: list[tuple[str, dict[str, Any]]] = []
     for edge_idx, edge_obj in enumerate(edges):
         payload = edge_obj["edge"]
-        edge_id = edge_obj["entity"]["entity_id"]
         for side, id_field, key_field in _EDGE_ENDPOINT_FORMS:
             if key_field not in payload:
                 continue
@@ -4182,47 +4219,74 @@ def _resolve_endpoint_keys(
             entity_type = endpoint["entity_type"]
             model_cls: Any = get_model_class(entity_type)
             properties = {name: endpoint["key"][name] for name in model_cls.NATURAL_KEY}
-            path = f"{batch_path}.edges[{edge_idx}].edge.{key_field}"
-            try:
-                found = _find_node_by_key(entity_type, properties, batch_keys, ctx)
-            except AmbiguousIdentity as exc:
-                issues.append(
-                    _issue(
-                        "identity_ambiguous",
-                        f"The {side} endpoint at {path}: {exc}",
-                        "execution",
-                        path,
-                        entity_id=edge_id,
-                        batch_entity_id=batch_entity_id,
-                        entity_type="edge",
-                        operation="resolve_endpoint_key",
-                    )
+            searched, in_batch = _node_key_in_batch(entity_type, properties, batch_keys)
+            if in_batch:
+                answer: str | list[str] | int = in_batch if len(in_batch) > 1 else in_batch[0]
+            else:
+                answer = len(grid_lookups)
+                grid_lookups.append((entity_type, searched))
+            endpoints.append((edge_idx, side, id_field, key_field, entity_type, properties, searched, answer))
+    # One read authorisation for the batch, before the grid is read, whether or not any endpoint
+    # needs it: the batch carries keyed endpoints, so it is refused without read as before.
+    from_grid = find_by_natural_keys(
+        grid_lookups, caller_context=ctx
+    )  # TAP-AUTHZ-COV: gated by grift_import; the verb authorises grid.read
+
+    unresolved: dict[str, list[dict[str, Any]]] = {}
+    strict_unresolved = False
+    for edge_idx, side, id_field, key_field, entity_type, properties, searched, answer in endpoints:
+        edge_obj = edges[edge_idx]
+        payload = edge_obj["edge"]
+        edge_id = edge_obj["entity"]["entity_id"]
+        path = f"{batch_path}.edges[{edge_idx}].edge.{key_field}"
+        try:
+            if isinstance(answer, list):
+                raise AmbiguousIdentity(entity_type, searched, list[object](answer))
+            if isinstance(answer, str):
+                found: str | None = answer
+            else:
+                row_id = from_grid[answer]
+                if isinstance(row_id, Exception):
+                    raise row_id
+                found = str(row_id) if row_id is not None else None
+        except AmbiguousIdentity as exc:
+            issues.append(
+                _issue(
+                    "identity_ambiguous",
+                    f"The {side} endpoint at {path}: {exc}",
+                    "execution",
+                    path,
+                    entity_id=edge_id,
+                    batch_entity_id=batch_entity_id,
+                    entity_type="edge",
+                    operation="resolve_endpoint_key",
                 )
-                raise _BatchFailed() from exc
-            if found is not None:
-                payload[id_field] = found
-                del payload[key_field]
-                continue
-            if dangling_edge_mode == "strict":
-                # Every unresolved endpoint is listed before the batch fails, so one run names
-                # them all (req-grid-import-grift-edge-endpoints-7).
-                issues.append(
-                    _issue(
-                        "dangling_edge",
-                        f"The {side} endpoint at {path} names no live {entity_type} with {properties!r}",
-                        "execution",
-                        path,
-                        entity_id=edge_id,
-                        batch_entity_id=batch_entity_id,
-                        entity_type="edge",
-                        operation="resolve_endpoint_key",
-                        edge_entity_id=edge_id,
-                    )
+            )
+            raise _BatchFailed() from exc
+        if found is not None:
+            payload[id_field] = found
+            del payload[key_field]
+            continue
+        if dangling_edge_mode == "strict":
+            # Every unresolved endpoint is listed before the batch fails, so one run names
+            # them all (req-grid-import-grift-edge-endpoints-7).
+            issues.append(
+                _issue(
+                    "dangling_edge",
+                    f"The {side} endpoint at {path} names no live {entity_type} with {properties!r}",
+                    "execution",
+                    path,
+                    entity_id=edge_id,
+                    batch_entity_id=batch_entity_id,
+                    entity_type="edge",
+                    operation="resolve_endpoint_key",
+                    edge_entity_id=edge_id,
                 )
-                strict_unresolved = True
-                continue
-            dangling_edge_ids.add(edge_id)
-            unresolved.setdefault(edge_id, []).append({"endpoint": side, "entity_type": entity_type, "key": properties})
+            )
+            strict_unresolved = True
+            continue
+        dangling_edge_ids.add(edge_id)
+        unresolved.setdefault(edge_id, []).append({"endpoint": side, "entity_type": entity_type, "key": properties})
     if strict_unresolved:
         raise _BatchFailed()
     return unresolved
@@ -4245,6 +4309,25 @@ def _batch_node_keys(batch_container: dict[str, Any]) -> dict[str, list[str]]:
     return batch_keys
 
 
+def _node_key_in_batch(
+    entity_type: str, properties: dict[str, Any], batch_keys: dict[str, list[str]]
+) -> tuple[dict[str, Any], list[str]]:
+    """A reference's key in its type's own spelling, and the nodes of this batch it names (tap#1265).
+
+    The first half of :func:`_find_node_by_key`: a reference (an edge endpoint, a removal target, an
+    anchor) is normalised, so a short form finds the batch node or the stored row it names.
+    """
+    from tap_grid.registry import get_model_class
+
+    try:
+        model_cls = get_model_class(entity_type)
+    except KeyError:
+        model_cls = None  # an unknown type: the grid lookup refuses it with its own reason
+    if model_cls is not None:
+        properties = normalized_key_values(model_cls, properties)
+    return properties, batch_keys.get(identity_lock_key(entity_type, properties) or "", [])
+
+
 def _find_node_by_key(
     entity_type: str, properties: dict[str, Any], batch_keys: dict[str, list[str]], ctx: CallerContext
 ) -> str | None:
@@ -4253,17 +4336,7 @@ def _find_node_by_key(
     The caller has authorised ``grid.read``. Raises ``AmbiguousIdentity`` when more than one
     node of the batch, or more than one live row, matches.
     """
-    from tap_grid.registry import get_model_class
-
-    # A reference (an edge endpoint, a removal target, an anchor) in the type's own spelling, so
-    # a short form finds the batch node or the stored row it names (tap#1265).
-    try:
-        model_cls = get_model_class(entity_type)
-    except KeyError:
-        model_cls = None  # an unknown type: find_by_natural_key below refuses it with its own reason
-    if model_cls is not None:
-        properties = normalized_key_values(model_cls, properties)
-    in_batch = batch_keys.get(identity_lock_key(entity_type, properties) or "", [])
+    properties, in_batch = _node_key_in_batch(entity_type, properties, batch_keys)
     if len(in_batch) > 1:
         raise AmbiguousIdentity(entity_type, properties, list[object](in_batch))
     if in_batch:
@@ -4465,14 +4538,12 @@ def _resolve_edge_identities(
     switch flips (``ENFORCE_EDGE_IDENTITY_DECLARED``, Issue# 928 - tap). Looking an edge up is
     a read of the grid, so the import authorises ``grid.read`` first (``-13``).
 
-    TAP-IMPLEMENTS: req-grid-edge-identity@3d07c18ed609/185c91e3f9f1 (enforcement) — the importer
+    TAP-IMPLEMENTS: req-grid-edge-identity@3d07c18ed609/de5dc2ec25e3 (enforcement) — the importer
         step that applies edge identity to a batch: which edges are looked up, the in-batch and
         keyless duplicate rules, the read authorisation, and the warn-mode switch for
         undeclared types (acceptance -5, -6, -9, -13).
     """
     from tap.flaws import HANDLING_ABORT_OPERATION, AppFlaw
-    from tap_auth import policy
-    from tap_auth.capabilities import READ_CAPABILITY
     from tap_grid import edge_identity as edge_identity_module
     from tap_grid.edge_identity import (
         IncompleteEdgeKey,
@@ -4500,10 +4571,30 @@ def _resolve_edge_identities(
         return identity.keyless or edge_obj["entity"]["entity_id"] in ref_of
 
     # Reading the grid for an edge tells the submitter what is there, so it needs read, not only
-    # import (req-grid-edge-identity-13). The verb is gated on read too; asking once here fails the
-    # batch before any write with one clear refusal.
-    if any(reads_the_grid(e) for e in edges if e["entity"]["entity_id"] not in dangling_edge_ids):
-        policy.authorize(ctx, READ_CAPABILITY, operation="grift_import_edge_identity")
+    # import (req-grid-edge-identity-13). Every edge that reads the grid is looked up by one call to
+    # resolve_edge_identities, which authorises read (then write) once, before any write, with one
+    # clear refusal; its answers are applied below in edge order (req-grid-import-grift-setresolve).
+    readers = [
+        position
+        for position, e in enumerate(edges)
+        if e["entity"]["entity_id"] not in dangling_edge_ids and reads_the_grid(e)
+    ]
+    looked_up: dict[int, EdgeIdentityResolution | Exception] = {}
+    if readers:
+        answers = resolve_edge_identities(  # TAP-AUTHZ-COV: gated by grift_import; the verb authorises grid.read, then grid.write
+            [
+                EdgeIdentityLookup(
+                    edge_type=edges[p]["edge"]["edge_type"],
+                    from_id=edges[p]["edge"]["from_entity_id"],
+                    to_id=edges[p]["edge"]["to_entity_id"],
+                    properties=edges[p]["edge"].get("properties") or {},
+                    provisional=edges[p]["entity"]["entity_id"] if edges[p]["entity"]["entity_id"] in ref_of else None,
+                )
+                for p in readers
+            ],
+            caller_context=ctx,
+        )
+        looked_up = dict(zip(readers, answers, strict=True))
 
     explicit_ids = {
         item["entity"]["entity_id"]
@@ -4580,9 +4671,9 @@ def _resolve_edge_identities(
         if not is_ref:
             if identity is not None and identity.keyless:
                 try:
-                    resolve_edge_identity(  # TAP-AUTHZ-COV: gated by grift_import + grid.read above
-                        edge_type, from_id, to_id, payload.get("properties") or {}, caller_context=ctx
-                    )
+                    checked = looked_up[edge_idx]
+                    if isinstance(checked, Exception):
+                        raise checked
                 except KeylessEdgeExists as exc:
                     others = [str(c) for c in exc.candidates if str(c) != envelope_id]
                     if others:
@@ -4612,14 +4703,10 @@ def _resolve_edge_identities(
             )
             continue
         try:
-            resolution = resolve_edge_identity(  # TAP-AUTHZ-COV: gated by grift_import + grid.read above
-                edge_type,
-                from_id,
-                to_id,
-                payload.get("properties") or {},
-                caller_context=ctx,
-                provisional=envelope_id,
-            )
+            answer = looked_up[edge_idx]
+            if isinstance(answer, Exception):
+                raise answer
+            resolution = answer
         except IncompleteEdgeKey as exc:
             raise fail("incomplete_edge_key", f"ref {ref!r}: {exc}", f"{path}.edge.properties", edge_type) from exc
         except KeylessEdgeExists as exc:

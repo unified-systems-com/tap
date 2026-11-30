@@ -11,7 +11,8 @@ Spec: ``req-grid-edge-identity-4`` (``tap_grid/specs/spec-grid-edge.md``) and
 Issue# 962 - tap: in permissive mode a skipped dangling edge is a warning, and the batch commits,
 but the per-batch removal counters were reset as if it had rolled back.
 
-Each concurrency test holds each batch after its first lookup until the other has made one too.
+Each concurrency test holds each batch after its lookup (one set-based call per kind, Issue# 1443 -
+tap) until the other has made one too.
 Taken in document order that interleaving is the deadlock; taken in sorted order the second batch
 queues on the first lock, the barrier times out, and both batches succeed.
 """
@@ -29,7 +30,7 @@ from tap_grid.cascade_corpus.timing import finish, in_thread
 from tap_grid.edge_identity import _edge_identity_registry, register_edge_identity
 from tap_grid.grift import grift_import
 from tap_grid.models import Edge, Entity
-from tap_grid.services import resolve_edge_identity, resolve_identity
+from tap_grid.services import resolve_edge_identities, resolve_identities
 from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
 
 PLAIN = "PG_LINKS__grid_fixtures"
@@ -113,7 +114,7 @@ class TestOppositeOrders:
         from tap_grid.grift import importer
 
         a, b, c = _seed("a", "b", "c")
-        monkeypatch.setattr(importer, "resolve_edge_identity", _wait_after_first(resolve_edge_identity))
+        monkeypatch.setattr(importer, "resolve_edge_identities", _wait_after_first(resolve_edge_identities))
         forward = (_edge(a, b, ref="ab"), _edge(a, c, ref="ac"))
         first = in_thread(lambda: _import(edges=forward))
         second = in_thread(lambda: _import(edges=tuple(reversed(forward))))
@@ -129,7 +130,7 @@ class TestOppositeOrders:
     ) -> None:
         from tap_grid.grift import importer
 
-        monkeypatch.setattr(importer, "resolve_identity", _wait_after_first(resolve_identity))
+        monkeypatch.setattr(importer, "resolve_identities", _wait_after_first(resolve_identities))
         forward = (_ref_panel("p"), _ref_panel("q"))
         first = in_thread(lambda: _import(nodes=forward))
         second = in_thread(lambda: _import(nodes=tuple(reversed(forward))))

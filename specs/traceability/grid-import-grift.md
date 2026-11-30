@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 15 |
-| unbuilt | 4 |
+| mapped | 16 |
+| unbuilt | 3 |
 | unaccounted | 2 |
 | 0-ACID (payable) | 4 |
 
@@ -27,4 +27,5 @@
 | `req-grid-import-grift-results` | Implemented | Implemented | `GriftImportResult` | — |
 | `req-grid-import-grift-retired` | Implemented | Tested | — | `req-grid-import-grift-retired-1`, `req-grid-import-grift-retired-2`, `req-grid-import-grift-retired-3`, `req-grid-import-grift-retired-4` |
 | `req-grid-import-grift-scope` | Implemented | Implemented | `<module>` | — |
+| `req-grid-import-grift-setresolve` | Implemented | Implemented | `resolve_identities`, `find_by_natural_keys`, `resolve_edge_identities`, `existing_entity_ids` | — |
 | `req-grid-import-grift-sweep-purge` | Implemented | Implemented | `_apply_sweep_purge` | — |

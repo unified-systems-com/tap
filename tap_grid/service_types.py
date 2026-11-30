@@ -6,6 +6,7 @@ so callers can import them without triggering the Django app registry.
 """
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -185,6 +186,27 @@ class IdentityResolution:
     found: bool
     keyless: bool = False
     key: str | None = None
+
+
+@dataclass(frozen=True)
+class IdentityLookup:
+    """One object for ``resolve_identities``: the arguments ``resolve_identity`` takes for it."""
+
+    type_slug: str
+    payload: Mapping[str, Any]
+    provisional: str | uuid.UUID | None = None
+    dimensions: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class EdgeIdentityLookup:
+    """One relationship for ``resolve_edge_identities``: the arguments ``resolve_edge_identity`` takes for it."""
+
+    edge_type: str
+    from_id: str | uuid.UUID
+    to_id: str | uuid.UUID
+    properties: Mapping[str, Any]
+    provisional: str | uuid.UUID | None = None
 
 
 @dataclass(frozen=True)

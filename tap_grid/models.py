@@ -10,7 +10,7 @@ import datetime
 import hashlib
 import inspect
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ClassVar, TypeVar
 
 import jsonschema
@@ -1242,6 +1242,34 @@ def _pointer_batch(entity_type: str, active_batch_id: str | uuid.UUID | None) ->
 BASE_HISTORY = TapHistoricalRecords(get_user=_get_history_user, inherit=True, bases=[HistoricalBatchRecord])
 
 
+
+def _search_properties(cls: Any, properties: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The values :meth:`find_existing` searches by, or ``None`` for a hole; raises on a malformed key."""
+    declared = getattr(cls, "NATURAL_KEY", None)
+    if declared is None:
+        raise ImproperlyConfigured(
+            f"{cls.__name__} has not declared NATURAL_KEY; declare the constituting "
+            "properties or KEYLESS with a reason (req-grid-entity-natural-key-5)."
+        )
+    if isinstance(declared, Keyless):
+        raise TypeError(
+            f"{cls.ENTITY_TYPE} is KEYLESS ({cls.NATURAL_KEY_REASON}); it observes no "
+            "source object, so it has no search."
+        )
+    expected, given = set(declared), set(properties)
+    if expected != given:
+        raise ValueError(
+            f"find_existing({cls.ENTITY_TYPE}) takes exactly the declared constituting "
+            f"properties {tuple(declared)}: missing={sorted(expected - given)}, "
+            f"unexpected={sorted(given - expected)}"
+        )
+    # The type's own spelling, so a caller holding a short form finds the canonical row (tap#1265).
+    properties = normalized_key_values(cls, properties)
+    if any(properties[name] is None for name in declared):
+        return None
+    return properties
+
+
 class BaseModel(models.Model):
     """Abstract base for all domain ORM models (not Entity/EntityType/User).
 
@@ -1541,35 +1569,56 @@ class BaseModel(models.Model):
         per-batch transaction (Issue# 594 - tap); this is the gate identity phase 3
         actually reads (``req-grid-entity-natural-key-9``).
         """
-        declared = getattr(cls, "NATURAL_KEY", None)
-        if declared is None:
-            raise ImproperlyConfigured(
-                f"{cls.__name__} has not declared NATURAL_KEY; declare the constituting "
-                "properties or KEYLESS with a reason (req-grid-entity-natural-key-5)."
-            )
-        if isinstance(declared, Keyless):
-            raise TypeError(
-                f"{cls.ENTITY_TYPE} is KEYLESS ({cls.NATURAL_KEY_REASON}); it observes no "
-                "source object, so it has no search."
-            )
-        expected, given = set(declared), set(properties)
-        if expected != given:
-            raise ValueError(
-                f"find_existing({cls.ENTITY_TYPE}) takes exactly the declared constituting "
-                f"properties {tuple(declared)}: missing={sorted(expected - given)}, "
-                f"unexpected={sorted(given - expected)}"
-            )
-        # The type's own spelling, so a caller holding a short form finds the canonical row (tap#1265).
-        properties = normalized_key_values(cls, properties)
-        if any(properties[name] is None for name in declared):
+        searched = _search_properties(cls, properties)
+        if searched is None:
             return None
         # One query, capped: the message names candidates, it does not enumerate a grid.
-        rows: list[BaseModel] = list(search(cls.objects.live(), properties)[:11])
+        rows: list[BaseModel] = list(search(cls.objects.live(), searched)[:11])
         if not rows:
             return None
         if len(rows) > 1:
-            raise AmbiguousIdentity(cls.ENTITY_TYPE, properties, [row.entity_id for row in rows])
+            raise AmbiguousIdentity(cls.ENTITY_TYPE, searched, [row.entity_id for row in rows])
         return rows[0]
+
+    @classmethod
+    def find_existing_ids(cls, wanted: Sequence[Mapping[str, Any]]) -> list[uuid.UUID | None | Exception]:
+        """:meth:`find_existing` for many objects of this type at once, in one query per chunk.
+
+        The set twin ``req-grid-import-grift-setresolve`` rule 1 names. ``wanted`` holds one mapping of
+        constituting properties per object. The answer, at each object's position, is what
+        :meth:`find_existing` would have answered for it: the one live row's entity id, ``None`` on no
+        match or a hole, or the exception it would have raised (:class:`AmbiguousIdentity` with its
+        candidates, or the refusal of a malformed key), returned rather than raised so the caller
+        reports the first one in its own order. The search is :func:`tap_grid.set_lookup.search_many`:
+        the same declared entries, live rows only.
+        """
+        from tap_grid.set_lookup import search_many
+
+        answers: list[uuid.UUID | None | Exception] = [None] * len(wanted)
+        searched: dict[int, dict[str, Any]] = {}
+        for position, properties in enumerate(wanted):
+            try:
+                found = _search_properties(cls, properties)
+            except Exception as exc:  # noqa: BLE001 — returned to its object; the caller raises it in order
+                answers[position] = exc
+                continue
+            if found is not None:
+                searched[position] = found
+        if not searched:
+            return answers
+        positions = list(searched)
+        try:
+            candidates = search_many(cls, cls.objects.live(), [searched[p] for p in positions])
+        except (LookupError, ValueError) as exc:  # an undeclared or ineligible key dimension, for every object
+            for position in positions:
+                answers[position] = exc
+            return answers
+        for position, ids in zip(positions, candidates, strict=True):
+            if len(ids) > 1:
+                answers[position] = AmbiguousIdentity(cls.ENTITY_TYPE, searched[position], list[object](ids))
+            else:
+                answers[position] = ids[0] if ids else None
+        return answers
 
     def derive_natural_key(self) -> str | None:
         """This row's natural key from its own constituting values (``req-grid-entity-natural-key-19``).

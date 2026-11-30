@@ -33,7 +33,7 @@ Batch records should also be legible as first-class change events. They need eno
 | req-grid-service-batch-occ | [Optimistic Concurrency Per Operation](#optimistic-concurrency-per-operation) | Approved for Development | `WriteOperation.entity_expected_version` declares the local `Entity.version` an op expects; the verb performs an atomic check-and-mutate and surfaces `entity_version_conflict` |
 | req-grid-service-batch-caller-name | [Caller-Named Service Batches](#caller-named-service-batches) | Implemented | `write_batch` and every single-operation verb accept `batch_name` / `batch_description` for the batch the call mints; made mandatory by `req-grid-service-batch-label-required` |
 | req-grid-service-batch-label-required | [A Minted Batch Must Say What The Change Is](#a-minted-batch-must-say-what-the-change-is) | Implemented | A service write that mints its batch without a name and description is refused with `batch_label_required`, nothing written; joining an existing batch is exempt |
-| req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | Proposed | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
+| req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | In Development | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
 
 
 ### Batch Model
@@ -689,7 +689,7 @@ Best-effort recording was reasonable while the event log was a convenience. It b
 ----
 RID: `req-grid-service-batch-setbased`
 
-Status: `Proposed`
+Status: `In Development`
 
 `write_batch` runs every operation through `_execute_write_pipeline` one at a time. Each one loads its target, takes its own locks, checks the caller's capability, runs a savepoint, saves its typed row through `save()`, writes its history row and its batch event, and reloads the batch to record it. That is about eighteen statements and ten milliseconds per written row, whatever the batch size. A collector run of 20,000 Qualys detections (141,606 rows) takes 25 minutes to load and 28 minutes to re-observe unchanged (Issue# 1443 - tap, measured 2026-11-29 on a synthetic load through `qualys_load`). The cost is linear in rows. No batch size, chunking or parallelism in a plugin can reduce it, because the work is per row inside core.
 
@@ -699,7 +699,7 @@ This is the fix for Issue# 1443 - tap. Every collector that imports through GRIF
 
 #### Status Details
 
-Proposed (make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day). Not built. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
+In Development (make-it-fast, 2026-11-30). Proposed by make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day. Build step 1, set-based resolution (`req-grid-import-grift-setresolve`), is built; steps 2 to 4, the engine itself, are not. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
 
 #### Implementation
 
