@@ -37,6 +37,7 @@ This separation is deliberate. The file format should stay stable and portable, 
 | req-grid-import-grift-provenance | [Import-Side Provenance](#import-side-provenance) | Implemented | Local actor/history behavior |
 | req-grid-import-grift-edge-endpoints | [Edge Endpoints By Natural Key](#edge-endpoints-by-natural-key) | Implemented | An edge endpoint may name a node by type and natural key, resolved against the batch then the live grid; an unresolved endpoint is skipped and recorded as a `skip` event |
 | req-grid-import-grift-edge-removal | [Edge Removal By Identity](#edge-removal-by-identity) | Implemented | A `deletes` target may name an edge by identity and ends whichever live relationship matches at execution time; purges stay id-addressed |
+| req-grid-import-grift-setresolve | [Set-Based Resolution](#set-based-resolution) | Proposed | A batch's ref nodes, ref edges, key endpoints and existing targets are resolved with one query per entity type, under one authorization per capability, with the same ids, failures and records as the per-object lookups |
 | req-grid-import-grift-results | [Import Results](#import-results) | Implemented | Structured reporting expectations |
 | req-grid-import-grift-ordering | [Deterministic Ordering And Last-Write-Wins](#deterministic-ordering-and-last-write-wins) | Implemented | Three-level ordering contract; last-write-wins per entity; lint surface |
 | req-grid-import-grift-ordering-strict | [Strict-No-Overwrite Mode](#strict-no-overwrite-mode) | Backlog | Optional fail-on-pre-existing-entity mode for production/federation use |
@@ -977,6 +978,48 @@ Implemented (Issue# 915 - tap): the shape is `GriftEdgeRemovalByIdentity` in `gr
 | req-grid-import-grift-edge-removal-6 | Duplicates Resolve To One Edge | Implemented | Two targets resolving to one live edge are `duplicate_removal_target`; an edge both upserted and removed in one document is `entity_id_in_upsert_and_removal`, checked on the resolved id. | Within the batch. `::TestDuplicates`. |
 | req-grid-import-grift-edge-removal-7 | No Expected Version | Implemented | `entity_expected_version` on an identity-addressed target is a schema failure. | `::TestTheShape`. |
 | req-grid-import-grift-edge-removal-8 | Resolution Is A Read | Implemented | Before resolving any identity-addressed target the importer authorises `grid.read` in the import's scope, in addition to the `grid.delete` a `deletes` section already requires. | The verb is read-gated too. `::TestResolutionIsARead`. |
+
+
+## Set-Based Resolution
+----
+RID: `req-grid-import-grift-setresolve`
+
+Status: `Proposed`
+
+Before a batch writes anything, the importer resolves what the batch names. It does each lookup once per object:
+- `resolve_identity` for every ref node (`req-grid-import-grift-identity-3`);
+- `resolve_edge_identity` for every ref edge (`req-grid-edge-identity`);
+- `find_by_natural_key` for every endpoint named by key (`req-grid-import-grift-edge-endpoints`);
+- an `Entity` existence check for every node operation.
+
+Each lookup is a gated service call, so each one also checks the caller's capability. On the Issue# 1443 - tap load these lookups were about a third of the import's time, and resolving edges alone was 20%. This requirement makes each of them one query per entity type for the batch. It is the importer half of `req-grid-service-batch-setbased`, and it applies whichever write engine the batch then runs on.
+
+#### Status Details
+
+Proposed (make-it-fast, Q91a, 2026-11-29). Not built.
+
+#### Implementation
+
+1. Each per-object lookup gets a set-based twin in the service layer, beside the per-object verb and gated on the same capabilities: `resolve_identities`, `resolve_edge_identities`, `find_by_natural_keys` and `existing_entity_ids`. Each takes every object of one batch, groups them by entity type, and issues one query per type and declared search. It returns, per object, exactly what the per-object verb would have returned: the found id, nothing, or every candidate on ambiguity. Each set query applies exactly the predicates the per-object verb applies, and no others: the type's declared search fields, and live rows only, so a tombstoned row is never matched or listed as a candidate. Results are matched to objects by each object's position in the call's input, never by the order the database returns rows in. A large set is chunked under the backend's bind-parameter bound, inside the batch's transaction.
+2. The importer calls the set-based verb once per kind per batch, in the order it runs the per-object lookups today: ref nodes, then key endpoints, then ref edges, then existence. It then applies the results in the batch's object order. So the first failure it reports, and its path, are the ones the per-object order would have reported.
+3. Each set-based verb authorizes once per call. That is still once per batch that has a lookup of that kind, as `req-grid-import-grift-identity-5` and `req-grid-import-grift-edge-endpoints-9` already require. The per-object calls inside it are gone, not re-checked. That is the per-batch authorization `req-grid-service-batch-setbased` rule 5 sets out (ruled 2026-11-29, make-it-fast Q92b).
+4. The identity advisory locks each verb takes as it looks up are taken once for the batch, sorted, in one statement (`req-grid-service-batch-setbased` rule 7). `_take_identity_locks` already takes them first and sorted, and it becomes that one statement.
+5. Nothing else changes:
+   - the duplicate and upsert-versus-removal re-checks against resolved ids (Issue# 602 - tap, Issue# 606 - tap);
+   - the identity-undeclared and ambiguity failures, and the application-class Flaw an ambiguity reports;
+   - batch-first resolution of key endpoints;
+   - dangling-edge handling and `skip` events.
+
+   They run on the set-based results as they ran on the per-object ones.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-import-grift-setresolve-1 | One Query Per Type | Proposed | Resolving a batch's ref nodes, ref edges, key endpoints and existing targets issues no statement per object. For 10, 1,000 and one more than a chunk boundary of a type, the counts differ only by the number of chunks per entity type and declared search. | Chunked under the backend's bind-parameter bound, as `req-grid-service-batch-setbased` rule 11. PR# 1444 - tap review 3 (Codex). |
+| req-grid-import-grift-setresolve-2 | Same Ids, Same Failures | Proposed | For every case the identity, edge identity and endpoint suites cover, plus a tombstoned row that matches the search, the set-based verbs return the ids the per-object verbs return. They also fail the batch with the same code at the same path: found, not found, ambiguous, undeclared, two refs as one object, ref against explicit id, ref against removal target. | Run as a differential test over both. |
+| req-grid-import-grift-setresolve-3 | One Read Authorization Per Kind | Proposed | A batch with ref nodes, key endpoints or ref edges authorizes `grid.read` once per kind of lookup. An actor without it is refused with nothing written and no id disclosed, as `-identity-5` requires. | |
+| req-grid-import-grift-setresolve-4 | Per-Object Verbs Unchanged | Proposed | `resolve_identity`, `resolve_edge_identity` and `find_by_natural_key` keep their signatures and behaviour for every other caller. | |
 
 
 ## Import-Side Provenance

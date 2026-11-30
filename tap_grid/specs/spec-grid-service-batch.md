@@ -33,6 +33,7 @@ Batch records should also be legible as first-class change events. They need eno
 | req-grid-service-batch-occ | [Optimistic Concurrency Per Operation](#optimistic-concurrency-per-operation) | Approved for Development | `WriteOperation.entity_expected_version` declares the local `Entity.version` an op expects; the verb performs an atomic check-and-mutate and surfaces `entity_version_conflict` |
 | req-grid-service-batch-caller-name | [Caller-Named Service Batches](#caller-named-service-batches) | Implemented | `write_batch` and every single-operation verb accept `batch_name` / `batch_description` for the batch the call mints; made mandatory by `req-grid-service-batch-label-required` |
 | req-grid-service-batch-label-required | [A Minted Batch Must Say What The Change Is](#a-minted-batch-must-say-what-the-change-is) | Implemented | A service write that mints its batch without a name and description is refused with `batch_label_required`, nothing written; joining an existing batch is exempt |
+| req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | Proposed | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
 
 
 ### Batch Model
@@ -683,6 +684,115 @@ Best-effort recording was reasonable while the event log was a convenience. It b
 | req-grid-service-batch-evidence-2 | No Batch, No Write | Implemented | An operation that reaches recording with no batch in context fails rather than committing unrecorded. | `tap_grid/tests/test_write_classification.py`: `test_no_batch_no_write` |
 | req-grid-service-batch-evidence-3 | Import Covered | Implemented | A GRIFT batch whose event recording fails for one object is rejected whole. | `tap_grid/tests/test_write_classification.py`: `test_import_with_a_failed_record_is_rejected_whole` |
 | req-grid-service-batch-evidence-4 | Every Committed Write Has A Record | Implemented | After any committed batch, every object it changed has an event naming that batch. | `tap_grid/tests/test_write_classification.py`: `test_every_committed_write_has_a_record` |
+
+### Set-Based Batch Execution
+----
+RID: `req-grid-service-batch-setbased`
+
+Status: `Proposed`
+
+`write_batch` runs every operation through `_execute_write_pipeline` one at a time. Each one loads its target, takes its own locks, checks the caller's capability, runs a savepoint, saves its typed row through `save()`, writes its history row and its batch event, and reloads the batch to record it. That is about eighteen statements and ten milliseconds per written row, whatever the batch size. A collector run of 20,000 Qualys detections (141,606 rows) takes 25 minutes to load and 28 minutes to re-observe unchanged (Issue# 1443 - tap, measured 2026-11-29 on a synthetic load through `qualys_load`). The cost is linear in rows. No batch size, chunking or parallelism in a plugin can reduce it, because the work is per row inside core.
+
+This requirement adds a second engine to `write_batch`: the **set engine**. It does the same work over the whole batch at once. It reads what the batch needs in one query per table, takes its locks in one statement, decides each operation in memory, and writes each table's rows in one statement. The per-operation pipeline stays as the reference engine and the engine for everything the set engine does not take. Nothing a caller or a reader can observe changes except the time and the statement count. That covers results, rows, versions, history, FLIP, spine pointers, batch events, consistency failures and error codes.
+
+This is the fix for Issue# 1443 - tap. Every collector that imports through GRIFT gets it with no change to the collector.
+
+#### Status Details
+
+Proposed (make-it-fast, Q91a, 2026-11-29; per-batch authorization ruled Q92b the same day). Not built. The measurement this design is sized against is in Issue# 1443 - tap. The harness that produced it is kept with the make-it-fast session and is re-run against the built engine to show the effect (rule 14).
+
+#### Implementation
+
+**Engine selection.**
+
+1. `write_batch` chooses an engine once per batch, before any write. The set engine takes a batch when every operation in it is `create_node`, `replace_node`, `patch_node`, `create_edge`, `replace_edge` or `patch_edge` on a set-eligible type (rule 2), no entity is the target of more than one operation in the batch, and no update-shaped operation changes a value a unique field or unique constraint of its type covers. Every other batch runs on the per-operation engine. That includes any batch with a delete, a retirement, a cascade, a repeated target or a unique-value change. A unique-value change is order-dependent. If one operation frees a value and a later one reuses it, or two rows swap values, the per-operation engine may succeed or fail on the order of its writes. Distinct targets alone do not make the operations independent. So the first set engine declines those batches rather than reasoning about write order (PR# 1444 - tap, Codex).
+2. A type is **set-eligible** when its model class inherits every persistence and validation hook from `BaseModel` (or from `Edge`) without overriding any: `save()`, `delete()`, `validate()`, `clean()`, `full_validate()`, `full_clean()`, `prepare_for_write()`, `validate_unique()` and `validate_constraints()`. It must also declare no hotlinks, and every field validator must be a value-only validator from the allowlist the registry holds: Django's built-in validators and TAP's JSON-schema validator. An override is where a type reads the grid or keeps state outside its row. `Dimension` is the example in core: its `validate()` reads the live vocabulary, and a `post_save` receiver clears that vocabulary's cache. A check over the same function, run before any of the batch is persisted, can see a different grid than it sees per operation. So the set engine supports a narrow set of types and declines the rest by name. The check is mechanical: the registry reads it from the class at registration. A type with its own `save()` has behaviour the set engine would skip, so it always runs per operation. A type is also ineligible while any `pre_save`, `post_save`, `pre_delete` or `post_delete` receiver other than the history recorder is connected for it. The history recorder's own `pre_create_historical_record` filler (`fill_history_row`) is called by the set engine directly, for each history row it writes. The set engine's bulk statements send no signals, so a receiver would run on one engine and not the other. The check reads the connected receivers at engine selection, not a list kept by hand. A plugin needs no declaration to be eligible, and it cannot declare itself eligible.
+3. The choice is explicit, never silent. `BatchWriteResult` carries `engine: "set" | "per_operation"`, and on `per_operation`, the first reason the set engine declined (`verb:<verb>`, `type:<slug>`, `repeated_target:<entity_id>`, `unique_change:<slug>`, `forced`). A `type:<slug>` reason names the hook, receiver, hotlink or validator that made the type ineligible. The batch's `description_json` records the same pair, so a batch that took the slow road says so in its own record.
+4. A setting, `TAP_GRID_WRITE_ENGINE`, forces the engine: `auto` (the default, rule 1), `per_operation`, or `set`. `set` fails a batch the set engine cannot take with `set_engine_declined` and the reason, rather than falling back. Tests use it to hold each engine to the same suite (rule 13).
+
+**What the set engine does, in order, inside the batch's one `transaction.atomic()`.**
+
+5. **Authorize once per capability.** A set-engine batch decides authorization at exactly two points, the same two for every capability it needs (`grid.write`, and `grid.read` where it resolves identities). The first is before its first read, with the same `policy.authorize` the per-operation decorators call. The second is at its commit chokepoint, with the stateless backstop (`req-tap-auth-policy-8`), once per capability rather than once per row. Nothing is cached across batches, calls or threads.
+
+   The precise effect of a revocation:
+   - committed before the batch's commit-time backstop: it rejects the whole batch, and nothing is written;
+   - committed after it: it applies from the next batch.
+
+   A revocation never splits a batch, because a batch is all-or-nothing (`req-grid-service-batch-tx`). The per-operation engine keeps its per-row checks and its commit backstop, so on both engines the batch rolls back whole when the revocation is committed before the commit backstop. A batch is the unit of authorization, as it is already the unit of commit and rollback (ruled 2026-11-29, make-it-fast Q92b; decision points made precise after PR# 1444 - tap, Codex).
+6. **Read the batch row once.** The batch's `Batch` row is read once, and every event the batch records names it. `record_batch_event` is not called per operation.
+7. **Lock in one statement per kind.** The identity advisory locks the batch needs (`req-grid-entity-natural-key`) are taken in one statement over the batch's keys, in ascending key order. Row locks on existing targets and on edge endpoints are taken in one `SELECT … WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE`. Both engines already take the identity locks first and sorted (`_take_identity_locks`, Issue# 943 - tap), so those cannot cycle between them. The per-operation engine takes row locks operation by operation, each in ascending id order (`_lock_rows`). So two per-operation batches touching the same rows in different operation orders can already deadlock, and Postgres fails one of them. The set engine takes all of a batch's row locks in one global ascending order. That is no worse against a per-operation batch, and two set-engine batches cannot cycle at all. The number of locks held is unchanged, so this does not make Issue# 1348 - tap worse.
+8. **Load what exists, per table.** For each entity type in the batch, it loads the existing `Entity` rows, the typed rows and, for edge types, the existing edges between the batch's endpoints, in one query per table, keyed by id.
+9. **Decide each operation in memory, with the pipeline's own code.** It runs each operation through the same functions the per-operation engine uses, against the loaded rows:
+   - payload handling (`req-grid-service-write-payloads`, keep-absent, explicit-null);
+   - the model's write hook (`BaseModel.prepare_for_write`);
+   - `full_validate` and the edge property schema;
+   - OCC (`req-grid-service-batch-occ`);
+   - FLIP stamping (`req-grid-flip-change`);
+   - the classification into created, changed or re-observed unchanged (`req-grid-history-reobservation`).
+
+   The operations are decided in operation order, and the engine stops at the first one that fails, as `write_batch` does today. The `BatchWriteResult` then holds the results up to and including that failure, with the same codes and paths. Each operation's outcome is a plan of the rows it writes, and the `WriteResult` it returns. These are extracted from the pipeline into functions both engines call. They are not reimplemented, so there is one definition of each rule.
+10. **Check uniqueness as a set.** Field and constraint uniqueness, which `full_clean` checks with one query per row and constraint, is checked with one query per type and constraint over the batch's values. Duplicates within the batch are found in memory. A violation produces the same `validation_error` on the same operation.
+11. **Write each table once.** Nodes go before edges, and new rows before changed rows. Each of these is one statement per table:
+    - new `Entity` rows;
+    - new typed rows;
+    - updated typed rows and the `Entity` version, `updated_at` and pointer moves of changed operations;
+    - the `last_observed_*` and collection-window stamp of every re-observed-unchanged operation (`req-grid-entity-batch-pointers` rule 3);
+    - one history row for every created or changed object (`TapHistoricalRecords`, with the batch id, user and FLIP map the per-operation save would have written);
+    - every `BatchEvent` (`create`, `update`, `observe`, `link`).
+
+    "One statement per table" means one statement per table per chunk. A chunk is sized so that the statement stays under the backend's bind-parameter bound (PostgreSQL's 65,535 parameters, divided by the table's column count). The size is derived, not configured. Every chunk runs in the batch's one transaction, so the batch is still all-or-nothing. Rows are correlated with their operations by the client-generated ids the batch already carries (UUIDv7), never by the order a database returns rows in. Each row's natural key (`req-grid-entity-natural-key`) is derived in memory and written in the same set statements. The engine does not go through `BaseModelQuerySet.bulk_create`/`bulk_update`, whose key maintenance (`_copy_keys_to_spine`) issues one statement per row. Each history row is filled by the same `fill_history_row` the history recorder's signal calls.
+
+    Two checks that `save()` runs per row run once per type and once per batch here, before the first write: the model version guard, and the write-scope guard (`enforce_service_write`, `tap_grid/write_guard.py`), which fails a graph-row write made outside the service layer. The write-scope guard checks no capability. The capability re-check at commit is rule 5's backstop, a separate check that stays where rule 5 puts it. Every step `BaseModel.save()` and `Edge.save()` perform is listed in the set engine's source beside the set-engine step that does it: the write-scope guard, the version guard, entity creation and type check, spine sync, FLIP and history. A test pins that list against the steps the two `save()` methods actually call, so a step added to `save()` without a set-engine counterpart fails CI instead of running on only one engine.
+12. **Then the consistency phase, unchanged.** The pre-commit consistency phase (`req-grid-service-batch-precommit-consistency`) runs over the same touched set and attributes failures the same way. Its seam does not move.
+
+**Equivalence is the contract.**
+
+13. For any batch both engines can take, the set engine and the per-operation engine produce the same thing. That covers the same `BatchWriteResult` (successes, errors, codes, paths, states, in operation order) and the same committed rows: entity, typed, edge, history, FLIP map, version, spine pointers and batch events. Generated ids and timestamps are excepted, and the batch's own engine fields. A failure anywhere rolls the whole batch back, as `req-grid-service-batch-tx` already requires. The proof is a differential test. It runs one corpus of batches through each engine on a fresh grid and compares the grids row by row. It compares every table in the database, not a chosen list, so a side effect the set engine skipped shows up as a difference wherever it would have written. The corpus covers creates, replaces, patches, keep-absent, explicit nulls, first assertions, spine-only changes, OCC conflicts, re-observation, edge endpoints by key, hotlink failures, validation failures and uniqueness violations. The existing service, history, FLIP and GRIFT suites also run once per engine through `TAP_GRID_WRITE_ENGINE`.
+14. **The speed is measured, not asserted.** The make-it-fast harness re-runs the Issue# 1443 - tap loads (200 and 1,000 hosts, on a fresh grid, first load and re-load) against both engines. It posts on that issue the wall time, Python time, time inside SQL, statement count, peak memory, and the share of batches that chose each engine, beside the baseline. The structural property is tested in CI: a set-engine batch issues no statement per operation. A test counts the statements for batches of 10, 1,000 and one more than a chunk boundary, of the same shape. Any difference between the counts must be explained by the number of chunks per table, and nothing else.
+
+#### Development
+
+**Why a second engine and not a faster pipeline.** The per-operation pipeline's cost is its shape: one operation, then its reads, then its writes. Caching inside it removes some reads but keeps one `save()`, one history insert and one event insert per row, and the profile puts about 60% of the time in Python per row besides. Only a set shape removes both. Keeping the per-operation engine is what makes the set engine safe to build. It is the reference the differential test compares against, and it takes every batch shape the set engine does not.
+
+**Why selection is per batch.** Splitting one batch across both engines would reorder its writes and give it two lock orders. A whole batch on one engine keeps `req-grid-import-grift-ordering` and the lock order simple.
+
+**Why eligibility is read from the class.** A declared flag can be wrong. An override of `save()` is the exact thing the set engine would skip, and the class shows it.
+
+**Build order.** The engine is built in four steps, and the per-operation engine stays the reference throughout:
+1. set-based resolution (`req-grid-import-grift-setresolve`);
+2. the unchanged re-observation path: one stamp statement and its `observe` events;
+3. creates;
+4. changed writes.
+
+Each step lands with its share of the differential corpus and its own measurement on the Issue# 1443 - tap harness, so the speedup is shown step by step rather than claimed at the end.
+
+**Locks are tested, not argued.** Sorted locks avoid the cycles that sorted locks can avoid. They do not prove that no deadlock is possible. The concurrency tests therefore run two writers at once in each of these cases: set against set, set against per-operation, competing natural-key creates of the same object, an OCC conflict, and a write racing the retirement of one of its edge endpoints. Each case asserts that both writers end committed or cleanly refused.
+
+**What it costs.** One more place where the write rules are executed, held to the per-operation engine by rule 13, and each rule's code extracted once so both engines call it (rule 9). The risk is that the two engines drift. The differential test and the per-engine suite runs are what stop it, so a change to a write rule that breaks either one fails CI.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-service-batch-setbased-1 | One Engine Per Batch | Proposed | `write_batch` chooses the engine once per batch. A batch of only create, replace and patch operations on set-eligible types, with no repeated target and no change to a unique-covered value, runs on the set engine. Any other batch runs per operation. | Rule 1. |
+| req-grid-service-batch-setbased-2 | Eligibility From The Class | Proposed | A type is set-eligible exactly when its model inherits every hook rule 2 names unchanged, declares no hotlinks, uses only allowlisted field validators, and has no save or delete receiver other than the history recorder. `Dimension` is ineligible, and the reason names its `validate()` override. | Rule 2. PR# 1444 - tap reviews 2 (Grok) and 3 (Codex). |
+| req-grid-service-batch-setbased-3 | The Engine Is Reported | Proposed | `BatchWriteResult.engine` and the batch's `description_json` name the engine that ran and, for `per_operation`, the first reason the set engine declined. | Rule 3. No silent fallback. |
+| req-grid-service-batch-setbased-4 | The Engine Can Be Forced | Proposed | `TAP_GRID_WRITE_ENGINE=per_operation` runs every batch per operation. With `set`, a batch the set engine cannot take fails with `set_engine_declined` and its reason, and writes nothing. | Rule 4. |
+| req-grid-service-batch-setbased-5 | One Authorization Per Capability | Proposed | A set-engine batch calls `policy.authorize` once per capability before its first read, and the backstop re-checks once per capability at commit. An actor without the capability is refused with nothing written. A revocation committed while the batch runs, before its commit, rejects the whole batch on either engine. One committed after the commit applies to the next batch. | Rule 5. Ruled Q92b, 2026-11-29. Includes a revocation-during-batch test on both engines. |
+| req-grid-service-batch-setbased-6 | Locks In One Statement, In Order | Proposed | Identity advisory locks are taken in one statement in ascending key order, and row locks in one statement in ascending id order across the whole batch. Each holds the same set of locks the per-operation engine would. Two set-engine batches over the same rows in opposite operation orders both commit, with no deadlock. | Rule 7. |
+| req-grid-service-batch-setbased-7 | Same Grid, Either Engine | Proposed | The differential test runs its corpus through both engines on fresh grids and finds the same results and the same committed rows, generated ids and timestamps excepted. | Rule 13. |
+| req-grid-service-batch-setbased-8 | Suites Pass On Both Engines | Proposed | The service write, batch, history, FLIP, hotlink and GRIFT import suites pass with `TAP_GRID_WRITE_ENGINE=set` forced where the set engine can take the batch, and with `per_operation`. | Rule 13. |
+| req-grid-service-batch-setbased-9 | No Statement Per Operation | Proposed | Set-engine batches of 10, 1,000 and one more than a chunk boundary, of the same shape, issue statement counts that differ only by their number of chunks per table. | Rules 11 and 14. PR# 1444 - tap review 3 (Codex). |
+| req-grid-service-batch-setbased-10 | Speed Measured On The Reference Load | Proposed | The Issue# 1443 - tap loads are re-run on both engines. Wall time, Python time, SQL time, statements, peak memory and engine shares are posted on that issue, beside the baseline. | Rule 14. |
+| req-grid-service-batch-setbased-11 | One Definition Of Each Rule | Proposed | Payload handling, the write hook, validation, OCC, FLIP and the classification run through functions both engines call. Neither engine has its own copy. | Rule 9. |
+| req-grid-service-batch-setbased-12 | Every Save Step Has A Counterpart | Proposed | A test pins the steps `BaseModel.save()` and `Edge.save()` call against the set engine's listed counterparts. A step added to either `save()` without one fails. The differential test compares every table, not a list. | Rules 11 and 13. PR# 1444 - tap review 2 (Grok). |
+| req-grid-service-batch-setbased-13 | Order-Dependent Batches Decline | Proposed | A batch whose update changes a unique-covered value runs per operation with `unique_change:<slug>`. The corpus includes freeing and reusing a unique value, a swap, and several failures where operation order decides which one is reported. Each gives the per-operation engine's result. | Rules 1 and 9. PR# 1444 - tap review 3 (Codex). |
+| req-grid-service-batch-setbased-14 | First Failure, In Order | Proposed | A set-engine batch with several invalid operations reports exactly the results the per-operation engine reports: every result up to and including the first failure in operation order. | Rule 9. |
+| req-grid-service-batch-setbased-15 | Concurrent Writers | Proposed | Each concurrency case in Development ends with both writers committed or cleanly refused, never deadlocked or partly written: set against set, set against per-operation, competing natural-key creates, an OCC conflict, and an endpoint retirement. | PR# 1444 - tap review 3 (Codex). |
+
+#### Future
+
+Batches with deletes, retirements and cascades stay on the per-operation engine. A set path for them is a later requirement, written when a measured load needs it.
 
 ## Status Vocabulary
 
