@@ -211,6 +211,58 @@ class TestSameAnswers:
         assert per_object.candidates == set_based.candidates == sorted(ids)[:11]
         assert str(per_object) == str(set_based)
 
+    def test_scalar_boundaries_match_as_the_column_compares(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Codex on PR# 1446 - tap: an overlong string is not truncated into a match, and an integer outside
+        its column's range matches nothing without failing the other objects' answers."""
+        from tap_grid.registry import get_model_class
+
+        monkeypatch.setattr(get_model_class(LEAF), "NATURAL_KEY", ("severity_score",), raising=False)
+        longest = "x" * 255  # grid_fixtures__node.kind is varchar(255)
+        (exact,) = _write(_node(longest))
+        _write(
+            *(
+                WriteOperation(verb="create_node", type_slug=LEAF, payload={"name": "s", "severity_score": n})
+                for n in (7, 7, 9)
+            )
+        )
+        corpus = [
+            IdentityLookup(NODE, {"kind": longest + "x"}),  # truncated to varchar(255) it would equal `longest`
+            IdentityLookup(NODE, {"kind": longest}),
+            IdentityLookup(LEAF, {"severity_score": 7}),  # ambiguous
+            IdentityLookup(LEAF, {"severity_score": 2147483648}),  # above integer's range
+            IdentityLookup(LEAF, {"severity_score": -2147483649}),  # below it
+            IdentityLookup(LEAF, {"severity_score": 9}),
+        ]
+        corpus = [IdentityLookup(lk.type_slug, lk.payload, provisional=uuid.uuid7()) for lk in corpus]
+        with transaction.atomic():
+            per_object = [
+                _outcome(lambda lk=lk: resolve_identity(lk.type_slug, lk.payload, provisional=lk.provisional))
+                for lk in corpus
+            ]
+            set_based: list[Any] = resolve_identities(corpus)
+        for one, other in zip(per_object, set_based, strict=True):
+            _same(one, other)
+        assert not set_based[0].found and set_based[1].entity_id == exact
+        assert isinstance(set_based[2], AmbiguousIdentity)
+        assert not set_based[3].found and not set_based[4].found and set_based[5].found
+
+    def test_an_overlong_endpoint_key_attaches_to_nothing(self, grid: dict[str, Any]) -> None:
+        """An edge-only import naming an endpoint one character past a stored key: no match, so strict mode refuses."""
+        longest = "y" * 255
+        (exact,) = _write(_node(longest))
+        edge = {
+            "entity": {"ref": "e", "entity_type": "edge", "dimensions": {}},
+            "edge": {
+                "edge_type": PLAIN,
+                "from_entity_id": str(grid["found"]),
+                "to_key": {"entity_type": NODE, "key": {"kind": longest + "y"}},
+                "properties": {},
+            },
+        }
+        result = grift_import(_minimal_doc([_batch_container(_batch_entity_id(), edges=[edge])]))
+        assert not result.success and {e.code for e in result.errors} == {"dangling_edge"}
+        assert not Edge.objects.filter(edge_type=PLAIN, to_entity_id=exact).exists()
+
     def test_key_endpoints(self, grid: dict[str, Any]) -> None:
         corpus: list[tuple[str, dict[str, Any]]] = [
             (NODE, {"kind": "k-found"}),
@@ -412,6 +464,25 @@ class TestOneReadAuthorisationPerKind:
         result = grift_import(_minimal_doc([_batch_container(_batch_entity_id(), edges=[edge])]))
         assert not result.success and refused == [True]
         assert read == [], "no endpoint is read before the read refusal"
+
+
+@SPEC[2]
+def test_lookup_values_travel_as_unbounded_types() -> None:
+    """A bounded cast would truncate or round a value into equality; the transport type has no modifier."""
+    from types import SimpleNamespace
+
+    from django.db.models import CharField, DecimalField, IntegerField
+
+    from tap_grid.set_lookup import _transport_type
+
+    char = SimpleNamespace(db_type=lambda connection: "char(2)")
+    assert _transport_type(CharField(max_length=3)) == "varchar"
+    assert _transport_type(DecimalField(max_digits=5, decimal_places=2)) == "numeric"
+    assert _transport_type(IntegerField()) == "integer"
+    assert _transport_type(char) == "bpchar"
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT (%s::varchar[])[1], (%s::numeric[])[1]", [["abcd"], ["1.005"]])
+        assert cursor.fetchone() == ("abcd", __import__("decimal").Decimal("1.005"))
 
 
 @SPEC[4]

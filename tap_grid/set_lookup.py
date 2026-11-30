@@ -28,6 +28,7 @@ A statement carries one array per entry, so its bind parameters do not grow with
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -72,14 +73,39 @@ def _quoted(*names: str) -> str:
 class _Entry:
     """One compared value: the array it travels in, and the predicate that compares a row with it."""
 
-    def __init__(self, cast: str, predicate: str, params: Sequence[Any] = ()) -> None:
+    def __init__(
+        self, cast: str, predicate: str, params: Sequence[Any] = (), value_range: tuple[int, int] | None = None
+    ) -> None:
         self.cast = cast
         self.predicate = predicate  # contains "{k}", the reference to this entry's array element
         self.params = list(params)
+        self.value_range = value_range  # an integer column's bounds; a value outside them matches nothing
+
+
+def _transport_type(field: Any) -> str:
+    """The type a column's lookup values travel as: the column's own type without its length, precision
+    or scale (PR# 1446 - tap, Codex).
+
+    A cast to ``varchar(3)`` or ``char(3)`` truncates ``'abcd'`` to ``'abc'``, and one to ``numeric(5,2)``
+    rounds ``1.005`` to ``1.01``, so the bounded type would make a value equal to a row it is not equal
+    to. The per-object search compares the prepared value as given, so the array is the unbounded base
+    type, which compares exactly as the column does and keeps its index (``bpchar`` for a ``char`` column,
+    since a bare ``char`` is ``char(1)``).
+    """
+    base = re.sub(r"\s*\(.*\)", "", field.db_type(connection)).strip()
+    return "bpchar" if base in ("char", "character") else base
+
+
+def _integer_range(field: Any) -> tuple[int, int] | None:
+    try:
+        low, high = connection.ops.integer_field_range(field.get_internal_type())
+    except KeyError, TypeError:
+        return None
+    return (low, high) if low is not None and high is not None else None
 
 
 def _column(table: str, field: Any) -> _Entry:
-    return _Entry(field.db_type(connection), f"{_quoted(table, field.column)} = {{k}}")
+    return _Entry(_transport_type(field), f"{_quoted(table, field.column)} = {{k}}", value_range=_integer_range(field))
 
 
 def _json_path(table: str, column: str, keys: Sequence[str]) -> _Entry:
@@ -95,7 +121,9 @@ def _per_object(
     if " WHERE " not in sql:  # pragma: no cover - every live queryset filters tombstones
         raise RuntimeError(f"a set search needs a filtered live queryset; got {sql!r}")
     columns = ", ".join(f"k{i}" for i in range(len(entries)))
-    statement = (
+    # The statement text is model metadata only: quoted identifiers, unbounded type names, the entry count
+    # and Django's compiled live queryset. Every value is a bound parameter.
+    statement = (  # nosec B608  # nosemgrep  # NOSONAR
         f"SELECT keys.n, found.entity_id FROM unnest({', '.join(f'%s::{e.cast}[]' for e in entries)}) "
         f"WITH ORDINALITY AS keys({columns}, n) CROSS JOIN LATERAL ("
         f"{sql} AND {' AND '.join(e.predicate.format(k=f'keys.k{i}') for i, e in enumerate(entries))} "
@@ -104,7 +132,8 @@ def _per_object(
     arrays = [[row[i] for row in values] for i in range(len(entries))]
     found: list[list[uuid.UUID]] = [[] for _ in values]
     with connection.cursor() as cursor:
-        cursor.execute(statement, [*arrays, *params, *(p for e in entries for p in e.params), CANDIDATE_LIMIT])
+        values_bound = [*arrays, *params, *(p for e in entries for p in e.params), CANDIDATE_LIMIT]
+        cursor.execute(statement, values_bound)  # nosec B608  # nosemgrep  # NOSONAR
         for ordinal, entity_id in cursor.fetchall():
             found[ordinal - 1].append(entity_id)
     return found
@@ -157,10 +186,18 @@ def search_many(
     positions: list[int] = []
     for position, item in enumerate(wanted):
         try:
-            rows.append([convert(item[name]) for name, convert in zip(names, prepare, strict=True)])
+            row = [convert(item[name]) for name, convert in zip(names, prepare, strict=True)]
         except Exception as exc:  # noqa: BLE001 — returned to its object; the caller raises it in order
             answers[position] = exc
             continue
+        # An integer outside its column's range matches no row, as the ORM's exact lookup answers it,
+        # rather than failing the whole statement on the cast (PR# 1446 - tap, Codex).
+        if any(
+            e.value_range is not None and not e.value_range[0] <= value <= e.value_range[1]
+            for e, value in zip(entries, row, strict=True)
+        ):
+            continue
+        rows.append(row)
         positions.append(position)
     if rows:
         found = _per_object(queryset, _quoted(table, "entity_id"), entries, rows)
