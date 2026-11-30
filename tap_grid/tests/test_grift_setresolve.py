@@ -27,6 +27,7 @@ from tap_grid import set_lookup
 from tap_grid.edge_identity import _edge_identity_registry, register_edge_identity
 from tap_grid.grift import grift_import
 from tap_grid.models import Edge
+from tap_grid.natural_key import AmbiguousIdentity
 from tap_grid.service_types import EdgeIdentityLookup, IdentityLookup, WriteOperation
 from tap_grid.services import (
     delete_edge_by_entity,
@@ -199,6 +200,17 @@ class TestSameAnswers:
         assert {str(c) for c in set_based[2].candidates} == {str(t) for t in grid["twins"]}
         s1, s2, s3, _ = grid["leaves"]
         assert [set_based[i].entity_id for i in (7, 8, 9, 10)] == [s1, s2, s3, s2]
+
+    def test_more_than_eleven_candidates_name_the_same_eleven(self) -> None:
+        """Codex on PR# 1446 - tap: both searches cap candidates at eleven, so both must pick the same eleven."""
+        ids = _write(*(_node("k-crowd") for _ in range(13)))
+        lookup = IdentityLookup(NODE, {"kind": "k-crowd"}, provisional=uuid.uuid7())
+        with transaction.atomic():
+            per_object = _outcome(lambda: resolve_identity(NODE, lookup.payload, provisional=lookup.provisional))
+            (set_based,) = resolve_identities([lookup])
+        assert isinstance(per_object, AmbiguousIdentity) and isinstance(set_based, AmbiguousIdentity)
+        assert per_object.candidates == set_based.candidates == sorted(ids)[:11]
+        assert str(per_object) == str(set_based)
 
     def test_key_endpoints(self, grid: dict[str, Any]) -> None:
         corpus: list[tuple[str, dict[str, Any]]] = [

@@ -1572,8 +1572,9 @@ class BaseModel(models.Model):
         searched = _search_properties(cls, properties)
         if searched is None:
             return None
-        # One query, capped: the message names candidates, it does not enumerate a grid.
-        rows: list[BaseModel] = list(search(cls.objects.live(), searched)[:11])
+        # One query, capped: the message names candidates, it does not enumerate a grid. Ordered, so the
+        # candidates named are the same eleven every time, and the same ones the set search names.
+        rows: list[BaseModel] = list(search(cls.objects.live(), searched).order_by("entity_id")[:11])
         if not rows:
             return None
         if len(rows) > 1:
