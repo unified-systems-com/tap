@@ -87,6 +87,7 @@ __all__ = [
     "admission_blocker",
     "schedule_target",
     "configurations_by_id",
+    "schedule_active_runs",
     # Emitter ops (defined in services/emission.py, re-exported below)
     "run_emission",
     "arm_emitter",
@@ -802,11 +803,12 @@ from tap_cares.services.run_configuration import (  # noqa: E402
 from tap_cares.services.run_configuration_status import (  # noqa: E402
     admission_blocker,
     configuration_revisions,
-    configurations_by_id,
     configuration_state,
     configuration_states,
+    configurations_by_id,
     run_status,
     runs_of_configuration,
+    schedule_active_runs,
     schedule_target,
 )
 from tap_cares.services.scheduler import (  # noqa: E402
