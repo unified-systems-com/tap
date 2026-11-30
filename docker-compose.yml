@@ -85,6 +85,15 @@ services:
       - "-c"
       - "full_page_writes=off"
 
+    # Shared memory for PostgreSQL (req-tap-serving-db-shared-memory). Docker gives a container a
+    # 64MB /dev/shm unless told otherwise, and PostgreSQL keeps its dynamic shared memory there
+    # (parallel query workers, large hash joins and sorts). On a grid of any size that 64MB is
+    # exhausted mid-query and the query fails with "could not resize shared memory segment".
+    # The default here is 1GB; a host that needs another size sets TAP_DB_SHM_SIZE in .env.local
+    # or the deployment's environment (any Compose size: 512m, 2g, ...). Takes effect when the db
+    # container is recreated (`scripts/dc up -d`). The CI overlay inherits it.
+    shm_size: "${TAP_DB_SHM_SIZE:-1g}"
+
     # Persist database data between container restarts
     # Without this, your data disappears when the container stops
     #
