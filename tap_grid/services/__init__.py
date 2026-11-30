@@ -2041,7 +2041,7 @@ def resolve_identities(
         return, or the ``ServiceValidationError`` / ``AmbiguousIdentity`` (or other exception) it
         would raise.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@b8666ba5333c/728d354e4c47 (derivation) — the node half of the
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@1df3f0678c63/728d354e4c47 (derivation) — the node half of the
         batched resolution: per-object answers under one authorisation per capability per call
         (rules 1, 3).
     """
@@ -2072,7 +2072,7 @@ def find_by_natural_keys(
         At each position, the live row's entity id, ``None`` when nothing matches, or the
         ``ServiceValidationError`` / ``AmbiguousIdentity`` :func:`find_by_natural_key` would raise.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@b8666ba5333c/d48d0dd76142 (derivation) — the key-endpoint half
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@1df3f0678c63/d48d0dd76142 (derivation) — the key-endpoint half
         of the batched resolution: one read authorisation for the batch's endpoints.
     """
     answers: list[uuid.UUID | None | Exception] = []
@@ -2100,7 +2100,7 @@ def resolve_edge_identities(
         return, or the exception it would raise (``ServiceValidationError``, ``IncompleteEdgeKey``,
         ``KeylessEdgeExists``, ``AmbiguousIdentity``).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@b8666ba5333c/902a71045a79 (derivation) — the edge half of the
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@1df3f0678c63/902a71045a79 (derivation) — the edge half of the
         batched resolution: per-relationship answers under one authorisation per capability per call
         (rules 1, 3).
     """
@@ -2132,7 +2132,7 @@ def existing_entity_ids(
     Raises:
         ValueError: A target is not a UUID.
 
-    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@b8666ba5333c/dd02ff6477c7 (derivation) — the existence half of
+    TAP-IMPLEMENTS: req-grid-import-grift-setresolve@1df3f0678c63/dd02ff6477c7 (derivation) — the existence half of
         the set-based resolution: one query for a batch's explicit ids, tombstones included.
     """
     from tap_grid.set_lookup import MAX_BIND_PARAMETERS
