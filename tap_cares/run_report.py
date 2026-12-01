@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, cast
@@ -151,8 +151,17 @@ def _diagnostic(site: str, message_code: str, message: str, message_data: Mappin
 class RunReport:
     """The report a run builds on its context. Core owns it; the component records into it."""
 
-    def __init__(self, *, owner_slug: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        owner_slug: str = "",
+        on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+    ) -> None:
         self._owner_slug = owner_slug
+        # Core persists the declaration on the run row when it is made (owner ruling 2026-12-01,
+        # Q112a), so the mop-up's report for an abandoned run carries the scopes it can see and
+        # late delivery evidence amends the real destination scope (req-tap-cares-run-report-12).
+        self._on_declare = on_declare
         self._declared: str = UNDECLARED
         self._scopes: dict[Scope, dict[str, Any]] = {}
         self._order: list[Scope] = []
@@ -180,12 +189,16 @@ class RunReport:
         self._declared = DECLARED_SCOPES
         self._order = listed
         self._scopes = {}
+        if self._on_declare is not None:
+            self._on_declare([{"kind": s.kind, "key": s.key} for s in listed])
 
     def declare_no_scopes(self) -> None:
         """Say, on the record, that this run has no scopes (a different fact from saying nothing)."""
         if self._declared != UNDECLARED:
             raise ReportUsageError("scopes are declared once per run")
         self._declared = DECLARED_NONE
+        if self._on_declare is not None:
+            self._on_declare([])
 
     def scope_done(self, scope: Scope, status: str, *, reason: str = "", message: str = "") -> None:
         """Give one declared scope its terminal status; a scope not declared is refused."""

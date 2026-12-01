@@ -4,7 +4,9 @@ RunMixin gains `conclusion`, `conclusion_reason` and `report` on both owner job 
 `CollectionJob.summary` and `.results` drop: they moved into the report. A run that already closed
 gets its conclusion from its status, which is what that status meant before the report existed:
 `complete` concludes `complete`, `failed` and `abandoned` conclude `failed` with their
-`failure_kind` (or `error`) as the reason. Its report stays empty; nothing it stored can fill it.
+`failure_kind` (or `error`) as the reason. Its report stays empty; nothing it stored can fill it
+(owner ruling 2026-12-01, Q112e). Both also gain `declared_scopes`, the scope declaration core
+persists at declare time (owner ruling 2026-12-01, Q112a).
 """
 
 from typing import Any
@@ -67,6 +69,11 @@ class Migration(migrations.Migration):
             field=models.JSONField(blank=True, default=dict),
         ),
         migrations.AddField(
+            model_name="collectionjob",
+            name="declared_scopes",
+            field=models.JSONField(blank=True, default=None, null=True),
+        ),
+        migrations.AddField(
             model_name="emissionjob",
             name="conclusion",
             field=models.CharField(blank=True, db_index=True, default="", max_length=16),
@@ -80,6 +87,11 @@ class Migration(migrations.Migration):
             model_name="emissionjob",
             name="report",
             field=models.JSONField(blank=True, default=dict),
+        ),
+        migrations.AddField(
+            model_name="emissionjob",
+            name="declared_scopes",
+            field=models.JSONField(blank=True, default=None, null=True),
         ),
         migrations.AddField(
             model_name="historicalcollectionjob",
@@ -97,6 +109,11 @@ class Migration(migrations.Migration):
             field=models.JSONField(blank=True, default=dict),
         ),
         migrations.AddField(
+            model_name="historicalcollectionjob",
+            name="declared_scopes",
+            field=models.JSONField(blank=True, default=None, null=True),
+        ),
+        migrations.AddField(
             model_name="historicalemissionjob",
             name="conclusion",
             field=models.CharField(blank=True, db_index=True, default="", max_length=16),
@@ -110,6 +127,11 @@ class Migration(migrations.Migration):
             model_name="historicalemissionjob",
             name="report",
             field=models.JSONField(blank=True, default=dict),
+        ),
+        migrations.AddField(
+            model_name="historicalemissionjob",
+            name="declared_scopes",
+            field=models.JSONField(blank=True, default=None, null=True),
         ),
         migrations.RunPython(_conclude_closed_runs, _clear_conclusions),
     ]

@@ -151,6 +151,12 @@ class ScriptedBase(EmitterBase):
                 except Exception:
                     if not step.get("swallow"):
                         raise
+            elif "abandon" in step:
+                # The mop-up closes this job mid-emit, as a passed deadline would (report-12 tests).
+                from tap_cares import run_lifecycle
+                from tap_cares.models import EmissionJob
+
+                run_lifecycle.abandon(EmissionJob, job, step["abandon"], "test: closed while emitting")
             elif "conclude" in step:
                 ctx.conclude_delivery(step["conclude"])
             elif "scope" in step:

@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -268,6 +268,28 @@ def _patch(job_id: str, fields: dict[str, Any]) -> None:
         raise RuntimeError(f"EmissionJob {job_id} patch failed: {[(e.code, e.message) for e in result.errors]}")
 
 
+def _persist_declaration(job_id: str) -> Callable[[list[dict[str, str]]], None]:
+    """The hook that writes an emitter's scope declaration onto its job when it is made.
+
+    Owner ruling 2026-12-01 (Q112a): only the declaration is persisted at declare time; the report
+    is still written once, at the close. It lets the mop-up's report for an abandoned job carry the
+    destination scope, which late delivery evidence then amends (req-tap-cares-run-report-12).
+    Written only while the job is `running`, under its row lock.
+    """
+
+    def write(scopes: list[dict[str, str]]) -> None:
+        from django.db import transaction
+
+        with transaction.atomic():
+            job = cast("EmissionJob | None", EmissionJob.objects.select_for_update().filter(entity_id=job_id).first())
+            if job is None or job.status != RunStatus.RUNNING.value:
+                logger.warning("[09fc] emission job %s is not running; its scope declaration is not recorded", job_id)
+                return
+            _patch(job_id, {"declared_scopes": scopes})
+
+    return write
+
+
 def _locked(job_id: str) -> EmissionJob:
     return cast("EmissionJob", EmissionJob.objects.select_for_update().get(entity_id=job_id))
 
@@ -386,8 +408,9 @@ class EmissionContext(RunContext):
         deadline_at: datetime,
         owner_slug: str = "",
         secret_data: Mapping[str, Any] | None = None,
+        on_declare: Callable[[list[dict[str, str]]], None] | None = None,
     ) -> None:
-        super().__init__(owner_slug=owner_slug)
+        super().__init__(owner_slug=owner_slug, on_declare=on_declare)
         self.job_id = job_id
         self.dry_run = dry_run
         self.deadline_at = deadline_at
@@ -851,6 +874,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     # report and reads nothing off the instance (req-tap-cares-run-report-2).
     ctx = EmissionContext(
         job_id,
+        on_declare=_persist_declaration(job_id),
         dry_run=dry_run,
         deadline_at=deadline_at,
         owner_slug=emitter.emitter_registry.split(":", 1)[0],

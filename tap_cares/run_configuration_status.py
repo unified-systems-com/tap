@@ -12,7 +12,8 @@ them unchanged. None of them writes, and none caps or pages what it reads: pagin
   is not the last run, does not add to the streak and does not reset it (owner ruling 2026-11-27).
   Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c):
   a success is a run that concluded `complete`, and the streak is the number of runs enqueued after
-  the last success that closed failed or abandoned or concluded partial or failed, whenever each finished;
+  the last success that closed failed or abandoned or concluded partial or failed (owner ruling
+  2026-12-01, Q112d), whenever each finished;
   a run still in flight neither adds to it nor resets it (Q28d).
 - `runs_of_configuration` / `configuration_revisions`: the runs that used a configuration, each with
   the revision it pinned, and the configuration's history rows (-web-1).
@@ -215,7 +216,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@ddc42731787e/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left

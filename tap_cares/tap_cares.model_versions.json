@@ -1636,6 +1636,10 @@
               "null": false,
               "type": "CharField"
             },
+            "declared_scopes": {
+              "null": true,
+              "type": "JSONField"
+            },
             "description": {
               "null": false,
               "type": "TextField"
@@ -1838,6 +1842,28 @@
               "conclusion_reason": {
                 "maxLength": 64,
                 "type": "string"
+              },
+              "declared_scopes": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "key"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
               },
               "description": {
                 "type": "string"
@@ -2056,7 +2082,7 @@
             }
           }
         },
-        "fingerprint": "e8b5e7ff91e8632273f5757d150a390a196423729b1aefe7d868ee61e0391dcf",
+        "fingerprint": "385b0ab1a867ef4a2f708a3ea80ec34ec018377ed67e9245b5eff364318ca429",
         "version": 5
       }
     ],
@@ -3024,6 +3050,10 @@
               "null": true,
               "type": "DateTimeField"
             },
+            "declared_scopes": {
+              "null": true,
+              "type": "JSONField"
+            },
             "delivery_conclusion": {
               "null": false,
               "type": "JSONField"
@@ -3281,6 +3311,28 @@
                 "format": "date-time",
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "declared_scopes": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "key"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "array",
                   "null"
                 ]
               },
@@ -3554,7 +3606,7 @@
             }
           }
         },
-        "fingerprint": "08add9e7bea0c005ce38898b452f5e38a917af091992dcaa7d79379494591707",
+        "fingerprint": "7ccd9ccca8d5f2b9958c6177bdcbd4346f36e9b365628c051360ee4aa7e61af4",
         "version": 2
       }
     ],

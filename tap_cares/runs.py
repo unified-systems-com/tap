@@ -100,6 +100,18 @@ RUN_FIELD_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
     "conclusion": {"type": "string", "enum": ["", *(c.value for c in RunConclusion)]},
     "conclusion_reason": {"type": "string", "maxLength": 64},
     "report": {"type": "object"},
+    # The scopes the component declared, persisted when it declared them (owner ruling 2026-12-01,
+    # Q112a): null until a declaration, [] for declare_no_scopes. Only the declaration; the report
+    # itself is still written once, at the close.
+    "declared_scopes": {
+        "type": ["array", "null"],
+        "items": {
+            "type": "object",
+            "properties": {"kind": {"type": "string"}, "key": {"type": "string"}},
+            "required": ["kind", "key"],
+            "additionalProperties": False,
+        },
+    },
 }
 
 RUN_FIELD_VALIDATION_SCHEMA: dict[str, dict[str, Any]] = {
@@ -147,6 +159,9 @@ class RunMixin(models.Model):
     conclusion = models.CharField(max_length=16, blank=True, default="", db_index=True)
     conclusion_reason = models.CharField(max_length=64, blank=True, default="")
     report = models.JSONField(default=dict, blank=True)
+    # What the component declared, written at declare time, not at the close (owner ruling
+    # 2026-12-01, Q112a; req-tap-cares-run-report-5, -12). Null until it declares; [] for none.
+    declared_scopes = models.JSONField(null=True, blank=True, default=None)
 
     class Meta:
         abstract = True

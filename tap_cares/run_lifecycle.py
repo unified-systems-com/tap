@@ -168,11 +168,14 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
             "failure_kind": failure_kind,
             "failure": f"Abandoned: {why}",
             # The mop-up writes the report of a run it abandons (req-tap-cares-run-report-5): the
-            # run's own report died with its process, and nothing of it was persisted while it ran,
-            # so no declared scope is visible and `scopes_declared` is `lost`.
+            # run's own report died with its process, so `scopes_declared` is `lost`. The scopes
+            # it declared were persisted at declare time (owner ruling 2026-12-01, Q112a), and each
+            # is marked failed / run_abandoned.
             "conclusion": "failed",
             "conclusion_reason": failure_kind,
-            "report": abandoned_report(failure_kind=failure_kind),
+            "report": abandoned_report(
+                failure_kind=failure_kind, visible_scopes=getattr(run, "declared_scopes", None) or []
+            ),
         }
         if _overrides_on_abort(cls) and run.recorded_effects() and _cleanup_applies(run):
             fields["cleanup_status"] = CleanupStatus.PENDING.value

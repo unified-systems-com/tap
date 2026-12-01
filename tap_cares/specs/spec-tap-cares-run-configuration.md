@@ -562,7 +562,7 @@ The pages are hosted by the Administrivia plugin (`req-tap-cares-administrivia-o
 
 - Only full runs count. A `self_test_only` job is a readiness probe, not a run of the configuration's work, so it is never the last run and never touches the streak (owner ruling 2026-11-29, cares-config Q28a).
 - A start refused at a limit (`overlap_refused`) never ran (owner ruling 2026-11-27). It is not the last run, does not add to the streak and does not reset it.
-- A success is a `complete` collection or emission job. A failure is a `failed` or `abandoned` job of either kind; an abandoned run counts as a failure (owner ruling 2026-11-29, cares-config Q28b; one set of states since tap#1447 step 2).
+- A success is a collection or emission job that concluded `complete`. A failure is a `failed` or `abandoned` job of either kind, or one that concluded `partial` or `failed`; an abandoned run counts as a failure (owner ruling 2026-11-29, cares-config Q28b; one set of states since tap#1447 step 2; a `partial` conclusion is not a success, owner ruling 2026-12-01, Q112d).
 - Runs are ordered by `enqueued_at`, then entity id, whenever each finished (owner ruling 2026-11-29, cares-config Q28c). The last success is the latest-enqueued successful run, and its time is that run's `finished_at`. The streak is the number of failures enqueued after it. The last run is the latest-enqueued admitted full run, with its stored status, in flight or not.
 - A run still in flight neither adds to the streak nor resets it (owner ruling 2026-11-29, cares-config Q28d).
 

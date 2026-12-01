@@ -37,8 +37,8 @@ def _conclusion_from_status(out: dict[str, Any]) -> dict[str, Any]:
 
     A run that closed `failed` or `abandoned` concludes `failed`, its reason the `failure_kind` it
     recorded (or `error`); one that closed `complete` concludes `complete`, which is what `complete`
-    meant before the report existed. A `running` record has no conclusion. The report itself starts
-    empty: nothing a record stated before it can fill it.
+    meant before the report existed (owner ruling 2026-12-01, Q112e). A `running` record has no
+    conclusion. The report itself starts empty: nothing a record stated before it can fill it.
     """
     status = out.get("status")
     if status in ("failed", "abandoned"):

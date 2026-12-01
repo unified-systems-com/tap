@@ -49,6 +49,19 @@ B = Scope("account", "b")
 # ---------------------------------------------------------------------------
 
 
+class DeclaresThenIsAbandoned(NotConfigurable, CollectorBase):
+    def run(self, ctx: Any) -> None:
+        from tap_cares import run_lifecycle
+
+        ctx.report.declare_scopes([A, B])
+        run_lifecycle.abandon(CollectionJob, self.config.collection_job_entity_id, "abandoned", "test: closed mid-run")
+
+
+class DeclaresNone(NotConfigurable, CollectorBase):
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+
+
 class TwoWarningsOneScopeThenRaise(NotConfigurable, CollectorBase):
     def run(self, ctx: Any) -> None:
         ctx.report.declare_scopes([A, B])
@@ -215,6 +228,21 @@ class TestTheReportOnARun:
         assert (job.status, job.conclusion, job.conclusion_reason) == ("abandoned", "failed", "abandoned")
         assert job.report["scopes_declared"] == "lost"
         assert codes(job, "error") == ["RUN_ABANDONED_NO_REPORT"]
+
+    @pytest.mark.spec("req-tap-cares-run-report-5")
+    def test_an_abandoned_run_shows_the_scopes_it_declared(self, isolate_collector_registry: Any) -> None:
+        # Owner ruling 2026-12-01 (Q112a): the declaration is persisted when it is made.
+        job = _run("declares_then_abandoned", DeclaresThenIsAbandoned)
+        assert job.declared_scopes == [{"kind": "account", "key": "a"}, {"kind": "account", "key": "b"}]
+        assert (job.status, job.closed_by, job.report["scopes_declared"]) == ("abandoned", "mop_up", "lost")
+        assert [(s["key"], s["status"], s["reason"]) for s in job.report["scopes"]] == [
+            ("a", "failed", "run_abandoned"),
+            ("b", "failed", "run_abandoned"),
+        ]
+
+    def test_declaring_none_is_recorded_as_an_empty_list(self, isolate_collector_registry: Any) -> None:
+        job = _run("declares_none", DeclaresNone)
+        assert job.declared_scopes == []
 
     @pytest.mark.spec("req-tap-cares-run-report-6")
     def test_sanitized_at_every_depth(self, isolate_collector_registry: Any) -> None:

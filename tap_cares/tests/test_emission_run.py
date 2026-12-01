@@ -571,3 +571,51 @@ class TestCompleteIsNotDelivered:
         world.arm(config)
         later = world.run(config)
         assert (later.status, later.conclusion, later.account_identity) == ("complete", "complete", "acct-2")
+
+
+@pytest.mark.django_db(transaction=True)
+class TestDeclarationAndLateEvidence:
+    """Owner ruling 2026-12-01 (Q112a): the declaration is persisted at declare time."""
+
+    @pytest.mark.spec("req-tap-cares-run-report-5")
+    def test_the_declaration_is_on_the_row_while_running(self, world):
+        from tap_cares.models import EmissionJob
+
+        script: list[dict[str, Any]] = [{"send": "upload", "answer": None}, {"abandon": "deadline_exceeded"}]
+        job = world.run(_armed(world, script))
+        # The declaration reached the row before the mop-up closed the job, or it could not show here.
+        assert EmissionJob.objects.get(entity_id=job.entity_id).declared_scopes == [
+            {"kind": "destination", "key": "scripted"}
+        ]
+        assert job.status == "abandoned"
+        (scope,) = job.report["scopes"]
+        assert (scope["kind"], scope["key"], scope["status"], scope["reason"]) == (
+            "destination",
+            "scripted",
+            "failed",
+            "run_abandoned",
+        )
+        assert job.report["scopes_declared"] == "lost"
+
+    @pytest.mark.spec("req-tap-cares-run-report-12")
+    def test_late_evidence_amends_the_abandoned_jobs_destination_scope(self, world):
+        from tap_cares.run_report import abandoned_report
+
+        script: list[dict[str, Any]] = [
+            {"send": "upload", "answer": None},
+            {"abandon": "deadline_exceeded"},
+            {"answer_previous": "delivered", "status": 200},
+        ]
+        job = world.run(_armed(world, script))
+        assert (job.status, job.conclusion, job.conclusion_reason) == ("abandoned", "failed", "deadline_exceeded")
+        assert job.outcome == "delivered"
+        (scope,) = job.report["scopes"]
+        assert scope["status"] == "complete" and "reason" not in scope and scope["amended_at"]
+        # Everything but the destination scope stays as the mop-up sealed it.
+        sealed = abandoned_report(
+            failure_kind="deadline_exceeded", visible_scopes=[{"kind": "destination", "key": "scripted"}]
+        )
+        after = dict(job.report)
+        after.pop("scopes"), sealed.pop("scopes")
+        assert json.dumps(after, sort_keys=True) == json.dumps(sealed, sort_keys=True)
+        assert [d["message_code"] for d in job.report["diagnostics"]["error"]["entries"]] == ["RUN_ABANDONED_NO_REPORT"]

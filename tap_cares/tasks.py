@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -94,6 +95,32 @@ def _patch_job(job_entity_id: str, fields: dict[str, Any]) -> None:
         job_entity_id,
         fields,
     )
+
+
+def _persist_declaration(job_entity_id: str) -> Callable[[list[dict[str, str]]], None]:
+    """The hook that writes a collector's scope declaration onto its job when it is made.
+
+    Owner ruling 2026-12-01 (Q112a): the declaration, and only the declaration, is persisted at
+    declare time, so a run the mop-up abandons still shows the scopes it declared
+    (req-tap-cares-run-report-5). Written only while the job is `running`, under its row lock, so it
+    never touches a run someone else already closed.
+    """
+
+    def write(scopes: list[dict[str, str]]) -> None:
+        from django.db import transaction
+
+        with transaction.atomic():
+            job = cast(
+                "CollectionJob | None", CollectionJob.objects.select_for_update().filter(entity_id=job_entity_id).first()
+            )
+            if job is None or job.status != RunStatus.RUNNING.value:
+                logger.warning(
+                    "[58a8] collection job %s is not running; its scope declaration is not recorded", job_entity_id
+                )
+                return
+            _patch_job(job_entity_id, {"declared_scopes": scopes})
+
+    return write
 
 
 class _AlreadyClosed(Exception):
@@ -875,7 +902,12 @@ def _run_collection_job(
     # ------------------------------------------------------------------
     if config is None or cls is None:  # unreachable: phase 1 fails a run whose class is not loaded
         raise RuntimeError("no run-configuration snapshot was taken for this run")
-    ctx = CollectionContext(config, collector_class=cls, registry_key=collector.collector_registry)
+    ctx = CollectionContext(
+        config,
+        collector_class=cls,
+        registry_key=collector.collector_registry,
+        on_declare=_persist_declaration(collection_job_entity_id),
+    )
     run_failure: str | None = None
     raised_kind = ""
     try:

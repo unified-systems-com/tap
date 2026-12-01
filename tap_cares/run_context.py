@@ -10,6 +10,7 @@ collector the batches it produced, its completeness surfaces and the account it 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from tap_cares.exceptions import GriftRejectedError
@@ -31,15 +32,27 @@ _CLAIMS_RECORDED = 100
 class RunContext:
     """What every component's run is given: the report it builds."""
 
-    def __init__(self, *, owner_slug: str = "") -> None:
-        self.report = RunReport(owner_slug=owner_slug)
+    def __init__(
+        self,
+        *,
+        owner_slug: str = "",
+        on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+    ) -> None:
+        self.report = RunReport(owner_slug=owner_slug, on_declare=on_declare)
 
 
 class CollectionContext(RunContext):
     """A collector run's context: the report, GRIFT submission, completeness surfaces and account."""
 
-    def __init__(self, config: CollectorConfig, *, collector_class: type, registry_key: str) -> None:
-        super().__init__(owner_slug=registry_key.split(":", 1)[0] if registry_key else "")
+    def __init__(
+        self,
+        config: CollectorConfig,
+        *,
+        collector_class: type,
+        registry_key: str,
+        on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+    ) -> None:
+        super().__init__(owner_slug=registry_key.split(":", 1)[0] if registry_key else "", on_declare=on_declare)
         self.config = config
         self._collector_class = collector_class
         self._registry_key = registry_key
