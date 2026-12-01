@@ -1178,7 +1178,7 @@ AI and machine execution must use named TAP actors, but detailed AI delegation i
 - Delegated actors cannot exceed the delegating user's capabilities.
 - Logs/audit show both actor and delegator when delegation exists.
 - TAP never treats an AI action as anonymous system work or as an unqualified extension of the human user.
-- **Delegation for external agents is specified (2026-11-30)** in `spec-tap-auth-agent-oauth-v0.md`: TAP is an OAuth authorization server through `allauth.idp.oidc`, a token call runs as a delegated agent actor that records the agent, the client and the human (`req-tap-auth-oauth-delegated-actor`), and its capabilities are the token's scopes intersected with the human's. The tools such an actor reaches are in `specs/spec-agent-access.md`.
+- **Delegation for external agents is specified (2026-11-30)** in `spec-tap-auth-agent-oauth-v0.md`: TAP is an OAuth authorization server through `allauth.idp.oidc`, a token call runs as a delegated agent actor that records the agent, the client and the human (`req-tap-auth-oauth-delegated-actor`), and its capabilities are the token's scopes intersected with the human's. The tools such an actor reaches, and the `/mcp` endpoint it reaches them through, are the core `tap_ai` app's (`tap_ai/specs/spec-tap-ai-v0.md`).
 - Real AI mechanics beyond that are deferred to future `tap_ai` specs:
   - task/session model
   - model identity

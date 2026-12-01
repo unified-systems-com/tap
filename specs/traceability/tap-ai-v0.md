@@ -1,8 +1,8 @@
 <!-- GENERATED TRACEABILITY FRAGMENT — manage.py guards --sync-accounting / --sync-evidence; do not hand-edit -->
 
-# `specs/spec-agent-access.md`
+# `tap_ai/specs/spec-tap-ai-v0.md`
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 13 |
+| unbuilt | 15 |
 | 0-ACID (payable) | 0 |
