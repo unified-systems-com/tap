@@ -1012,14 +1012,14 @@ Today each identity lock is `pg_advisory_xact_lock(hashtextextended(key, 0))`, h
    CREATE FUNCTION tap_claim_identity_keys(keys text[]) RETURNS void LANGUAGE plpgsql AS $$
    DECLARE h bigint;
    BEGIN
-     FOR h IN SELECT DISTINCT hashtextextended(k, 0) AS x FROM unnest(keys) AS k ORDER BY x LOOP
+     FOR h IN SELECT DISTINCT hashtextextended(k, 0) AS x FROM unnest(keys) AS k WHERE k IS NOT NULL ORDER BY x LOOP
        INSERT INTO tap_identity_lock (key_hash) VALUES (h)
        ON CONFLICT (key_hash) DO UPDATE SET key_hash = EXCLUDED.key_hash;
      END LOOP;
    END $$;
    ```
 
-   The loop claims one row at a time, in ascending `key_hash` order, so the order is the loop's, not an executor's choice. Each claim creates the row or finds and updates it, and so row-locks it; a row another transaction holds makes that claim wait for that transaction. The keys travel as one array parameter, so the call has no bind-parameter bound to chunk under. Duplicates are removed by hash, not by key, so two keys that collide are claimed once.
+   The loop claims one row at a time, in ascending `key_hash` order, so the order is the loop's, not an executor's choice. Each claim creates the row or finds and updates it, and so row-locks it; a row another transaction holds makes that claim wait for that transaction. The keys travel as one array parameter, so the call has no bind-parameter bound to chunk under. Duplicates are removed by hash, not by key, so two keys that collide are claimed once. A `NULL` key, which is a hole (rule 2), is skipped by the function itself, so a caller that forwards one claims the rest rather than failing the batch.
 4. **Every caller uses the helper.** The batch's up-front claims (`_take_identity_locks` in `tap_grid/grift/importer.py`, and the set engine's identity claim, `req-grid-service-batch-setbased` rule 7) and the per-object verbs (`resolve_identity`, `resolve_edge_identity` and `find_edge_by_identity` in `tap_grid/services/__init__.py`) call `claim_identity_keys`. No `pg_advisory_xact_lock` remains on an identity path. The installation lock in `tap/initialize.py` is a different, session-level lock and is out of scope.
 5. **What does not change.**
    - *Who waits for whom.* Two transactions claiming one key serialise; two claiming different keys (different hashes) never wait on each other.
@@ -1064,7 +1064,7 @@ If PostgreSQL ever did detect a deadlock among claims, it aborts one transaction
 | req-grid-entity-identity-lock-5 | Two writers of one new key: exactly one creates | Proposed | Two connections resolve one natural key that has no row on the grid and no row in `tap_identity_lock`, in an interleaving where both reach the claim before either commits. Exactly one creates the entity; the other waits, then finds that row. One `tap_identity_lock` row exists for the key afterwards. | The race the speculative insert has to settle. |
 | req-grid-entity-identity-lock-6 | Lock-table use does not grow with the batch | Proposed | In an open transaction, the rows `pg_locks` shows for the backend after claiming 10 keys equal, in number and by `locktype`, the rows it shows after claiming 10,000 keys, and none has `locktype = 'advisory'`. | Structural. The measurement in Development is per batch; this pins the mechanism. |
 | req-grid-entity-identity-lock-7 | The reference load imports as one run at defaults | Proposed | The 1,000-host reference load of Issue# 1443 - tap (141,606 rows) imports as one run, in one batch transaction, against PostgreSQL started with `max_locks_per_transaction=64`. | The hit condition. The compose files' 512 stays for test flushes, so this runs on its own server. Retires `WORKAROUND(unified-systems-com/tap#1348)` in the qualys plugin. |
-| req-grid-entity-identity-lock-8 | The hash is unchanged | Proposed | A claimed key's row holds `hashtextextended(key, 0)` over the key `identity_lock_key` or `edge_lock_key` returns, so the collision profile is today's. Two distinct keys that share a hash, in one call, are claimed once, without error. | Rules 2 and 3. |
+| req-grid-entity-identity-lock-8 | The hash is unchanged | Proposed | A claimed key's row holds `hashtextextended(key, 0)` over the key `identity_lock_key` or `edge_lock_key` returns, so the collision profile is today's. Two distinct keys that share a hash, in one call, are claimed once, without error. A call whose keys include `None` claims exactly the other keys, without error. | Rules 2 and 3. |
 
 #### Future
 - **PostgreSQL 19's `ON CONFLICT DO SELECT … FOR UPDATE`** (https://www.postgresql.org/docs/19/sql-insert.html) creates or locks a row without writing a new version, so a claim would leave no dead row. TAP runs PostgreSQL 18 (`docker/postgres/Dockerfile`), and requiring 19 now was ruled out (George, 2026-11-30). Switch the claim function's `INSERT` to it when 19 is the floor.
