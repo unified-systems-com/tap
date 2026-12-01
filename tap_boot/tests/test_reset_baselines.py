@@ -65,12 +65,17 @@ def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry(
     assert {"tap_auth", "tap_cares", "tap_files", "tap_grid", "tap_viz", "tap_web", "validation_sample"} <= {
         t.label for t in targets
     }
+    # Every chain starts at its baseline. Ordinary migrations after it are how a later release
+    # upgrades a database at the 0.6.0 floor, so they are allowed; what the reset proves is the
+    # baseline itself (req-boot-reset-baselines-1, relaxed by Q111).
     for target in targets:
-        assert [p.name for p in target.chain()] == [f"{BASELINE}.py"], target.label
+        assert target.chain() and target.chain()[0].name == f"{BASELINE}.py", target.label
     beside_the_models = [p for p in reset_baselines.verify(targets) if not p.startswith("makemigrations")]
     assert beside_the_models == []
     labels = {t.label for t in targets}
-    assert reset_baselines.effects(reset_baselines._chain_migrations(labels)) == []
+    baselines = [m for m in reset_baselines._chain_migrations(labels) if m[1] == BASELINE]
+    assert {app for app, _, _ in baselines} == labels
+    assert reset_baselines.effects(baselines) == []
     # The models-versus-chain half runs in a fresh process, as scripts/reset-baselines does: other
     # suites register throwaway models under core labels in this one (tap_grid/tests/test_validation.py
     # defines _DateSchemaModel and others as tap_grid models), which an in-process makemigrations
