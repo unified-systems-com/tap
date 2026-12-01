@@ -88,6 +88,10 @@ class RunMixin(models.Model):
     ALLOW_OVERLAP: ClassVar[bool] = True
     # Whether this type records `deadline_at` (req-tap-cares-run-mopup step 2).
     HAS_DEADLINE: ClassVar[bool] = False
+    # Whether a row of this type may name itself as its owner job. Only the two owner jobs,
+    # `CollectionJob` and `EmissionJob`, may (req-tap-cares-run-node-5,
+    # req-tap-cares-run-collection-job-1); any other run type naming itself is refused.
+    SELF_OWNING: ClassVar[bool] = False
 
     status = models.CharField(max_length=16, choices=RunStatus.choices, default=RunStatus.RUNNING, db_index=True)
     started_at = models.DateTimeField(null=True, blank=True)
@@ -111,3 +115,30 @@ class RunMixin(models.Model):
         Default: it wrote results. A run type with another kind of effect overrides it.
         """
         return self.results_written > 0
+
+
+def refuse_foreign_self_owner(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """A `pre_save` check: only an owner job names itself as its owner (req-tap-cares-run-node-5).
+
+    `CollectionJob` and `EmissionJob` are created in one write with `owner_job_id` equal to their
+    own entity id (req-tap-cares-run-collection-job-1); any other run type naming itself is refused
+    before the row is written. A signal, not a field validator, so no run type's recorded
+    definition changes (req-grid-entity-model-version).
+    """
+    del sender, kwargs
+    if not isinstance(instance, RunMixin) or type(instance).SELF_OWNING:
+        return
+    entity_id = getattr(instance, "entity_id", None)
+    if instance.owner_job_id is None or entity_id is None:
+        return
+    if str(instance.owner_job_id) == str(entity_id):
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError(
+            {
+                "owner_job_id": [
+                    f"{type(instance).__name__} names itself as its owner job; only CollectionJob and "
+                    "EmissionJob own themselves (req-tap-cares-run-node-5)"
+                ]
+            }
+        )

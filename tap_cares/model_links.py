@@ -12,14 +12,41 @@ emitter types are at 1) needs no entry until it moves.
 
 from __future__ import annotations
 
-from tap_grid.version_links import TypeLinks
+from typing import Any
+
+from tap_grid.version_links import RecordRefused, Step, TypeLinks
+
+# Version 4 of collection_job: the run convention's states replace the old ones
+# (req-tap-cares-run-collection-job). READY folds into `running`.
+_COLLECTION_JOB_STATES_4 = {"READY": "running", "RUNNING": "running", "SUCCESSFUL": "complete", "FAILED": "failed"}
+
+
+def _collection_job_4(record: dict[str, Any]) -> dict[str, Any]:
+    """collection_job 3 -> 4: the old status becomes its run state; every other field carries over."""
+    out = dict(record)
+    if "status" in out:
+        old = out["status"]
+        if old not in _COLLECTION_JOB_STATES_4:
+            raise RecordRefused(f"collection_job status {old!r} is not a version-3 state")
+        out["status"] = _COLLECTION_JOB_STATES_4[old]
+    return out
+
 
 LINKS: dict[str, TypeLinks] = {
     # 2: keyed on collector_registry, and the inbound CONFIGURES edge (req-tap-cares-collector-model-13,
     # req-tap-cares-runconfig-edge).
     "collector": TypeLinks({}, oldest=2),
     # 3: the run record's columns (req-tap-cares-collector-version-9); 2 was its event-time declaration.
-    "collection_job": TypeLinks({}, oldest=3),
+    # 4: the run convention (req-tap-cares-run-collection-job): RunMixin's states and fields.
+    "collection_job": TypeLinks(
+        {
+            4: Step(
+                _collection_job_4,
+                may_refuse="a record whose status is not one of READY, RUNNING, SUCCESSFUL or FAILED",
+            )
+        },
+        oldest=3,
+    ),
     # 3: a schedule targets one run configuration (req-tap-cares-runconfig-selection-1).
     "schedule": TypeLinks({}, oldest=3),
     # 2: the target is a run configuration (req-tap-cares-runconfig-selection-1).

@@ -145,7 +145,14 @@ class TapCaresConfig(AppConfig):
         # check function; it reads secret_load_report (populated just above)
         # when it runs under `manage.py check` / `runserver` — no DB access
         # here, so this is ready()-safe. See tap_cares/checks.py.
+        # Only an owner job names itself as its owner (req-tap-cares-run-node-5,
+        # req-tap-cares-run-collection-job-1): checked before every run row is written.
+        from django.db.models.signals import pre_save
+
         from tap_cares import checks  # noqa: F401
+        from tap_cares.runs import refuse_foreign_self_owner
+
+        pre_save.connect(refuse_foreign_self_owner, dispatch_uid="tap_cares.runs.refuse_foreign_self_owner")
         from tap_cares.health import probe_secrets
 
         # Register the secrets health probe from tap_cares's own boundary so the

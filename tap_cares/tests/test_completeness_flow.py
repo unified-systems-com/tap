@@ -14,8 +14,9 @@ import pytest
 from django.utils import timezone
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
 from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.completeness import completeness_of
@@ -130,7 +131,7 @@ class TestSurfaceStatementsReachTheRun:
     def test_a_successful_run_records_its_surfaces_with_applied_derived(self, isolate_collector_registry: Any) -> None:
         job = run_collection(_register("surface", SurfaceCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value
+        assert job.status == RunStatus.COMPLETE.value
         statement = completeness_of(_lifecycle_batch(job))
         assert statement is not None
         [s] = statement["surfaces"]
@@ -142,7 +143,7 @@ class TestSurfaceStatementsReachTheRun:
     def test_a_failed_run_still_records_what_it_read(self, isolate_collector_registry: Any) -> None:
         job = run_collection(_register("boom", SurfaceThenBoomCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED.value
+        assert job.status == RunStatus.FAILED.value
         statement = completeness_of(_lifecycle_batch(job))
         assert statement is not None
         assert statement["surfaces"][0]["applied"] is True, "the GRIFT batch committed before the collector failed"
@@ -161,7 +162,7 @@ class TestSurfaceStatementsReachTheRun:
         """Codex on PR# 577 - tap: applied_batches is bound to the batches this run produced."""
         job = run_collection(_register("foreign", ForeignBatchCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value
+        assert job.status == RunStatus.COMPLETE.value
         assert completeness_of(_lifecycle_batch(job)) is None
         assert any("[23f6]" in rec.message and "batch_not_produced" in rec.message for rec in caplog.records)
 
@@ -178,7 +179,7 @@ class TestSurfaceStatementsReachTheRun:
         assert collector.reconcile_authority is False and collector.reconcile_budget is None
         job = run_collection(collector)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value
+        assert job.status == RunStatus.COMPLETE.value
         lifecycle = _lifecycle_batch(job)
         from tap_grid.reconcile import run_config_of
 
@@ -203,7 +204,7 @@ class TestSurfaceStatementsReachTheRun:
         with caplog.at_level("ERROR"):
             job = run_collection(_register("surface-reconcile-fails", SurfaceCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value
+        assert job.status == RunStatus.COMPLETE.value
         assert any("reconcile phase failed" in line and "verb exploded" in line for line in job.results["error"])
         assert verdicts_of(_lifecycle_batch(job)) is None
         assert any("[5bd1]" in rec.message for rec in caplog.records)
@@ -211,7 +212,7 @@ class TestSurfaceStatementsReachTheRun:
     def test_a_refused_statement_does_not_fail_the_run(self, isolate_collector_registry: Any, caplog: Any) -> None:
         job = run_collection(_register("bad", BadSurfaceCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value
+        assert job.status == RunStatus.COMPLETE.value
         assert completeness_of(_lifecycle_batch(job)) is None
         assert any("[23f6]" in rec.message for rec in caplog.records), "the refusal is logged against the run"
 
@@ -239,7 +240,7 @@ class TestWithTheWriteGuardOn:
 
         job = run_collection(self._register("guarded", SurfaceCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value
+        assert job.status == RunStatus.COMPLETE.value
         lifecycle = _lifecycle_batch(job)
         assert completeness_of(lifecycle) is not None
         assert candidates_of(lifecycle) is not None
@@ -249,7 +250,7 @@ class TestWithTheWriteGuardOn:
     def test_a_refused_statement_is_recorded_on_the_job(self, isolate_collector_registry: Any) -> None:
         job = run_collection(self._register("guarded-bad", BadSurfaceCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value, "a refused statement never fails the run"
+        assert job.status == RunStatus.COMPLETE.value, "a refused statement never fails the run"
         assert completeness_of(_lifecycle_batch(job)) is None
         (entry,) = [e for e in job.results["error"] if e["message_code"] == "COMPLETENESS_NOT_RECORDED"]
         assert entry["message_data"]["error"] == "derived_not_authored"

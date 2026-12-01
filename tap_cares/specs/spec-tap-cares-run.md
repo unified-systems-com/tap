@@ -34,7 +34,7 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-mopup | [Mop-Up By The Reaper](#mop-up-by-the-reaper) | Proposed | Extends `req-tap-cares-collector-job-reaper`: a `running` run whose owner job is terminal or dead is closed `abandoned`, at the scheduler tick and at the next open of its type; no new numbers |
 | req-tap-cares-run-abort-cleanup | [Abort Clean-Up Hook](#abort-clean-up-hook) | Proposed | Optional `on_abort(run)` on collectors and emitters, only after a recorded effect and refused if the code changed; dispatched through a pending-row outbox at the tick and at open; a lost dispatch is recovered, a hook that ran is never retried |
 | req-tap-cares-run-overlap | [Overlap Per Run Type](#overlap-per-run-type) | Proposed | A run of a collector or emitter takes its overlap from the component's declaration; any other run type: allowed by default, may refuse with a transaction-scoped advisory lock at open |
-| req-tap-cares-run-collection-job | [`CollectionJob` Adopts The Convention](#collectionjob-adopts-the-convention) | Proposed | `CollectionJob` carries `RunMixin` like `EmissionJob`; one run model for collectors and emitters; READY folds into `running`; a clean cutover, not a dual-read |
+| req-tap-cares-run-collection-job | [`CollectionJob` Adopts The Convention](#collectionjob-adopts-the-convention) | In Development | `CollectionJob` carries `RunMixin` like `EmissionJob`; one run model for collectors and emitters; READY folds into `running`; a clean cutover, not a dual-read |
 | req-tap-cares-run-report | [The Run Report](#the-run-report) | Proposed | One versioned JSON document on every run node, built by the component on a core-owned context and sealed and written by core at close; core reads nothing off the component instance |
 | req-tap-cares-run-conclusion | [Conclusion And Scopes](#conclusion-and-scopes) | Proposed | Typed `conclusion` (`complete`, `partial`, `failed`) beside the lifecycle `status`, with a required reason code; every declared scope ends with its own terminal status, and an unreported scope is a failed scope |
 | req-tap-cares-run-diagnostics | [Counts And Diagnostics](#counts-and-diagnostics) | Proposed | Authoritative counts by level and message code; diagnostics as the unified message object, kept as a capped sample with a truncation marker; the cap is set from measured runs with the owner's approval |
@@ -82,7 +82,7 @@ A plugin declares further counts as its own integer fields and names them in the
 | req-tap-cares-run-node-2 | Owner Job Required And Live | Proposed | Opening a run with an `owner_job_id` that resolves to no `CollectionJob` or `EmissionJob`, or to a terminal one, is refused before any write. | |
 | req-tap-cares-run-node-3 | No Copied Provenance | In Development | The mixin declares no trigger, actor, plugin release, commit, source hash or capability version field; a test reaches each through `owner_job_id`. | One place for each fact. |
 | req-tap-cares-run-node-4 | Failure Text Redacted, Uncapped | In Development | `failure` and `cleanup_failure` pass through the secrets redaction before storage and are stored whole; a test stores a failure longer than any existing summary bound and reads it back unchanged. | |
-| req-tap-cares-run-node-5 | Self-Owning Bootstrap | In Development | An `EmissionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check; any other run type naming itself as owner is refused. | The one exception to `-node-2`. |
+| req-tap-cares-run-node-5 | Self-Owning Bootstrap | In Development | An `EmissionJob` or a `CollectionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check; any other run type naming itself as owner is refused. | The one exception to `-node-2`; extended to `CollectionJob` by `-collection-job-1`. The refusal is a `pre_save` check (`tap_cares.runs.refuse_foreign_self_owner`). |
 
 ## Lifecycle And States
 ----
@@ -327,7 +327,7 @@ The advisory lock is PostgreSQL-specific. A future SQLite shape needs its own se
 ----
 RID: `req-tap-cares-run-collection-job`
 
-Status: `Proposed`
+Status: `In Development`
 
 `CollectionJob` carries `RunMixin`, exactly as `EmissionJob` does (`req-tap-cares-v0-emitter`): its fields, its four states, the conditional close from `running`, and the mop-up. Its `owner_job_id` is its own entity id, under the same atomic self-owning bootstrap `req-tap-cares-run-node-5` grants `EmissionJob`, which this requirement extends to `CollectionJob` and to no other type. After it there is one run model for collectors and emitters, and one home for the run report.
 
@@ -343,10 +343,10 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-collection-job-1 | One Mixin For Both Jobs | Proposed | `CollectionJob` inherits `RunMixin`, carries every field in the run node table, and is created in one write with `owner_job_id` equal to its own entity id; a run type other than `CollectionJob` or `EmissionJob` naming itself as owner is refused. | Extends `req-tap-cares-run-node-5`. |
-| req-tap-cares-run-collection-job-2 | Old States Gone | Proposed | `CollectionJob.status` accepts exactly `running`, `complete`, `failed`, `abandoned`; a write of `READY`, `RUNNING`, `SUCCESSFUL` or `FAILED` is refused, and no code path or template compares against the old values. | Clean cutover. |
-| req-tap-cares-run-collection-job-3 | One Sweep | Proposed | A `CollectionJob` whose task died is closed `abandoned` by the run mop-up with `closed_by = mop_up`, through the same derive steps the reaper uses today, and the reaper keeps no separate job-status write. | |
-| req-tap-cares-run-collection-job-4 | Readers Moved Together | Proposed | The build change that lands `-2` amends every spec named above and passes their tests against the new states in the same pull request. | |
+| req-tap-cares-run-collection-job-1 | One Mixin For Both Jobs | Implemented | `CollectionJob` inherits `RunMixin`, carries every field in the run node table, and is created in one write with `owner_job_id` equal to its own entity id; a run type other than `CollectionJob` or `EmissionJob` naming itself as owner is refused. | Extends `req-tap-cares-run-node-5`. |
+| req-tap-cares-run-collection-job-2 | Old States Gone | Implemented | `CollectionJob.status` accepts exactly `running`, `complete`, `failed`, `abandoned`; a write of `READY`, `RUNNING`, `SUCCESSFUL` or `FAILED` is refused, and no code path or template compares against the old values. | Clean cutover. |
+| req-tap-cares-run-collection-job-3 | One Sweep | Implemented | A `CollectionJob` whose task died is closed `abandoned` by the run mop-up with `closed_by = mop_up`, through the same derive steps the reaper uses today, and the reaper keeps no separate job-status write. | |
+| req-tap-cares-run-collection-job-4 | Readers Moved Together | Implemented | The build change that lands `-2` amends every spec named above and passes their tests against the new states in the same pull request. | |
 
 ## The Run Report
 ----

@@ -16,8 +16,9 @@ from typing import Any, ClassVar
 import pytest
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
 from tap_cares.tasks import _collapse_claims, _link_produced_batches
 from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
@@ -88,7 +89,7 @@ def _register(key: str, cls: type[CollectorBase]) -> Collector:
     return collector
 
 
-def _run(collector: Collector, *, expect: str = CollectionJobStatus.SUCCESSFUL.value) -> CollectionJob:
+def _run(collector: Collector, *, expect: str = RunStatus.COMPLETE.value) -> CollectionJob:
     job = run_collection(collector)
     job.refresh_from_db()
     assert job.status == expect, job.summary
@@ -168,7 +169,7 @@ class TestClaims:
         monkeypatch.setattr(ClaimsAnothersBatch, "BATCH", batch)
         monkeypatch.setattr(ClaimsAnothersBatch, "FAIL", True)
         _run(_register("producer", SubmitsOnce))
-        claimant = _run(_register("failing", ClaimsAnothersBatch), expect=CollectionJobStatus.FAILED.value)
+        claimant = _run(_register("failing", ClaimsAnothersBatch), expect=RunStatus.FAILED.value)
         assert len(_conflicts(claimant)) == 1
 
     @SPEC[2]

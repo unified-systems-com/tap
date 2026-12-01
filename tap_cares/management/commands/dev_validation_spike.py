@@ -25,8 +25,8 @@ Usage (inside the compose image, real settings — NOT test settings):
     scripts/dc exec -T web sh -c 'cd /app && uv run python manage.py \
         dev_validation_spike --collector <registry_key> [--timeout 120] [--skip-drain]'
 
-`--skip-drain` is the teeth check: with no consumer the job must stay READY
-and the command must exit non-zero — proving the gate catches "the backend
+`--skip-drain` is the teeth check: with no consumer the job must stay queued
+(`running`, task not started) and the command must exit non-zero — proving the gate catches "the backend
 did not actually deliver", which an ImmediateBackend gate would mask.
 
 Phase-0 deliverable only; the Phase-1 cold-boot gate (task #27) is backlogged.
@@ -38,7 +38,7 @@ import time
 
 from django.core.management.base import BaseCommand, CommandError
 
-_TERMINAL = {"SUCCESSFUL", "FAILED"}
+_TERMINAL = {"complete", "failed", "abandoned"}  # the run states (req-tap-cares-run-collection-job)
 
 
 class Command(BaseCommand):
@@ -63,7 +63,7 @@ class Command(BaseCommand):
             dest="skip_drain",
             action="store_true",
             default=False,
-            help="Teeth check: enqueue but do NOT drain; assert the job stays READY and exit non-zero.",
+            help="Teeth check: enqueue but do NOT drain; assert the job stays queued (running, task not started) and exit non-zero.",
         )
 
     def handle(self, *args, **options) -> None:
@@ -79,7 +79,8 @@ class Command(BaseCommand):
         self.stdout.write(f"backend: {backend}")
 
         from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
-        from tap_cares.models import CollectionJobStatus, Collector
+        from tap_cares.models import Collector
+        from tap_cares.runs import RunStatus
         from tap_cares.services import run_collection
 
         key: str = options["collector"]
@@ -114,15 +115,17 @@ class Command(BaseCommand):
             # advanced the job. A green here would mean the backend executed
             # inline (ImmediateBackend semantics) — exactly the blind spot the
             # gate exists to prevent.
-            if job.status == CollectionJobStatus.READY.value:
+            if job.status == RunStatus.RUNNING.value and job.task_started_at is None:
                 raise CommandError(
-                    "TEETH CHECK PASSED (intentional non-zero exit): job stayed READY with no "
+                    "TEETH CHECK PASSED (intentional non-zero exit): job stayed queued (running, "
+                    "task not started) with no "
                     "drain — the real backend did not execute inline. A gate that ran under "
                     "ImmediateBackend would have shown this green. This is the failure class "
                     "req-dev-validation-real-backend exists to catch."
                 )
             raise CommandError(
-                f"TEETH CHECK FAILED: job advanced to {job.status} with no drain — the backend "
+                f"TEETH CHECK FAILED: job advanced (status={job.status}, "
+                f"task_started_at={job.task_started_at}) with no drain — the backend "
                 f"is executing inline (ImmediateBackend-like). Gate fidelity is compromised."
             )
 
@@ -143,11 +146,11 @@ class Command(BaseCommand):
                 f"(status={job.status}). Delivery hang or stuck job — a real failure class."
             )
 
-        if job.status == CollectionJobStatus.FAILED.value:
-            # A FAILED collector is itself a valuable spike outcome: the gate
+        if job.status != RunStatus.COMPLETE.value:
+            # A failed (or abandoned) collector is itself a valuable spike outcome: the gate
             # surfaces the real collector bug instead of masking it.
             raise CommandError(
-                f"GATE RED: collector ran through the real backend but FAILED.\n"
+                f"GATE RED: collector ran through the real backend but ended {job.status}.\n"
                 f"  summary: {job.summary!r}\n"
                 f"  self_test: {job.self_test}\n"
                 f"  errors: {(job.results or {}).get('error')}"
@@ -167,7 +170,7 @@ class Command(BaseCommand):
             self.stdout.write(
                 self.style.SUCCESS(
                     f"GATE GREEN: real backend enqueue -> commit -> in-process drain -> "
-                    f"terminal SUCCESSFUL, {len(imported)} GRIFT batch(es) imported to the "
+                    f"terminal complete, {len(imported)} GRIFT batch(es) imported to the "
                     f"grid (PRODUCED_BATCH edges, disposition=imported). "
                     f"req-dev-validation-real-backend is buildable AND grid mutation "
                     f"is positively asserted."
@@ -175,14 +178,14 @@ class Command(BaseCommand):
             )
             return
 
-        # SUCCESSFUL with no import: a legitimate idempotent no-op (e.g.
+        # `complete` with no import: a legitimate idempotent no-op (e.g.
         # DIFF_EMPTY on a re-run). The linchpin (real backend -> terminal) is
         # proven; grid mutation simply was not exercised this run. Honest
         # outcome, not a false GREEN — and not a failure.
         self.stdout.write(
             self.style.WARNING(
                 f"MECHANISM PROVEN (no grid mutation this run): real backend enqueue -> "
-                f"commit -> in-process drain -> terminal SUCCESSFUL, but the collector was "
+                f"commit -> in-process drain -> terminal complete, but the collector was "
                 f"a no-op (no imported PRODUCED_BATCH edges; info={info_codes}). "
                 f"req-dev-validation-real-backend is buildable; to also exercise a grid "
                 f"mutation, run against a collector/state that imports (e.g. purge the "

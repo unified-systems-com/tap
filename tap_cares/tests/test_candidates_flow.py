@@ -16,8 +16,9 @@ import pytest
 from django.utils import timezone
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
 from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_cares.tests.test_completeness_flow import _lifecycle_batch
@@ -117,7 +118,7 @@ def _register(key: str, cls: type[CollectorBase]) -> Collector:
 def _run(collector: Collector) -> Any:
     job = run_collection(collector)
     job.refresh_from_db()
-    assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+    assert job.status == RunStatus.COMPLETE.value, job.summary
     return job
 
 

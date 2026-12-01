@@ -640,9 +640,9 @@ class TestCollectorScenarios:
         sched = schedule(config)
         tick(0)
         (job,) = collections_of(config)
-        assert job.status == "READY"
+        assert (job.status, job.task_started_at) == ("running", None)  # queued
         Worker("w1").run_next(queue, "collector")
-        assert fresh(job).status == "SUCCESSFUL"
+        assert fresh(job).status == "complete"
         assert _fire_status(sched) == ["TRIGGERED"]
 
     def test_collector_worker_crash_is_reaped_and_the_next_fire_runs(self, collector_world, queue):
@@ -656,8 +656,9 @@ class TestCollectorScenarios:
         worker.crash()
         tick(1)
         first, second = collections_of(config)
-        assert first.status == "FAILED" and first.summary.startswith("Reaped:")
-        assert second.status == "READY"
+        assert (first.status, first.closed_by) == ("abandoned", "mop_up")
+        assert first.failure.startswith("Abandoned: its task is dead:")
+        assert (second.status, second.task_started_at) == ("running", None)
         assert _fire_status(sched) == ["TRIGGERED", "TRIGGERED"]
 
     def test_collector_fire_while_queued_is_skipped(self, collector_world, queue):
@@ -675,5 +676,5 @@ class TestCollectorScenarios:
         for minute in range(3):
             tick(minute)
             Worker(f"w{minute}").run_next(queue, "collector")
-        assert [j.status for j in collections_of(config)] == ["FAILED"] * 3
+        assert [j.status for j in collections_of(config)] == ["failed"] * 3
         assert _fire_status(sched) == ["TRIGGERED"] * 3

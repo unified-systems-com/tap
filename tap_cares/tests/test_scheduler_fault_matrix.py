@@ -345,25 +345,26 @@ class TestSingleFaults:
         inv.check()
 
     def test_collector_task_row_lost(self, collector_world, queue, inv):
-        """W4 on a collector: a READY reservation whose task row is gone is reaped, and the same
-        tick's fire is admitted (req-tap-cares-runconfig-concurrency-12)."""
+        """W4 on a collector: a reservation (queued, task not started) whose task row is gone is
+        abandoned by the mop-up, and the same tick's fire is admitted (req-tap-cares-runconfig-concurrency-12)."""
         config = collector_world["happy"]
         sched = schedule(config)
         tick(0)
         queue.lose(queue.collector_tasks()[0])
         tick(1)
         first, second = collections_of(config)
-        assert first.status == "FAILED" and first.summary.startswith("Reaped:")
-        assert second.status == "READY"
+        assert (first.status, first.closed_by) == ("abandoned", "mop_up")
+        assert first.failure.startswith("Abandoned: its task is dead:")
+        assert (second.status, second.task_started_at) == ("running", None)
         assert _fire_status(sched) == ["TRIGGERED", "TRIGGERED"]
         inv.check()
 
     def test_collector_reaped_then_its_worker_resumes(self, collector_world, queue, inv):
-        """W6 on a collector: a worker whose heartbeat went stale is reaped; if it then resumes and
-        runs the body, the body's own writes land over the reap. That is the collector reaper's
-        documented rule (req-tap-cares-collector-job-reaper-6: the task body's write "lands after,
-        overwriting the reap with the real terminal state"); a CollectionJob is not a sticky
-        run node. Pinned so a change to it is a decision, not an accident."""
+        """W6 on a collector: a worker whose heartbeat went stale is abandoned by the mop-up; if it
+        then resumes and runs the body, nothing it writes reopens the run. A CollectionJob is a run
+        (req-tap-cares-run-collection-job): terminal is sticky (req-tap-cares-run-lifecycle-2), and
+        the task body's close is the conditional close from `running`. This replaces the reaper's
+        old rule that the body's late write landed over the reap (req-tap-cares-collector-job-reaper-6)."""
         config = collector_world["happy"]
         schedule(config)
         tick(0)
@@ -372,10 +373,10 @@ class TestSingleFaults:
         worker.crash()
         tick(1)
         first = collections_of(config)[0]
-        assert fresh(first).status == "FAILED"
+        assert fresh(first).status == "abandoned"
         worker.heartbeat()
         worker.perform(job)
-        assert fresh(first).status == "SUCCESSFUL"
+        assert (fresh(first).status, fresh(first).closed_by) == ("abandoned", "mop_up")
         inv.check()
 
     # -- W: worker events --------------------------------------------------

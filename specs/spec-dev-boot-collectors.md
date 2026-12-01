@@ -174,7 +174,7 @@ commands), is the executable surface:
 4. For each enabled entry, in declared order: fires the collector via
    `tap_cares.services.run_collection` (`manual_run=True`,
    `manual_run_source="fire_boot_collectors"`, `run_mode` per entry) and
-   **awaits its `CollectionJob` to a terminal state** (`SUCCESSFUL` / `FAILED`)
+   **awaits its `CollectionJob` to a terminal state** (`complete` / `failed` / `abandoned`, `req-tap-cares-run-collection-job`)
    before firing the next. The real app runs collectors asynchronously on the
    Steady Queue backend — a worker drains the job out-of-process — so
    `run_collection` only enqueues; the command polls `CollectionJob.status` to

@@ -166,7 +166,7 @@ def _job(config: RunConfiguration, status: str, minute: int, **fields: Any) -> u
         "enqueued_at": at.isoformat(),
         **fields,
     }
-    if status in ("FAILED", "SUCCESSFUL"):
+    if status in ("failed", "complete"):
         payload.setdefault("finished_at", (at + timedelta(seconds=30)).isoformat())
     result = _create_node_internal("collection_job", payload)
     assert result.success, result.errors
@@ -174,7 +174,7 @@ def _job(config: RunConfiguration, status: str, minute: int, **fields: Any) -> u
 
 
 def _refused(config: RunConfiguration, minute: int, blocker: uuid.UUID) -> uuid.UUID:
-    return _job(config, "FAILED", minute, refusal_reason="overlap_refused", blocked_by_job_id=str(blocker))
+    return _job(config, "failed", minute, refusal_reason="overlap_refused", blocked_by_job_id=str(blocker))
 
 
 @pytest.mark.django_db
@@ -184,21 +184,21 @@ class TestRunStatus:
     @pytest.mark.spec("req-tap-cares-runconfig-web-5")
     def test_failed_refused_failed_is_a_streak_of_two(self, components):
         cfg = _config()
-        ok = _job(cfg, "SUCCESSFUL", 0)
-        first = _job(cfg, "FAILED", 1)
+        ok = _job(cfg, "complete", 0)
+        first = _job(cfg, "failed", 1)
         _refused(cfg, 2, first)
-        last = _job(cfg, "FAILED", 3)
+        last = _job(cfg, "failed", 3)
         status = run_status([cfg])[cfg.entity_id]
         assert status.failure_streak == 2
         assert status.last_success_job_id == ok
         assert status.last_success_at == _CLOCK + timedelta(seconds=30)
-        assert (status.last_run_job_id, status.last_run_status) == (last, "FAILED")
+        assert (status.last_run_job_id, status.last_run_status) == (last, "failed")
         assert status.component_kind == "collector"
 
     @pytest.mark.spec("req-tap-cares-runconfig-web-5")
     def test_a_refusal_neither_resets_nor_is_the_last_run(self, components):
         cfg = _config()
-        failed = _job(cfg, "FAILED", 1)
+        failed = _job(cfg, "failed", 1)
         _refused(cfg, 2, failed)
         status = run_status(cast("Any", RunConfiguration.objects.filter(entity_id=cfg.entity_id)))[cfg.entity_id]
         assert (status.failure_streak, status.last_run_job_id, status.last_success_at) == (1, failed, None)
@@ -206,34 +206,34 @@ class TestRunStatus:
     @pytest.mark.spec("req-tap-cares-runconfig-web-5")
     def test_a_success_resets_and_in_flight_and_self_tests_do_not_count(self, components):
         cfg = _config()
-        _job(cfg, "FAILED", 1)
-        _job(cfg, "SUCCESSFUL", 2)
-        _job(cfg, "FAILED", 3, run_mode="self_test_only")
-        running = _job(cfg, "RUNNING", 4)
+        _job(cfg, "failed", 1)
+        _job(cfg, "complete", 2)
+        _job(cfg, "failed", 3, run_mode="self_test_only")
+        running = _job(cfg, "running", 4)
         status = run_status([cfg])[cfg.entity_id]
         assert status.failure_streak == 0
-        assert (status.last_run_job_id, status.last_run_status) == (running, "RUNNING")
+        assert (status.last_run_job_id, status.last_run_status) == (running, "running")
 
     @pytest.mark.spec("req-tap-cares-runconfig-web-5")
     def test_runs_are_ordered_by_enqueue_not_by_finish(self, components):
         """Owner ruling 2026-11-29 (cares-config Q28c): a run enqueued earlier that finishes later is still earlier."""
         late = timedelta(minutes=30)
         cfg = _config()
-        ok = _job(cfg, "SUCCESSFUL", 0, finished_at=(_CLOCK + late).isoformat())
-        failed = _job(cfg, "FAILED", 1)  # enqueued after the success, finished before it
+        ok = _job(cfg, "complete", 0, finished_at=(_CLOCK + late).isoformat())
+        failed = _job(cfg, "failed", 1)  # enqueued after the success, finished before it
         status = run_status([cfg])[cfg.entity_id]
         assert (status.last_success_job_id, status.last_success_at) == (ok, _CLOCK + late)
         assert (status.last_run_job_id, status.failure_streak) == (failed, 1)
 
         other = _config(name="other")
-        _job(other, "FAILED", 0, finished_at=(_CLOCK + late).isoformat())
-        recovered = _job(other, "SUCCESSFUL", 1)  # enqueued after the failure, finished before it
+        _job(other, "failed", 0, finished_at=(_CLOCK + late).isoformat())
+        recovered = _job(other, "complete", 1)  # enqueued after the failure, finished before it
         status = run_status([other])[other.entity_id]
         assert (status.last_success_job_id, status.last_run_job_id, status.failure_streak) == (recovered, recovered, 0)
 
     def test_no_runs_and_per_configuration(self, components):
         a, b = _config(name="a"), _config(name="b")
-        _job(b, "FAILED", 1)
+        _job(b, "failed", 1)
         statuses = run_status([a, b])
         assert (statuses[a.entity_id].last_run_job_id, statuses[a.entity_id].failure_streak) == (None, 0)
         assert statuses[b.entity_id].failure_streak == 1
@@ -249,10 +249,10 @@ class TestRunsAndRevisions:
         history = list(configuration_revisions(cfg))
         assert len(history) == 1
         pinned = _job(
-            cfg, "SUCCESSFUL", 1, run_configuration_history_id=history[0].history_id, run_configuration_version=1
+            cfg, "complete", 1, run_configuration_history_id=history[0].history_id, run_configuration_version=1
         )
         refused = _refused(cfg, 2, pinned)
-        _job(_config(name="other"), "SUCCESSFUL", 3)
+        _job(_config(name="other"), "complete", 3)
         runs = list(runs_of_configuration(cfg))
         assert [r.entity_id for r in runs] == [refused, pinned]
         assert (runs[1].run_configuration_history_id, runs[1].run_configuration_version) == (history[0].history_id, 1)
@@ -344,14 +344,14 @@ class TestAdmissionBlocker:
     def test_names_the_blocking_run_outside_any_transaction(self, components):
         cfg = _config("serial")
         assert admission_blocker(cfg) is None
-        live = _job(cfg, "RUNNING", 1)
+        live = _job(cfg, "running", 1)
         blocker = admission_blocker(cfg)
         assert blocker is not None and (blocker.blocking_job_id, blocker.rule) == (live, "within")
         assert str(live) in blocker.summary()
 
     def test_cap(self, components):
         cfg = _config(max_concurrent_runs=1)
-        live = _job(cfg, "READY", 1)
+        live = _job(cfg, "running", 1)
         blocker = admission_blocker(cfg)
         assert blocker is not None and (blocker.blocking_job_id, blocker.rule) == (live, "cap")
 

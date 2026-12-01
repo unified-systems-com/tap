@@ -19,7 +19,6 @@ import pytest
 
 from tap_cares.models import (
     CollectionJob,
-    CollectionJobStatus,
     Collector,
     RunConfiguration,
     Schedule,
@@ -27,6 +26,7 @@ from tap_cares.models import (
     ScheduleFireStatus,
 )
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services.scheduler import (
     SchedulerError,
     _missed_count,
@@ -343,7 +343,7 @@ class TestEvaluateTickTriggered:
         assert triggered_edges.count() == 1
         # Job ran and is SUCCESSFUL under ImmediateBackend.
         job = CollectionJob.objects.get(entity_id=triggered_edges.first().to_entity_id)
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
 
     def test_a_fire_at_the_overlap_limit_is_skipped_naming_the_blocking_run(self, collector):
         """req-tap-cares-runconfig-concurrency-7: refused, recorded, never queued.
@@ -357,7 +357,7 @@ class TestEvaluateTickTriggered:
 
         [cfg] = configurations_of(collector)
         live = _create_node_internal(
-            "collection_job", {"name": "in flight", "status": "RUNNING", "run_configuration_id": str(cfg.entity_id)}
+            "collection_job", {"name": "in flight", "status": "running", "run_configuration_id": str(cfg.entity_id)}
         )
         assert live.success, live.errors
         slot = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)

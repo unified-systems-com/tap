@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -35,10 +36,10 @@ from tap_cares.exceptions import CollectorNotFoundError
 from tap_cares.models import (
     CollectionJob,
     CollectionJobRunMode,
-    CollectionJobStatus,
     Collector,
 )
 from tap_cares.registry import get_collector
+from tap_cares.runs import TERMINAL_RUN_STATUSES, ClosedBy, RunStatus
 from tap_cares.tasks import run_collector
 from tap_grid.batch import close_batch, create_batch, fail_batch
 from tap_grid.caller_context import CallerContext
@@ -55,13 +56,10 @@ logger = logging.getLogger(__name__)
 LIFECYCLE_BATCH_SOURCE = "tap_cares.collector"
 
 # CollectionJob statuses at which the run is over and its lifecycle batch may be
-# sealed. Anything else means the job is still in flight — or that the worker
-# holding it died, which is unified-systems-com/tap#471's reconciliation to make,
-# not this module's.
-_TERMINAL_JOB_STATUSES = (
-    CollectionJobStatus.SUCCESSFUL.value,
-    CollectionJobStatus.FAILED.value,
-)
+# sealed: the run convention's terminal states (req-tap-cares-run-collection-job).
+# Anything else means the job is still in flight — or that the worker holding it
+# died, which the run mop-up closes, not this module.
+_TERMINAL_JOB_STATUSES = tuple(s.value for s in TERMINAL_RUN_STATUSES)
 
 # Gateway export manifest (spec-service-layer-boundary.md req-service-boundary-contract-surface):
 # the reviewable list of gated operations, and nothing else. Every name here carries a
@@ -476,8 +474,8 @@ def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
 
     Level-triggered from observed state, never from the caller's belief about it:
     the job row is re-read and the batch is sealed only if that row says the run
-    is over. `SUCCESSFUL` closes the batch; `FAILED` fails it carrying the job's
-    own summary, so the batch and the job agree about how the run ended
+    is over. `complete` closes the batch; `failed` or `abandoned` fails it carrying
+    the job's own failure text, so the batch and the job agree about how the run ended
     (req-tap-cares-collector-run-collection-11).
 
     **A non-terminal job leaves the batch open on purpose**
@@ -521,8 +519,8 @@ def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
             acting_as(get_builtin_actor(COLLECTOR)),
             authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.collector.seal_lifecycle_batch"),
         ):
-            if job.status == CollectionJobStatus.FAILED.value:
-                fail_batch(batch, job.summary or "Collection job failed.")
+            if job.status != RunStatus.COMPLETE.value:
+                fail_batch(batch, job.failure or job.summary or f"Collection job {job.status}.")
             else:
                 close_batch(batch)
     except Exception:
@@ -605,8 +603,8 @@ def run_collection(
 
     With ImmediateBackend (v0 default) the returned job will already reflect
     the terminal task outcome by the time this function returns; with a worker
-    backend the job will be READY or RUNNING depending on worker pickup
-    latency.
+    backend the job will be `running`, with or without `task_started_at`
+    depending on worker pickup latency.
     """
     # Collection ALWAYS runs as the least-privilege tap_cares.collector program actor —
     # never as the human or schedule that triggered it (model 2: own service
@@ -674,10 +672,16 @@ def run_collection(
             ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id)
 
             refusal = check_admission(collector, configuration)
+            job_id = uuid.uuid7()
             payload: dict[str, Any] = {
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
-                "status": CollectionJobStatus.READY.value,
+                # `running` from kickoff to close; queued until the task sets task_started_at
+                # (req-tap-cares-run-collection-job).
+                "status": RunStatus.RUNNING.value,
+                "started_at": now.isoformat(),
+                # Its own owner, in the same write (req-tap-cares-run-node-5, -collection-job-1).
+                "owner_job_id": str(job_id),
                 "run_mode": run_mode,
                 "enqueued_at": now.isoformat(),
                 "manual_run": manual_run,
@@ -690,14 +694,17 @@ def run_collection(
                 # (-concurrency-7, -10). It binds no revision, so no history pin.
                 payload.update(
                     {
-                        "status": CollectionJobStatus.FAILED.value,
+                        "status": RunStatus.FAILED.value,
                         "finished_at": now.isoformat(),
+                        "closed_by": ClosedBy.RUN.value,
+                        "failure_kind": OVERLAP_REFUSED,
+                        "failure": refusal.summary(),
                         "summary": refusal.summary()[:2048],
                         "refusal_reason": OVERLAP_REFUSED,
                         "blocked_by_job_id": str(refusal.blocking_job_id),
                     }
                 )
-            job_create = _create_node_internal("collection_job", payload, caller_context=ctx)
+            job_create = _create_node_internal("collection_job", payload, caller_context=ctx, entity_id=job_id)
             if not job_create.success:
                 raise RuntimeError(
                     f"run_collection: CollectionJob create failed: "
@@ -735,8 +742,8 @@ def run_collection(
         raise
 
     # Refresh once to pick up whatever terminal state the task body wrote
-    # under ImmediateBackend. Under a worker backend the row may still be in
-    # READY or RUNNING at this point; either way we return the latest visible
+    # under ImmediateBackend. Under a worker backend the row may still be
+    # `running` at this point; either way we return the latest visible
     # state. We do NOT write to the row here — that would violate the
     # sole-writer invariant (req-tap-cares-collector-job-sole-writer).
     job.refresh_from_db()
@@ -765,7 +772,7 @@ def fire_collector_and_await(
     Boot-agnostic: it inherits the ambient actor context the caller bound (the
     trigger gate checks that actor; the collection itself swaps to
     `tap_cares.collector` inside `run_collection`). Returns `(succeeded, job)` —
-    `succeeded` is True iff the job reached SUCCESSFUL within `timeout_seconds`.
+    `succeeded` is True iff the job reached `complete` within `timeout_seconds`.
     """
     job = run_collection(
         collector,
@@ -776,7 +783,7 @@ def fire_collector_and_await(
         run_mode=run_mode,
     )
 
-    terminal = (CollectionJobStatus.SUCCESSFUL.value, CollectionJobStatus.FAILED.value)
+    terminal = _TERMINAL_JOB_STATUSES
     deadline = time.monotonic() + timeout_seconds
     while True:
         job.refresh_from_db()
@@ -786,7 +793,7 @@ def fire_collector_and_await(
             return False, job
         time.sleep(poll_interval_seconds)
 
-    return job.status == CollectionJobStatus.SUCCESSFUL.value, job
+    return job.status == RunStatus.COMPLETE.value, job
 
 
 # Scheduler gateway ops live in the scheduler submodule (they carry a large body of

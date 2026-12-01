@@ -41,7 +41,6 @@ from django.db.models.functions import Coalesce
 from tap_cares.models import (
     CollectionJob,
     CollectionJobRunMode,
-    CollectionJobStatus,
     EmissionJob,
     EmissionRunMode,
     RunConfiguration,
@@ -57,8 +56,8 @@ EMITTER = "emitter"
 _KINDS: dict[str, tuple[type[Any], tuple[str, ...], tuple[str, ...], str]] = {
     COLLECTOR: (
         CollectionJob,
-        (CollectionJobStatus.SUCCESSFUL.value,),
-        (CollectionJobStatus.FAILED.value,),
+        (RunStatus.COMPLETE.value,),
+        (RunStatus.FAILED.value, RunStatus.ABANDONED.value),
         CollectionJobRunMode.SELF_TEST_ONLY.value,
     ),
     EMITTER: (
@@ -74,9 +73,9 @@ _KINDS: dict[str, tuple[type[Any], tuple[str, ...], tuple[str, ...], str]] = {
 class RunStatusSummary:
     """One configuration's run status (req-tap-cares-runconfig-web-5).
 
-    `last_run_status` is the job's stored status: a collection job's READY / RUNNING / FAILED /
-    SUCCESSFUL, an emission job's running / complete / failed / abandoned. `component_kind` says
-    which. Every field but the id, the kind and the streak is None until a run of that kind exists.
+    `last_run_status` is the job's stored status, one of the run states running / complete /
+    failed / abandoned for both kinds (req-tap-cares-run-collection-job). `component_kind` says
+    which kind ran. Every field but the id, the kind and the streak is None until a run of that kind exists.
     Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c);
     `last_success_at` is the `finished_at` of the latest-enqueued successful run.
     """
@@ -217,7 +216,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@7a6188572179/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@ddc42731787e/237824233c6a (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left

@@ -14,8 +14,9 @@ from typing import Any, ClassVar
 import pytest
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
 from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.grift import grift_import
@@ -87,7 +88,7 @@ class TestAClaimInARun:
         job = run_collection(collector)
         job.refresh_from_db()
 
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+        assert job.status == RunStatus.COMPLETE.value, job.summary
         (record,) = [e for e in job.results["info"] if e["message_code"] == "EDGE_AUTHORITY_PROPOSED"]
         assert record["message_data"]["proposed"] == 1
         (claim,) = record["message_data"]["claim_records"]
@@ -157,7 +158,7 @@ def _collect(ids: dict[str, str], keep: list[str], monkeypatch: pytest.MonkeyPat
         arm_reconcile(REGISTRY, authority=True)
     job = run_collection(Collector.objects.get(collector_registry=REGISTRY))
     job.refresh_from_db()
-    assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+    assert job.status == RunStatus.COMPLETE.value, job.summary
     return job
 
 

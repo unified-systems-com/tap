@@ -9,15 +9,16 @@ Covers:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
 
-from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, Collector
 from tap_grid.dimension_names import view
 
 
-def _job_kwargs(**overrides):
+def _job_kwargs(**overrides: Any) -> dict[str, Any]:
     base = {
         "name": "Test Job",
         "description": "fixture",
@@ -58,39 +59,84 @@ class TestCollectionJobIsEntity:
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle status enum — req-tap-cares-collector-job-lifecycle-{1,6,7}
+# The run convention's states — req-tap-cares-run-collection-job-1, -2
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
-class TestStatusEnum:
-    def test_default_status_is_ready(self):
+class TestRunStates:
+    @pytest.mark.spec("req-tap-cares-run-collection-job-1")
+    def test_carries_run_mixin(self):
+        from tap_cares.runs import RunMixin
+
+        assert issubclass(CollectionJob, RunMixin)
+        assert CollectionJob.SELF_OWNING is True
+        for field in ("closed_by", "failure_kind", "failure", "owner_job_id", "cleanup_status", "task_started_at"):
+            assert CollectionJob._meta.get_field(field) is not None
+
+    @pytest.mark.spec("req-tap-cares-run-collection-job-1")
+    def test_only_an_owner_job_names_itself_as_owner(self):
+        """Any other run type naming itself as its owner is refused before the row is written."""
+        import uuid
+        from unittest.mock import patch
+
+        from tap_cares.runs import refuse_foreign_self_owner
+
+        job = CollectionJob(**_job_kwargs())
+        job.entity_id = job.owner_job_id = uuid.uuid4()
+        refuse_foreign_self_owner(CollectionJob, job)  # an owner job: passes
+        with patch.object(CollectionJob, "SELF_OWNING", False), pytest.raises(ValidationError) as exc_info:
+            refuse_foreign_self_owner(CollectionJob, job)
+        assert "owner_job_id" in exc_info.value.message_dict
+        job.owner_job_id = uuid.uuid4()  # owned by another job: passes
+        with patch.object(CollectionJob, "SELF_OWNING", False):
+            refuse_foreign_self_owner(CollectionJob, job)
+
+    def test_default_status_is_running(self):
         j = CollectionJob.objects.create(**_job_kwargs())
-        assert j.status == "READY"
+        assert j.status == "running"
 
-    def test_status_values_are_uppercase(self):
-        values = {choice.value for choice in CollectionJobStatus}
-        assert values == {"READY", "RUNNING", "FAILED", "SUCCESSFUL"}
-
-    def test_status_display_labels_are_title_case(self):
-        labels = {choice.value: choice.label for choice in CollectionJobStatus}
-        assert labels == {
-            "READY": "Ready",
-            "RUNNING": "Running",
-            "FAILED": "Failed",
-            "SUCCESSFUL": "Successful",
-        }
-
-    @pytest.mark.parametrize("value", ["READY", "RUNNING", "FAILED", "SUCCESSFUL"])
-    def test_valid_status_accepted(self, value):
+    @pytest.mark.parametrize("value", ["running", "complete", "failed", "abandoned"])
+    def test_run_states_accepted(self, value):
         j = CollectionJob(**_job_kwargs(status=value))
         j.full_validate()  # does not raise
 
-    def test_invalid_status_rejected(self):
-        j = CollectionJob(**_job_kwargs(status="ready"))  # lowercase = invalid
+    @pytest.mark.spec("req-tap-cares-run-collection-job-2")
+    @pytest.mark.parametrize("value", ["READY", "RUNNING", "SUCCESSFUL", "FAILED"])
+    def test_old_states_refused(self, value):
+        j = CollectionJob(**_job_kwargs(status=value))
         with pytest.raises(ValidationError) as exc_info:
             j.full_validate()
         assert "status" in exc_info.value.message_dict
+
+    @pytest.mark.spec("req-tap-cares-run-collection-job-2")
+    def test_no_code_or_template_reads_the_old_states(self):
+        """No core module or template names the old enum or compares against SUCCESSFUL / READY.
+
+        Migrations and the version step translate the old values on purpose; tests are excluded.
+        """
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[2]
+        pattern = re.compile(r"CollectionJobStatus|[\"'](SUCCESSFUL|READY)[\"']")
+        hits = []
+        for app in ("tap", "tap_api", "tap_auth", "tap_boot", "tap_cares", "tap_files", "tap_grid", "tap_web", "tap_viz"):
+            for path in (root / app).rglob("*"):
+                if path.suffix not in (".py", ".html", ".js") or "tests" in path.parts or "migrations" in path.parts:
+                    continue
+                if path.name == "model_links.py":
+                    continue
+                for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                    if pattern.search(line):
+                        hits.append(f"{path.relative_to(root)}:{n}: {line.strip()}")
+        assert hits == []
+
+    @pytest.mark.spec("req-tap-cares-run-collection-job-2")
+    def test_no_old_state_enum(self):
+        import tap_cares.models as models
+
+        assert not hasattr(models, "CollectionJobStatus")
 
 
 # ---------------------------------------------------------------------------
@@ -103,10 +149,10 @@ class TestStatusDisplay:
     @pytest.mark.parametrize(
         "stored,expected",
         [
-            ("READY", "Ready"),
-            ("RUNNING", "Running"),
-            ("FAILED", "Failed"),
-            ("SUCCESSFUL", "Successful"),
+            ("running", "Running"),
+            ("complete", "Complete"),
+            ("failed", "Failed"),
+            ("abandoned", "Abandoned"),
         ],
     )
     def test_get_status_display_returns_title_label(self, stored, expected):
@@ -114,7 +160,7 @@ class TestStatusDisplay:
         assert j.get_status_display() == expected
 
     def test_status_display_property_matches_django_helper(self):
-        j = CollectionJob.objects.create(**_job_kwargs(status="RUNNING"))
+        j = CollectionJob.objects.create(**_job_kwargs(status="running"))
         assert j.status_display == j.get_status_display() == "Running"
 
 

@@ -1,7 +1,8 @@
 """Closing runs from outside, and their abort clean-up (req-tap-cares-run-mopup, -abort-cleanup).
 
-The mop-up extends the job reaper to every run type carrying `RunMixin`. It runs at the scheduler
-tick (after the job sweep, before any overlap count is read) and when a run of a type opens, for
+The mop-up is the one sweep for every run type carrying `RunMixin`, `CollectionJob` included: the
+job reaper keeps its derive steps but no status write of its own (req-tap-cares-run-collection-job-3).
+It runs at the scheduler tick (before any overlap count is read) and when a run of a type opens, for
 that type's rows. It adds no number: it reads the reaper's 30-minute flat-age fallback and
 steady_queue's own `process_alive_threshold`, through the reaper's derive steps.
 
@@ -9,9 +10,9 @@ For each `running` run, in order (req-tap-cares-run-mopup):
 
 1. its owner job resolves and is terminal: `abandoned`, `failure_kind = abandoned`;
 2. it records a `deadline_at` that has passed: `abandoned`, `failure_kind = deadline_exceeded`;
-3. its owner job is not terminal but the reaper finds its task dead: the job is reaped (a
-   `CollectionJob`) and the run closed as in 1; an `EmissionJob` is its own owner, so it is closed
-   directly;
+3. its owner job is not terminal but the reaper's derive steps find its task dead: a run that is
+   its own owner (a `CollectionJob` or an `EmissionJob`) is closed directly; another run's owner
+   job is closed first, then the run as in 1 (req-tap-cares-run-collection-job-3: the one sweep);
 4. its owner job does not resolve at all: the reaper's flat-age fallback from `started_at`;
 5. otherwise it is left alone.
 
@@ -73,12 +74,12 @@ def _model(label: str) -> type[Any]:
 
 
 def _owner(run: Any) -> Any:
-    """The run's owner job: a CollectionJob, an EmissionJob (itself, for an emission), or None."""
+    """The run's owner job: a CollectionJob or an EmissionJob (itself, for either job), or None."""
     from tap_cares.models import CollectionJob, EmissionJob
 
     if run.owner_job_id is None:
         return None
-    if isinstance(run, EmissionJob) and run.owner_job_id == run.entity_id:
+    if isinstance(run, (CollectionJob, EmissionJob)) and run.owner_job_id == run.entity_id:
         return run
     return (
         CollectionJob.objects.filter(entity_id=run.owner_job_id).first()
@@ -87,10 +88,6 @@ def _owner(run: Any) -> Any:
 
 
 def _owner_terminal(owner: Any) -> bool:
-    from tap_cares.models import CollectionJob, CollectionJobStatus
-
-    if isinstance(owner, CollectionJob):
-        return owner.status in (CollectionJobStatus.SUCCESSFUL.value, CollectionJobStatus.FAILED.value)
     return bool(owner.status != RunStatus.RUNNING.value)
 
 
@@ -196,7 +193,7 @@ def _cleanup_applies(run: Any) -> bool:
 
 def _mop_up_one(model: type[Any], run: Any) -> bool:
     from tap_cares.models import CollectionJob
-    from tap_cares.services.reaper import _dead_reason, _reap_if_still_running, _timeout_reason
+    from tap_cares.services.reaper import _dead_reason, _timeout_reason
 
     with _as_owner(model, "grid.read"):
         owner = _owner(run)
@@ -210,17 +207,16 @@ def _mop_up_one(model: type[Any], run: Any) -> bool:
     if owner is None:
         reason = _timeout_reason(run)
         return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"no owner job resolves; {reason}")
-    if owner is run:  # an emission: the reaper's derive steps on its own task
-        # Not yet started by its task: judged as the reaper judges a READY reservation, never by age
+    if owner is run:  # an owner job (a collection or an emission): the derive steps on its own task
+        # Not yet started by its task: judged as the reaper judged a READY reservation, never by age
         # (req-tap-cares-runconfig-concurrency-12); a queued run waits its turn.
         reason = _dead_reason(run, ready=run.task_started_at is None)
         return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"its task is dead: {reason}")
     if isinstance(owner, CollectionJob):
-        ready = owner.status == "READY"
-        reason = _dead_reason(owner, ready=True) if ready else _dead_reason(owner)
-        if reason and _reap_if_still_running(owner.entity_id, reason, status=owner.status):
+        reason = _dead_reason(owner, ready=owner.task_started_at is None)
+        if reason and abandon(CollectionJob, owner.entity_id, FAILURE_ABANDONED, f"its task is dead: {reason}"):
             return abandon(
-                model, run.entity_id, FAILURE_ABANDONED, f"its owner job {owner.entity_id} was reaped: {reason}"
+                model, run.entity_id, FAILURE_ABANDONED, f"its owner job {owner.entity_id} was abandoned: {reason}"
             )
     return False
 
@@ -270,7 +266,7 @@ def dispatch_cleanups(model: type[Any]) -> list[str]:
 
     for run in list(model.objects.filter(cleanup_status=CleanupStatus.ENQUEUED.value)):
         probe = _Probe(run.cleanup_task_id, run.finished_at)
-        reason = _dead_reason(probe)  # type: ignore[arg-type]
+        reason = _dead_reason(probe)
         if reason is None:
             continue
         with transaction.atomic():

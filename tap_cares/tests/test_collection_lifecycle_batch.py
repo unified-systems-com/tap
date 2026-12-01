@@ -27,8 +27,9 @@ from typing import Any
 import pytest
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
 from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, seed_test_configurations
 from tap_grid.batch import AUTO_BATCH_SOURCE
@@ -115,7 +116,7 @@ class TestOneRunOneLifecycleBatch:
         job = run_collection(col)
 
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         batch = Batch.objects.get(source=LIFECYCLE_BATCH_SOURCE)
         assert batch.status == BatchStatus.CLOSED
         assert batch.closed_at is not None
@@ -175,7 +176,7 @@ class TestFailedRun:
         job = run_collection(col)
 
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         batch = Batch.objects.get(source=LIFECYCLE_BATCH_SOURCE)
         assert batch.status == BatchStatus.FAILED
         assert batch.error_message == job.summary
@@ -265,7 +266,7 @@ class TestNonTerminalJobKeepsItsBatchOpen:
     def test_a_running_job_leaves_its_batch_open(self, isolate_collector_registry):
         from tap_cares.services import _seal_lifecycle_batch
 
-        batch, job_entity_id = _job_in_its_own_lifecycle_batch(CollectionJobStatus.RUNNING.value)
+        batch, job_entity_id = _job_in_its_own_lifecycle_batch(RunStatus.RUNNING.value)
 
         _seal_lifecycle_batch(str(batch.entity_id), job_entity_id)
 
@@ -278,7 +279,7 @@ class TestNonTerminalJobKeepsItsBatchOpen:
         and the terminal-state guard could be deleted with this suite still green."""
         from tap_cares.services import _seal_lifecycle_batch
 
-        batch, job_entity_id = _job_in_its_own_lifecycle_batch(CollectionJobStatus.SUCCESSFUL.value)
+        batch, job_entity_id = _job_in_its_own_lifecycle_batch(RunStatus.COMPLETE.value)
 
         _seal_lifecycle_batch(str(batch.entity_id), job_entity_id)
 
@@ -338,7 +339,7 @@ class TestDeferredKickoffFailure:
         job = run_collection(col)
 
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         batch = Batch.objects.get(source=LIFECYCLE_BATCH_SOURCE)
         assert batch.status == BatchStatus.CLOSED
 
@@ -359,7 +360,7 @@ class TestSealRefusesAForeignBatch:
         from tap_cares.services import _seal_lifecycle_batch
         from tap_grid.batch import create_batch
 
-        _, job_entity_id = _job_in_its_own_lifecycle_batch(CollectionJobStatus.SUCCESSFUL.value)
+        _, job_entity_id = _job_in_its_own_lifecycle_batch(RunStatus.COMPLETE.value)
         foreign = create_batch(name="Somebody else's import", source="some_plugin.grift")
 
         _seal_lifecycle_batch(str(foreign.entity_id), job_entity_id)
@@ -371,7 +372,7 @@ class TestSealRefusesAForeignBatch:
         from tap_cares.services import _seal_lifecycle_batch
         from tap_grid.batch import create_batch
 
-        _, job_entity_id = _job_in_its_own_lifecycle_batch(CollectionJobStatus.SUCCESSFUL.value)
+        _, job_entity_id = _job_in_its_own_lifecycle_batch(RunStatus.COMPLETE.value)
         other = create_batch(name="Collection job lifecycle: another run", source=LIFECYCLE_BATCH_SOURCE)
 
         _seal_lifecycle_batch(str(other.entity_id), job_entity_id)

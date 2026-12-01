@@ -15,8 +15,9 @@ from typing import Any
 
 import pytest
 
-from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
 from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, fake_config, seed_test_configurations
 
@@ -61,12 +62,22 @@ class TestHappyPath:
         col = _register_and_fetch("happy", HappyCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.started_at is not None
         assert job.finished_at is not None
         # HappyCollector does not set self.summary, so the task body writes
         # an empty string on success.
         assert job.summary == ""
+
+    @pytest.mark.spec("req-tap-cares-run-collection-job-1")
+    def test_created_as_its_own_owner_and_closed_by_its_run(self, isolate_collector_registry):
+        col = _register_and_fetch("happy", HappyCollector, scope="tap_cares.tests.fakes")
+        job = run_collection(col)
+        job.refresh_from_db()
+        assert job.owner_job_id == job.entity_id
+        assert (job.status, job.closed_by, job.failure_kind) == (RunStatus.COMPLETE, "run", "")
+        assert job.task_started_at is not None and job.started_at is not None
+        assert job.started_at <= job.task_started_at
 
     def test_run_receives_correct_config(self, isolate_collector_registry):
         col = _register_and_fetch("happy", HappyCollector, scope="tap_cares.tests.fakes")
@@ -104,10 +115,12 @@ class TestFailurePath:
         col = _register_and_fetch("boom", BoomCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         # BoomCollector raises without calling record_error or setting
         # self.summary, so the task body falls back to the exception message.
         assert "boom from BoomCollector" in job.summary
+        assert (job.closed_by, job.failure_kind) == ("run", "error")
+        assert "boom from BoomCollector" in job.failure
         assert job.finished_at is not None
 
     def test_unregistered_collector_marks_job_failed(self, isolate_collector_registry, monkeypatch):
@@ -132,7 +145,7 @@ class TestFailurePath:
         monkeypatch.setattr(tasks, "_run_collection_job", stale_worker)
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         # Phase-1 standard failure mode: summary is the self-test summary —
         # now loud + self-diagnosing (names the likely stale-supervisor cause
         # and the one-line fix) rather than a bare "not registered". Assert
@@ -156,7 +169,7 @@ class TestFailurePath:
         col = _register_and_fetch("long", LongBoom, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         assert len(job.summary) <= 2048
 
 
@@ -267,7 +280,7 @@ class TestPhaseOneGate:
         col = _register_and_fetch("happy-st", HappySelfTestCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.run_mode == CollectionJobRunMode.FULL
         # Phase-1 self_test rides on the successful terminal patch.
         assert job.self_test["status"] == "ready"
@@ -280,7 +293,7 @@ class TestPhaseOneGate:
         col = _register_and_fetch("happy-sto", HappySelfTestCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col, run_mode=CollectionJobRunMode.SELF_TEST_ONLY)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.run_mode == CollectionJobRunMode.SELF_TEST_ONLY
         assert job.summary == "Self-test passed; no collection performed."
         assert job.self_test["status"] == "ready"
@@ -291,7 +304,7 @@ class TestPhaseOneGate:
         col = _register_and_fetch("not-ready", NotReadyCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         # Standard failure mode: summary is the self-test summary.
         assert job.summary == "Fake collector is misconfigured."
         assert job.self_test["status"] == "misconfigured"
@@ -306,7 +319,7 @@ class TestPhaseOneGate:
         job.refresh_from_db()
         # A self_test_only job that is not runnable still fails — the run mode
         # only changes what happens on a *passing* phase 1.
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         assert job.self_test["runnable"] is False
         assert _RunCountingCollector.run_calls == []
 
@@ -350,7 +363,7 @@ class TestTransactionalIntegrity:
             job = run_collection(col)
         job.refresh_from_db()
         assert HappyCollector.runs == [str(job.entity_id)]
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.started_at is not None and job.finished_at is not None
 
 
@@ -404,7 +417,7 @@ class TestCredentialEchoedInAnError:
         import json
         import traceback
 
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         assert _LEAKED not in job.summary and _LEAKED not in json.dumps(job.self_test, default=str)
         assert _LEAKED not in json.dumps(job.results, default=str)
         for exc in worker.errors:
