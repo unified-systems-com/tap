@@ -11,6 +11,8 @@ It has two faces, and they are deliberately held in one spec because they are on
 
 **v0 is deliberately bounded and read-only.** Like the secrets subsystem, v0 AI is boring on purpose: it *reads* the graph — traverses, summarizes, explains, suggests — and **must not write core graph state** (`req-ai-readonly-v0`, mirroring the standing TAP AI Rule). Suggestions are surfaced to a human or a named actor, never silently applied. When AI eventually mutates state, it does so through the existing service layer under a named delegated actor (`req-tap-auth-actor-model`, on-behalf-of) — never a parallel mutation API. The agentic, writing, plugin-generating future is named here and deferred, not built ahead of demand.
 
+**Phasing (owner rulings, 2026-11-30).** Phase 1 is **remote reading of the grid by external agents** (Claude Code and similar), and `req-ai-readonly-v0` stays as written: five read tools from one transport-neutral registry, reached first through an in-container CLI and then through an MCP endpoint that lives in a plugin at `/mcp` for starters and moves into `tap_ai` later, authenticated by OAuth with TAP as the authorization server. That surface is `specs/spec-agent-access.md`, and its authentication is `tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`. Agent writes and GRIFT import are phase 2. An in-app chat agent that calls the same registry in-process is step 2 after phase 1; its model-provider questions are open.
+
 **The beanbag is the existence proof.** The most sophisticated AI integration in TAP's story already runs every day: George building TAP live inside Claude Code — reading the graph, generating plugins, adapting code, tailoring the system in conversation. That dev-environment "beanbag" is the north star for what integrated in-product AI becomes; the roadmap's in-app AI is the productized descendant of the thing already building it.
 
 ## Goals
@@ -195,7 +197,7 @@ The assistants TAP builds toward, named so scope stays honest — **not all are 
   - *Onboarding concierge / assistant* — what a user meets when the instance is up and configured; grows in complexity and customization over time (the "AI Onboard" item from `step-rampart-first-paying-customer`, now Superseded; the demand survived the step and folds into the adoption ladder).
   - *Assessment / analysis helper* — summarizes findings, explains KSI/compliance status, answers "why does this matter."
   - *Plugin-development assistant* — the in-app descendant of the beanbag: helps author/adapt plugins (the "plugin-dev plugin"). Deep/agentic; mostly `req-ai-agentic-future`.
-- **External (partner / third-party AI integrating with TAP).** A partner's AI reaching TAP through an API/MCP surface. Named; deferred.
+- **External (partner / third-party AI integrating with TAP).** A user's or partner's AI reaching TAP through an API/MCP surface. **Phase 1 builds it, read only** (`specs/spec-agent-access.md`, 2026-11-30): it is the first role with a specified surface, ahead of the integrated roles, because the agents that build TAP already need it.
 
 Each role, when built, obeys `req-ai-readonly-v0` (v0) and names its consumer/surface (`req-ai-name-the-consumer`).
 
@@ -287,6 +289,8 @@ The deeper, tool-using, **writing** AI is named here and deferred: agentic assis
 - **`spec-tap-flaw-v0.md`** — Paladin + `flaw_class`/`flaw_tags` shaped for AI on-call routing.
 - **`spec-tap-auth-v0.md`** — the actor model + capability system that bounds an AI actor (delegated on-behalf-of, least privilege, no bypass) when AI eventually acts.
 - **`spec-tap-cares-secrets.md`** — where `tap_ai`'s provider credentials resolve (consumer-scoped, off-grid).
+- **`specs/spec-agent-access.md`** — phase 1's external-agent read surface: the tool registry, the five read tools, the CLI adapter, call logging and the user-question acceptance set.
+- **`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`** — how an external agent authenticates: TAP as OAuth authorization server, the token middleware, the delegated agent actor and the agent reader role.
 - **`plan/road-products.md`** / **`plan/product-map.md`** — the first AI integration is a launch-ready gate item; the concierge/onboard and agentic paths are later steps.
 
 ## Status Vocabulary
