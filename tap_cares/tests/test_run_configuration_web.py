@@ -221,6 +221,19 @@ class TestRunStatus:
         assert (status.last_run_job_id, status.last_run_status) == (running, "running")
 
     @pytest.mark.spec("req-tap-cares-runconfig-web-5")
+    def test_the_last_runs_conclusion_tells_partial_from_complete(self, components):
+        """A reader sees the last run's conclusion and reason without reading the job again."""
+        cfg = _config()
+        _job(cfg, "complete", 1)
+        partial = _job(cfg, "complete", 2, conclusion="partial", conclusion_reason="scope_partial")
+        status = run_status([cfg])[cfg.entity_id]
+        assert (status.last_run_job_id, status.last_run_status) == (partial, "complete")
+        assert (status.last_run_conclusion, status.last_run_conclusion_reason) == ("partial", "scope_partial")
+        running = _job(cfg, "running", 3)
+        status = run_status([cfg])[cfg.entity_id]
+        assert (status.last_run_job_id, status.last_run_conclusion) == (running, "")
+
+    @pytest.mark.spec("req-tap-cares-runconfig-web-5")
     def test_runs_are_ordered_by_enqueue_not_by_finish(self, components):
         """Owner ruling 2026-11-29 (cares-config Q28c): a run enqueued earlier that finishes later is still earlier."""
         late = timedelta(minutes=30)

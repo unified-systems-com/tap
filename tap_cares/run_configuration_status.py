@@ -74,7 +74,10 @@ class RunStatusSummary:
     """One configuration's run status (req-tap-cares-runconfig-web-5).
 
     `last_run_status` is the job's stored status, one of the run states running / complete /
-    failed / abandoned for both kinds (req-tap-cares-run-collection-job). `component_kind` says
+    failed / abandoned for both kinds (req-tap-cares-run-collection-job); `last_run_conclusion` and
+    `last_run_conclusion_reason` are that same run's conclusion (complete / partial / failed) and
+    reason code, empty while it runs (req-tap-cares-run-conclusion), so a reader can tell a partial
+    run from a complete one without reading the job again. `component_kind` says
     which kind ran. Every field but the id, the kind and the streak is None until a run of that kind exists.
     Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c);
     `last_success_at` is the `finished_at` of the latest-enqueued successful run.
@@ -86,6 +89,8 @@ class RunStatusSummary:
     last_success_job_id: uuid.UUID | None
     last_run_job_id: uuid.UUID | None
     last_run_status: str | None
+    last_run_conclusion: str | None
+    last_run_conclusion_reason: str | None
     last_run_enqueued_at: datetime | None
     failure_streak: int
 
@@ -190,9 +195,11 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
         .annotate(
             run_id=latest(runs, "entity_id", by_start),
             run_status=latest(runs, "status", by_start),
+            run_conclusion=latest(runs, "conclusion", by_start),
+            run_conclusion_reason=latest(runs, "conclusion_reason", by_start),
             run_enqueued=latest(runs, "enqueued_at", by_start),
         )
-        .values("entity_id", "run_id", "run_status", "run_enqueued")
+        .values("entity_id", "run_id", "run_status", "run_conclusion", "run_conclusion_reason", "run_enqueued")
     )
     last_by_id = {row["entity_id"]: row for row in last}
     out: dict[uuid.UUID, RunStatusSummary] = {}
@@ -205,6 +212,8 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
             last_success_job_id=row["success_id"],
             last_run_job_id=lr["run_id"],
             last_run_status=lr["run_status"],
+            last_run_conclusion=lr["run_conclusion"],
+            last_run_conclusion_reason=lr["run_conclusion_reason"],
             last_run_enqueued_at=lr["run_enqueued"],
             failure_streak=int(row["streak_after"] if row["success_id"] is not None else row["streak_all"]),
         )
