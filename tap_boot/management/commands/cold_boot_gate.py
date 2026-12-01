@@ -1,10 +1,10 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@8ff78435ea13/90999f66c150 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@8ff78435ea13/4345bbf3ebf8 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
-TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/90999f66c150 (enforcement) — the
+TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/4345bbf3ebf8 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
-TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/90999f66c150 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/4345bbf3ebf8 (derivation) — the
     known-broken manifest's semantics (expected-fail vs must-pass) are applied here.
 
 The ordered, halt-on-failure check that a freshly-built environment can boot from
@@ -418,10 +418,12 @@ class Command(BaseCommand):
                 f"collector '{key}' did not reach a terminal state within {self._collector_timeout}s "
                 f"(status={job.status}) after {performed} drained execution(s) — delivery hang."
             )
-        if job.status != RunStatus.COMPLETE.value:
+        if job.status != RunStatus.COMPLETE.value or job.conclusion != "complete":
+            report = job.report or {}
+            errors = ((report.get("diagnostics") or {}).get("error") or {}).get("entries")
             raise GateStepFailed(
-                f"collector '{key}' ran through the real backend but ended {job.status}: "
-                f"failure={job.failure!r} summary={job.summary!r} errors={(job.results or {}).get('error')}"
+                f"collector '{key}' ran through the real backend but ended {job.status} / {job.conclusion} "
+                f"({job.conclusion_reason}): failure={job.failure!r} summary={report.get('summary')!r} errors={errors}"
             )
 
         imported = produced_batches(job_id)["imported"]

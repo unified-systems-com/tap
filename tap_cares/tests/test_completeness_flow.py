@@ -18,7 +18,7 @@ from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.runs import RunStatus
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
-from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import NotConfigurable, diagnostics, seed_test_configurations
 from tap_grid.completeness import completeness_of
 from tap_grid.models import Batch
 
@@ -32,10 +32,11 @@ def _doc() -> dict[str, Any]:
 class SurfaceCollector(NotConfigurable, CollectorBase):
     """Submits one GRIFT batch and says what it can about the surface it came from."""
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         started = timezone.now().isoformat()
-        self.submit_grift(_doc())
-        self.record_surface(
+        ctx.submit_grift(_doc())
+        ctx.record_surface(
             relation="repository.workflows",
             subject="repo:fixture",
             interval={"first": started, "last": timezone.now().isoformat()},
@@ -43,38 +44,41 @@ class SurfaceCollector(NotConfigurable, CollectorBase):
             enumeration_complete=True,
             source_consistent="unknown",
             admitted=True,
-            applied_batches=[batch_id for batch_id, _ in self._produced_batches],
+            applied_batches=[batch_id for batch_id, _ in ctx.produced_batches],
             reasons={"source_consistent": "fixture source makes no snapshot promise"},
         )
-        self.summary = "one surface, one batch"
+        ctx.report.set_summary("one surface, one batch")
 
 
 class SurfaceThenBoomCollector(SurfaceCollector):
     """Records its surface, then fails: the statement must still be recorded."""
 
-    def run(self) -> None:
-        super().run()
+    def run(self, ctx: Any) -> None:
+        super().run(ctx)
         raise RuntimeError("boom after the surface was recorded")
 
 
 class NoSurfacesCollector(NotConfigurable, CollectorBase):
     """Reads nothing and says so: a statement with zero surfaces, not no statement."""
 
-    def run(self) -> None:
-        self.declare_no_surfaces()
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.declare_no_surfaces()
 
 
 class SilentCollector(NotConfigurable, CollectorBase):
     """Never mentions completeness: no statement at all."""
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
 class ForeignBatchCollector(NotConfigurable, CollectorBase):
     """Cites a committed batch this run did not produce: refused, not applied."""
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         from tap_grid.batch import close_batch, create_batch
         from tap_grid.write_guard import unguarded_write
 
@@ -83,7 +87,7 @@ class ForeignBatchCollector(NotConfigurable, CollectorBase):
         # write hatch is reopened for this line only.
         with unguarded_write():
             foreign = close_batch(create_batch(source="somebody.else"))
-        self.record_surface(
+        ctx.record_surface(
             relation="repository.workflows",
             subject="repo:fixture",
             interval={"first": timezone.now().isoformat(), "last": timezone.now().isoformat()},
@@ -99,8 +103,9 @@ class ForeignBatchCollector(NotConfigurable, CollectorBase):
 class BadSurfaceCollector(NotConfigurable, CollectorBase):
     """Authors a derived field: the recorder refuses, the run still succeeds, nothing recorded."""
 
-    def run(self) -> None:
-        self.record_surface(relation="x", subject="y", applied=True)
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.record_surface(relation="x", subject="y", applied=True)
 
 
 def _register(key: str, cls: type[CollectorBase]) -> Collector:
@@ -192,8 +197,8 @@ class TestSurfaceStatementsReachTheRun:
     def test_a_failed_reconcile_phase_is_visible_on_the_job(
         self, isolate_collector_registry: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any
     ) -> None:
-        """The collection succeeded; the reconcile phase did not. The job stays SUCCESSFUL (the
-        evidence is good) but its results say the phase failed, and no verdict record exists
+        """The collection succeeded; the reconcile phase did not. The job stays complete (the
+        evidence is good) but its report says the phase failed, and no verdict record exists
         (Codex on PR# 653 - tap)."""
         from tap_grid.falsifiers import verdicts_of
 
@@ -205,7 +210,9 @@ class TestSurfaceStatementsReachTheRun:
             job = run_collection(_register("surface-reconcile-fails", SurfaceCollector))
         job.refresh_from_db()
         assert job.status == RunStatus.COMPLETE.value
-        assert any("reconcile phase failed" in line and "verb exploded" in line for line in job.results["error"])
+        (entry,) = [e for e in diagnostics(job, "error") if e["message_code"] == "RECONCILE_NOT_APPLIED"]
+        assert entry["message_data"]["error"] == "RuntimeError", "the class, never the text"
+        assert "verb exploded" not in str(job.report)
         assert verdicts_of(_lifecycle_batch(job)) is None
         assert any("[5bd1]" in rec.message for rec in caplog.records)
 
@@ -244,13 +251,14 @@ class TestWithTheWriteGuardOn:
         lifecycle = _lifecycle_batch(job)
         assert completeness_of(lifecycle) is not None
         assert candidates_of(lifecycle) is not None
-        codes = {entry["message_code"] for entry in job.results["error"]}
-        assert not codes & {"COMPLETENESS_NOT_RECORDED", "CANDIDATES_NOT_RECORDED"}, job.results["error"]
+        assert job.report["pointers"]["completeness"] == "recorded"
+        assert job.report["pointers"]["candidates"] == "recorded"
 
     def test_a_refused_statement_is_recorded_on_the_job(self, isolate_collector_registry: Any) -> None:
         job = run_collection(self._register("guarded-bad", BadSurfaceCollector))
         job.refresh_from_db()
         assert job.status == RunStatus.COMPLETE.value, "a refused statement never fails the run"
         assert completeness_of(_lifecycle_batch(job)) is None
-        (entry,) = [e for e in job.results["error"] if e["message_code"] == "COMPLETENESS_NOT_RECORDED"]
-        assert entry["message_data"]["error"] == "derived_not_authored"
+        # The report points at the refusal and copies none of the statement (req-tap-cares-run-report-pointers-2).
+        assert job.report["pointers"]["completeness"] == "not_recorded"
+        assert job.report["pointers"]["completeness_error"] == "derived_not_authored"

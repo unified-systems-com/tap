@@ -467,10 +467,10 @@ class TestWorkerFailure:
         assert _fire_status(sched) == ["TRIGGERED", "TRIGGERED"]
 
     @pytest.mark.parametrize(
-        ("script", "status", "outcome"),
+        ("script", "conclusion", "outcome"),
         [
             ([{"send": "u", "answer": "refused", "status": 401}], "failed", "refused"),
-            ([{"send": "u", "answer": "partial", "accepted": 9, "rejected": 1}], "failed", "partial"),
+            ([{"send": "u", "answer": "partial", "accepted": 9, "rejected": 1}], "partial", "partial"),
             ([{"send": "u", "answer": "unknown"}, {"send": "u", "answer": "delivered"}], "failed", "unknown"),
             (
                 [{"send": "u", "answer": "unknown"}, {"send": "u", "answer": "delivered"}, {"conclude": "delivered"}],
@@ -479,13 +479,14 @@ class TestWorkerFailure:
             ),
         ],
     )
-    def test_scheduled_run_outcomes(self, world, queue, script, status, outcome):
+    def test_scheduled_run_outcomes(self, world, queue, script, conclusion, outcome):
+        """A normal return closes `complete`; the delivery is the conclusion (req-tap-cares-run-conclusion-8)."""
         config = _armed(world, script)
         schedule(config)
         tick(0)
         Worker("w1").run_next(queue)
         job = emissions_of(config)[0]
-        assert (job.status, job.outcome) == (status, outcome)
+        assert (job.status, job.conclusion, job.outcome) == ("complete", conclusion, outcome)
 
 
 # ---------------------------------------------------------------------------

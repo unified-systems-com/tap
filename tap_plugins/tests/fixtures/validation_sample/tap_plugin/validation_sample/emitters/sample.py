@@ -35,4 +35,6 @@ class SampleEmitter(EmitterBase):
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
 
     def emit(self, ctx: Any) -> None:
-        return None
+        # It sends to no destination, and says so (req-tap-cares-run-conclusion-2).
+        ctx.report.declare_no_scopes()
+        ctx.report.set_summary("validation_sample no-op emitter: nothing sent.")

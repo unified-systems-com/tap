@@ -26,6 +26,39 @@ class RunStatus(models.TextChoices):
 TERMINAL_RUN_STATUSES = (RunStatus.COMPLETE, RunStatus.FAILED, RunStatus.ABANDONED)
 
 
+class RunConclusion(models.TextChoices):
+    """Did the run do what it was asked to do (req-tap-cares-run-conclusion-1). Empty while running."""
+
+    COMPLETE = "complete", "Complete"
+    PARTIAL = "partial", "Partial"
+    FAILED = "failed", "Failed"
+
+
+# Which conclusions each terminal status allows (req-tap-cares-run-conclusion, the status table).
+ALLOWED_CONCLUSIONS: dict[str, tuple[str, ...]] = {
+    RunStatus.RUNNING.value: ("",),
+    RunStatus.COMPLETE.value: (RunConclusion.COMPLETE.value, RunConclusion.PARTIAL.value, RunConclusion.FAILED.value),
+    RunStatus.FAILED.value: (RunConclusion.FAILED.value,),
+    RunStatus.ABANDONED.value: (RunConclusion.FAILED.value,),
+}
+
+
+def conclusion_problem(status: str, conclusion: str, reason: str) -> str:
+    """Why this (status, conclusion, conclusion_reason) may not be stored, or ""."""
+    allowed = ALLOWED_CONCLUSIONS.get(status)
+    if allowed is None:
+        return f"status {status!r} is not a run status"
+    if conclusion not in allowed:
+        return f"a {status} run takes conclusion {allowed}, not {conclusion!r}"
+    if conclusion == RunConclusion.COMPLETE.value and reason:
+        return "a complete conclusion carries no conclusion_reason"
+    if conclusion in (RunConclusion.PARTIAL.value, RunConclusion.FAILED.value) and not reason:
+        return f"a {conclusion} conclusion needs a conclusion_reason"
+    if status == RunStatus.RUNNING.value and reason:
+        return "a running run has no conclusion_reason"
+    return ""
+
+
 class ClosedBy(models.TextChoices):
     RUN = "run", "The run"
     MOP_UP = "mop_up", "The mop-up"
@@ -64,12 +97,16 @@ RUN_FIELD_CRUD_SCHEMA: dict[str, dict[str, Any]] = {
     "cleanup_task_id": {"type": "string"},
     "cleanup_started_at": {"type": ["string", "null"], "format": "date-time"},
     "cleanup_failure": {"type": "string"},
+    "conclusion": {"type": "string", "enum": ["", *(c.value for c in RunConclusion)]},
+    "conclusion_reason": {"type": "string", "maxLength": 64},
+    "report": {"type": "object"},
 }
 
 RUN_FIELD_VALIDATION_SCHEMA: dict[str, dict[str, Any]] = {
     "status": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["status"]},
     "closed_by": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["closed_by"]},
     "cleanup_status": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["cleanup_status"]},
+    "conclusion": {"validation": "jsonschema", "schema": RUN_FIELD_CRUD_SCHEMA["conclusion"]},
 }
 
 
@@ -105,6 +142,11 @@ class RunMixin(models.Model):
     cleanup_task_id = models.CharField(max_length=128, blank=True, default="")
     cleanup_started_at = models.DateTimeField(null=True, blank=True)
     cleanup_failure = models.TextField(blank=True, default="")
+    # How the run went (req-tap-cares-run-report, -conclusion): written by core in the close, in the
+    # same row update as the terminal status, and empty while the run is running.
+    conclusion = models.CharField(max_length=16, blank=True, default="", db_index=True)
+    conclusion_reason = models.CharField(max_length=64, blank=True, default="")
+    report = models.JSONField(default=dict, blank=True)
 
     class Meta:
         abstract = True
@@ -141,4 +183,25 @@ def refuse_foreign_self_owner(sender: Any, instance: Any, **kwargs: Any) -> None
                     "EmissionJob own themselves (req-tap-cares-run-node-5)"
                 ]
             }
+        )
+
+
+def refuse_bad_conclusion(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """A `pre_save` check on every run row (req-tap-cares-run-conclusion-1, req-tap-cares-run-report-1).
+
+    The conclusion takes only the combinations the status table allows, `conclusion_reason` is
+    required for `partial` and `failed` and refused for `complete`, and a run still `running`
+    carries no conclusion and no report: both are written in the close.
+    """
+    del sender, kwargs
+    if not isinstance(instance, RunMixin):
+        return
+    from django.core.exceptions import ValidationError
+
+    problem = conclusion_problem(instance.status, instance.conclusion or "", instance.conclusion_reason or "")
+    if problem:
+        raise ValidationError({"conclusion": [f"{problem} (req-tap-cares-run-conclusion-1)"]})
+    if instance.status == RunStatus.RUNNING.value and instance.report:
+        raise ValidationError(
+            {"report": ["a run's report is written in its close, never while it is running (req-tap-cares-run-report-1)"]}
         )

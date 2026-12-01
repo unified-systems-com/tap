@@ -226,7 +226,7 @@ class Emitter(BaseModel):
 
 
 def _empty_results_dict() -> dict[str, list]:
-    """Default for `CollectionJob.results`.
+    """Default the dropped `CollectionJob.results` had; kept because the baseline migration names it.
 
     Module-level callable so Django migrations can import it by path. Returns a
     fresh dict per call (mutable defaults must never be shared).
@@ -298,7 +298,9 @@ class CollectionJob(BaseModel, RunMixin):
     # 3: the run record (req-tap-cares-runconfig-traceability; req-tap-cares-collector-version).
     # 4: the run convention (req-tap-cares-run-collection-job): RunMixin's fields and states replace
     # READY / RUNNING / SUCCESSFUL / FAILED; `task_started_at` records the task's start.
-    MODEL_VERSION: ClassVar[int] = 4
+    # 5: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and `report`
+    # on RunMixin; `summary` and `results` move into the report and are dropped.
+    MODEL_VERSION: ClassVar[int] = 5
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
@@ -316,7 +318,6 @@ class CollectionJob(BaseModel, RunMixin):
         # at create by run_collection; not patched after.
         "run_mode": {"type": "string", "enum": [m.value for m in CollectionJobRunMode]},
         "task_result_id": {"type": "string"},
-        "summary": {"type": "string"},
         # Manual run provenance — req-tap-cares-collector-job-model-21.
         # Scheduler-triggered runs leave both at defaults; the inbound
         # TRIGGERED_JOB edge from ScheduleFire is the scheduler-trigger record.
@@ -328,13 +329,10 @@ class CollectionJob(BaseModel, RunMixin):
         # service-layer patch path; Django's DateTimeField parses them on save.
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
         "task_started_at": {"type": ["string", "null"], "format": "date-time"},
-        # Accumulator — written once at terminal state by the task body from
-        # the collector instance's self.results. (Produced batches are a graph
-        # relationship: CollectionJob --PRODUCED_BATCH--> Batch, not a field.)
-        "results": {"type": "object"},
         # Phase-1 self-test result, written once at terminal state by the
         # task body from the CollectorSelfTestResult (sole-writer invariant,
-        # req-tap-cares-collector-self-test-2). Distinct from `results`.
+        # req-tap-cares-collector-self-test-2). How the run went is RunMixin's `report`
+        # (req-tap-cares-run-report); produced batches are PRODUCED_BATCH edges, not a field.
         "self_test": {"type": "object"},
         # The four-part run record (req-tap-cares-runconfig-traceability). run_collection writes
         # the configuration id and the idempotency key with the admitted job; the task body binds
@@ -365,10 +363,6 @@ class CollectionJob(BaseModel, RunMixin):
             "validation": "jsonschema",
             "schema": {"type": "string", "maxLength": 128},
         },
-        "summary": {
-            "validation": "jsonschema",
-            "schema": {"type": "string", "maxLength": 2048},
-        },
         "manual_run_source": {
             "validation": "jsonschema",
             "schema": {"type": "string", "maxLength": 255},
@@ -384,7 +378,6 @@ class CollectionJob(BaseModel, RunMixin):
         db_index=True,
     )
     task_result_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
-    summary = models.CharField(max_length=2048, blank=True, default="")
     manual_run = models.BooleanField(default=False, db_index=True)
     manual_run_source = models.CharField(max_length=255, blank=True, default="")
     enqueued_at = models.DateTimeField(null=True, blank=True)
@@ -395,14 +388,11 @@ class CollectionJob(BaseModel, RunMixin):
     # produced batch, with a `disposition` ∈ {imported, skipped} property
     # (req-grid-edge-produced-batch / req-tap-cares-collector-grift-import-6).
     # Read them via tap_grid.batch.produced_batches(job.entity_id).
-    # Structured per-event log for this run; appended by tap_cares.results
-    # record_info / record_warn / record_error helpers. Pinned shape lives at
-    # tap_cares/schemas/collection_job_results.schema.json. Per
-    # req-tap-cares-collector-job-model-9 through -16.
-    results = models.JSONField(default=_empty_results_dict, blank=True)
+    # How the run went (its summary and diagnostics) is RunMixin's `report`, sealed by core at the
+    # close (req-tap-cares-run-report); `summary` and `results` moved into it.
     # Phase-1 self-test result (CollectorSelfTestResult.to_dict()), written
     # once at terminal state by the run-task body. Empty {} until phase 1
-    # runs. Kept distinct from `results` so readiness stays queryable on its
+    # runs. Kept distinct from the report so readiness stays queryable on its
     # own: latest readiness for a collector = the most recent CollectionJob's
     # self_test. Per req-tap-cares-collector-self-test-2; redaction-safe per
     # req-tap-cares-collector-self-test-13.
@@ -495,6 +485,9 @@ class EmissionJob(BaseModel, RunMixin):
     """
 
     ENTITY_TYPE: ClassVar[str] = "emission_job"
+    # Version 2: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and
+    # `report` on RunMixin, and a normal return closes `complete` with the delivery in the conclusion.
+    MODEL_VERSION: ClassVar[int] = 2
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Emission Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (

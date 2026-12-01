@@ -39,6 +39,7 @@ from tap_cares.models import (
     Collector,
 )
 from tap_cares.registry import get_collector
+from tap_cares.run_report import core_report
 from tap_cares.runs import TERMINAL_RUN_STATUSES, ClosedBy, RunStatus
 from tap_cares.tasks import run_collector
 from tap_grid.batch import close_batch, create_batch, fail_batch
@@ -520,7 +521,7 @@ def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
             authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.collector.seal_lifecycle_batch"),
         ):
             if job.status != RunStatus.COMPLETE.value:
-                fail_batch(batch, job.failure or job.summary or f"Collection job {job.status}.")
+                fail_batch(batch, job.failure or f"Collection job {job.status}.")
             else:
                 close_batch(batch)
     except Exception:
@@ -699,7 +700,21 @@ def run_collection(
                         "closed_by": ClosedBy.RUN.value,
                         "failure_kind": OVERLAP_REFUSED,
                         "failure": refusal.summary(),
-                        "summary": refusal.summary()[:2048],
+                        # A core-only ending: no component code ran (req-tap-cares-run-report).
+                        "conclusion": "failed",
+                        "conclusion_reason": OVERLAP_REFUSED,
+                        "report": core_report(
+                            summary=refusal.summary(),
+                            diagnostics=[
+                                (
+                                    "warn",
+                                    "c8a1",
+                                    "RUN_REFUSED_AT_LIMIT",
+                                    "The run was refused at its configuration's concurrency limit and never queued.",
+                                    {"blocked_by_job_id": str(refusal.blocking_job_id)},
+                                )
+                            ],
+                        ),
                         "refusal_reason": OVERLAP_REFUSED,
                         "blocked_by_job_id": str(refusal.blocking_job_id),
                     }
@@ -772,7 +787,9 @@ def fire_collector_and_await(
     Boot-agnostic: it inherits the ambient actor context the caller bound (the
     trigger gate checks that actor; the collection itself swaps to
     `tap_cares.collector` inside `run_collection`). Returns `(succeeded, job)` —
-    `succeeded` is True iff the job reached `complete` within `timeout_seconds`.
+    `succeeded` is True iff the job closed `complete` and concluded `complete` within `timeout_seconds`:
+    a run that finished its code but concluded `partial` or `failed` is not a good run
+    (req-tap-cares-run-conclusion).
     """
     job = run_collection(
         collector,
@@ -793,7 +810,7 @@ def fire_collector_and_await(
             return False, job
         time.sleep(poll_interval_seconds)
 
-    return job.status == RunStatus.COMPLETE.value, job
+    return job.status == RunStatus.COMPLETE.value and job.conclusion == "complete", job
 
 
 # Scheduler gateway ops live in the scheduler submodule (they carry a large body of

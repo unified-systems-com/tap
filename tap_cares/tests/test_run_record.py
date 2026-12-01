@@ -18,7 +18,7 @@ from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.run_record import RunConfigurationSelectionError, source_hash
 from tap_cares.runs import RunStatus
 from tap_cares.services import create_run_configuration, run_collection, update_run_configuration
-from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import NotConfigurable, report_summary, seed_test_configurations
 
 SCOPE = "tap_cares.tests.runrecord"
 SCHEMA: dict[str, Any] = {
@@ -39,12 +39,14 @@ class Regional(CollectorBase):
     COLLECTOR_VERSION: ClassVar[int] = 4
     SECRET_KINDS: ClassVar[dict[str, Any]] = {"test_token": {"type": "object", "required": ["token"]}}
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         SEEN.append(self.config)
 
 
 class Fixed(NotConfigurable, CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         SEEN.append(self.config)
 
 
@@ -56,7 +58,8 @@ class NoKinds(CollectorBase):
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
@@ -106,7 +109,7 @@ class TestSelection:
 
     def test_one_configuration_is_used(self, collectors):
         job = run_collection(collectors["fixed"])
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         assert job.run_configuration_id is not None
 
     def test_no_configuration_refused_before_any_write(self, collectors):
@@ -121,7 +124,7 @@ class TestSelection:
             run_collection(collectors["regional"])
         job = run_collection(collectors["regional"], run_configuration=b)
         assert job.run_configuration_id == b.entity_id
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         assert a.entity_id != b.entity_id
 
     def test_another_components_configuration_refused(self, collectors):
@@ -138,7 +141,7 @@ class TestPinAndDelivery:
         cfg = _config("regional", ["us-east-1"])
         update_run_configuration(cfg.entity_id, settings={"regions": ["eu-west-1"]})  # the revision to run
         job = run_collection(collectors["regional"])
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         [received] = SEEN
         assert received.settings == {"regions": ["eu-west-1"]}
         assert (received.run_configuration_entity_id, received.run_configuration_version) == (cfg.entity_id, 2)
@@ -181,7 +184,7 @@ class TestCodeIdentity:
     def test_an_inherited_version_is_not_recorded(self, collectors):
         _config("child", ["a"])
         job = run_collection(collectors["child"])
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         assert job.collector_version is None
 
     def test_an_unreadable_source_leaves_the_hash_empty(self):
@@ -207,7 +210,8 @@ class TestCodeIdentity:
 
 
 class NoOverlap(NotConfigurable, CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         SEEN.append(self.config)
 
 
@@ -217,7 +221,8 @@ class Capped(CollectorBase):
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         SEEN.append(self.config)
 
 
@@ -258,7 +263,7 @@ class TestAdmission:
         assert (job.status, job.refusal_reason, job.blocked_by_job_id) == ("failed", "overlap_refused", blocker)
         assert job.run_configuration_id == cfg.entity_id and job.run_configuration_history_id is None
         assert job.task_result_id == "" and SEEN == []  # nothing enqueued, no component code ran
-        assert str(blocker) in job.summary
+        assert str(blocker) in report_summary(job)
 
     def test_a_finished_run_does_not_block(self, admission):
         first = run_collection(admission["nooverlap"])
@@ -271,7 +276,7 @@ class TestAdmission:
         blocker = _live_run(a.entity_id)
         job = run_collection(admission["capped"], run_configuration=b)
         assert (job.refusal_reason, job.blocked_by_job_id) == ("overlap_refused", blocker)
-        assert "another of this collector's configurations" in job.summary
+        assert "another of this collector's configurations" in report_summary(job)
 
     def test_overlap_within_allowed_until_the_cap(self, admission):
         cfg = create_run_configuration(
@@ -282,7 +287,7 @@ class TestAdmission:
         assert admitted.status == "complete" and admitted.refusal_reason == ""
         _live_run(cfg.entity_id)
         refused = run_collection(admission["capped"])
-        assert refused.refusal_reason == "overlap_refused" and "max_concurrent_runs" in refused.summary
+        assert refused.refusal_reason == "overlap_refused" and "max_concurrent_runs" in report_summary(refused)
 
     def test_the_same_idempotency_key_returns_the_same_run(self, admission):
         first = run_collection(admission["nooverlap"], idempotency_key="click-1")
@@ -316,8 +321,9 @@ def _stamp_document(batch_id: str, metadata: dict[str, Any] | None = None) -> di
 class Imports(NotConfigurable, CollectorBase):
     COLLECTOR_VERSION: ClassVar[int] = 2
 
-    def run(self) -> None:
-        self.submit_grift(_stamp_document(STAMP_BATCH["id"], STAMP_BATCH.get("metadata")))
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.submit_grift(_stamp_document(STAMP_BATCH["id"], STAMP_BATCH.get("metadata")))
 
 
 @pytest.fixture
@@ -338,7 +344,7 @@ class TestBatchStamp:
         STAMP_BATCH.clear()
         STAMP_BATCH.update(id=str(uuid.uuid7()), metadata={"note": "kept"})
         job = run_collection(importer)
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         meta = Batch.objects.get(entity_id=STAMP_BATCH["id"]).metadata
         assert meta["note"] == "kept"
         assert meta["run_configuration"] == {
@@ -368,7 +374,7 @@ class TestBatchStamp:
         STAMP_BATCH.update(id=str(uuid.uuid7()), metadata={"collector": {"registry_key": "someone-else"}})
         job = run_collection(importer)
         assert job.status == RunStatus.FAILED
-        assert "core writes for every run" in job.summary
+        assert "core writes for every run" in report_summary(job)
         assert not Batch.objects.filter(entity_id=STAMP_BATCH["id"]).exists()
 
 
@@ -398,7 +404,7 @@ class TestSeries:
         first = run_collection(collectors["regional"])
         update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:account_b")
         second = run_collection(collectors["regional"])
-        assert second.status == RunStatus.COMPLETE, second.summary
+        assert second.status == RunStatus.COMPLETE, report_summary(second)
         assert self._previous(collectors["regional"], second) is None
         third = run_collection(collectors["regional"])
         assert self._previous(collectors["regional"], third) == second.entity_id
@@ -411,8 +417,9 @@ class RegionalImports(CollectorBase):
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
 
-    def run(self) -> None:
-        self.submit_grift(_stamp_document(STAMP_BATCH["id"]))
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.submit_grift(_stamp_document(STAMP_BATCH["id"]))
 
 
 @pytest.mark.django_db(transaction=True)
@@ -430,7 +437,7 @@ class TestObservedByOtherConfigurations:
         STAMP_BATCH.clear()
         STAMP_BATCH.update(id=str(uuid.uuid7()))
         job = run_collection(collector, run_configuration=b)
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         node = uuid.uuid5(uuid.NAMESPACE_URL, f"produced-batch-claims/{STAMP_BATCH['id']}")
         assert observed_by_other_configurations(a.entity_id)([node]) == {node}
         assert observed_by_other_configurations(b.entity_id)([node]) == set()
@@ -463,7 +470,7 @@ class TestMigrationAtStart:
         monkeypatch.setattr(Regional, "CONFIG_SCHEMA_VERSION", 2)
         monkeypatch.setattr(Regional, "CONFIG_MIGRATIONS", {2: _regions_to_zones}, raising=False)
         job = run_collection(collectors["regional"])
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         stored = RunConfiguration.objects.get(entity_id=cfg.entity_id)
         assert (stored.settings, stored.schema_version, stored.schema_id) == (
             {"zones": ["us-east-1"]},
@@ -484,7 +491,7 @@ class TestMigrationAtStart:
         monkeypatch.setattr(Regional, "CONFIG_SCHEMA_VERSION", 2)
         monkeypatch.setattr(Regional, "CONFIG_MIGRATIONS", {2: lambda s: {"zones": []}}, raising=False)
         job = run_collection(collectors["regional"])
-        assert job.status == RunStatus.FAILED and "misconfigured" in job.summary
+        assert job.status == RunStatus.FAILED and "misconfigured" in report_summary(job)
         assert SEEN == []
         assert RunConfiguration.objects.get(entity_id=cfg.entity_id).settings == {"regions": ["us-east-1"]}
 
@@ -492,7 +499,7 @@ class TestMigrationAtStart:
         cfg = self._at_v1(collectors)
         RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(schema_version=9)  # type: ignore[misc]
         job = run_collection(collectors["regional"])
-        assert job.status == RunStatus.FAILED and "newer than" in job.summary
+        assert job.status == RunStatus.FAILED and "newer than" in report_summary(job)
         assert RunConfiguration.objects.get(entity_id=cfg.entity_id).schema_version == 9
 
     def test_a_migration_from_a_stale_revision_cannot_overwrite_an_edit(self, collectors):
@@ -533,11 +540,12 @@ class TestReadinessTakesTheConfiguration:
         create_run_configuration(component=f"{SCOPE}:checks", name="c", settings={"regions": ["ap-south-1"]})
         SEEN_SELF_TEST.clear()
         job = run_collection(cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:checks")))
-        assert job.status == RunStatus.COMPLETE, job.summary
+        assert job.status == RunStatus.COMPLETE, report_summary(job)
         [hooked] = SEEN_SELF_TEST
         assert hooked == SEEN[-1] and hooked.settings == {"regions": ["ap-south-1"]}
 
     @pytest.mark.spec("req-tap-cares-runconfig-self-test-2")
+    @pytest.mark.spec("req-tap-cares-run-report-10")
     def test_a_bad_configuration_ends_misconfigured_without_calling_the_hook(self, collectors):
         register_collector(key="checks2", cls=ChecksItsSettings, scope=SCOPE, name="rr checks2", description="hook")
         reconcile_collector_nodes()
@@ -545,9 +553,13 @@ class TestReadinessTakesTheConfiguration:
         RunConfiguration.objects.filter(entity_id=cfg.entity_id).update(settings={"regions": []})  # type: ignore[misc]
         SEEN_SELF_TEST.clear()
         job = run_collection(cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:checks2")))
-        assert job.status == RunStatus.FAILED and job.summary.startswith("misconfigured")
+        assert job.status == RunStatus.FAILED and report_summary(job).startswith("misconfigured")
         assert job.self_test["checks"][0]["code"] == "RUN_CONFIGURATION_INVALID"
         assert SEEN_SELF_TEST == []
+        # A core-only ending (req-tap-cares-run-report-10): misconfigured, never scopes_undeclared.
+        assert (job.conclusion, job.conclusion_reason) == ("failed", "misconfigured")
+        assert job.report["scopes_declared"] == "core"
+        assert [e["message_code"] for e in job.report["diagnostics"]["error"]["entries"]] == ["RUN_CONFIGURATION_INVALID"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -576,14 +588,14 @@ class TestCredential:
         cfg = _config("regional", ["a"])
         update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:not_provisioned")
         job = run_collection(collectors["regional"])
-        assert job.status == RunStatus.FAILED and "not loaded" in job.summary
+        assert job.status == RunStatus.FAILED and "not loaded" in report_summary(job)
         assert job.self_test["checks"][0]["code"] == "RUN_CONFIGURATION_INVALID" and SEEN == []
 
     def test_an_envelope_failing_its_kinds_schema_is_refused_at_run_start(self, collectors, envelopes):
         cfg = _config("regional", ["a"])
         update_run_configuration(cfg.entity_id, secret_ref=f"{SCOPE}:bad_data")
         job = run_collection(collectors["regional"])
-        assert job.status == RunStatus.FAILED and "schema" in job.summary
+        assert job.status == RunStatus.FAILED and "schema" in report_summary(job)
 
     def test_two_configurations_run_with_their_own_envelopes(self, collectors, envelopes):
         """-credential-3."""
@@ -602,8 +614,9 @@ ACCOUNT: dict[str, str] = {}
 
 
 class VerifiesAccount(Regional):
-    def run(self) -> None:
-        self.confirm_account(ACCOUNT["reached"])
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.confirm_account(ACCOUNT["reached"])
         SEEN.append(self.config)
 
 
@@ -622,11 +635,11 @@ class TestAccountIdentity:
         )
         ACCOUNT["reached"] = "123456789012"
         first = run_collection(collector)
-        assert first.status == RunStatus.COMPLETE, first.summary
+        assert first.status == RunStatus.COMPLETE, report_summary(first)
         lifecycle = Batch.objects.get(entity_id=first.entity.last_changed_batch_id)
         assert lifecycle.metadata["run_configuration"]["account_identity"] == "123456789012"
         assert run_collection(collector).status == RunStatus.COMPLETE  # rotated, same account
         ACCOUNT["reached"] = "999999999999"
         moved = run_collection(collector)
-        assert moved.status == RunStatus.FAILED and "misconfigured" in moved.summary
-        assert "123456789012" in moved.summary
+        assert moved.status == RunStatus.FAILED and "misconfigured" in report_summary(moved)
+        assert "123456789012" in report_summary(moved)

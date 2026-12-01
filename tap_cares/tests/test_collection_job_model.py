@@ -15,6 +15,7 @@ import pytest
 from django.core.exceptions import ValidationError
 
 from tap_cares.models import CollectionJob, Collector
+from tap_cares.tests.fakes import report_summary
 from tap_grid.dimension_names import view
 
 
@@ -156,7 +157,12 @@ class TestStatusDisplay:
         ],
     )
     def test_get_status_display_returns_title_label(self, stored, expected):
-        j = CollectionJob.objects.create(**_job_kwargs(status=stored))
+        # A terminal row carries its conclusion (req-tap-cares-run-conclusion-1).
+        closed = {} if stored == "running" else {
+            "conclusion": "complete" if stored == "complete" else "failed",
+            "conclusion_reason": "" if stored == "complete" else "error",
+        }
+        j = CollectionJob.objects.create(**_job_kwargs(status=stored), **closed)
         assert j.get_status_display() == expected
 
     def test_status_display_property_matches_django_helper(self):
@@ -201,20 +207,17 @@ class TestTaskResultId:
 
 
 @pytest.mark.django_db
-class TestSummary:
-    def test_default_is_empty_string(self):
+class TestSummaryLivesInTheReport:
+    """`summary` and `results` moved into the run report (req-tap-cares-run-report); the job has neither."""
+
+    def test_no_summary_or_results_field(self):
+        names = {f.name for f in CollectionJob._meta.get_fields()}
+        assert "summary" not in names and "results" not in names
+        assert {"conclusion", "conclusion_reason", "report"} <= names
+
+    def test_a_running_job_has_an_empty_report(self):
         j = CollectionJob.objects.create(**_job_kwargs())
-        assert j.summary == ""
-
-    def test_under_cap_accepted(self):
-        j = CollectionJob(**_job_kwargs(summary="imported 7 indicators"))
-        j.full_validate()
-
-    def test_over_cap_rejected(self):
-        j = CollectionJob(**_job_kwargs(summary="x" * 2049))
-        with pytest.raises(ValidationError) as exc_info:
-            j.full_validate()
-        assert "summary" in exc_info.value.message_dict
+        assert j.report == {} and report_summary(j) == ""
 
 
 # ---------------------------------------------------------------------------

@@ -366,20 +366,22 @@ class TestTheVerb:
 class TestTheRunRecord:
     @SPEC[8]
     def test_a_collector_run_names_each_skip_by_event_id(self) -> None:
+
         from tap_cares.collectors.base import CollectorBase
+        from tap_cares.run_context import CollectionContext
         from tap_cares.tests.fakes import fake_config
 
         class _Collector(CollectorBase):
-            def run(self) -> None:  # pragma: no cover - submit_grift is called directly
+            def run(self, ctx: Any) -> None:  # pragma: no cover - submit_grift is called on the context directly
                 raise NotImplementedError
 
-        collector = _Collector(fake_config())
+        ctx = CollectionContext(fake_config(), collector_class=_Collector, registry_key="")
         ids = _seed("target")
-        result = collector.submit_grift(
+        result = ctx.submit_grift(
             _doc(edges=[_edge(from_key=_key("nobody"), to_entity_id=ids["target"])]), dangling_edge_mode="permissive"
         )
         (event,) = _skip_events()
-        (warn,) = [w for w in collector.results["warn"] if w["message_code"] == "GRIFT_EDGES_SKIPPED"]
+        (warn,) = [w for w in ctx.report.entries("warn") if w["message_code"] == "GRIFT_EDGES_SKIPPED"]
         assert warn["message_data"]["count"] == 1
         assert warn["message_data"]["skips"][0]["event_id"] == str(event.id)
         assert result.imported_batches[0].skips[0]["event_id"] == str(event.id)

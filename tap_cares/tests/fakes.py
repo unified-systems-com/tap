@@ -29,22 +29,23 @@ class HappyCollector(NotConfigurable, CollectorBase):
 
     runs: ClassVar[list[str]] = []
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         HappyCollector.runs.append(str(self.config.collection_job_entity_id))
 
 
 class BoomCollector(NotConfigurable, CollectorBase):
     """A collector whose run() always raises."""
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
         raise RuntimeError("boom from BoomCollector")
 
 
 class _UnregisteredCollector(NotConfigurable, CollectorBase):
     """A collector class that is intentionally never registered."""
 
-    def run(self) -> None:
-        return None
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
 
 
 def seed_test_configurations() -> list[uuid.UUID]:
@@ -139,3 +140,21 @@ EMITTER_CONFIG_SCHEMA = {
     "properties": {"channel": {"type": "string", "minLength": 1, "title": "Channel"}},
     "additionalProperties": False,
 }
+
+
+# --- Reading a run's sealed report (req-tap-cares-run-report) ------------------------------------
+
+
+def diagnostics(run: Any, level: str) -> list[dict[str, Any]]:
+    """The stored diagnostics of one level from a run's report."""
+    return list((((run.report or {}).get("diagnostics") or {}).get(level) or {}).get("entries", []))
+
+
+def codes(run: Any, level: str) -> list[str]:
+    """The message codes of one level's stored diagnostics, in order."""
+    return [entry["message_code"] for entry in diagnostics(run, level)]
+
+
+def report_summary(run: Any) -> str:
+    """The run's one-line summary, from its report."""
+    return str((run.report or {}).get("summary") or "")

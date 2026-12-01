@@ -31,7 +31,13 @@ from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.runs import RunStatus
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
-from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import (
+    BoomCollector,
+    HappyCollector,
+    NotConfigurable,
+    report_summary,
+    seed_test_configurations,
+)
 from tap_grid.batch import AUTO_BATCH_SOURCE
 from tap_grid.grift.upgrade import build_header
 from tap_grid.models import Batch, BatchStatus
@@ -70,8 +76,9 @@ def _batches_created_by(fn) -> list[Any]:
 class _GriftCollector(NotConfigurable, CollectorBase):
     """Imports one real GRIFT batch, so the separation claim is tested, not assumed."""
 
-    def run(self) -> None:
-        self.submit_grift(
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.submit_grift(
             _stated(
                 {
                     "metadata": {},
@@ -179,7 +186,7 @@ class TestFailedRun:
         assert job.status == RunStatus.FAILED
         batch = Batch.objects.get(source=LIFECYCLE_BATCH_SOURCE)
         assert batch.status == BatchStatus.FAILED
-        assert batch.error_message == job.summary
+        assert batch.error_message == report_summary(job)
 
     def test_a_failed_run_still_leaves_exactly_one_lifecycle_batch(self, isolate_collector_registry):
         col = _register_and_fetch("boom", BoomCollector)
@@ -241,7 +248,20 @@ def _job_in_its_own_lifecycle_batch(status: str) -> tuple[Any, str]:
     try:
         result = _create_node_internal(
             "collection_job",
-            {"name": f"Fixture run ({status})", "status": status, "run_mode": "full"},
+            {
+                "name": f"Fixture run ({status})",
+                "status": status,
+                "run_mode": "full",
+                # A closed run carries its conclusion (req-tap-cares-run-conclusion-1).
+                **(
+                    {}
+                    if status == "running"
+                    else {
+                        "conclusion": "complete" if status == "complete" else "failed",
+                        "conclusion_reason": "" if status == "complete" else "error",
+                    }
+                ),
+            },
         )
     finally:
         set_caller_context(prior)

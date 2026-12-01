@@ -1062,9 +1062,10 @@ class TestOurRunsHaveNoEventTime:
         job = CollectionJob.objects.create(name="event-time-39", description="", enqueued_at=_utc(2026, 11, 1))
         assert _four(job.entity_id) == (None, None, None, None)
         job.status = RunStatus.COMPLETE
+        job.conclusion = "complete"  # a closed run carries its conclusion (req-tap-cares-run-conclusion-1)
         job.started_at = _utc(2026, 11, 1, 0, 1)
         job.finished_at = _utc(2026, 11, 1, 0, 9)
-        job.save(update_fields=["status", "started_at", "finished_at"])
+        job.save(update_fields=["status", "conclusion", "started_at", "finished_at"])
         job.save()  # and a whole-row save
         assert _four(job.entity_id) == (None, None, None, None)
 

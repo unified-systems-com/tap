@@ -35,11 +35,11 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-abort-cleanup | [Abort Clean-Up Hook](#abort-clean-up-hook) | Proposed | Optional `on_abort(run)` on collectors and emitters, only after a recorded effect and refused if the code changed; dispatched through a pending-row outbox at the tick and at open; a lost dispatch is recovered, a hook that ran is never retried |
 | req-tap-cares-run-overlap | [Overlap Per Run Type](#overlap-per-run-type) | Proposed | A run of a collector or emitter takes its overlap from the component's declaration; any other run type: allowed by default, may refuse with a transaction-scoped advisory lock at open |
 | req-tap-cares-run-collection-job | [`CollectionJob` Adopts The Convention](#collectionjob-adopts-the-convention) | In Development | `CollectionJob` carries `RunMixin` like `EmissionJob`; one run model for collectors and emitters; READY folds into `running`; a clean cutover, not a dual-read |
-| req-tap-cares-run-report | [The Run Report](#the-run-report) | Proposed | One versioned JSON document on every run node, built by the component on a core-owned context and sealed and written by core at close; core reads nothing off the component instance |
-| req-tap-cares-run-conclusion | [Conclusion And Scopes](#conclusion-and-scopes) | Proposed | Typed `conclusion` (`complete`, `partial`, `failed`) beside the lifecycle `status`, with a required reason code; every declared scope ends with its own terminal status, and an unreported scope is a failed scope |
-| req-tap-cares-run-diagnostics | [Counts And Diagnostics](#counts-and-diagnostics) | Proposed | Authoritative counts by level and message code; diagnostics as the unified message object, kept as a capped sample with a truncation marker; the cap is set from measured runs with the owner's approval |
-| req-tap-cares-run-extensions | [Plugin Report Extensions](#plugin-report-extensions) | Proposed | A plugin extends the report with namespaced blocks (`<plugin_slug>.<name>`), each with its own `schema_version` and a registered pinned schema; plugins invent no run status fields of their own |
-| req-tap-cares-run-report-pointers | [What The Report Points To](#what-the-report-points-to) | Proposed | The completeness statement stays on the lifecycle batch, produced batches stay `PRODUCED_BATCH` edges, provenance stays on the owner job; the report points at them and copies none |
+| req-tap-cares-run-report | [The Run Report](#the-run-report) | In Development | One versioned JSON document on every run node, built by the component on a core-owned context and sealed and written by core at close; core reads nothing off the component instance |
+| req-tap-cares-run-conclusion | [Conclusion And Scopes](#conclusion-and-scopes) | In Development | Typed `conclusion` (`complete`, `partial`, `failed`) beside the lifecycle `status`, with a required reason code; every declared scope ends with its own terminal status, and an unreported scope is a failed scope |
+| req-tap-cares-run-diagnostics | [Counts And Diagnostics](#counts-and-diagnostics) | In Development | Authoritative counts by level and message code; diagnostics as the unified message object, kept as a capped sample with a truncation marker; the cap is set from measured runs with the owner's approval |
+| req-tap-cares-run-extensions | [Plugin Report Extensions](#plugin-report-extensions) | In Development | A plugin extends the report with namespaced blocks (`<plugin_slug>.<name>`), each with its own `schema_version` and a registered pinned schema; plugins invent no run status fields of their own |
+| req-tap-cares-run-report-pointers | [What The Report Points To](#what-the-report-points-to) | In Development | The completeness statement stays on the lifecycle batch, produced batches stay `PRODUCED_BATCH` edges, provenance stays on the owner job; the report points at them and copies none |
 | req-tap-cares-run-backlog | [Deferred Run Work](#deferred-run-work) | Backlog | Cooperative stop signal, retention of failed and abandoned runs, a non-authoritative progress stream |
 
 ## Plugin-Declared Run Nodes
@@ -352,7 +352,7 @@ Status: `In Development`
 ----
 RID: `req-tap-cares-run-report`
 
-Status: `Proposed`
+Status: `In Development`
 
 **The problem it replaces.** Before this requirement, core learned how a collector run went by reading attributes off the live collector instance after `run()` returned or raised: `summary`, `results`, `_surfaces`, `_surfaces_declared`, `_produced_batches` and `_account_identity`, in about fifteen `getattr` reads in `tap_cares/tasks.py`. Success or failure was decided only by whether `run()` raised, so a run that read half of what it was asked to read and said so in a warning was recorded `SUCCESSFUL`. Emitters already reported through a core-owned `EmissionContext`, but into fields of their own, so the two components described a run in two different shapes, and plugins with run nodes of their own (qualys's `QualysScanRun`) invented a third.
 
@@ -431,24 +431,24 @@ The self-test detail itself stays in the job's typed `self_test` field. The run 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-report-1 | Written In The Close, Once | Proposed | `report`, `conclusion` and `conclusion_reason` are written in the same conditional row update as the terminal `status`; no code path writes `report` while the run is `running` or after it closes, except the emitter's late-evidence re-seal of its delivery section. | |
-| req-tap-cares-run-report-2 | No Instance Introspection | Proposed | The collector and emitter task bodies read nothing from the component instance after construction: a guard test fails any `getattr`, `vars`, `__dict__` or attribute read on the instance in `tap_cares/tasks.py` and the emitter task other than calling `run` / `emit`. | Retires the ~15 `getattr` reads. |
-| req-tap-cares-run-report-3 | Survives A Raise | Proposed | A collector that records two warnings, finishes one scope and then raises leaves a report holding both warnings and the finished scope, with `status = failed` and `conclusion = failed`. | The context is core's, not the instance's. |
-| req-tap-cares-run-report-4 | Invalid Report Fails The Run | Proposed | A report that fails the pinned schema closes the run `failed` / `invalid_output` / `invalid_report`; the stored report holds core's `RUN_REPORT_INVALID` diagnostic naming the failing path and none of the offending value. | Explicit over silent. |
-| req-tap-cares-run-report-5 | Abandoned Runs Get A Report | Proposed | A run the mop-up abandons has a report with `conclusion = failed`, every visible declared scope `failed` / `run_abandoned`, and the `RUN_ABANDONED_NO_REPORT` diagnostic. | |
-| req-tap-cares-run-report-6 | Sanitized At Every Depth, Then Validated | Proposed | Every string in the report, at any depth, including `message_data` and extension `data`, passes key-name redaction and known-value masking before validation, and validation runs on the sanitized document. A test echoes the run's credential under an innocuous nested key in `message_data` and in an extension's `data`, and reads back the masked form. A second test registers a runtime-minted token with `mask_value`, places it under an innocuous key in `message_data`, and reads back the masked form. A third test uses an extension whose schema constrains that field's pattern, and observes the run closed `failed` / `invalid_report` with none of the component's report stored. | |
-| req-tap-cares-run-report-9 | No Retirement Without A Complete Conclusion | Proposed | For each of: a report invalid only because of one extension; a stated `failed` conclusion; a scope-derived `partial` conclusion. A run with would-be retirement targets closes with those targets live and unretired, and with its upserts committed and visible. A run concluding `complete` retires in the same transaction as its terminal write, and a forced failure of that write leaves no tombstone. | |
-| req-tap-cares-run-report-10 | Core-Only Endings | Proposed | A passing `self_test_only` run closes `complete` / `complete` with the `self_test:readiness` scope and `scopes_declared = core`; a non-runnable self-test, an invalid run configuration and an unloadable component class each close `failed`: the first with `not_ready`, the others with `misconfigured`, never `scopes_undeclared`. | |
-| req-tap-cares-run-report-11 | Reason Precedence | Proposed | A component that raises before declaring scopes closes `failed` / `error` with `scopes_declared = undeclared`; an abandoned run records `scopes_declared = lost`, distinct from a run that declared `none`. | |
+| req-tap-cares-run-report-1 | Written In The Close, Once | Implemented | `report`, `conclusion` and `conclusion_reason` are written in the same conditional row update as the terminal `status`; no code path writes `report` while the run is `running` or after it closes, except the emitter's late-evidence re-seal of its delivery section. | |
+| req-tap-cares-run-report-2 | No Instance Introspection | Implemented | The collector and emitter task bodies read nothing from the component instance after construction: a guard test fails any `getattr`, `vars`, `__dict__` or attribute read on the instance in `tap_cares/tasks.py` and the emitter task other than calling `run` / `emit`. | Retires the ~15 `getattr` reads. |
+| req-tap-cares-run-report-3 | Survives A Raise | Implemented | A collector that records two warnings, finishes one scope and then raises leaves a report holding both warnings and the finished scope, with `status = failed` and `conclusion = failed`. | The context is core's, not the instance's. |
+| req-tap-cares-run-report-4 | Invalid Report Fails The Run | Implemented | A report that fails the pinned schema closes the run `failed` / `invalid_output` / `invalid_report`; the stored report holds core's `RUN_REPORT_INVALID` diagnostic naming the failing path and none of the offending value. | Explicit over silent. |
+| req-tap-cares-run-report-5 | Abandoned Runs Get A Report | Implemented | A run the mop-up abandons has a report with `conclusion = failed`, every visible declared scope `failed` / `run_abandoned`, and the `RUN_ABANDONED_NO_REPORT` diagnostic. | |
+| req-tap-cares-run-report-6 | Sanitized At Every Depth, Then Validated | Implemented | Every string in the report, at any depth, including `message_data` and extension `data`, passes key-name redaction and known-value masking before validation, and validation runs on the sanitized document. A test echoes the run's credential under an innocuous nested key in `message_data` and in an extension's `data`, and reads back the masked form. A second test registers a runtime-minted token with `mask_value`, places it under an innocuous key in `message_data`, and reads back the masked form. A third test uses an extension whose schema constrains that field's pattern, and observes the run closed `failed` / `invalid_report` with none of the component's report stored. | |
+| req-tap-cares-run-report-9 | No Retirement Without A Complete Conclusion | In Development | For each of: a report invalid only because of one extension; a stated `failed` conclusion; a scope-derived `partial` conclusion. A run with would-be retirement targets closes with those targets live and unretired, and with its upserts committed and visible. A run concluding `complete` retires in the same transaction as its terminal write, and a forced failure of that write leaves no tombstone. | |
+| req-tap-cares-run-report-10 | Core-Only Endings | Implemented | A passing `self_test_only` run closes `complete` / `complete` with the `self_test:readiness` scope and `scopes_declared = core`; a non-runnable self-test, an invalid run configuration and an unloadable component class each close `failed`: the first with `not_ready`, the others with `misconfigured`, never `scopes_undeclared`. | |
+| req-tap-cares-run-report-11 | Reason Precedence | Implemented | A component that raises before declaring scopes closes `failed` / `error` with `scopes_declared = undeclared`; an abandoned run records `scopes_declared = lost`, distinct from a run that declared `none`. | |
 | req-tap-cares-run-report-12 | Late Evidence Amends One Scope | Proposed | A deadline-abandoned `EmissionJob` receives a late `delivered` answer. Its destination scope becomes `complete` with `amended_at` set. `status`, `conclusion`, `conclusion_reason`, the diagnostics including `RUN_ABANDONED_NO_REPORT`, the counts and the extensions are byte-identical to the sealed report. The amendment reads the persisted report under the job-row lock. | |
-| req-tap-cares-run-report-7 | Pinned And Versioned | Proposed | `tap_cares/schemas/run_report.schema.json` exists with every field described and `additionalProperties: false` outside `extensions`; every stored report carries `schema_version`. | |
+| req-tap-cares-run-report-7 | Pinned And Versioned | Implemented | `tap_cares/schemas/run_report.schema.json` exists with every field described and `additionalProperties: false` outside `extensions`; every stored report carries `schema_version`. | |
 | req-tap-cares-run-report-8 | Plugin Run Nodes Too | Proposed | A run opened with `open_run` closes with a sealed report built through its handle, under the same schema. | |
 
 ## Conclusion And Scopes
 ----
 RID: `req-tap-cares-run-conclusion`
 
-Status: `Proposed`
+Status: `In Development`
 
 **Two fields, two questions.** `status` answers "did the run's own code finish" (`req-tap-cares-run-lifecycle`, unchanged). `conclusion` answers "did the run do what it was asked to do": `complete`, `partial` or `failed`. The set is closed and small on purpose. The Kubernetes API conventions steer new status away from phase-style enums and toward conditions, because each added phase value breaks clients that switch on it (kubernetes#7856; Pod `phase` itself remains). GitHub's Checks API keeps `status` and `conclusion` apart for the same reason. Nuance goes in `conclusion_reason`, a machine code from an open list (core's codes below; a component documents its own in its spec), never in a new conclusion value.
 
@@ -487,27 +487,27 @@ A component's stated conclusion may be **worse** than the derived one (a collect
 
 The build adds a guard test that fails any comparison of an `EmissionJob` or `CollectionJob` `status` to `complete` that does not also read `conclusion`, except in the lifecycle code that writes it.
 
-Its delivery `outcome` stays its own typed field, and the destination scope's status must agree with it: `delivered`, or `not_sent` in a dry run, may be `complete`; `partial` is `partial`; `refused` and `unknown` are `failed` with the outcome as the reason. A disagreeing scope status is an invalid report. `delivery_conclusion` keeps its meaning; it sets `outcome`, and `outcome` constrains the scope.
+Its delivery `outcome` stays its own typed field, and the destination scope's status must agree with it: `delivered`, or `not_sent` in a dry run, may be `complete`; `partial` is `partial`; `refused` and `unknown` are `failed` with the outcome as the reason; `not_sent` outside a dry run (the emitter returned without a proceeding attempt) is `failed` / `not_sent`, the build's reading of a case the ruling did not name, open to the owner. A disagreeing scope status is an invalid report. An emitter that declared no scopes has no destination scope to check. `delivery_conclusion` keeps its meaning; it sets `outcome`, and `outcome` constrains the scope.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-conclusion-1 | Closed Conclusion Set | Proposed | `conclusion` accepts exactly `complete`, `partial`, `failed`, and only the combinations in the table with `status`; `conclusion_reason` is required for `partial` and `failed` and refused for `complete`. | |
-| req-tap-cares-run-conclusion-2 | Undeclared Scopes Fail | Proposed | A run that calls neither `declare_scopes` nor `declare_no_scopes` closes `failed` / `invalid_output` with `conclusion = failed` / `scopes_undeclared`, even when its code returned normally. | Explicit over silent. |
-| req-tap-cares-run-conclusion-3 | Unreported Scope Fails | Proposed | A run declaring scopes A and B that reports only A `complete` concludes `partial`, with B recorded `failed` / `scope_unreported`. | Airbyte's per-stream terminal status. |
-| req-tap-cares-run-conclusion-4 | Undeclared Scope Refused | Proposed | Reporting a terminal status for a scope that was not declared raises `ScopeUndeclared` into the component and records nothing for that scope. | |
-| req-tap-cares-run-conclusion-5 | Worse, Never Better | Proposed | A component may conclude worse than the derived conclusion and the stored conclusion is its own; concluding better (`complete` with a `partial` scope) closes the run `failed` / `invalid_report`. | |
-| req-tap-cares-run-conclusion-6 | Warnings Alone Do Not Make Partial | Proposed | A run whose scopes are all `complete` concludes `complete` however many warnings it recorded; partiality is stated by a scope, not inferred from a diagnostic. | Today's "SUCCESSFUL with warnings" becomes either `complete` or a stated `partial`, never a guess. |
-| req-tap-cares-run-conclusion-8 | Emitter Normal Return Is Lifecycle Complete | Proposed | An emitter returns normally with outcome `partial` (50 accepted, 50 rejected), and the job closes `status = complete`, `conclusion = partial`, `outcome = partial`, with `failure_kind` empty. An emitter that raises closes `failed`. | Replaces the v0 close rule. |
-| req-tap-cares-run-conclusion-9 | No Reader Takes Complete As Delivered | Proposed | For an emitter that returns normally with outcome `refused`: the job's lifecycle batch is failed, not closed; the configuration status summary does not count the run as a success; and the account-identity previous-run lookup skips it. A guard test fails any `status == complete` reader of a job that does not also read `conclusion`. | |
-| req-tap-cares-run-conclusion-7 | Emitter Scope Agrees With Outcome | Proposed | An emitter whose delivery `outcome` is `refused` and whose destination scope is reported `complete` closes `failed` / `invalid_report`. | |
+| req-tap-cares-run-conclusion-1 | Closed Conclusion Set | Implemented | `conclusion` accepts exactly `complete`, `partial`, `failed`, and only the combinations in the table with `status`; `conclusion_reason` is required for `partial` and `failed` and refused for `complete`. | |
+| req-tap-cares-run-conclusion-2 | Undeclared Scopes Fail | Implemented | A run that calls neither `declare_scopes` nor `declare_no_scopes` closes `failed` / `invalid_output` with `conclusion = failed` / `scopes_undeclared`, even when its code returned normally. | Explicit over silent. |
+| req-tap-cares-run-conclusion-3 | Unreported Scope Fails | Implemented | A run declaring scopes A and B that reports only A `complete` concludes `partial`, with B recorded `failed` / `scope_unreported`. | Airbyte's per-stream terminal status. |
+| req-tap-cares-run-conclusion-4 | Undeclared Scope Refused | Implemented | Reporting a terminal status for a scope that was not declared raises `ScopeUndeclared` into the component and records nothing for that scope. | |
+| req-tap-cares-run-conclusion-5 | Worse, Never Better | Implemented | A component may conclude worse than the derived conclusion and the stored conclusion is its own; concluding better (`complete` with a `partial` scope) closes the run `failed` / `invalid_report`. | |
+| req-tap-cares-run-conclusion-6 | Warnings Alone Do Not Make Partial | Implemented | A run whose scopes are all `complete` concludes `complete` however many warnings it recorded; partiality is stated by a scope, not inferred from a diagnostic. | Today's "SUCCESSFUL with warnings" becomes either `complete` or a stated `partial`, never a guess. |
+| req-tap-cares-run-conclusion-8 | Emitter Normal Return Is Lifecycle Complete | Implemented | An emitter returns normally with outcome `partial` (50 accepted, 50 rejected), and the job closes `status = complete`, `conclusion = partial`, `outcome = partial`, with `failure_kind` empty. An emitter that raises closes `failed`. | Replaces the v0 close rule. |
+| req-tap-cares-run-conclusion-9 | No Reader Takes Complete As Delivered | Implemented | For an emitter that returns normally with outcome `refused`: the job's lifecycle batch is failed, not closed; the configuration status summary does not count the run as a success; and the account-identity previous-run lookup skips it. A guard test fails any `status == complete` reader of a job that does not also read `conclusion`. | |
+| req-tap-cares-run-conclusion-7 | Emitter Scope Agrees With Outcome | Implemented | An emitter whose delivery `outcome` is `refused` and whose destination scope is reported `complete` closes `failed` / `invalid_report`. | |
 
 ## Counts And Diagnostics
 ----
 RID: `req-tap-cares-run-diagnostics`
 
-Status: `Proposed`
+Status: `In Development`
 
 **Diagnostics are the unified message object.** A diagnostic is the message object of `req-tap-logging-message-object` (`site`, `message_code`, `message`, `message_data`), unchanged from the `CollectionJob.results` entries of `req-tap-cares-collector-job-model-11`, kept in the same three level buckets (`info`, `warn`, `error`). Codes are what consumers key on, as Kubernetes requires a `reason` and SARIF a notification descriptor id; `message` is for people.
 
@@ -523,17 +523,17 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-diagnostics-1 | Message Object, Three Buckets | Proposed | Every stored diagnostic has exactly `site`, `message_code`, `message`, `message_data`, in the `info`, `warn` or `error` bucket, validated when recorded; a malformed entry raises into the component. | Same shape as `CollectionJob.results` today. |
-| req-tap-cares-run-diagnostics-2 | Counts Exact Past The Cap | Proposed | A run that records more warnings than the cap stores exactly the cap's number of warnings, the first ones recorded, a marker with `dropped` equal to the rest, and `counts.diagnostics.warn` equal to every warning recorded, per code. | |
+| req-tap-cares-run-diagnostics-1 | Message Object, Three Buckets | Implemented | Every stored diagnostic has exactly `site`, `message_code`, `message`, `message_data`, in the `info`, `warn` or `error` bucket, validated when recorded; a malformed entry raises into the component. | Same shape as `CollectionJob.results` today. |
+| req-tap-cares-run-diagnostics-2 | Counts Exact Past The Cap | Implemented | A run that records more warnings than the cap stores exactly the cap's number of warnings, the first ones recorded, a marker with `dropped` equal to the rest, and `counts.diagnostics.warn` equal to every warning recorded, per code. | |
 | req-tap-cares-run-diagnostics-3 | Cap Set From Measurement | Proposed | The cap's value is written here with the measurement behind it and the owner's approval before the build that enforces it merges. | No-arbitrary-limits rule. |
 | req-tap-cares-run-diagnostics-5 | Whole Report Bounded | Proposed | A report whose serialized size exceeds the core bound is refused before sanitizing and validating. The run closes `failed` / `invalid_report`, and the stored fallback holds none of the component's content. The bound's value, like the cap's, is written here with its measurement and the owner's approval before the build merges. | No-arbitrary-limits rule. |
-| req-tap-cares-run-diagnostics-4 | Component Counts Opaque | Proposed | `counts.component` stores the component's labelled non-negative integers as given; no core code path reads a label from it. | |
+| req-tap-cares-run-diagnostics-4 | Component Counts Opaque | Implemented | `counts.component` stores the component's labelled non-negative integers as given; no core code path reads a label from it. | |
 
 ## Plugin Report Extensions
 ----
 RID: `req-tap-cares-run-extensions`
 
-Status: `Proposed`
+Status: `In Development`
 
 A plugin that has more to say about a run than the core report holds adds an extension block, not fields of its own. A block lives under `report.extensions` at a key `<plugin_slug>.<name>` (`qualys.scan`, `aws_core.org_walk`); the slug part must be the plugin that owns the component, so one plugin never writes into another's namespace. Each block carries its own `schema_version` and a `data` object.
 
@@ -547,16 +547,16 @@ Core holds no list of extensions and records nothing about them in core code: ea
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-extensions-1 | Namespaced By Owner | Proposed | A component of plugin `p` adding a block under any key not beginning `p.` makes the report invalid. | |
-| req-tap-cares-run-extensions-2 | Registered Schema Per Version | Proposed | A block whose key or `schema_version` was not registered by its plugin, or whose `data` fails the registered schema, makes the report invalid; a valid block is stored as given. | |
-| req-tap-cares-run-extensions-3 | Core Interprets No Extension | Proposed | No core code path interprets a value inside `report.extensions[*].data` or uses one for any run decision. The only core code that touches it is generic: the sanitizer, which masks every string without regard to meaning (`req-tap-cares-run-report-6`), the schema validation, and the size bound. | |
+| req-tap-cares-run-extensions-1 | Namespaced By Owner | Implemented | A component of plugin `p` adding a block under any key not beginning `p.` makes the report invalid. | |
+| req-tap-cares-run-extensions-2 | Registered Schema Per Version | Implemented | A block whose key or `schema_version` was not registered by its plugin, or whose `data` fails the registered schema, makes the report invalid; a valid block is stored as given. | |
+| req-tap-cares-run-extensions-3 | Core Interprets No Extension | Implemented | No core code path interprets a value inside `report.extensions[*].data` or uses one for any run decision. The only core code that touches it is generic: the sanitizer, which masks every string without regard to meaning (`req-tap-cares-run-report-6`), the schema validation, and the size bound. | |
 | req-tap-cares-run-extensions-4 | No Invented Status Fields | Proposed | `tap-best-practices` and `build-collector` direct a plugin to an extension block or the core report for run status, and the conformance audit flags a run node field holding warnings, counters-as-JSON or a phase string. | |
 
 ## What The Report Points To
 ----
 RID: `req-tap-cares-run-report-pointers`
 
-Status: `Proposed`
+Status: `In Development`
 
 The report copies no fact that already has a home. It points:
 
@@ -574,8 +574,8 @@ The report copies no fact that already has a home. It points:
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-report-pointers-1 | Completeness Not Copied | Proposed | No report field holds any of the six completeness attributes; `pointers.completeness` is `recorded` exactly when `completeness_of(lifecycle batch)` returns a statement. | |
-| req-tap-cares-run-report-pointers-2 | Refusal Visible | Proposed | A run whose completeness statement is refused closes with `pointers.completeness = not_recorded` and the refusal's error code, and the refusal still never fails the run. | Keeps the best-effort rule of `req-grid-reconcile-evidence`. |
+| req-tap-cares-run-report-pointers-1 | Completeness Not Copied | Implemented | No report field holds any of the six completeness attributes; `pointers.completeness` is `recorded` exactly when `completeness_of(lifecycle batch)` returns a statement. | |
+| req-tap-cares-run-report-pointers-2 | Refusal Visible | Implemented | A run whose completeness statement is refused closes with `pointers.completeness = not_recorded` and the refusal's error code, and the refusal still never fails the run. | Keeps the best-effort rule of `req-grid-reconcile-evidence`. |
 
 ## Deferred Run Work
 ----

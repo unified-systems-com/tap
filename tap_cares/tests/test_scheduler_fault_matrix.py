@@ -499,7 +499,7 @@ class TestSingleFaults:
     @pytest.mark.parametrize(
         ("script", "status", "failure_kind", "outcome"),
         [
-            pytest.param([{"send": "u", "answer": None}], "failed", "unknown", "unknown", id="A5-no-answer"),
+            pytest.param([{"send": "u", "answer": None}], "complete", "", "unknown", id="A5-no-answer"),
             pytest.param(
                 [{"send": "u", "answer": None}, {"raise": "KeyboardInterrupt"}],
                 "failed",

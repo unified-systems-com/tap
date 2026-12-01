@@ -88,8 +88,8 @@ JSON file; the **filename is the profile id** (`boot/full.boot.json` → profile
 - Profiles (data): `boot/<profile>.boot.json`
 - Schema: `tap_cares/schemas/boot-profile.schema.json` — co-located with its
   loader (the `fire_boot_collectors` command lives in `tap_cares`; see
-  [Fire Command](#fire-command)), next to the existing
-  `tap_cares/schemas/collection_job_results.schema.json`. Authored in the same
+  [Fire Command](#fire-command)), next to the run report's
+  `tap_cares/schemas/run_report.schema.json`. Authored in the same
   change; the command validates each profile against it and fails loud on a
   violation, per the standing "new structured format ships a JSON Schema,
   validated at load" rule. `boot/` holds profile **data only** — the schema does

@@ -101,9 +101,21 @@ class ScriptedBase(EmitterBase):
         return list(self.config.settings.get("script", self.FIXED_SCRIPT))
 
     def emit(self, ctx: Any) -> None:
+        from tap_cares.run_report import Scope, outcome_scope
+
         job = str(self.config.emission_job_entity_id)
         last_permit = None
-        for step in self.script():
+        script = self.script()
+        # The destination is the run's one scope (req-tap-cares-run-conclusion, "Emitters"). A script
+        # can leave it undeclared ({"undeclared": true}), declare none ({"no_scopes": true}), or report
+        # it itself ({"scope": "<status>", "reason": "..."}) instead of from the outcome.
+        destination = Scope("destination", "scripted")
+        if any(step.get("no_scopes") for step in script):
+            ctx.report.declare_no_scopes()
+        elif not any(step.get("undeclared") for step in script):
+            ctx.report.declare_scopes([destination])
+        reported = False
+        for step in script:
             if "send" in step:
                 permit = ctx.record_send(step["send"], idempotency_key=step.get("idempotency_key"))
                 if not permit.proceed:
@@ -141,6 +153,15 @@ class ScriptedBase(EmitterBase):
                         raise
             elif "conclude" in step:
                 ctx.conclude_delivery(step["conclude"])
+            elif "scope" in step:
+                ctx.report.scope_done(destination, step["scope"], reason=step.get("reason", ""))
+                reported = True
+            elif "conclude_run" in step:
+                ctx.report.conclude(step["conclude_run"], reason=step.get("reason", ""))
+            elif "warn_diag" in step:
+                ctx.report.warn("e3a7", "SCRIPTED_WARNING", step["warn_diag"], message_data=step.get("data"))
+            elif "summary" in step:
+                ctx.report.set_summary(step["summary"])
             elif "versions" in step:
                 ctx.record_versions(**step["versions"])
             elif "wait" in step:
@@ -156,6 +177,9 @@ class ScriptedBase(EmitterBase):
                     "KeyboardInterrupt": KeyboardInterrupt,
                 }[step["raise"]]
                 raise exc_type(step.get("message", "scripted failure"))
+        if ctx.report.declared == "declared" and not reported:
+            status, reason = outcome_scope(ctx.delivery_outcome(), ctx.dry_run)
+            ctx.report.scope_done(destination, status, reason=reason)
 
     def on_abort(self, run: Any) -> None:
         CLEANUPS.append(
@@ -176,8 +200,8 @@ class SelfTestingScript:
 
         "leak" raises with the credential in its message, as a client library's auth error can.
         """
-        from tap_cares.collectors.readiness import CollectorSelfTestResult as Result
         from tap_cares.collectors.readiness import CollectorReadinessStatus, check_fail, check_pass, check_warn
+        from tap_cares.collectors.readiness import CollectorSelfTestResult as Result
 
         steps = [s for s in config.settings.get("script", ScriptedBase.FIXED_SCRIPT) if "self_test" in s]
         verdict = steps[0]["self_test"] if steps else "pass"

@@ -35,6 +35,7 @@ from django.apps import apps
 from django.db import transaction
 from django.tasks import task
 
+from tap_cares.run_report import abandoned_report
 from tap_cares.runs import (
     FAILURE_ABANDONED,
     FAILURE_DEADLINE_EXCEEDED,
@@ -166,6 +167,12 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
             "finished_at": datetime.now(UTC).isoformat(),
             "failure_kind": failure_kind,
             "failure": f"Abandoned: {why}",
+            # The mop-up writes the report of a run it abandons (req-tap-cares-run-report-5): the
+            # run's own report died with its process, and nothing of it was persisted while it ran,
+            # so no declared scope is visible and `scopes_declared` is `lost`.
+            "conclusion": "failed",
+            "conclusion_reason": failure_kind,
+            "report": abandoned_report(failure_kind=failure_kind),
         }
         if _overrides_on_abort(cls) and run.recorded_effects() and _cleanup_applies(run):
             fields["cleanup_status"] = CleanupStatus.PENDING.value

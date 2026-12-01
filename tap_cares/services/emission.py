@@ -24,6 +24,7 @@ from tap_auth.capabilities import READ_CAPABILITY, WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.emission import LIFECYCLE_BATCH_SOURCE, run_emitter, seal_emission_batch
 from tap_cares.models import EmissionJob, Emitter, RunConfiguration
+from tap_cares.run_report import core_report
 from tap_cares.runs import ClosedBy, RunStatus
 from tap_grid.batch import create_batch
 from tap_grid.caller_context import CallerContext
@@ -146,6 +147,21 @@ def run_emission(
                         "closed_by": ClosedBy.RUN.value,
                         "failure_kind": OVERLAP_REFUSED,
                         "failure": refusal.summary().replace("collector", "emitter"),
+                        # A core-only ending: no emitter code ran (req-tap-cares-run-report).
+                        "conclusion": "failed",
+                        "conclusion_reason": OVERLAP_REFUSED,
+                        "report": core_report(
+                            summary=refusal.summary().replace("collector", "emitter"),
+                            diagnostics=[
+                                (
+                                    "warn",
+                                    "4d2c",
+                                    "RUN_REFUSED_AT_LIMIT",
+                                    "The run was refused at its configuration's concurrency limit and never queued.",
+                                    {"blocked_by_job_id": str(refusal.blocking_job_id)},
+                                )
+                            ],
+                        ),
                         "refusal_reason": OVERLAP_REFUSED,
                         "blocked_by_job_id": str(refusal.blocking_job_id),
                     }

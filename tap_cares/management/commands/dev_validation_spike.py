@@ -146,14 +146,15 @@ class Command(BaseCommand):
                 f"(status={job.status}). Delivery hang or stuck job — a real failure class."
             )
 
-        if job.status != RunStatus.COMPLETE.value:
+        if job.status != RunStatus.COMPLETE.value or job.conclusion != "complete":
             # A failed (or abandoned) collector is itself a valuable spike outcome: the gate
             # surfaces the real collector bug instead of masking it.
             raise CommandError(
-                f"GATE RED: collector ran through the real backend but ended {job.status}.\n"
-                f"  summary: {job.summary!r}\n"
+                f"GATE RED: collector ran through the real backend but ended {job.status} / {job.conclusion} "
+                f"({job.conclusion_reason}).\n"
+                f"  summary: {(job.report or {}).get('summary')!r}\n"
                 f"  self_test: {job.self_test}\n"
-                f"  errors: {(job.results or {}).get('error')}"
+                f"  errors: {((job.report or {}).get('diagnostics') or {}).get('error')}"
             )
 
         # Grid-mutation signal is the CollectionJob --PRODUCED_BATCH--> Batch
@@ -164,7 +165,10 @@ class Command(BaseCommand):
         from tap_grid.batch import produced_batches
 
         imported = produced_batches(job.entity_id)["imported"]
-        info_codes = [e.get("message_code") for e in (job.results or {}).get("info", [])]
+        info_codes = [
+            e.get("message_code")
+            for e in (((job.report or {}).get("diagnostics") or {}).get("info") or {}).get("entries", [])
+        ]
 
         if imported:
             self.stdout.write(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -143,26 +143,31 @@ class TestArming:
 
 @pytest.mark.django_db(transaction=True)
 class TestOutcomes:
+    @pytest.mark.spec("req-tap-cares-run-conclusion-8")
     @pytest.mark.parametrize(
-        ("script", "status", "outcome", "failure_kind"),
+        ("script", "conclusion", "reason", "outcome"),
         [
-            (SEND, "complete", "delivered", ""),
-            ([{"send": "u", "answer": "refused", "status": 403}], "failed", "refused", "refused"),
-            ([{"send": "u", "answer": "partial", "accepted": 3, "rejected": 1}], "failed", "partial", "partial"),
-            ([{"send": "u", "answer": None}], "failed", "unknown", "unknown"),
-            ([{"send": "u", "answer": "unknown"}], "failed", "unknown", "unknown"),
+            (SEND, "complete", "", "delivered"),
+            ([{"send": "u", "answer": "refused", "status": 403}], "failed", "scope_failed", "refused"),
+            ([{"send": "u", "answer": "partial", "accepted": 3, "rejected": 1}], "partial", "scope_partial", "partial"),
+            ([{"send": "u", "answer": None}], "failed", "scope_failed", "unknown"),
+            ([{"send": "u", "answer": "unknown"}], "failed", "scope_failed", "unknown"),
             (
                 [{"send": "a", "answer": "delivered"}, {"send": "b", "answer": "refused"}],
-                "failed",
                 "partial",
+                "scope_partial",
                 "partial",
             ),
-            ([], "failed", "not_sent", "not_sent"),
+            ([], "failed", "scope_failed", "not_sent"),
         ],
     )
-    def test_outcome_and_close(self, world, script, status, outcome, failure_kind):
+    def test_outcome_and_close(self, world, script, conclusion, reason, outcome):
+        """A normal return closes the lifecycle `complete`; the delivery result is the conclusion."""
         job = world.run(_armed(world, script))
-        assert (job.status, job.outcome, job.failure_kind) == (status, outcome, failure_kind)
+        assert (job.status, job.failure_kind) == ("complete", "")
+        assert (job.conclusion, job.conclusion_reason, job.outcome) == (conclusion, reason, outcome)
+        (destination,) = job.report["scopes"]
+        assert destination["kind"] == "destination"
 
     def test_conclusion_after_a_timeout_then_idempotent_retry(self, world):
         script = [
@@ -288,7 +293,7 @@ class TestRecord:
         config = world.configure("scripted", SEND, secret="nowhere")
         world.arm(config)
         job = world.run(config)
-        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+        assert (job.status, job.failure_kind, job.conclusion_reason) == ("failed", "misconfigured", "misconfigured")
         assert WIRE == []
 
     def test_exception_closes_failed_with_its_kind(self, world):
@@ -321,7 +326,17 @@ class TestStickyClose:
         from tap_cares.models import EmissionJob
 
         job = world.run(_armed(world))
-        assert close_run(str(job.entity_id), "failed", failure_kind="error") is False
+        assert (
+            close_run(
+                str(job.entity_id),
+                "failed",
+                conclusion="failed",
+                conclusion_reason="error",
+                report={},
+                failure_kind="error",
+            )
+            is False
+        )
         assert EmissionJob.objects.get(entity_id=job.entity_id).status == "complete"
 
     def test_record_send_refused_after_close(self, world):
@@ -411,7 +426,7 @@ class TestAccountConfirmation:
         config = world.edit(config, settings={"script": [{"account": "acct-2", "swallow": True}, *SEND]})
         world.arm(config)
         job = world.run(config)
-        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+        assert (job.status, job.failure_kind, job.conclusion_reason) == ("failed", "misconfigured", "misconfigured")
         assert job.sends == [] and WIRE == []
 
     def test_another_secret_ref_starts_a_new_series(self, world):
@@ -448,9 +463,9 @@ class TestSelfTest:
         assert world.run(_armed(world, [{"self_test": "warn"}, *SEND])).status == "complete"
 
     @pytest.mark.parametrize("verdict", ["fail", "raise"])
-    def test_a_failing_self_test_ends_the_run_misconfigured_before_any_send(self, world, verdict):
+    def test_a_failing_self_test_ends_the_run_not_ready_before_any_send(self, world, verdict):
         job = world.run(_armed(world, [{"self_test": verdict}, *SEND]))
-        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+        assert (job.status, job.failure_kind, job.conclusion_reason) == ("failed", "not_ready", "not_ready")
         assert job.self_test["runnable"] is False and job.sends == [] and WIRE == []
 
     def test_a_credential_in_the_hooks_error_is_never_stored(self, world):
@@ -472,7 +487,7 @@ class TestSelfTest:
     def test_self_test_only_fails_when_not_runnable(self, world):
         config = world.configure("scripted", [{"self_test": "fail"}, *SEND])
         job = world.run(config, self_test_only=True)
-        assert (job.status, job.failure_kind) == ("failed", "misconfigured")
+        assert (job.status, job.failure_kind, job.conclusion_reason) == ("failed", "not_ready", "not_ready")
 
     def test_an_emitter_with_no_self_test_runs_without_phase_one(self, world):
         job = world.run(world.seeded("fixed"), short="fixed")
@@ -528,3 +543,31 @@ def test_a_plugin_seed_cannot_schedule_an_emitter(world):
         )
     assert not result.success
     assert not Schedule.objects.filter(entity_id=schedule_id).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestCompleteIsNotDelivered:
+    """A normal return that the destination refused closes `complete`, and no reader takes it as a
+    good run (req-tap-cares-run-conclusion-9)."""
+
+    REFUSED: ClassVar[list[dict[str, Any]]] = [{"account": "acct-1"}, {"send": "u", "answer": "refused", "status": 403}]
+
+    @pytest.mark.spec("req-tap-cares-run-conclusion-9")
+    def test_a_refused_delivery_is_no_reader_s_success(self, world):
+        from tap_cares.run_configuration_status import run_status_of
+        from tap_grid.models import Batch, BatchStatus
+
+        config = _armed(world, self.REFUSED)
+        job = world.run(config)
+        assert (job.status, job.conclusion, job.outcome) == ("complete", "failed", "refused")
+        # The lifecycle batch is failed, not closed.
+        assert Batch.objects.get(entity_id=job.entity.last_changed_batch_id).status == BatchStatus.FAILED
+        # The configuration's status counts no success.
+        status = run_status_of([config])[config.entity_id]
+        assert status.last_success_at is None and status.failure_streak == 1
+        # The account-identity lookup skips it: another account is not a mismatch with a run that
+        # never delivered.
+        config = world.edit(config, settings={"script": [{"account": "acct-2"}, *SEND]})
+        world.arm(config)
+        later = world.run(config)
+        assert (later.status, later.conclusion, later.account_identity) == ("complete", "complete", "acct-2")

@@ -32,6 +32,35 @@ def _collection_job_4(record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _conclusion_from_status(out: dict[str, Any]) -> dict[str, Any]:
+    """The run report's conclusion fields for a record stated before them (req-tap-cares-run-report).
+
+    A run that closed `failed` or `abandoned` concludes `failed`, its reason the `failure_kind` it
+    recorded (or `error`); one that closed `complete` concludes `complete`, which is what `complete`
+    meant before the report existed. A `running` record has no conclusion. The report itself starts
+    empty: nothing a record stated before it can fill it.
+    """
+    status = out.get("status")
+    if status in ("failed", "abandoned"):
+        out["conclusion"] = "failed"
+        out["conclusion_reason"] = str(out.get("failure_kind") or "error")[:64]
+    elif status == "complete":
+        out["conclusion"] = "complete"
+        out["conclusion_reason"] = ""
+    return out
+
+
+def _collection_job_5(record: dict[str, Any]) -> dict[str, Any]:
+    """collection_job 4 -> 5: `summary` and `results` drop; the conclusion follows from the status."""
+    out = {key: value for key, value in record.items() if key not in ("summary", "results")}
+    return _conclusion_from_status(out)
+
+
+def _emission_job_2(record: dict[str, Any]) -> dict[str, Any]:
+    """emission_job 1 -> 2: the conclusion follows from the status."""
+    return _conclusion_from_status(dict(record))
+
+
 LINKS: dict[str, TypeLinks] = {
     # 2: keyed on collector_registry, and the inbound CONFIGURES edge (req-tap-cares-collector-model-13,
     # req-tap-cares-runconfig-edge).
@@ -43,9 +72,20 @@ LINKS: dict[str, TypeLinks] = {
             4: Step(
                 _collection_job_4,
                 may_refuse="a record whose status is not one of READY, RUNNING, SUCCESSFUL or FAILED",
-            )
+            ),
+            # 5: the run report (req-tap-cares-run-report): `summary` and `results` move into it.
+            5: Step(
+                _collection_job_5,
+                drops=("summary", "results"),
+                derived={"conclusion": "status", "conclusion_reason": "failure_kind"},
+            ),
         },
         oldest=3,
+    ),
+    # 2: the run report's conclusion and report fields on RunMixin (req-tap-cares-run-report).
+    "emission_job": TypeLinks(
+        {2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"})},
+        oldest=1,
     ),
     # 3: a schedule targets one run configuration (req-tap-cares-runconfig-selection-1).
     "schedule": TypeLinks({}, oldest=3),

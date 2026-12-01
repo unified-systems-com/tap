@@ -11,7 +11,8 @@ them unchanged. None of them writes, and none caps or pages what it reads: pagin
   run of the configuration's work (owner ruling 2026-11-29, cares-config Q28a). A start refused at a limit (`overlap_refused`) never ran, so it
   is not the last run, does not add to the streak and does not reset it (owner ruling 2026-11-27).
   Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c):
-  the streak is the number of failed runs enqueued after the last success, whenever each finished;
+  a success is a run that concluded `complete`, and the streak is the number of runs enqueued after
+  the last success that closed failed or abandoned or concluded partial or failed, whenever each finished;
   a run still in flight neither adds to it nor resets it (Q28d).
 - `runs_of_configuration` / `configuration_revisions`: the runs that used a configuration, each with
   the revision it pinned, and the configuration's history rows (-web-1).
@@ -47,25 +48,23 @@ from tap_cares.models import (
     RunConfigurationConfigurability,
 )
 from tap_cares.run_record import AdmissionRefusal
-from tap_cares.runs import RunStatus
+from tap_cares.runs import RunConclusion, RunStatus
 
 COLLECTOR = "collector"
 EMITTER = "emitter"
 
-# Per kind: the job model, the success statuses, the failure statuses, the self-test-only mode.
-_KINDS: dict[str, tuple[type[Any], tuple[str, ...], tuple[str, ...], str]] = {
-    COLLECTOR: (
-        CollectionJob,
-        (RunStatus.COMPLETE.value,),
-        (RunStatus.FAILED.value, RunStatus.ABANDONED.value),
-        CollectionJobRunMode.SELF_TEST_ONLY.value,
-    ),
-    EMITTER: (
-        EmissionJob,
-        (RunStatus.COMPLETE.value,),
-        (RunStatus.FAILED.value, RunStatus.ABANDONED.value),
-        EmissionRunMode.SELF_TEST_ONLY.value,
-    ),
+# A success is a run that finished its code and concluded `complete`; a run that concluded `partial`
+# or `failed`, or closed `failed` or `abandoned`, is not one, and counts toward the streak
+# (req-tap-cares-run-conclusion-9: `status = complete` never means "did what it was asked").
+_SUCCESS = Q(status=RunStatus.COMPLETE.value, conclusion=RunConclusion.COMPLETE.value)
+_NOT_SUCCESS = Q(status__in=(RunStatus.FAILED.value, RunStatus.ABANDONED.value)) | (
+    Q(status=RunStatus.COMPLETE.value) & ~Q(conclusion=RunConclusion.COMPLETE.value)
+)
+
+# Per kind: the job model, the success filter, the not-a-success filter, the self-test-only mode.
+_KINDS: dict[str, tuple[type[Any], Q, Q, str]] = {
+    COLLECTOR: (CollectionJob, _SUCCESS, _NOT_SUCCESS, CollectionJobRunMode.SELF_TEST_ONLY.value),
+    EMITTER: (EmissionJob, _SUCCESS, _NOT_SUCCESS, EmissionRunMode.SELF_TEST_ONLY.value),
 }
 
 
@@ -165,8 +164,8 @@ def _status_for_kind(kind: str, config_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
         return Coalesce(Subquery(counted, output_field=IntegerField()), Value(0))
 
     runs = _admitted_runs(kind)
-    successes = runs.filter(status__in=success)
-    failures = runs.filter(status__in=failure)
+    successes = runs.filter(success)
+    failures = runs.filter(failure)
     # One order for all three (owner ruling 2026-11-29, cares-config Q28c): enqueued_at, then entity id.
     by_start = ("-enqueued_at", "-entity_id")
     after_success = Q(enqueued_at__gt=OuterRef("success_enqueued")) | Q(

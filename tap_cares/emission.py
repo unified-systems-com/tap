@@ -13,7 +13,14 @@ late evidence `record_outcome` may add. The task, in order:
    against `SECRET_SCHEMA`; a refusal closes the run `failed` / `misconfigured`;
 3. checks the configuration's arming against the present (`arming_verdict`): unarmed or stale
    makes the run a dry run with that reason;
-4. calls `emit(ctx)` and closes the run with the conditional write from `running`.
+4. calls `emit(ctx)` and closes the run with the conditional write from `running`, sealing the
+   report the emitter built on `ctx.report` (req-tap-cares-run-report).
+
+A normal return closes `status = complete`, and the delivery result goes in the conclusion: the
+destination scope must agree with the delivery `outcome` (req-tap-cares-run-conclusion,
+"Emitters"). Only an exception, or a core refusal such as `confirm_account`'s `misconfigured`,
+closes the lifecycle `failed`. `status = complete` therefore means only that the emitter's code
+finished; whether data arrived is `outcome` and `conclusion`.
 
 The close is sticky (req-tap-cares-run-lifecycle-3): a run the mop-up already abandoned stays
 abandoned whatever its thread does later.
@@ -34,10 +41,21 @@ from django.db import transaction
 from django.tasks import task
 
 from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunConfiguration
+from tap_cares.run_context import RunContext
+from tap_cares.run_report import (
+    REASON_NOT_READY,
+    Sealed,
+    amend_destination,
+    misconfigured_report,
+    seal,
+    self_test_report,
+    validate_stored,
+)
 from tap_cares.runs import (
     FAILURE_CANCELLED,
     FAILURE_ERROR,
     ClosedBy,
+    RunConclusion,
     RunStatus,
 )
 
@@ -152,6 +170,8 @@ def previous_emission_account(job: EmissionJob) -> str | None:
             run_configuration_id=job.run_configuration_id,
             secret_ref=job.secret_ref,
             status=RunStatus.COMPLETE.value,
+            # A good run: a normal return that refused delivery is not one (req-tap-cares-run-conclusion-9).
+            conclusion=RunConclusion.COMPLETE.value,
         )
         .exclude(entity_id=job.entity_id)
         .order_by("-finished_at", "-entity_id")
@@ -256,6 +276,9 @@ def close_run(
     job_id: str,
     status: str,
     *,
+    conclusion: str,
+    conclusion_reason: str,
+    report: dict[str, Any],
     closed_by: str = ClosedBy.RUN.value,
     failure_kind: str = "",
     failure: str = "",
@@ -263,7 +286,9 @@ def close_run(
 ) -> bool:
     """The conditional close (req-tap-cares-run-lifecycle-3): writes only from `running`.
 
-    Returns whether it wrote. A row already terminal is left as it is, and the attempt is logged.
+    `status`, `conclusion`, `conclusion_reason` and the sealed `report` go in the same row update
+    (req-tap-cares-run-report-1). Returns whether it wrote. A row already terminal is left as it
+    is, and the attempt is logged.
     """
     with transaction.atomic():
         job = _locked(job_id)
@@ -283,6 +308,9 @@ def close_run(
             "closed_by": closed_by,
             "failure_kind": failure_kind,
             "failure": failure,
+            "conclusion": conclusion,
+            "conclusion_reason": conclusion_reason,
+            "report": report,
             "outcome": derive_outcome(job.sends or [], job.delivery_conclusion or {}),
             **(extra or {}),
         }
@@ -290,18 +318,90 @@ def close_run(
     return True
 
 
+def close_core(job_id: str, status: str, *, reason: str, report: dict[str, Any], failure: str = "") -> bool:
+    """Close with a report core wrote alone (req-tap-cares-run-report, "Endings core writes alone")."""
+    complete = status == RunStatus.COMPLETE.value and not reason
+    return close_run(
+        job_id,
+        status,
+        conclusion=RunConclusion.COMPLETE.value if complete else RunConclusion.FAILED.value,
+        conclusion_reason="" if complete else reason,
+        report=report,
+        failure_kind="" if complete else reason,
+        failure=failure,
+    )
+
+
+def close_sealed(job_id: str, sealed: Sealed) -> bool:
+    """Write a sealed report in the conditional close."""
+    return close_run(
+        job_id,
+        sealed.status,
+        conclusion=sealed.conclusion,
+        conclusion_reason=sealed.conclusion_reason,
+        report=sealed.report,
+        failure_kind=sealed.failure_kind,
+        failure=sealed.failure,
+    )
+
+
+def _late_amendment(job: EmissionJob, outcome: str) -> dict[str, Any]:
+    """The report amendment late delivery evidence makes on a closed job, or {} (req-tap-cares-run-report-12).
+
+    Called under the job-row lock the caller already holds. It reads the PERSISTED report, never a
+    surviving worker's context, and changes only the destination scope's status, reason and message,
+    re-derived from the new outcome, stamping its `amended_at`. Everything else stays as sealed. An
+    amendment that would not validate is not written; the evidence still lands on `sends`.
+    """
+    if job.status == RunStatus.RUNNING.value or not job.report:
+        return {}
+    amended = amend_destination(job.report, outcome, dry_run=job.dry_run, at=datetime.now(UTC).isoformat())
+    if amended is None:
+        return {}
+    problem = validate_stored(amended)
+    if problem:
+        logger.error("[6e31] emission %s: late-evidence report amendment invalid at %s; not written", job.entity_id, problem)
+        return {}
+    return {"report": amended}
+
+
 # ---------------------------------------------------------------------------
 # The send context (req-tap-cares-v0-emitter-17, -25, -26)
 # ---------------------------------------------------------------------------
 
 
-class EmissionContext:
-    """What `emit(ctx)` is given: dry run, the deadline, and the four record calls."""
+class EmissionContext(RunContext):
+    """What `emit(ctx)` is given: the report it builds, dry run, the deadline, and the record calls.
 
-    def __init__(self, job_id: str, *, dry_run: bool, deadline_at: datetime) -> None:
+    A `RunContext` with its emitter calls (req-tap-cares-run-report). The emitter's scopes are its
+    destinations; v0 sends to one, declared as ``Scope("destination", <key>)``, and its terminal
+    status must agree with the delivery outcome (req-tap-cares-run-conclusion, "Emitters").
+    """
+
+    def __init__(
+        self,
+        job_id: str,
+        *,
+        dry_run: bool,
+        deadline_at: datetime,
+        owner_slug: str = "",
+        secret_data: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(owner_slug=owner_slug)
         self.job_id = job_id
         self.dry_run = dry_run
         self.deadline_at = deadline_at
+        # The envelope data, masked wherever it appears in the sealed report; never stored.
+        self._secret_data: dict[str, Any] = dict(secret_data or {})
+
+    def delivery_outcome(self) -> str:
+        """The job's delivery outcome as its attempts and conclusion stand now (req-tap-cares-v0-emitter-9).
+
+        An emitter reads it to give its destination scope the status the outcome allows
+        (req-tap-cares-run-conclusion, "Emitters"); `run_report.outcome_scope` maps one to the other.
+        """
+        job = EmissionJob.objects.get(entity_id=self.job_id)
+        return derive_outcome(job.sends or [], job.delivery_conclusion or {})
 
     def confirm_account(self, identity: str) -> None:
         """Say which account this run's credential reached; end the run if it reached another.
@@ -337,8 +437,18 @@ class EmissionContext:
                 f"previous run observed {previous!r}; a different account is a different secret_ref "
                 "(req-tap-cares-runconfig-credential-5)"
             )
-            # Closed here, not left to the exception: an emitter that catches it still cannot send.
-            close_run(self.job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=failure)
+            # Closed here, not left to the exception: an emitter that catches it still cannot send. A
+            # core refusal: the report the emitter built so far is sealed as a raise (precedence 3).
+            close_sealed(
+                self.job_id,
+                seal(
+                    self.report,
+                    raised=True,
+                    raised_kind=FAILURE_MISCONFIGURED,
+                    failure=failure,
+                    extra_values=[self._secret_data],
+                ),
+            )
             raise EmissionAccountMismatch(failure)
 
     def record_send(self, operation: str, idempotency_key: str | None = None) -> SendPermit:
@@ -434,7 +544,10 @@ class EmissionContext:
                 if value is not None:
                     attempt[key] = value
             sends[permit.index] = attempt
-            _patch(permit.job_id, {"sends": sends, "outcome": derive_outcome(sends, job.delivery_conclusion or {})})
+            outcome_now = derive_outcome(sends, job.delivery_conclusion or {})
+            fields: dict[str, Any] = {"sends": sends, "outcome": outcome_now}
+            fields.update(_late_amendment(job, outcome_now))
+            _patch(permit.job_id, fields)
         logger.info(
             "[2f9e] emission %s: %s -> %s (HTTP %s)", permit.job_id, attempt["operation"], outcome, response_status
         )
@@ -445,8 +558,10 @@ class EmissionContext:
             raise ValueError(f"outcome must be an emission outcome; got {outcome!r}")
         conclusion: dict[str, Any] = {"outcome": outcome, "accepted": accepted, "rejected": rejected}
         with transaction.atomic():
-            _locked(self.job_id)
-            _patch(self.job_id, {"delivery_conclusion": conclusion, "outcome": outcome})
+            job = _locked(self.job_id)
+            fields: dict[str, Any] = {"delivery_conclusion": conclusion, "outcome": outcome}
+            fields.update(_late_amendment(job, outcome))
+            _patch(self.job_id, fields)
 
     def record_versions(self, *, payload_format: str | None = None, destination_api: str | None = None) -> None:
         fields: dict[str, Any] = {}
@@ -494,7 +609,8 @@ def is_emission_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> boo
 
 
 def seal_emission_batch(batch_entity_id: str, job_entity_id: str) -> None:
-    """Close (or fail) the run's lifecycle batch once the job is terminal; leave it open otherwise."""
+    """Close the run's lifecycle batch once the job concluded `complete`, fail it once it ended any
+    other way, and leave it open while the job is running."""
     from tap_auth.actors import EMITTER, acting_as, get_builtin_actor
     from tap_auth.capabilities import WRITE_CAPABILITY
     from tap_auth.enforcement import authorized
@@ -516,10 +632,14 @@ def seal_emission_batch(batch_entity_id: str, job_entity_id: str) -> None:
             acting_as(actor),
             authorized(CallerContext(user=actor), WRITE_CAPABILITY, operation="tap_cares.emitter.seal"),
         ):
-            if job.status == RunStatus.COMPLETE.value:
+            # Keyed on the conclusion, not the status: a refused delivery that returned normally
+            # still fails its batch (req-tap-cares-run-conclusion-9).
+            if job.status == RunStatus.COMPLETE.value and job.conclusion == RunConclusion.COMPLETE.value:
                 close_batch(batch)
             else:
-                fail_batch(batch, f"Emission {job.status}: {job.failure_kind or job.outcome}")
+                fail_batch(
+                    batch, f"Emission {job.status} / {job.conclusion}: {job.conclusion_reason or job.failure_kind or job.outcome}"
+                )
     except Exception:
         logger.exception("[b8d2] emitter: could not seal lifecycle batch %s; it stays open", batch_entity_id)
 
@@ -595,11 +715,14 @@ def _self_test_passes(cls: Any, emitter: Any, job_id: str, config: Any, secret_d
     _patch(job_id, {"self_test": json.loads(mask(json.dumps(result.to_dict(), default=str)))})
     if result.runnable:
         return True
-    close_run(
+    # A non-runnable self-test: a core-only ending, `not_ready` (req-tap-cares-run-report-10).
+    failure = mask(f"self-test {result.status.value}: {result.summary}")
+    close_core(
         job_id,
         RunStatus.FAILED.value,
-        failure_kind=FAILURE_MISCONFIGURED,
-        failure=mask(f"self-test {result.status.value}: {result.summary}"),
+        reason=REASON_NOT_READY,
+        report=self_test_report(passed=False, summary=failure),
+        failure=failure,
     )
     return False
 
@@ -641,7 +764,18 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     else:
         unloaded = ""
     if unloaded:
-        close_run(job_id, RunStatus.FAILED.value, failure_kind=FAILURE_MISCONFIGURED, failure=unloaded)
+        close_core(
+            job_id,
+            RunStatus.FAILED.value,
+            reason=FAILURE_MISCONFIGURED,
+            report=misconfigured_report(
+                summary=unloaded,
+                code="RUNNER_UNAVAILABLE",
+                message="The emitter's class is not loaded in this worker.",
+                site="91be",
+            ),
+            failure=unloaded,
+        )
         return
     identity = code_identity(cls, emitter.emitter_registry, version_attr="EMITTER_VERSION")
     deadline_at = started + cls.DEADLINE
@@ -659,11 +793,18 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
         scope, _, key = snapshot.secret_ref.partition(":")
         secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
     except Exception as exc:
-        close_run(
+        refused = safe_exception_text(exc, [secret_data])
+        close_core(
             job_id,
             RunStatus.FAILED.value,
-            failure_kind=FAILURE_MISCONFIGURED,
-            failure=safe_exception_text(exc, [secret_data]),
+            reason=FAILURE_MISCONFIGURED,
+            report=misconfigured_report(
+                summary=refused,
+                code="RUN_CONFIGURATION_INVALID",
+                message="The run's configuration or envelope was refused before the emitter was constructed.",
+                site="0be7",
+            ),
+            failure=refused,
         )
         return
 
@@ -691,7 +832,12 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     if not _self_test_passes(cls, emitter, job_id, emitter_config, secret_data):
         return
     if job.run_mode == EmissionRunMode.SELF_TEST_ONLY.value:
-        close_run(job_id, RunStatus.COMPLETE.value)
+        close_core(
+            job_id,
+            RunStatus.COMPLETE.value,
+            reason="",
+            report=self_test_report(passed=True, summary="Self-test passed; no delivery performed."),
+        )
         return
 
     # 4. Arming against the present.
@@ -701,8 +847,15 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     reason = job.dry_run_reason if job.dry_run else verdict
     _patch(job_id, {"dry_run": dry_run, "dry_run_reason": reason})
 
-    # 5. The plugin's work, and the close.
-    ctx = EmissionContext(job_id, dry_run=dry_run, deadline_at=deadline_at)
+    # 5. The plugin's work, and the close. The emitter reports through its context; core seals the
+    # report and reads nothing off the instance (req-tap-cares-run-report-2).
+    ctx = EmissionContext(
+        job_id,
+        dry_run=dry_run,
+        deadline_at=deadline_at,
+        owner_slug=emitter.emitter_registry.split(":", 1)[0],
+        secret_data=secret_data,
+    )
     failure: str | None = None
     failure_kind = FAILURE_ERROR
     try:
@@ -712,23 +865,30 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
         failure_kind = str(getattr(exc, "failure_kind", "") or FAILURE_ERROR)
     except BaseException as exc:
         # A shutdown or cancellation propagates as itself, so the worker stops as it was told to.
-        close_run(
+        close_sealed(
             job_id,
-            RunStatus.FAILED.value,
-            failure_kind=FAILURE_CANCELLED,
-            failure=safe_exception_text(exc, [secret_data]),
+            seal(
+                ctx.report,
+                raised=True,
+                raised_kind=FAILURE_CANCELLED,
+                failure=safe_exception_text(exc, [secret_data]),
+                extra_values=[secret_data],
+            ),
         )
         raise  # TAP-SECRET-FLOW: a BaseException (SystemExit, KeyboardInterrupt, cancel) must stay itself
     if failure is not None:
         # Closed outside the handler, so an error in the close cannot chain the emitter's exception in.
-        close_run(job_id, RunStatus.FAILED.value, failure_kind=failure_kind, failure=failure)
+        close_sealed(
+            job_id,
+            seal(ctx.report, raised=True, raised_kind=failure_kind, failure=failure, extra_values=[secret_data]),
+        )
         # Raised so the queue records the task failed, but scrubbed and without the original as its
         # cause: the queue logs a traceback and stores the text, and the emitter's own message may
         # echo its credential (req-tap-cares-v0-emitter-13, req-tap-cares-secrets-masker-5).
         raise EmissionFailed(failure) from None
+    # A normal return closes `complete`; the delivery result is the conclusion, and the destination
+    # scope must agree with the outcome (req-tap-cares-run-conclusion-7, -8).
     fresh = EmissionJob.objects.get(entity_id=job_id)
     outcome = derive_outcome(fresh.sends or [], fresh.delivery_conclusion or {})
-    if dry_run or outcome == EmissionOutcome.DELIVERED.value:
-        close_run(job_id, RunStatus.COMPLETE.value)
-    else:
-        close_run(job_id, RunStatus.FAILED.value, failure_kind=outcome)
+    sealed = seal(ctx.report, outcome=outcome, dry_run=dry_run, extra_values=[secret_data])
+    close_sealed(job_id, sealed)

@@ -105,7 +105,8 @@ class Shaped(CollectorBase):
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
     SECRET_KINDS: ClassVar[dict[str, Any]] = {"web_token": None}
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
@@ -114,7 +115,8 @@ class Serial(Shaped):
 
 
 class Fixed(NotConfigurable, CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
@@ -131,7 +133,8 @@ class Undrawable(CollectorBase):
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
@@ -168,6 +171,9 @@ def _job(config: RunConfiguration, status: str, minute: int, **fields: Any) -> u
     }
     if status in ("failed", "complete"):
         payload.setdefault("finished_at", (at + timedelta(seconds=30)).isoformat())
+        # A closed run carries its conclusion (req-tap-cares-run-conclusion-1).
+        payload.setdefault("conclusion", "complete" if status == "complete" else "failed")
+        payload.setdefault("conclusion_reason", "" if payload["conclusion"] == "complete" else "error")
     result = _create_node_internal("collection_job", payload)
     assert result.success, result.errors
     return uuid.UUID(str(result.entity_id))

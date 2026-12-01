@@ -21,6 +21,7 @@ from django.utils import timezone
 
 from tap_cares.models import CollectionJob, Collector
 from tap_cares.runs import ClosedBy, RunStatus
+from tap_cares.tests.fakes import report_summary
 from tap_grid.write_guard import unguarded_write
 
 
@@ -103,7 +104,11 @@ def _fail(job: Any, error: str = "boom") -> Any:
 class TestReapStaleCollectionJobs:
     def test_only_running_jobs_are_considered(self):
         """A complete or failed row is never touched, whatever its task_result_id says."""
-        _own(CollectionJob.objects.create(name="done", description="", status=RunStatus.COMPLETE, task_result_id="999999"))
+        _own(
+            CollectionJob.objects.create(
+                name="done", description="", status=RunStatus.COMPLETE, conclusion="complete", task_result_id="999999"
+            )
+        )
         assert _reap_stale_collection_jobs() == []
 
     def test_live_claim_with_recent_heartbeat_is_left_alone(self):
@@ -235,7 +240,9 @@ class TestReapStaleCollectionJobs:
         def _resolve_then_decide(j, **kwargs):
             reason = real_dead_reason(j, **kwargs)
             CollectionJob.objects.filter(entity_id=j.entity_id).update(
-                status=RunStatus.COMPLETE, summary="Collected 3 repo(s): real success"
+                status=RunStatus.COMPLETE,
+                conclusion="complete",
+                report={"summary": "Collected 3 repo(s): real success"},
             )
             return reason
 
@@ -245,7 +252,7 @@ class TestReapStaleCollectionJobs:
         assert reaped == []
         job.refresh_from_db()
         assert job.status == RunStatus.COMPLETE
-        assert job.summary == "Collected 3 repo(s): real success"
+        assert report_summary(job) == "Collected 3 repo(s): real success"
 
     @pytest.mark.django_db(transaction=True)
     def test_the_write_lock_is_actually_held_through_the_abandon(self):
@@ -283,7 +290,7 @@ class TestReapStaleCollectionJobs:
             # A fixture standing in for another worker's write. Context variables do not cross
             # into a new thread, so the harness's write hatch is opened here explicitly.
             with unguarded_write():
-                CollectionJob.objects.filter(entity_id=job.entity_id).update(summary="arrived mid-abandon")
+                CollectionJob.objects.filter(entity_id=job.entity_id).update(description="arrived mid-abandon")
             outcome["elapsed"] = time_module.monotonic() - started
             connection.close()
 
@@ -301,7 +308,7 @@ class TestReapStaleCollectionJobs:
         )
         job.refresh_from_db()
         assert job.status == RunStatus.ABANDONED
-        assert job.summary == "arrived mid-abandon"
+        assert job.description == "arrived mid-abandon"
 
     def test_one_bad_row_does_not_stop_the_rest_of_the_sweep(self):
         """A row that raises while being evaluated is logged and skipped, not left to
@@ -422,4 +429,4 @@ class TestOneSweep:
         with acting_as(get_builtin_actor(COLLECTOR), batch_name="late close", batch_description="test"):
             assert _close_job(str(job.entity_id), RunStatus.COMPLETE.value, {"summary": "late"}) is False
         job.refresh_from_db()
-        assert job.status == RunStatus.ABANDONED and job.summary != "late"
+        assert job.status == RunStatus.ABANDONED and report_summary(job) != "late"

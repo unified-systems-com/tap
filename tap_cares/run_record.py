@@ -481,7 +481,7 @@ def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> A
     (req-tap-cares-progressive-watermark-8). A batch no run is known for names no other series.
     """
     from tap_cares.models import CollectionJob
-    from tap_cares.runs import RunStatus
+    from tap_cares.runs import RunConclusion, RunStatus
     from tap_grid.models import Edge, Entity
 
     this = uuid.UUID(str(run_configuration_id))
@@ -510,7 +510,10 @@ def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> A
         jobs = {j for js in job_of_batch.values() for j in js}
         other = set(
             CollectionJob.objects.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
-                entity_id__in=jobs, status=RunStatus.COMPLETE.value, run_configuration_id__isnull=False
+                entity_id__in=jobs,
+                status=RunStatus.COMPLETE.value,
+                conclusion=RunConclusion.COMPLETE.value,  # a good run (req-tap-cares-run-conclusion)
+                run_configuration_id__isnull=False,
             )
             .exclude(run_configuration_id=this)
             .values_list("entity_id", flat=True)
@@ -641,7 +644,7 @@ def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
     (req-tap-cares-runconfig-series-1, -3). None when there is none.
     """
     from tap_cares.models import CollectionJob, RunConfiguration
-    from tap_cares.runs import RunStatus
+    from tap_cares.runs import RunConclusion, RunStatus
     from tap_grid.models import Edge
 
     this = (
@@ -662,6 +665,7 @@ def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
             CollectionJob.objects.filter(
                 entity_id__in=list(job_ids),
                 status=RunStatus.COMPLETE.value,
+                conclusion=RunConclusion.COMPLETE.value,  # a good run (req-tap-cares-run-conclusion)
                 run_configuration_id=this[0],
                 run_configuration_history_id__isnull=False,
             )
@@ -677,7 +681,12 @@ def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
 
 
 class AccountMismatchError(RuntimeError):
-    """The account a credential reached is not the one this configuration's series observed."""
+    """The account a credential reached is not the one this configuration's series observed.
+
+    The run ends `misconfigured`, a core refusal like the emitter's (req-tap-cares-runconfig-credential-5).
+    """
+
+    failure_kind = "misconfigured"
 
 
 def previous_account_identity(config: Any) -> str | None:
