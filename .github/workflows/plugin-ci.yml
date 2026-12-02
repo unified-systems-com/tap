@@ -264,7 +264,7 @@ jobs:
       # uv's version comes from core's `[tool.uv] required-version`. The workspace root is the
       # plugin's checkout, where setup-uv finds no pyproject and falls back to `latest`, which
       # took uv 0.13.0's new Python 3.15 default overnight (tap#1008).
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version-file: _tooling/pyproject.toml
 
@@ -463,7 +463,7 @@ jobs:
           path: _tooling
 
       # uv's version from core's `required-version`, as in the tooling job above (tap#1008).
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version-file: _tooling/pyproject.toml
 
