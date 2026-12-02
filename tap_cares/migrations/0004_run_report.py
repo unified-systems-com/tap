@@ -10,6 +10,8 @@ any row is rewritten.
 
 from django.db import migrations, models
 
+from tap.migration_transforms import Drop
+
 
 class Migration(migrations.Migration):
     dependencies = [
@@ -114,3 +116,19 @@ class Migration(migrations.Migration):
             field=models.JSONField(blank=True, default=None, null=True),
         ),
     ]
+
+    # Dropping these loses what a run before the report wrote in them: its one-line summary and its
+    # error/warn/info lists. They are not carried into the report, which stays empty for such a run
+    # (owner ruling 2026-12-01, Q112e). The drop is declared so the upgrade harness checks it rather
+    # than failing it (owner ruling 2026-12-02, Q121a; req-boot-upgrade-parity-8).
+    tap_transforms = tuple(
+        Drop(
+            table=table,
+            columns=("summary", "results"),
+            reason=(
+                "the run report replaces summary and results; a run closed before it keeps its status and"
+                " conclusion, and its old summary text and result lists are dropped (Q112e, Q121a, tap#1447)"
+            ),
+        )
+        for table in ("tap_cares_collection_job", "tap_cares_historicalcollectionjob")
+    )

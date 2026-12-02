@@ -1,7 +1,7 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/1ade108c1a20 (enforcement) — the CI
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/48536bd105dd (enforcement) — the CI
     check, on every from-zero trigger and every release, that the real migrations still run from
     zero and still produce exactly the schema the models build.
 
@@ -409,26 +409,52 @@ def compare_meaning(
     *,
     names: tuple[str, str] = (SOURCE, UPGRADED),
     strict: bool = False,
+    dropped: dict[str, dict[str, list[str]]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """(problems, notes): every row ``before`` held must be in ``after``, column for column.
 
     ``exempt`` is table -> column -> the applied migrations that declare they transform it
-    (``tap.migration_transforms``); those values are not compared, and are noted. Rows ``after``
+    (``tap.migration_transforms``); those values are not compared, and are noted, but each must
+    still be a column of ``after``. ``dropped`` is the same shape for the columns the applied
+    migrations declare they drop (``Drop``, Q121a): the source must have each and ``after`` must
+    not. Any other dropped column fails. Rows ``after``
     adds fail, except in ``ROWS_ADDED_BY_POST_MIGRATE`` (noted); ``strict`` sets nothing aside
     (two upgrades of the same source).
     """
-    exempt = exempt or {}
+    exempt, dropped = exempt or {}, dropped or {}
     problems: list[str] = []
     notes: list[str] = []
+
+    def columns_of(meaning: Meaning, table: str) -> set[str] | None:
+        return {c for row in meaning.rows.get(table, {}).values() for c in row} if table in meaning.rows else None
+
     for table, columns in sorted(exempt.items()):
-        known = {c for row in before.rows.get(table, {}).values() for c in row} if table in before.rows else None
+        known, kept = columns_of(before, table), columns_of(after, table)
         for column, migrations in sorted(columns.items()):
             if known is None or (known and column not in known):
                 problems.append(
                     f"{', '.join(migrations)} declares a transform of {table}.{column}, which {names[0]} does not have"
                 )
+            elif kept is not None and kept and column not in kept:
+                problems.append(
+                    f"{', '.join(migrations)} declares a transform of {table}.{column}, which {names[1]} dropped"
+                    " (declare a Drop)"
+                )
             else:
                 notes.append(f"{table}.{column} not compared: {', '.join(migrations)} declares it transforms it")
+    for table, columns in sorted(dropped.items()):
+        known, kept = columns_of(before, table), columns_of(after, table)
+        for column, migrations in sorted(columns.items()):
+            if known is None or (known and column not in known):
+                problems.append(
+                    f"{', '.join(migrations)} declares a drop of {table}.{column}, which {names[0]} does not have"
+                )
+            elif kept and column in kept:
+                problems.append(
+                    f"{', '.join(migrations)} declares a drop of {table}.{column}, which {names[1]} still has"
+                )
+            else:
+                notes.append(f"{table}.{column} dropped: {', '.join(migrations)} declares it drops it")
     for app, name in sorted(before.migrations - after.migrations):
         problems.append(f"django_migrations: {app}.{name} recorded by {names[0]} and lost by {names[1]}")
     if strict:
@@ -454,7 +480,7 @@ def compare_meaning(
             else:
                 problems.append(f"{table}: {len(added)} row(s) added, e.g. key {added[0]}")
         changed: dict[str, list[tuple[str, str, str]]] = {}
-        skip = set(exempt.get(table, {}))
+        skip = set(exempt.get(table, {})) | set(dropped.get(table, {}))
         for key, row in mine.items():
             other = theirs.get(key)
             if other is None:
@@ -548,9 +574,9 @@ def upgraded(
 ) -> int:
     """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
 
-    TAP-IMPLEMENTS: req-boot-upgrade-parity@97cc432efd7e/229bc19d229e (enforcement) — the one check
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@b5aa34839659/cc62ac228ede (enforcement) — the one check
         that a populated database survives an upgrade: schema against a fresh head, every row kept
-        outside the declared transforms, the fixture verified, stock against shallow.
+        outside the declared transforms and drops, the fixture verified, stock against shallow.
 
     Exit 0 when: the upgraded schema equals a fresh model-built head's; every source row survives,
     column for column, outside the applied migrations' declared transforms; the fixture still
@@ -558,7 +584,7 @@ def upgraded(
     difference, 2 when a build fails. ``source_env`` / ``head_env`` are the environments the
     source and head ``manage.py`` processes run under (the pre-R probe sets them, tests do).
     """
-    from tap.migration_transforms import exempt_columns
+    from tap.migration_transforms import dropped_columns, exempt_columns
 
     source_env, head_env = source_env or {}, head_env or {}
     source, stock, shallow, head = (f"{prefix}_{name}" for name in ("source", "upgraded", "upgraded_shallow", "head"))
@@ -583,13 +609,14 @@ def upgraded(
             return 2
         after, after_shallow = meaning(stock), meaning(shallow)
         applied = {f"{app}.{name}" for app, name in after.migrations - before.migrations}
-        exempt = exempt_columns(json.loads(listed.stdout), applied)
+        declarations = json.loads(listed.stdout)
+        exempt, dropped = exempt_columns(declarations, applied), dropped_columns(declarations, applied)
         print(f"upgrade applied {len(applied)} migration(s): {', '.join(sorted(applied)) or 'none'}")
         upgraded_shot = snapshot(stock)
         schema_problems, schema_notes = compare(
             _schema_only(upgraded_shot), _schema_only(snapshot(head)), names=(UPGRADED, HEAD)
         )
-        meaning_problems, meaning_notes = compare_meaning(before, after, exempt)
+        meaning_problems, meaning_notes = compare_meaning(before, after, exempt, dropped=dropped)
         flags = [
             f"--exempt={table}.{column}" for table, columns in sorted(exempt.items()) for column in sorted(columns)
         ]
@@ -622,7 +649,8 @@ def upgraded(
         return 1
     print("upgrade parity: the upgraded schema equals a fresh model-built head")
     print(
-        "upgrade parity: every source row survives, column for column, outside the declared transforms; the fixture verifies"
+        "upgrade parity: every source row survives, column for column, outside the declared transforms and drops;"
+        " the fixture verifies"
     )
     print("upgrade parity: the shallow-reload upgrade equals the stock one, schema and rows")
     return 0

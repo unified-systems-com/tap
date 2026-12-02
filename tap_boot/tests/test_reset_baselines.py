@@ -83,7 +83,7 @@ def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry(
     assert _makemigrations_check_in_a_fresh_process(sorted(labels)) == ""
 
 
-@pytest.mark.spec("req-boot-reset-baselines-1")
+@pytest.mark.spec("req-boot-upgrade-parity-9")
 def test_no_migration_after_a_baseline_rewrites_rows_beside_a_schema_change() -> None:
     """A later migration that rewrites rows does nothing else.
 

@@ -12,6 +12,8 @@ from typing import Any
 from django.db import migrations
 from django.db.models import F
 
+from tap.migration_transforms import Transform
+
 # The old state -> the run state. READY folds into `running`: a queued run is `running` with
 # `task_started_at` empty.
 _STATES = {"READY": "running", "RUNNING": "running", "SUCCESSFUL": "complete", "FAILED": "failed"}
@@ -54,3 +56,18 @@ class Migration(migrations.Migration):
     operations = [
         migrations.RunPython(_replace_states, _restore_states),
     ]
+
+    # The upgrade harness compares every stored value; these two are rewritten on purpose
+    # (req-boot-upgrade-parity-3).
+    tap_transforms = tuple(
+        Transform(
+            table=table,
+            columns=("status", "started_at"),
+            reason=(
+                "the old states fold into the run states (READY and RUNNING to running, SUCCESSFUL to complete,"
+                " FAILED to failed), and started_at takes RunMixin's kickoff from enqueued_at; the old task"
+                " start moves to the added task_started_at (tap#1447)"
+            ),
+        )
+        for table in ("tap_cares_collection_job", "tap_cares_historicalcollectionjob")
+    )
