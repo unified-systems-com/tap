@@ -64,6 +64,12 @@ RELOAD_COMMAND = (
     "(a session stack: `scripts/dc down -v && scripts/dc up -d` — this destroys the stack's data)"
 )
 
+#: The exit status of ``manage.py check_schema_floor`` when the floor refuses (req-boot-schema-floor-7).
+#: Any other non-zero status means the preflight never reached a verdict (an import error in
+#: ``django.setup()``, a database it could not reach), and the entrypoint says so instead of
+#: blaming the database. Not 1 or 2: Python exits 1 on an uncaught exception and 2 on a usage error.
+REFUSED_EXIT_CODE = 3
+
 #: The core repository's root: tap_boot/schema_floor.py -> <repo>.
 _CORE_ROOT = Path(__file__).resolve().parent.parent
 

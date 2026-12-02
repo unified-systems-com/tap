@@ -224,3 +224,25 @@ def test_an_unreset_plugin_is_refused_on_its_first_boot_before_it_writes(monkeyp
 @pytest.mark.spec("req-boot-schema-floor-6")
 def test_every_app_this_suite_installs_carries_a_reset_chain() -> None:
     assert schema_floor.unreset_apps(schema_floor._disk_migrations(), schema_floor.covered_app_labels()) == []
+
+
+@pytest.mark.spec("req-boot-schema-floor-7")
+def test_the_command_exits_the_refusal_status_only_on_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from django.core.management import CommandError, call_command
+
+    from tap_boot.management.commands import check_schema_floor as command
+
+    def refuse(_using: str) -> None:
+        raise schema_floor.SchemaFloorRefused("tap_grid records 0001_initial")
+
+    monkeypatch.setattr(command, "check_schema_floor", refuse)
+    with pytest.raises(CommandError) as refused:
+        call_command("check_schema_floor")
+    assert refused.value.returncode == schema_floor.REFUSED_EXIT_CODE == 3
+
+    def crash(_using: str) -> None:
+        raise RuntimeError("not a verdict")
+
+    monkeypatch.setattr(command, "check_schema_floor", crash)
+    with pytest.raises(RuntimeError):
+        call_command("check_schema_floor")

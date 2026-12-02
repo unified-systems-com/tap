@@ -420,7 +420,16 @@ fi
 # (req-boot-schema-from-models-2), and before createcachetable, so a refused database is left as
 # it was. Under the installation lock, so it reads a database no other start is migrating.
 echo "==> Schema preflight (the compatibility floor)..."
-"${TAP_LOCKED[@]}" uv run python manage.py check_schema_floor || { emit_abort migrate "the database predates the compatibility floor (see above)"; exit 1; }
+# Only exit 3 is the floor's refusal (tap_boot.schema_floor.REFUSED_EXIT_CODE). Any other failure
+# happened before a verdict, most often an import error while Django loads a plugin, so it is
+# reported as that, not as an old database (req-boot-schema-floor-7).
+schema_floor_rc=0
+"${TAP_LOCKED[@]}" uv run python manage.py check_schema_floor || schema_floor_rc=$?
+if [ "$schema_floor_rc" -eq 3 ]; then
+    emit_abort migrate "the compatibility floor refused this database or a plugin's migrations (see above)"; exit 1
+elif [ "$schema_floor_rc" -ne 0 ]; then
+    emit_abort migrate "the schema preflight failed before reaching a verdict (exit $schema_floor_rc): Django or a plugin did not load, or the database was unreachable (see the error above)"; exit 1
+fi
 echo "==> Provisioning the DatabaseCache table (createcachetable)..."
 "${TAP_LOCKED[@]}" uv run python manage.py createcachetable || { emit_abort migrate "createcachetable failed"; exit 1; }
 
