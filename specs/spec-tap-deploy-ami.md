@@ -243,6 +243,29 @@ writing. The edge is not an app container. It holds no database connection, and 
 maintenance page while the app containers are stopped. Each app container carries a role label in the
 runtime definition, and runbooks act on that label, never on the service name `web`.
 
+**The queue starts in stages.** An app container's Steady Queue work starts in three stages, on every
+host, and only the trigger for the last one differs:
+
+1. **Web.** The schema-floor preflight, `migrate`, boot and gunicorn. No queue process runs.
+2. **Preflight lane.** One worker on a `preflight` queue, to which collector `self_test_only` runs
+   are routed. A self-test authenticates to its source and lands no data, so `TAP-Preflight` (and
+   boot's own collector preflight) can run while no real job can. The scheduler and the `default`
+   queue stay held, so jobs already waiting in the queue stay where they are.
+3. **Full queue.** The scheduler and the `default` worker start. On a development host or a
+   Codespace the entrypoint fires this itself once boot has finished. On the box the host fires it,
+   and only after the start's health gate passes; in restore-test mode it is never fired
+   ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)).
+
+So a release that fails its gate has run no queued job, and no collector or emitter has acted on the
+outside world under it before a rollback. As built, the entrypoint starts the whole supervisor before
+gunicorn and before boot (`docker/entrypoint.sh:492-494`), so that boot's collector preflight has a
+worker (`docker/entrypoint.sh:455-464`). The stages need a core change: the stage lever, the
+`preflight` queue, and a stage-3 trigger the host can fire into a running container. It is a
+contract row ([`req-tap-ami-contract`](#the-deployment-contract)), not a check for the AMI. The
+`preflight` worker is one more queue process, so the derived connection budget
+([`req-tap-ami-postgres`](#postgres-on-the-box)) counts it. After `tap#632`, stage 3 is starting the
+worker and scheduler containers, which the host does only after the gate.
+
 The systemd unit is the only way the stack starts. It starts on boot, stops `web` before `db` on
 shutdown within the container stop allowance that
 [`req-tap-serving-budgets`](spec-tap-serving.md#the-four-time-budgets) derives, and refuses to start
@@ -271,7 +294,8 @@ the crypto inventory records it as out of boundary for that reason.
 | req-tap-ami-runtime-4 | Clean Stop | Proposed | A host shutdown stops `web` before `db`, and Postgres logs a clean shutdown. | |
 | req-tap-ami-runtime-5 | Database Unpublished | Proposed | No port of `db` is reachable from outside the engine's network namespace. | |
 | req-tap-ami-runtime-6 | Compose Pinned And Offline | Proposed | The AMI carries one Compose plugin version, checked against its published checksum at bake time and listed in the AMI SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
-| req-tap-ami-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no runbook step stops or starts an app container by service name or leaves one running while another is stopped. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
+| req-tap-ami-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no runbook step stops or starts an app container by service name or leaves one running while another is stopped, except that the queue-running containers start at stage 3 of the staged queue start. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
+| req-tap-ami-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires after boot with no host action. | Seed a pending job before start |
 
 ### The Box Declaration
 ----
@@ -534,19 +558,28 @@ RID: `req-tap-ami-iam`
 
 Status: `Proposed`
 
-The template creates five principals, each scoped by the box's tags and its installation's resources:
+The template creates six principals, each scoped by the box's tags and its installation's resources:
 
 | Principal | Holds | Never holds |
 | --- | --- | --- |
-| **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names |
+| **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names, any object write or delete under the backup bucket's `journal/` prefix (an explicit deny, below) |
 | **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents, put and get on the backup bucket's `journal/` prefix | Interactive access |
 | **Operator role** | `ssm:SendCommand` on the TAP documents that do not update software (every row of the allow-list except `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade`); `ssm:StartAutomationExecution` on the update, replacement and restore-test runbooks, with `iam:PassRole` on the automation role only; read logs, metrics and backup state; read the `first-admin-link` secret | `ssm:SendCommand` on the three update documents, Session Manager, IAM and KMS policy changes |
 | **Break-glass role** | Start a Session Manager shell, which carries `sudo`; assumed only through a separate, logged path the customer controls (for example MFA and a ticket) | Anything else; it is not used for routine operation |
+| **Restore-test profiles** | Two instance profiles, one per restore-test instance ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)). The scratch box's: SSM core, write to its own restore-test log group, get on the release bundle the run names. The archive sandbox's: SSM core and get on the one archive object and `.digest` the run names. Each: `kms:Decrypt` on the installation's key through S3 only, for those reads | Any write to the backup bucket (Layer 2 prefixes, `journal/`, the restore-test records); the production declaration parameter; any Secrets Manager secret |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
 
 Snapshot and restore rights sit with the automation role, not the instance, so a compromised `web`
 container (which can reach IMDS when [`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared) allows it)
 cannot delete or replace the installation's backups.
+
+The same reasoning keeps the instance off the update journal. A rollback trusts the `journal/` copy
+in the backup bucket over the volume's own ([`req-tap-ami-app-update`](#updating-tap-on-the-box)), so a
+box that could write there could forge the record a runbook acts on. The automation role is the only
+writer. The instance profile's `PutObject` on its backup prefixes does not name `journal/`, but an
+allow can be widened later, so both the instance profile's policy and the bucket policy carry an
+explicit deny of every object write and delete under `journal/` for the instance profile. An explicit
+deny wins over any allow, including one a customer adds to the role afterwards.
 
 The AMI never asks for an AWS access key, and no TAP plugin on the box is configured with a
 long-lived key when a role would do. A plugin that calls AWS keeps its credential in its own secret,
@@ -561,6 +594,7 @@ per the standing rule, and obtains AWS credentials by role.
 | req-tap-ami-iam-3 | Tag Scoped | Proposed | The automation role cannot snapshot, attach or detach a volume not tagged with its installation. | |
 | req-tap-ami-iam-4 | Shell Only By Break-Glass | Proposed | `ssm:StartSession` is denied to every role the template creates except the break-glass role. | Policy simulator |
 | req-tap-ami-iam-5 | Updates Only Through Runbooks | Proposed | `ssm:SendCommand` on `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade` is allowed to the automation role and denied to every other role; the operator role can start the update runbooks and pass only the automation role to them. | Policy simulator |
+| req-tap-ami-iam-6 | Instance Cannot Write The Journal | Proposed | The instance profile is denied `s3:PutObject` (which also authorizes multipart uploads) and `s3:DeleteObject*` on the backup bucket's `journal/` prefix by an explicit deny in its own policy and in the bucket policy, and the automation role is still allowed to create objects there. | Policy simulator, beside `-iam-1` |
 
 ### IMDSv2 Only, Hop Limit Declared
 ----
@@ -1003,7 +1037,11 @@ as secret-bearing everywhere it is copied.
 under a new key and with a conditional write (`If-None-Match: *`), so an upload can never replace an
 existing object. The header alone is not enough, since anything holding the instance role could
 leave it out, so the bucket policy denies `PutObject` and `CompleteMultipartUpload` from the instance
-role unless the request carries `If-None-Match: *`. The bucket must also have versioning on; the
+role unless the request carries `If-None-Match: *`. The deny statement on `s3:PutObject` carries two
+conditions: `Null` on `s3:if-none-match`, and `Bool` `s3:ObjectCreationOperation` `true`. The second
+one is what lets `CreateMultipartUpload` and `UploadPart` through: they are authorized as
+`s3:PutObject` and cannot carry the header, so a policy without it refuses every multipart upload
+(measured, see Development). The bucket must also have versioning on; the
 template refuses a bucket without either. Until the
 backup command is built, the box runs the same primitive the archive's database member uses
 (`pg_dump -Fc`, [`req-tap-backup-database`](spec-tap-backup.md#the-database)) and writes a manifest in
@@ -1040,7 +1078,7 @@ which core cannot do without a transport. See Conflicts.
 | req-tap-ami-backup-3 | No Secrets In The Dump | Proposed | A scheduled dump contains no secret value; the backup spec's leak gate runs on it. | `req-tap-backup-secrets-1` |
 | req-tap-ami-backup-4 | Failure Is Loud | Proposed | A failed or missing scheduled snapshot or dump puts its alarm in ALARM within one declared period. | |
 | req-tap-ami-backup-5 | Files Carried | Proposed | A box restored from Layer 2 alone serves every file entity's bytes. | Depends on the backup spec adding the members |
-| req-tap-ami-backup-6 | No Overwrite | Proposed | Using the instance role, an upload to an existing Layer 2 key without `If-None-Match`, as a single put or a multipart completion, is refused by the bucket policy; the template refuses a bucket without versioning or that policy. | Run with the instance role, not the uploader |
+| req-tap-ami-backup-6 | No Overwrite | Proposed | Using the instance role, an upload to a Layer 2 key without `If-None-Match`, as a single put or a multipart completion, is refused by the bucket policy; with the header, an upload to an existing key fails its precondition and a multipart upload to a new key completes; the template refuses a bucket without versioning or that policy. | Run with the instance role, not the uploader |
 
 ### Retention And Copies
 ----
@@ -1084,12 +1122,13 @@ A backup is not called restorable until it has been restored ([`spec-tap-backup.
 
 1. Picks the newest Layer 1 recovery point and the newest Layer 2 archive.
 2. Creates a volume from the snapshot and launches a **scratch box** from the running AMI in an
-   isolated subnet with no egress except AWS endpoints, attaching that volume. The scratch box loads
+   isolated subnet with no egress except AWS endpoints, under its own instance profile and tags
+   (below), attaching that volume. The scratch box loads
    the images the snapshot's journal records from the release bundle in the backup bucket, never from
    a registry.
 3. Starts the scratch box in **restore-test mode**: no TLS on a public name, no inbound rule, no
-   Steady Queue process of any kind (neither the scheduler nor any queue worker, so no restored job
-   runs), and no collector or emitter started at boot, so no collector or emitter acts on the outside world as this
+   Steady Queue process of any kind (stage 3 is never fired, and the `preflight` lane runs only the
+   self-tests a check asks for, so no restored job runs), and no collector or emitter started at boot, so no collector or emitter acts on the outside world as this
    installation. A restored box holds the real installation's identity and credentials, which is why
    this mode exists.
 4. Runs the checks and records each result:
@@ -1106,7 +1145,35 @@ A backup is not called restorable until it has been restored ([`spec-tap-backup.
      role that can read only that one archive object. Restoring an archive runs its SQL, and an
      archive may be forged (below), so it is never loaded where the installation's credentials are.
 5. Writes the result as a JSON record to the backup bucket, publishes a pass or fail metric, and
-   terminates the scratch box and its volume, on pass or fail.
+   terminates the scratch box and its volume, on pass or fail. The runbook writes the record under
+   the automation role; neither restore-test instance can.
+
+**The scratch box.** It holds the real installation's identity and credentials, so it is confined as
+tightly as the archive sandbox, for the opposite reason: the sandbox holds nothing worth taking and
+must not run what it is given; the scratch box holds everything and must not act or write as the
+installation.
+
+- **Its own instance profile**, the scratch-box row of [`req-tap-ami-iam`](#narrow-roles). It reads
+  the release bundle the run names and writes its own log group, and nothing else. It cannot write
+  any object in the backup bucket (`journal/` included), read the production declaration parameter,
+  or read any Secrets Manager secret. A restored process that tries to add an archive, write a
+  rollback record or mint a first-admin link is refused by IAM, not by its own good behaviour.
+- **Its own tags.** The scratch instance and its volume carry `tap:restore-test` with the run id, and
+  never the installation tag. Every automation-role statement that acts on production (snapshot,
+  attach, detach, the update and OS documents, replacement) is scoped by the installation tag, so no
+  update, backup or replacement runbook can act on the scratch box, and no snapshot of its volume can
+  enter the installation's recovery points. The restore-test runbook's own create, attach and
+  terminate rights are scoped by `tap:restore-test`.
+- **Its own log group**, `/tap/<installation>/restore-test`, encrypted with the installation's key
+  and separate from production's, so a restored box's lines, which carry the real installation's
+  identity, never mix into the live stream or trip production's metric filters and alarms.
+- **Restore-test mode before first start.** The runbook sets the mode in the scratch instance's user
+  data, which the box reads before anything else at boot, so the mode is in force before the systemd
+  unit starts any container. It takes precedence over the declaration copy on the restored volume for
+  every field it covers (TLS, ingress, the queue supervisor, collectors and emitters, the log
+  destination), and the box never reads the production declaration parameter. The box's journal
+  records the mode as set before the first container start, and a run whose journal does not is a
+  failed run.
 
 **What Layer 2 can and cannot prove.** The instance profile writes Layer 2, so anything that acts as
 the instance profile can add an archive. With `imds.containers: allowed`
@@ -1143,6 +1210,7 @@ Manager association. One runbook, two triggers.
 | req-tap-ami-restore-test-3 | Acts On Nothing | Proposed | During a restore test, no queued job, collector or emitter runs, even with jobs pending in the restored queue, and no outbound connection leaves the scratch box except to AWS endpoints. | Seed a pending job before the snapshot |
 | req-tap-ami-restore-test-4 | Cleans Up | Proposed | No scratch instance or volume exists after a run, on pass or fail. | |
 | req-tap-ami-restore-test-5 | GovCloud Too | Proposed | The runbook passes in `us-gov-west-1` without AWS Backup restore testing. | |
+| req-tap-ami-restore-test-7 | Scratch Box Confined | Proposed | With the scratch-box profile, every object write to the backup bucket (`journal/` included), `ssm:GetParameter` on the production declaration and `secretsmanager:GetSecretValue` on every secret are denied; no production-scoped automation statement matches the scratch instance or its volume; and each run's scratch journal records restore-test mode set before the first container start. | Policy simulator, plus the journal check in every run |
 
 ### One Release, One Manifest
 ----
@@ -1244,19 +1312,22 @@ declaration without it is refused. The same road serves `db` updates. Both roads
    waited on until both complete. Because the box takes a whole-volume snapshot here, TAP's own
    pre-migrate dump ([`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)) is turned off
    on the box explicitly, in the runtime definition, with this reason; it is never left to a default.
-5. **Start `web` on the new digest**, and, if the target manifest names a different edge digest,
+5. **Start the app containers on the new digest** through stage 2 of the staged queue start (no
+   scheduler, no `default` worker), and, if the target manifest names a different edge digest,
    replace the edge with it too, keeping the previous edge image for rollback; a rollback restores both
    together. `web`'s start runs the schema-floor preflight, `migrate` under the
    installation lock, and boot's Finish, exactly as today (`docker/entrypoint.sh`). The journal records
    whether any migration applied.
-6. **Gate on health**: readiness passes, the edge answers on the hostname, and `TAP-Preflight` passes,
-   within a declared time.
-7. **Record** the new release as running. The previous release's images stay on the box until the
+6. **Gate on health**: readiness passes, the edge answers on the hostname, and `TAP-Preflight` passes
+   on the `preflight` queue, within a declared time.
+7. **Release the queue**: fire stage 3 only once the gate has passed, then **record** the new release
+   as running. The previous release's images stay on the box until the
    next update, for rollback.
 
 **Rollback** depends on whether the schema moved, which the journal knows:
 
-- **No migration applied**: start `web` on the previous digest. Nothing else changes.
+- **No migration applied**: start the app containers on the previous digest, staged and gated the
+  same way. Nothing else changes.
 - **A migration applied**: TAP does not promise that older code runs against a newer schema, and its
   migrations are forward-only. The runbook stops the stack, replaces the data volume with one made from
   step 4's snapshot, and starts the previous release. Because `web` stopped before the backups were
@@ -1279,6 +1350,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-ami-app-update-6 | Offline Bundle | Proposed | With `tap_road: bundle`, an update completes in a subnet with no route to any registry. | |
 | req-tap-ami-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
 | req-tap-ami-app-update-8 | Road Required | Proposed | A declaration without `updates.tap_road` is refused, naming the field. | |
+| req-tap-ami-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
 | req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the runbook after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, and the volume's journal afterwards records the failed update and the rollback. | |
 
 ### Updating The Database Container
@@ -1299,8 +1371,8 @@ Postgres minor release, a base-image fix, or both. The runbook:
 3. **Stop the app containers** (the maintenance page serves, and the queue supervisor stops with them).
 4. **Back up**: a Layer 2 dump and a Layer 1 snapshot, waited on until both complete.
 5. **Stop `db`** within its stop allowance, so Postgres logs a clean shutdown, then **start `db` on
-   the new digest**, then the app containers on the digest they were already running.
-6. **Gate on health** as for an app update.
+   the new digest**, then the app containers on the digest they were already running, through stage 2.
+6. **Gate on health** as for an app update, then fire stage 3.
 7. **Record** the new `tap-db` as running and keep the previous image for rollback.
 
 **Rollback** is starting `db` on the previous digest. Postgres minor releases within a major do not
@@ -1388,7 +1460,8 @@ Amazon Linux's successor. The replacement runbook:
    them, it loads them from the release bundle staged in the backup bucket
    ([`req-tap-ami-app-update`](#updating-tap-on-the-box) step 2). It never starts the AMI's own
    preloaded release against a volume that records a different one, so a replacement never migrates.
-5. Gates on health, as for an in-place update.
+5. Gates on health, as for an in-place update, with the queue at stage 2, and fires stage 3 only
+   once the gate passes.
 6. Keeps the old instance stopped for a declared hold time, then terminates it.
 
 Rollback is reattaching the volume to the old instance; nothing migrated, so nothing needs restoring.
@@ -1772,7 +1845,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 | Choices | The declaration schema (the host-independent fields) | SSM parameter | The same parameter, read by the stack |
 | Initializer | One per installation, under the advisory lock in the maintenance database | `web`'s start | A one-off task per release (`tap#1017`) |
 | State paths | `TAP_INSTALLATION_DIR`, `TAP_SECRETS_ROOT`, `TAP_FILES_ROOT`, `TAP_PLUGIN_DATA_ROOT`, `/app/logs` | Data volume | EFS, and the platform secret store for identity and secrets |
-| Process roles | One image, today one container with gunicorn and the queue supervisor | The app containers: one `web` today; web, worker and scheduler from the same digest once `tap#632` lands, moving together | Separate web, worker and scheduler roles (`tap#632`) |
+| Process roles | One image, today one container with gunicorn and the queue supervisor; the queue starts in stages (web, preflight lane, full queue) and the host decides when stage 3 fires | The app containers: one `web` today; web, worker and scheduler from the same digest once `tap#632` lands, moving together | Separate web, worker and scheduler roles (`tap#632`) |
 | Sessions and cache | In Postgres (`SESSION_ENGINE` db, `DatabaseCache`, `tap/settings.py:966-969`); the queue is Postgres-backed | Same | Same; no sticky sessions or Redis needed |
 | Health | `manage.py health --set <liveness or readiness> --json` | Host probe | A liveness check the load balancer can reach, without readiness driving replacement (`tap#634`, `tap#545`) |
 | Proxy trust | Derived from the declaration's hostname and terminator | The box's edge | The ALB |
@@ -1787,7 +1860,7 @@ the box that would contradict a row is a change to this requirement.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-contract-1 | No Box-Only Core Change | Proposed | Every core change this spec asks for (the log lever, the first-admin suppression, the derived Postgres settings) is expressed as a contract row, not as a check for "running on the AMI". | |
+| req-tap-ami-contract-1 | No Box-Only Core Change | Proposed | Every core change this spec asks for (the log lever, the first-admin suppression, the derived Postgres settings, the staged queue start) is expressed as a contract row, not as a check for "running on the AMI". | |
 
 ## Build Order
 
@@ -1836,9 +1909,17 @@ it could not be confirmed and must be checked before anything depends on it.
   checksum file; the pinned version is chosen at build time. **Unverified**: that the AL2023 package
   repositories are reachable through an S3 gateway endpoint with a bucket-scoped policy, which the
   strict-egress host-patching path assumes; the build checks it before the mode ships.
-  Also **unverified**: that an S3 bucket policy can require `If-None-Match` on `PutObject` and
-  `CompleteMultipartUpload` (the `s3:if-none-match` condition key), which `req-tap-ami-backup-6`
-  assumes; the build checks it in commercial regions and GovCloud.
+  **Measured 2026-12-02 in `us-gov-west-1`** (tap#1468 gap 2): a versioned bucket whose policy
+  denies `s3:PutObject` on the Layer 2 prefix when `s3:if-none-match` is null refused a put without
+  the header (`AccessDenied`) and accepted one with it. A second put with the header to the same key
+  failed `PreconditionFailed`, and the key kept one version. That policy alone also refused
+  `CreateMultipartUpload`, so it blocks every multipart upload. Adding `Bool`
+  `s3:ObjectCreationOperation` `true`, AWS's documented pattern
+  (https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html), let the
+  multipart create and parts through: completion without the header was refused, completion with it
+  succeeded on a new key and failed `PreconditionFailed` on an existing one. The principal was an IAM
+  user rather than the instance role; the condition keys do not depend on the principal type.
+  **Still unverified** in commercial regions, for want of a commercial account.
 - Live patching (three months per kernel, best-effort), verified: https://docs.aws.amazon.com/linux/al2023/ug/live-patching.html
 - Support ends 2027-06-30 (standard) and 2029-06-30 (maintenance); quarterly minor releases, verified:
   https://docs.aws.amazon.com/linux/al2023/ug/release-cadence.html
@@ -1947,6 +2028,7 @@ negligible apart from bridge NAT is treated as a hypothesis to measure (D11), no
 | [`req-tap-backup-tiers`](spec-tap-backup.md#three-tiers-one-name-each) | Layer 1 is the frozen-containers tier, for one box | **Overlap.** The backup spec leaves that tier to a later spec; this spec specifies it for the AMI only |
 | [`spec-tap-logging.md`](spec-tap-logging.md) | A declared lever that makes the `console` handler render JSON | **Extension.** The spec plans JSON as a second formatter on a structured sink; the box needs it on the console stream the engine captures |
 | [`tap/initialize.py`](../tap/initialize.py) and [`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation) | A declared way to issue no first-admin link | **Extension.** Today the only suppression is a Codespace's named owner |
+| [`docker/entrypoint.sh`](../docker/entrypoint.sh) and the Steady Queue configuration (`tap/serving.py`, `QUEUE_THREADS`) | The queue starting in stages, with a `preflight` queue for self-tests and a stage-3 trigger | **Extension.** Today the whole supervisor starts before boot; the stages keep boot's preflight working and hold real jobs until a host-chosen moment |
 | [`req-tap-health-nongoals`](spec-tap-health-v0.md#v0-non-goals) | Worker liveness, or `req-tap-serving-process-failure`, for "serving but not collecting" | **Dependency.** Deferred there; the box cannot see that failure without it |
 | [`req-tap-plugin-manifest-capability-declaration`](../tap_plugins/specs/spec-tap-plugin-manifest-v0.md#capability-declaration-binaries-and-network) | Plugin network destinations | **Dependency.** Backlog there; critical path for strict egress here |
 | [`req-tap-serving-proxy`](spec-tap-serving.md#deployment-behind-a-proxy) | Trusted-proxy settings derived from one fact | **Dependency.** Proposed there; `tap#503` names the duplicated fact |
