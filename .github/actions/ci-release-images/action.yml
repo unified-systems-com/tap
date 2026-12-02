@@ -108,6 +108,11 @@ runs:
               || { echo "::error::ci-release-images: the latest release could not be read"; exit 1; }
             ;;
           previous-release)
+            # A shallow graft hides the history describe walks, and its error then blames the fetch.
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              echo "::error::ci-release-images: previous-release needs full history, and this checkout is shallow (fetch-depth: 0, and no later \`git fetch --depth\`)"
+              exit 1
+            fi
             tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)" \
               || { echo "::error::ci-release-images: no vX.Y.Z tag behind HEAD (is the checkout's history and tags fetched?)"; exit 1; }
             ;;
