@@ -57,6 +57,22 @@ class DeclaresThenIsAbandoned(NotConfigurable, CollectorBase):
         run_lifecycle.abandon(CollectionJob, self.config.collection_job_entity_id, "abandoned", "test: closed mid-run")
 
 
+_SCOPE_TOKEN = "scope-tok-" + "5e6f7a8b9c0d"  # assembled: no literal credential shape in the tree
+
+
+class DeclaresACredentialScope(NotConfigurable, CollectorBase):
+    """Uses a registered credential as a scope key, then reports on that scope as declared."""
+
+    def run(self, ctx: Any) -> None:
+        from tap.secret_masker import mask_value
+
+        mask_value(_SCOPE_TOKEN)
+        leaky = Scope("account", _SCOPE_TOKEN)
+        ctx.report.declare_scopes([leaky, A])
+        ctx.report.scope_done(leaky, "complete")
+        ctx.report.scope_done(A, "complete")
+
+
 class DeclaresNone(NotConfigurable, CollectorBase):
     def run(self, ctx: Any) -> None:
         ctx.report.declare_no_scopes()
@@ -240,6 +256,16 @@ class TestTheReportOnARun:
             ("a", "failed", "run_abandoned"),
             ("b", "failed", "run_abandoned"),
         ]
+
+    @pytest.mark.spec("req-tap-cares-run-report-6")
+    def test_a_declaration_is_sanitized_where_it_is_stored(self, isolate_collector_registry: Any) -> None:
+        # The declaration is written at declare time, before any seal, on the row and in its history.
+        job = _run("declares_credential_scope", DeclaresACredentialScope)
+        assert (job.status, job.conclusion) == ("complete", "complete"), "reporting on the scope still matched"
+        history = list(job.history.values_list("declared_scopes", flat=True))
+        for stored in (job.declared_scopes, job.report, *history):
+            assert _SCOPE_TOKEN not in json.dumps(stored, default=str)
+        assert job.declared_scopes is not None and "REDACTED" in job.declared_scopes[0]["key"]
 
     def test_declaring_none_is_recorded_as_an_empty_list(self, isolate_collector_registry: Any) -> None:
         job = _run("declares_none", DeclaresNone)

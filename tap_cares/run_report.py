@@ -190,7 +190,10 @@ class RunReport:
         self._order = listed
         self._scopes = {}
         if self._on_declare is not None:
-            self._on_declare([{"kind": s.kind, "key": s.key} for s in listed])
+            # The declaration is stored when it is made, on the run row and in its history, before
+            # any seal: it is sanitized here as the report is at the seal (req-tap-cares-run-report-6).
+            # The report keeps the scopes as declared, so reporting on them still matches.
+            self._on_declare(sanitize([{"kind": s.kind, "key": s.key} for s in listed]))
 
     def declare_no_scopes(self) -> None:
         """Say, on the record, that this run has no scopes (a different fact from saying nothing)."""
