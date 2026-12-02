@@ -189,7 +189,8 @@ def probe_key(tag: str) -> str:
     from tap_grid.natural_key import identity_lock_key
 
     key = identity_lock_key(NODE_TYPE, {"kind": f"{tag}-h-0"})
-    assert key is not None
+    if key is None:
+        raise CommandError(f"{NODE_TYPE} has no identity key to probe")
     return key
 
 

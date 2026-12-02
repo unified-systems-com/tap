@@ -53,7 +53,7 @@ def _claimed(keys: list[str]) -> int:
     """How many of ``keys`` have a row in the table."""
     with connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT count(*) FROM public.{TABLE} WHERE key_hash IN (SELECT hashtextextended(k, 0) FROM unnest(%s::text[]) AS k)",
+            "SELECT count(*) FROM public.tap_identity_lock WHERE key_hash IN (SELECT hashtextextended(k, 0) FROM unnest(%s::text[]) AS k)",
             [keys],
         )
         return int(cursor.fetchone()[0])
@@ -371,7 +371,10 @@ class TestTwoConnections:
         waiting = in_thread(waiter)
         wait_until_blocked_by(waiting[1], held[1])
         with connection.cursor() as cursor:
-            cursor.execute(f"SELECT {ending}(%s)", [held[1].pid])
+            if ending == "pg_cancel_backend":
+                cursor.execute("SELECT pg_cancel_backend(%s)", [held[1].pid])
+            else:
+                cursor.execute("SELECT pg_terminate_backend(%s)", [held[1].pid])
         held[0].join(JOIN_SECONDS)
         assert held[1].error is not None, "the holder's statement was meant to fail"
         finish(waiting)
@@ -405,7 +408,8 @@ class TestStructure:
             claim_identity_keys([node_key, edge])
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"SELECT key_hash FROM public.{TABLE} WHERE key_hash = ANY(%s)", [[_hash(node_key), _hash(edge)]]
+                    "SELECT key_hash FROM public.tap_identity_lock WHERE key_hash = ANY(%s)",
+                    [[_hash(node_key), _hash(edge)]],
                 )
                 assert {row[0] for row in cursor.fetchall()} == {_hash(node_key), _hash(edge)}
 
@@ -445,7 +449,7 @@ class TestOutsideATransaction:
 def _ctids(keys: list[str]) -> dict[int, str]:
     with connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT key_hash, ctid::text FROM public.{TABLE} WHERE key_hash IN (SELECT hashtextextended(k, 0) FROM unnest(%s::text[]) AS k)",
+            "SELECT key_hash, ctid::text FROM public.tap_identity_lock WHERE key_hash IN (SELECT hashtextextended(k, 0) FROM unnest(%s::text[]) AS k)",
             [keys],
         )
         return dict(cursor.fetchall())
@@ -453,7 +457,7 @@ def _ctids(keys: list[str]) -> dict[int, str]:
 
 def _table_bytes() -> int:
     with connection.cursor() as cursor:
-        cursor.execute(f"SELECT pg_relation_size('public.{TABLE}')")
+        cursor.execute("SELECT pg_relation_size('public.tap_identity_lock')")
         return int(cursor.fetchone()[0])
 
 
@@ -474,7 +478,7 @@ class TestSustained:
 
         def nowait() -> None:
             with transaction.atomic(), connection.cursor() as cursor:
-                cursor.execute(f"SELECT 1 FROM public.{TABLE} WHERE key_hash = %s FOR UPDATE NOWAIT", [target])
+                cursor.execute("SELECT 1 FROM public.tap_identity_lock WHERE key_hash = %s FOR UPDATE NOWAIT", [target])
 
         holder, go = _start_holder(lambda held, go: _hold([keys[0]], held, go))
         try:

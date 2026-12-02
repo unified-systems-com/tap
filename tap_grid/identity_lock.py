@@ -56,8 +56,8 @@ class IdentityClaimRefused(RuntimeError):
 # bypassed by ``SET TRANSACTION ISOLATION LEVEL`` (rule 5a; PR# 1451 - tap, Copilot). The loop claims
 # one row per iteration in ascending hash order, so the acquisition order is the loop's. ``DO UPDATE
 # … WHERE false`` row-locks an existing row without writing a new version of it.
-_FUNCTION_SQL = f"""
-CREATE OR REPLACE FUNCTION public.{FUNCTION}(keys text[]) RETURNS void
+_FUNCTION_SQL = """
+CREATE OR REPLACE FUNCTION public.tap_claim_identity_keys(keys text[]) RETURNS void
   LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SECURITY INVOKER AS $fn$
 DECLARE h bigint;
 BEGIN
@@ -67,7 +67,7 @@ BEGIN
             HINT = 'req-grid-entity-identity-lock rule 5a: under a higher level a waiter keeps a snapshot from before the previous owner committed.';
   END IF;
   FOR h IN SELECT DISTINCT hashtextextended(k, 0) AS x FROM unnest(keys) AS k WHERE k IS NOT NULL ORDER BY x LOOP
-    INSERT INTO public.{TABLE} (key_hash) VALUES (h)
+    INSERT INTO public.tap_identity_lock (key_hash) VALUES (h)
     ON CONFLICT (key_hash) DO UPDATE SET key_hash = EXCLUDED.key_hash WHERE false;
   END LOOP;
 END $fn$
@@ -114,7 +114,7 @@ def claim_identity_keys(keys: Iterable[str | None]) -> None:
     released when its statement ended, before the lookup or write it protects. Refused by the
     function, before any key is claimed, under any isolation level but READ COMMITTED (rule 5a).
 
-    TAP-IMPLEMENTS: req-grid-entity-identity-lock@76c9ce274945/f6521494b3ba (derivation) — the one helper every
+    TAP-IMPLEMENTS: req-grid-entity-identity-lock@76c9ce274945/70c7ce28fe9a (derivation) — the one helper every
         identity path claims through (rules 3 and 5a).
     """
     if not connection.in_atomic_block:
@@ -126,7 +126,7 @@ def claim_identity_keys(keys: Iterable[str | None]) -> None:
     if not any(key is not None for key in batch):
         return
     with connection.cursor() as cursor:
-        cursor.execute(f"SELECT public.{FUNCTION}(%s::text[])", [batch])
+        cursor.execute("SELECT public.tap_claim_identity_keys(%s::text[])", [batch])
 
 
 __all__ = ["FUNCTION", "TABLE", "IdentityClaimRefused", "IdentityLock", "claim_identity_keys", "install"]
