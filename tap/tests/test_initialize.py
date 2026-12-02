@@ -423,3 +423,23 @@ def test_an_owner_that_names_nobody_still_gets_the_link(
     assert calls == ["boot", "enroll_admin"]
     identity = store.read()
     assert identity is not None and identity["first_login"] == "issued"
+
+
+@pytest.mark.spec("req-tap-auth-passkey-genesis-5")
+def test_the_initializer_mints_the_first_admin_link_with_refuse(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The automatic first-activation mint is first-admin-only: it declares refuse, never add.
+    monkeypatch.delenv("TAP_AUTH_INSTANCE_OWNER", raising=False)
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    minted: list[list[str]] = []
+
+    def runner(argv: list[str]) -> int:
+        if argv[2] == "enroll_admin":
+            minted.append(argv)
+        return 0
+
+    initialize.finish(store, initialize.Target(URL), runner=runner)
+    assert len(minted) == 1
+    argv = minted[0]
+    assert argv[argv.index("--if-admin-exists") + 1] == "refuse"

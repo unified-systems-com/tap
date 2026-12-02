@@ -462,7 +462,7 @@ credential for the first admin, would be copied into systems many people read.
 
 On the box the initializer issues **no** link on its own. The first admin's link is minted by the
 allow-listed `TAP-EnrollFirstAdmin` SSM document, which runs `manage.py enroll_admin --email <declared
-first_admin> --print-token` inside `web`, captures that command's output inside the document's own
+first_admin> --if-admin-exists refuse --print-token` inside `web`, captures that command's output inside the document's own
 script (never passing it to Run Command's output or to any log), and writes the link into one Secrets
 Manager secret,
 `tap/<installation>/first-admin-link`, encrypted with the installation's key. The secret's resource
@@ -481,13 +481,16 @@ only warns when an active human admin already exists and mints anyway
 (`tap_auth/management/commands/enroll_admin.py:241-263`), which on a laptop is a deliberate
 additional-admin mint by whoever holds `manage.py`. On the box that would let the operator role, an
 infrastructure role, mint application administrators at will. So `TAP-EnrollFirstAdmin` refuses once
-any active human admin exists, before minting anything. Further admins are invited inside TAP by an
+any active human admin exists, before minting anything: it passes `--if-admin-exists refuse`, which
+core now requires every mint to declare (`req-tap-auth-passkey-genesis-5`, Issue# 1484 - tap). Further admins are invited inside TAP by an
 admin. Recovering a box whose every admin is lost is a break-glass act: the break-glass role's logged
-shell session ([`req-tap-ami-access`](#ssm-only-no-ssh)) runs `enroll_admin` itself.
+shell session ([`req-tap-ami-access`](#ssm-only-no-ssh)) runs `enroll_admin --if-admin-exists add` itself,
+since an admin whose passkey is lost is still an active admin.
 
 This needs two changes in core: a declared way to tell the initializer not to issue the link (the box
 sets it, every other host keeps today's behaviour), and an `enroll_admin` mode that refuses, rather
-than warns, when an active human admin exists, which the document always uses. Today the only suppression is a named instance
+than warns, when an active human admin exists, which the document always uses (built:
+`--if-admin-exists refuse`, `req-tap-auth-passkey-genesis-5`). Today the only suppression is a named instance
 owner (`_owner_named()`), which is a Codespace's fact and the wrong one to borrow.
 
 The passkey that the first admin enrols is bound to the declared `hostname` as its relying-party ID.
@@ -813,7 +816,7 @@ build PR, and as a new dependency it needs approval by name there.
 | req-tap-ami-tls-7 | Backend Hop Declared | Proposed | An `external-terminator` declaration without `tls.terminator` or `tls.backend` is refused; with `plaintext-in-vpc`, the backend port's ingress names only the terminator's security group, and an address-range rule is refused. | |
 | req-tap-ami-tls-8 | Self-Issued Only Behind The ALB | Proposed | `tls.backend: tls-self-issued` is refused unless `tls.terminator` is `template-alb`; with it, the box's 443 accepts connections only from the ALB's security group, and the backend certificate changes at every `tap-nginx` start. | |
 | req-tap-ami-tls-9 | Health Path Stays In nginx | Proposed | The ALB's health-check path is answered by `tap-nginx` with 200 while it runs, reaches no TAP process, and returns nothing about TAP. | Keeps `req-tap-health-exposure-4` intact |
-| req-tap-ami-tls-10 | Template ALB End To End | Proposed | A box launched by the template with `template-alb` serves the declared hostname through the internal ALB with its ACM certificate, which a stock browser trusts with no root installed, and a passkey enrols on it. | The X1 target of the build |
+| req-tap-ami-tls-10 | Template ALB End To End | Proposed | A box launched by the template with `template-alb` serves the declared hostname through the internal ALB with its ACM certificate, and a passkey enrols on it: with a public ACM certificate, a stock browser trusts it with no root installed; with a Private CA certificate, a browser with that CA's root installed trusts it. | One case per certificate source; the public case is the X1 target of the build |
 | req-tap-ami-tls-3 | Each Mode End To End | Proposed | For each mode, a box launched in CI serves a certificate for the declared hostname that a stock client trusts (the private CA's root installed for `private-ca`). | One case per mode; `acme-*` against a staging CA |
 | req-tap-ami-tls-4 | Export Passphrase Ephemeral | Proposed | In the ACM modes, the export passphrase is generated per export and is not present on disk or in any log after the key is installed. | |
 | req-tap-ami-tls-5 | Key Not Readable By TAP | Proposed | The TLS private key is readable by the terminator only; the `web` container has no mount that contains it. | |

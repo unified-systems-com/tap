@@ -464,7 +464,7 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
             # ever issued automatically, so the operator mints the next by hand.
             logger.warning(
                 "[i1a8] initializer: a first admin link may already have been issued by an interrupted start; "
-                "if you have none, run: manage.py enroll_admin --email <you> --print-token"
+                "if you have none, run: manage.py enroll_admin --email <you> --if-admin-exists refuse --print-token"
             )
             return
         if identity.get("first_login") == "owner" or _owner_named():
@@ -478,7 +478,18 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
         # Recorded before the link is minted, so a crash in between can never issue a second one.
         identity = {**identity, "first_login": "issuing"}
         store.write(identity)
-        argv = [sys.executable, "manage.py", "enroll_admin", "--email", email, "--base-url", base_url, "--print-token"]
+        argv = [
+            sys.executable,
+            "manage.py",
+            "enroll_admin",
+            "--email",
+            email,
+            "--if-admin-exists",
+            "refuse",
+            "--base-url",
+            base_url,
+            "--print-token",
+        ]
         if runner(argv) == 0:
             store.write({**identity, "first_login": "issued"})
             logger.info("[i1a6] initializer: open the link above within an hour to enroll the first admin's passkey")

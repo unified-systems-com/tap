@@ -73,7 +73,7 @@ class TestCommandsRefuseRatherThanMintDeadLinks:
     @override_settings(TAP_PASSKEY_ORIGIN="", TAP_BASE_URL="https://labelled.example.com")
     def test_enroll_admin_refuses_when_origin_unset(self):
         with pytest.raises(CommandError, match="TAP_PASSKEY_ORIGIN"):
-            call_command("enroll_admin", "--email", "someone@example.com")
+            call_command("enroll_admin", "--email", "someone@example.com", "--if-admin-exists", "refuse")
 
     @override_settings(TAP_PASSKEY_ORIGIN="https://tap.example.com")
     def test_enroll_admin_refuses_mismatched_base_url(self):
@@ -82,6 +82,8 @@ class TestCommandsRefuseRatherThanMintDeadLinks:
                 "enroll_admin",
                 "--email",
                 "someone@example.com",
+                "--if-admin-exists",
+                "refuse",
                 "--base-url",
                 "https://elsewhere.example.com",
             )
