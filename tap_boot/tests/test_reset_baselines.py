@@ -65,8 +65,10 @@ def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry(
     assert {"tap_auth", "tap_cares", "tap_files", "tap_grid", "tap_viz", "tap_web", "validation_sample"} <= {
         t.label for t in targets
     }
+    # Each chain starts at its baseline. Migrations after the floor follow it on the upgrade road
+    # (the first: tap_grid's 0002_identity_lock, Issue# 1348 - tap).
     for target in targets:
-        assert [p.name for p in target.chain()] == [f"{BASELINE}.py"], target.label
+        assert [p.name for p in target.chain()][:1] == [f"{BASELINE}.py"], target.label
     beside_the_models = [p for p in reset_baselines.verify(targets) if not p.startswith("makemigrations")]
     assert beside_the_models == []
     labels = {t.label for t in targets}

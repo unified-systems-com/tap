@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/8baba1424aa8 (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/6b384edfbc2d (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -3882,14 +3882,15 @@ def _take_identity_locks(keys: Iterable[str]) -> None:
 
     The identity verbs lock as they look up, in the order they meet the batch's objects. Two
     batches naming the same relationships in opposite orders would then each hold one lock while
-    waiting for the other's, and Postgres would fail one of them. Taken here first, sorted by key,
-    every batch acquires the locks it shares with another in the same order. Advisory transaction
-    locks are re-entrant within a session, so each verb's own lock call then returns at once. One
-    statement for all of them (req-grid-import-grift-setresolve rule 4).
+    waiting for the other's, and Postgres would fail one of them. Claimed here first, in ascending
+    hash order, every batch acquires the locks it shares with another in the same order. A claim is
+    re-entrant within its transaction, so each verb's own claim then returns at once. One statement
+    for all of them (req-grid-import-grift-setresolve rule 4), as row locks on the identity-lock
+    table, so a batch of any size fits (req-grid-entity-identity-lock, Issue# 1348 - tap).
     """
-    from tap_grid.set_lookup import take_identity_locks
+    from tap_grid.identity_lock import claim_identity_keys
 
-    take_identity_locks(keys)
+    claim_identity_keys(keys)
 
 
 def _ref_node_lock_keys(batch_container: dict[str, Any], refs: dict[str, str]) -> list[str]:
@@ -4547,7 +4548,7 @@ def _resolve_edge_identities(
     switch flips (``ENFORCE_EDGE_IDENTITY_DECLARED``, Issue# 928 - tap). Looking an edge up is
     a read of the grid, so the import authorises ``grid.read`` first (``-13``).
 
-    TAP-IMPLEMENTS: req-grid-edge-identity@78d1e65d91ba/de5dc2ec25e3 (enforcement) — the importer
+    TAP-IMPLEMENTS: req-grid-edge-identity@004c13324b86/de5dc2ec25e3 (enforcement) — the importer
         step that applies edge identity to a batch: which edges are looked up, the in-batch and
         keyless duplicate rules, the read authorisation, and the warn-mode switch for
         undeclared types (acceptance -5, -6, -9, -13).

@@ -133,6 +133,12 @@ class TapCoreConfig(AppConfig):
 
         post_migrate.connect(record_after_migrate, sender=self, dispatch_uid="tap_grid.spine_version_record")
 
+        # The identity claim function (req-grid-entity-identity-lock rule 3), installed after every
+        # migrate and every build from the models, as the spine copies' triggers are. Signal wiring only.
+        from tap_grid.identity_lock import install_after_migrate as install_identity_lock
+
+        post_migrate.connect(install_identity_lock, sender=self, dispatch_uid="tap_grid.identity_lock_install")
+
         self.compare_versions_at_start()
 
     def compare_versions_at_start(self) -> None:

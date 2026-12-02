@@ -126,9 +126,13 @@ def test_this_suite_s_model_built_database_records_every_baseline_and_passes() -
     covered = schema_floor.covered_app_labels() & with_migrations
     assert {"tap_auth", "tap_cares", "tap_files", "tap_grid", "tap_viz", "tap_web"} <= covered
     recorded = _recorded_by_app()
-    assert {app: recorded.get(app) for app in sorted(covered)} == {
-        app: {schema_floor.BASELINE} for app in sorted(covered)
-    }
+    on_disk: dict[str, set[str]] = {}
+    for app, name in MigrationLoader(None, ignore_no_migrations=True).disk_migrations:
+        on_disk.setdefault(app, set()).add(name)
+    # Every migration on disk is recorded, the baseline among them: later migrations (tap_grid's
+    # 0002_identity_lock, for one) are recorded as applied by the build too.
+    assert {app: recorded.get(app) for app in sorted(covered)} == {app: on_disk[app] for app in sorted(covered)}
+    assert all(schema_floor.BASELINE in on_disk[app] for app in covered)
     schema_floor.check_schema_floor()
     call_command("check_schema_floor")
 
@@ -141,7 +145,9 @@ def test_the_same_database_recording_a_pre_reset_name_is_refused() -> None:
     from django.db.migrations.recorder import MigrationRecorder
 
     recorder = MigrationRecorder(connection)
-    recorder.record_unapplied("tap_grid", schema_floor.BASELINE)
+    for app, name in list(recorder.applied_migrations()):
+        if app == "tap_grid":
+            recorder.record_unapplied(app, name)
     recorder.record_applied("tap_grid", "0001_initial")
     with pytest.raises(schema_floor.SchemaFloorRefused, match=r"tap_grid \(1 recorded: 0001_initial\)"):
         schema_floor.check_schema_floor()

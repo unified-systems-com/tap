@@ -422,7 +422,7 @@ class TestTheVerb:
 
     @SPEC[12]
     def test_each_looked_up_edge_costs_a_fixed_number_of_queries(self, pair: tuple[str, str]) -> None:
-        """The cost the spec asks to record: per looked-up edge, one advisory lock and one bounded
+        """The cost the spec asks to record: per looked-up edge, one identity claim and one bounded
         search over the endpoint-and-type index. Counted, not planned: a plan assertion depends
         on the planner's tie-breaks (Issue# 925 - tap)."""
         a, b = pair
@@ -430,7 +430,7 @@ class TestTheVerb:
             with CaptureQueriesContext(connection) as queries:
                 resolve_edge_identity(PLAIN, a, b, {})
         sql = [q["sql"] for q in queries]
-        locks = [s for s in sql if "pg_advisory_xact_lock" in s]
+        locks = [s for s in sql if "tap_claim_identity_keys" in s]
         searches = [s for s in sql if '"tap_edge"' in s]
         assert len(locks) == 1 and len(searches) == 1, sql
         assert "LIMIT 11" in searches[0]
