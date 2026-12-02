@@ -16,7 +16,7 @@ This spec defines phase 1 of agent access: **remote reading of the grid**. It is
 
 So phase 1 ships those five reads as supported tools in `tap_ai`, plus a sixth that teaches an agent Gryphon's dialect, defined once and reachable through two doors: an in-container CLI that development sessions use at once, and an MCP endpoint at `/mcp` that remote agents reach through OAuth (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). Both doors are part of `tap_ai`, in core. The evidence is developer-shaped, and a deployed user asks about content, not code, so phase 1 is judged against written user questions and every call is logged so later phases are designed from real use.
 
-**What phase 1 does not promise (owner rulings 2026-12-01, Q119a-e).** It runs Gryphon-backed stored Searches only, because a `module` runner is handed a read-only alias but nothing stops it writing through the default connection (tap#1454). It makes no cursor-paging promise, because Gryphon materialises the whole result before any slice is taken (tap#1455); a result over a bound is refused with a remedy, never cut short. And run inspection returns the run report and the results a run minted, not a reconstructed history of persistent assets. Each of these is named again where it applies.
+**What phase 1 does not promise (owner rulings 2026-12-01, Q119b-e; 2026-12-02, Q120).** It makes no cursor-paging promise, because Gryphon materialises the whole result before any slice is taken (tap#1455); a result over a bound is refused with a remedy, never cut short. And run inspection returns the run report and the results a run minted, not a reconstructed history of persistent assets. Each of these is named again where it applies.
 
 The doctrine:
 
@@ -50,7 +50,7 @@ The doctrine:
 | req-tap-ai-registry | [One Tool Registry](#one-tool-registry) | Proposed | Tools declared once in `tap_ai`, with described schemas, a required capability and a read class; adapters only carry them |
 | req-tap-ai-caller | [Named Caller, No Bypass](#named-caller-no-bypass) | Proposed | Every call binds a named actor and goes through the service layer; no superuser default, no `acting_as` workaround, no raw SQL tool |
 | req-tap-ai-query | [Gryphon Query Tool](#gryphon-query-tool) | Proposed | Run a Gryphon query with parameters on the read-only role; rows as JSON; no paging in phase 1, and a result over a bound is refused with a named remedy (changed 2026-12-01, Q119b) |
-| req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Proposed | List, describe (with `input_schema`) and run stored Searches by name; run accepts Gryphon-backed Searches only and refuses the rest with a named reason (changed 2026-12-01, Q119a) |
+| req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Proposed | List, describe (with `input_schema`) and run stored Searches by name, every mode (`gryphon`, `orm`, `module`) through the CLI; which modes `/mcp` runs is set in the OAuth phase (changed 2026-12-02, Q120c) |
 | req-tap-ai-schema | [Schema Describe Tool](#schema-describe-tool) | Proposed | Entity types, fields with descriptions, edge types with their endpoints, under `grid.discover` |
 | req-tap-ai-run-inspect | [Run Inspect Tool](#run-inspect-tool) | Proposed | A run's sealed report (conclusion, scopes, counts, diagnostics) and the results it minted (`run_id`), by run, job or run configuration; no history of persistent assets; depends on the run report (tap#1447) (changed 2026-12-01, Q119d) |
 | req-tap-ai-plugins | [Loaded Plugins Tool](#loaded-plugins-tool) | Proposed | The plugins this instance loaded, with release, commit and source identity |
@@ -181,13 +181,12 @@ Stored Searches (`req-grid-search-obj`) are TAP's named, reviewed queries, the s
 
 #### Implementation
 
-- **`grid.search.list`** returns each visible Search's name, description, owning plugin and mode (`gryphon`, `orm` or `module`), with whether `grid.search.run` can run it in phase 1, filterable by plugin and by text.
+- **`grid.search.list`** returns each visible Search's name, description, owning plugin and mode (`gryphon`, `orm` or `module`), filterable by plugin and by text.
 - **`grid.search.describe`** returns one Search's description, its `input_schema` with defaults, and its result columns, so an agent learns how to call it without reading code.
-- **`grid.search.run`** runs a Gryphon-backed Search by name with inputs, validated against its `input_schema` with defaults filled exactly as the UI path fills them, and returns its rows under the same bound rule as `grid.query`: all of them, or `result_too_large` with the remedy. There is no paging in phase 1 (tap#1455).
-- **Gryphon-backed Searches only** (owner ruling 2026-12-01, Q119a). The tool runs a Search through the Search service only when its mode is `gryphon`, so a Search returns the same rows to an agent as to a page, on the `search_readonly` connection.
-- **`module` Searches are refused** with `search_mode_unsupported`, naming the reason: a module runner is handed the `search_readonly` alias (`tap_grid/search.py`, `_execute_module_search`), but nothing stops its code from writing through the default connection, so the tool's `read` class cannot be enforced for it. This spec claims no enforced read-only boundary for module runners. The refusal stands until enforced read-only module execution lands (tap#1454) and this spec is amended.
-- **`orm` Searches are refused too**, with the same code and a reason naming the phase 1 ruling. Widening the tool to them is a spec change.
-- **The refusal happens before the runner is resolved,** so no module code is imported or invoked by the tool.
+- **`grid.search.run`** runs a Search by name with inputs, validated against its `input_schema` with defaults filled exactly as the UI path fills them, and returns its rows under the same bound rule as `grid.query`: all of them, or `result_too_large` with the remedy. There is no paging in phase 1 (tap#1455).
+- **Every Search mode runs through the CLI** (owner ruling 2026-12-02, Q120c, replacing Q119a's Gryphon-only rule). `gryphon`, `orm` and `module` Searches all run through the Search service, so a Search returns the same rows to an agent as to a page.
+- **The CLI is inside the trust perimeter.** Its callers are agents and people already inside the container (*Named Caller, No Bypass* and *CLI Adapter*), so the tool gives them the internal capabilities the platform has rather than limiting them in the name of security. Security restrictions go where callers come from outside the perimeter: `/mcp`, in the OAuth phase.
+- **What this spec does not claim.** A `module` runner is handed the `search_readonly` alias (`tap_grid/search.py`, `_execute_module_search`), but nothing stops its code from writing through the default connection (tap#1454). The tool's `read` class describes what a Search is for; it is not an enforced boundary for module runners. Whether `/mcp` runs `module` Searches before tap#1454 lands is decided with the rest of `/mcp`'s restrictions in the OAuth phase.
 - **Capability:** `grid.read`.
 
 #### Acceptance Criteria
@@ -195,9 +194,9 @@ Stored Searches (`req-grid-search-obj`) are TAP's named, reviewed queries, the s
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ai-search-1 | Describe Without Code | Proposed | `grid.search.describe` returns the Search's description, `input_schema` and defaults, and result columns. | |
-| req-tap-ai-search-2 | Same Rows As A Page | Proposed | For a Gryphon-backed Search within the bounds, `grid.search.run` with the same inputs returns the same rows as the Search service called by a page, defaults included. | Changed 2026-12-01 (Q119a): Gryphon-backed only. |
+| req-tap-ai-search-2 | Same Rows As A Page | Proposed | For a Search of any mode within the bounds, `grid.search.run` with the same inputs returns the same rows as the Search service called by a page, defaults included. | Changed 2026-12-02 (Q120c): every mode, replacing Q119a's Gryphon-only rule. |
 | req-tap-ai-search-3 | Inputs Validated | Proposed | An input that fails the Search's `input_schema` is refused before the runner is invoked, with the schema error. | |
-| req-tap-ai-search-4 | Non-Gryphon Searches Refused | Proposed | `grid.search.run` on a `module` Search returns `search_mode_unsupported` naming tap#1454, and its runner is never resolved or invoked (a test runner that records being called stays uncalled); an `orm` Search returns the same code naming the phase 1 ruling. | Changed 2026-12-01 (Q119a): was "every runner read-only", which the module path does not enforce (tap#1454). |
+| req-tap-ai-search-4 | Every Mode Through The CLI | Proposed | Through the CLI, `grid.search.run` runs a `gryphon`, an `orm` and a `module` Search and returns each one's rows; none is refused for its mode. | Changed 2026-12-02 (Q120c): was "non-Gryphon Searches refused" (Q119a). No read-only enforcement for module runners is claimed (tap#1454). |
 
 ---
 
@@ -313,7 +312,7 @@ The CLI adapter is the first door. It runs inside the stack, needs no network cr
 
 - **Command:** `manage.py agent_tools list`, `manage.py agent_tools describe <tool>`, and `manage.py agent_tools call <tool> --input '<json>'` (or `--input-file`).
 - **Actor:** the caller names it with `--user-id` (authoritative) or `--email` (a lookup that fails loud on zero or several matches), the selector convention of `req-tap-auth-user-lookup`. There is no default actor and no flag that skips authorization.
-- **The trust boundary is the container.** The CLI does not authenticate its invoker: whoever can run `manage.py` inside the stack already holds the database credentials and `manage.py shell`, so naming any user, the superuser included, grants nothing that access did not already grant. The CLI makes that access named, schema-checked and logged; it is not a boundary against it, and it is never reachable from outside the container. Whether the CLI should also refuse superuser or admin actors, so the supported path steers sessions to a least-privileged reader, is an open question for the owner.
+- **The trust boundary is the container.** The CLI does not authenticate its invoker: whoever can run `manage.py` inside the stack already holds the database credentials and `manage.py shell`, so naming any user, the superuser included, grants nothing that access did not already grant. The CLI makes that access named, schema-checked and logged; it is not a boundary against it, and it is never reachable from outside the container. It does not refuse superuser or admin actors (owner ruling 2026-12-02, Q120b): whoever is on the host already owns the system, so a refusal would limit internal callers without protecting anything. A formal security design comes when TAP starts making security guarantees, and the restrictions it brings apply where callers come from outside the perimeter, at `/mcp`.
 - **Output:** JSON on stdout, exactly the tool's output schema; errors as a JSON error object on stdout with a non-zero exit code; nothing else on stdout.
 - **Bounds:** the CLI runs under the read-only role's limits and the same per-call row and byte bounds as the MCP endpoint, once those are set (`req-tap-ai-bounds`); until they are, it returns whole results under the role's existing statement limits. It never truncates and never pages.
 
@@ -496,19 +495,19 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 - **The in-app chat agent** — step 2 of the AI integration, which calls the same registry in-process; its provider and model questions are open.
 - **Instance management and development tools** (layers 2 and 3) — database diagnostics, GRIFT import benchmarking, plugin installation. The sessions asked for some of these; they belong to operator and developer surfaces, never to the grid-user tools.
 - **Personal access tokens** — deferred until a non-interactive caller such as CI needs one (`spec-tap-auth-agent-oauth-v0.md`).
-- **Running `module` and `orm` Searches** — refused in phase 1 (Q119a); `module` waits on tap#1454.
+- **Enforced read-only execution for `module` Searches** — not claimed in phase 1 (tap#1454); the CLI runs them anyway (Q120c).
 - **Cursor paging** — none in phase 1 (Q119b); it comes with bounded Gryphon execution, tap#1455.
 - **History of persistent assets per run** — not returned in phase 1 (Q119d); see *Backlog*.
 
 ## Backlog
 
-- **Enforced read-only module Searches** (tap#1454), after which `grid.search.run` may accept `module` Searches by amending `req-tap-ai-search`.
+- **Enforced read-only module Searches** (tap#1454), an input to the OAuth phase's decision on which Search modes `/mcp` runs.
 - **Bounded Gryphon execution and cursor paging** (tap#1455), after which the query and Search tools may page by amending `req-tap-ai-query` and `req-tap-ai-bounds`.
 - **Per-run history from batch events.** A `tap_grid` service that derives, for one run, which entities it created, re-observed and retired from `BatchEvent` rows rather than from current pointers. It reports operation counts and distinct entities separately (one entity touched three times is three operations and one entity), handles tombstones (an entity retired by a later run still counts as created by this one), and is tested by inspecting run A after run B has re-observed and retired some of A's entities. `cares.run.inspect` may return it once it exists. Not yet filed as an issue.
 
 ## Build Order
 
-1. The `tap_ai` app and registry, with `grid.query`, `grid.query.help`, the Search tools (Gryphon-backed only), the schema and plugin tools, the CLI, the skill and call logging.
+1. The `tap_ai` app and registry, with `grid.query`, `grid.query.help`, the Search tools (every mode), the schema and plugin tools, the CLI, the skill and call logging.
 2. `cares.run.inspect`, once the run report contract (tap#1447) has landed.
 3. The acceptance questions run through the CLI, timed and sized; the owner sets every bound from those measurements (`req-tap-ai-bounds`). `/mcp` cannot start before this, by design.
 4. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
