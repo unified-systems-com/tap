@@ -122,3 +122,22 @@ def test_add_mints_an_additional_admin_and_says_so():
     call_command("enroll_admin", "--email", "extra@example.com", "--if-admin-exists", "add", stdout=out)
     assert Invitation.objects.filter(email="extra@example.com", grants=["tap_admin"]).exists()
     assert "additional admin" in out.getvalue()
+
+
+@pytest.mark.spec("req-tap-auth-passkey-genesis-5")
+@pytest.mark.django_db
+def test_refuse_mints_nothing_while_a_first_admin_invitation_is_pending():
+    # Otherwise an operator could stockpile first-admin links before anyone redeems one.
+    call_command("enroll_admin", "--email", "first@example.com", "--if-admin-exists", "refuse", stdout=StringIO())
+    with pytest.raises(CommandError, match="already pending"):
+        call_command("enroll_admin", "--email", "second@example.com", "--if-admin-exists", "refuse", stdout=StringIO())
+    assert not Invitation.objects.filter(email="second@example.com").exists()
+
+
+@pytest.mark.spec("req-tap-auth-passkey-genesis-5")
+@pytest.mark.django_db
+def test_refuse_mints_again_once_the_pending_invitation_is_no_longer_live():
+    call_command("enroll_admin", "--email", "lost@example.com", "--if-admin-exists", "refuse", stdout=StringIO())
+    Invitation.objects.filter(email="lost@example.com").update(status=InvitationStatus.REVOKED)
+    call_command("enroll_admin", "--email", "again@example.com", "--if-admin-exists", "refuse", stdout=StringIO())
+    assert Invitation.objects.filter(email="again@example.com").exists()

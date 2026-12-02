@@ -35,10 +35,11 @@ from typing import Any
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import connection, transaction
 from django.urls import reverse
 
 from tap_auth.actors import BOOTLOADER, get_builtin_actor
-from tap_auth.boot import read_profile_kind
+from tap_auth.boot import _pending_admin_invitation_exists, read_profile_kind
 from tap_auth.errors import MissingActor
 from tap_auth.invitations import GENESIS_TTL, UsernameTaken, _mint_invitation
 from tap_auth.models import InvitationAction, User, UserKind
@@ -54,6 +55,9 @@ from tap_auth.roles import ADMIN_ROLE
 
 #: The declared answer to "an active human admin already exists" (req-tap-auth-passkey-genesis-5).
 IF_ADMIN_EXISTS_CHOICES = ("refuse", "add")
+
+#: Serializes the genesis check-then-mint across concurrent `enroll_admin` runs.
+GENESIS_LOCK_KEY = "tap_auth.enroll_admin.genesis"
 
 
 class Command(BaseCommand):
@@ -159,34 +163,45 @@ class Command(BaseCommand):
         # narrow the AbstractUser annotation so it types as the issued_by attribution.
         assert isinstance(bootloader, User)
 
-        existing = self._active_human_admin_count()
-        if existing and options["if_admin_exists"] == "refuse":
-            raise CommandError(
-                f"refusing: {existing} active human tap_admin already exist(s), and "
-                "--if-admin-exists refuse mints only the first admin. Further admins are invited "
-                "inside TAP by an admin. If every admin is lost, recovery is a break-glass act: run "
-                "enroll_admin with --if-admin-exists add from the installation's break-glass shell."
-            )
-        if existing:
-            self.stdout.write(
-                self.style.WARNING(
-                    f"Note: {existing} active human tap_admin already exist(s); minting an additional "
-                    "admin enrollment invitation (--if-admin-exists add)."
+        # The check and the mint run under one transaction-scoped advisory lock, so two
+        # concurrent `refuse` runs can't both see an empty instance and both mint.
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [GENESIS_LOCK_KEY])
+            existing = self._active_human_admin_count()
+            pending = _pending_admin_invitation_exists()
+            if options["if_admin_exists"] == "refuse" and (existing or pending):
+                what = (
+                    f"{existing} active human tap_admin already exist(s)"
+                    if existing
+                    else "a live first-admin invitation is already pending (redeem it, revoke it, or let it expire)"
                 )
-            )
+                raise CommandError(
+                    f"refusing: {what}, and --if-admin-exists refuse mints only the first admin. Further "
+                    "admins are invited inside TAP by an admin. If every admin is lost, recovery is a "
+                    "break-glass act: run enroll_admin with --if-admin-exists add from the installation's "
+                    "break-glass shell."
+                )
+            if existing:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"Note: {existing} active human tap_admin already exist(s); minting an additional "
+                        "admin enrollment invitation (--if-admin-exists add)."
+                    )
+                )
 
-        try:
-            invitation, secret = _mint_invitation(
-                action=InvitationAction.ENROLL_FIRST,
-                email=options["email"],
-                display_name=options["display_name"],
-                username=options["username"],
-                grants=[ADMIN_ROLE],
-                issued_by=bootloader,
-                ttl=GENESIS_TTL,
-            )
-        except UsernameTaken as exc:
-            raise CommandError(str(exc)) from exc
+            try:
+                invitation, secret = _mint_invitation(
+                    action=InvitationAction.ENROLL_FIRST,
+                    email=options["email"],
+                    display_name=options["display_name"],
+                    username=options["username"],
+                    grants=[ADMIN_ROLE],
+                    issued_by=bootloader,
+                    ttl=GENESIS_TTL,
+                )
+            except UsernameTaken as exc:
+                raise CommandError(str(exc)) from exc
 
         path = reverse("passkey_enroll", args=[invitation.public_id])
         base_url = self._resolve_base_url(options["base_url"])
