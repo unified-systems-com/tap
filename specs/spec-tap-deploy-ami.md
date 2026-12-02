@@ -246,15 +246,20 @@ runtime definition, and runbooks act on that label, never on the service name `w
 **The queue starts in stages.** An app container's Steady Queue work starts in three stages, on every
 host, and only the trigger for the last one differs:
 
-1. **Web.** The schema-floor preflight, `migrate`, boot and gunicorn. No queue process runs.
-2. **Preflight lane.** One worker on a `preflight` queue, to which collector `self_test_only` runs
-   are routed. A self-test authenticates to its source and lands no data, so `TAP-Preflight` (and
-   boot's own collector preflight) can run while no real job can. The scheduler and the `default`
-   queue stay held, so jobs already waiting in the queue stay where they are.
+1. **Schema.** The schema-floor preflight and `migrate`. No queue process runs.
+2. **Preflight lane, then boot and gunicorn.** One worker starts on a `preflight` queue, to which
+   collector `self_test_only` runs are routed, and only once it is running does boot start. So
+   boot's collector preflight, and later `TAP-Preflight`, have a worker, while no real job can run:
+   a self-test authenticates to its source and lands no data. The scheduler and the `default` queue
+   stay held, so jobs already waiting in the queue stay where they are.
 3. **Full queue.** The scheduler and the `default` worker start. On a development host or a
    Codespace the entrypoint fires this itself once boot has finished. On the box the host fires it,
-   and only after the start's health gate passes; in restore-test mode it is never fired
-   ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)).
+   and only after the start's health gate passes.
+
+**Restore-test mode runs no queue process at all**, not even the preflight lane
+([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)): a self-test executes restored
+plugin code and authenticates as the real installation, which that mode exists to prevent. Boot
+runs there with its collector preflight declared off and no `fire-collector` step.
 
 So a release that fails its gate has run no queued job, and no collector or emitter has acted on the
 outside world under it before a rollback. As built, the entrypoint starts the whole supervisor before
@@ -558,7 +563,7 @@ RID: `req-tap-ami-iam`
 
 Status: `Proposed`
 
-The template creates six principals, each scoped by the box's tags and its installation's resources:
+The template creates seven principals, in six rows below (the restore-test row is two instance profiles), each scoped by the box's tags and its installation's resources:
 
 | Principal | Holds | Never holds |
 | --- | --- | --- |
@@ -1127,8 +1132,8 @@ A backup is not called restorable until it has been restored ([`spec-tap-backup.
    the images the snapshot's journal records from the release bundle in the backup bucket, never from
    a registry.
 3. Starts the scratch box in **restore-test mode**: no TLS on a public name, no inbound rule, no
-   Steady Queue process of any kind (stage 3 is never fired, and the `preflight` lane runs only the
-   self-tests a check asks for, so no restored job runs), and no collector or emitter started at boot, so no collector or emitter acts on the outside world as this
+   Steady Queue process of any kind (neither the `preflight` lane nor the scheduler nor any other
+   worker, so no restored job or self-test runs, and boot's collector preflight is declared off), and no collector or emitter started at boot, so no collector or emitter acts on the outside world as this
    installation. A restored box holds the real installation's identity and credentials, which is why
    this mode exists.
 4. Runs the checks and records each result:
