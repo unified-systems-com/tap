@@ -273,10 +273,13 @@ change (AGENTS.md: a new on-disk structured format ships its schema, and its loa
 
 The declaration reaches the box from one place: an SSM Parameter Store parameter whose name the
 template passes in, or which the operator writes for a box launched without the template. The box
-reads it at start and keeps a copy, with the parameter version, on the data volume. A box with no
-reachable parameter uses that copy and says so in its log and in a metric an alarm watches. A box
-with neither is **undeclared**: it starts no TAP container and waits
-([`req-tap-ami-shape-4`](#one-box-one-installation)).
+runs the **last applied** declaration: a copy, with its parameter version, that it keeps on the data
+volume. It is written only by first boot (which applies the version it finds) and by
+`TAP-ApplyDeclaration`. At every later start the box runs that copy. A newer parameter version is
+**pending**: the box reports it in `TAP-Status` and a metric, and never adopts it at start, so a
+reboot cannot apply a change that skipped validation (a changed `hostname`, say, which would orphan
+every passkey). A box with no applied copy and no reachable parameter is **undeclared**: it starts
+no TAP container and waits ([`req-tap-ami-shape-4`](#one-box-one-installation)).
 
 The declaration holds choices, never secret values. It names where each secret lives. Its schema
 requires every field below, and none has a default:
@@ -303,8 +306,9 @@ configurations, never here (AGENTS.md, plugin configuration rule).
 
 A change to the declaration is a new parameter version. The box applies it only through the
 allow-listed `TAP-ApplyDeclaration` document, which validates it, shows the field-level difference
-against the running copy, and applies the fields it knows how to apply live. Every other field waits
-for a restart, and the document says which.
+against the running copy, applies the fields it knows how to apply live, and records the version as
+applied. A field that needs a restart takes effect at the next start from that applied copy, and the
+document says which fields those are.
 
 #### Acceptance Criteria
 
@@ -315,6 +319,7 @@ for a restart, and the document says which.
 | req-tap-ami-declaration-3 | No Secret Values | Proposed | Validation rejects a declaration containing a value the credential-pattern scanner flags. | The scanner `req-tap-backup-secrets-6` uses |
 | req-tap-ami-declaration-4 | Fallback Is Loud | Proposed | A box that starts from its on-volume copy because the parameter is unreachable logs it and sets a metric an alarm watches. | |
 | req-tap-ami-declaration-5 | Difference Before Apply | Proposed | `TAP-ApplyDeclaration` prints the field-level difference, and which fields need a restart, before it changes anything. | |
+| req-tap-ami-declaration-6 | Pending Not Adopted | Proposed | A newer parameter version written without `TAP-ApplyDeclaration`, followed by a reboot, leaves the box running the last applied version and reporting the newer one as pending. | |
 
 ### The Data Volume
 ----
@@ -410,7 +415,9 @@ credential for the first admin, would be copied into systems many people read.
 
 On the box the initializer issues **no** link on its own. The first admin's link is minted by the
 allow-listed `TAP-EnrollFirstAdmin` SSM document, which runs `manage.py enroll_admin --email <declared
-first_admin>` inside `web` and writes the link into one Secrets Manager secret,
+first_admin> --print-token` inside `web`, captures that command's output inside the document's own
+script (never passing it to Run Command's output or to any log), and writes the link into one Secrets
+Manager secret,
 `tap/<installation>/first-admin-link`, encrypted with the installation's key. The secret's resource
 policy lets only the operator role read it ([`req-tap-ami-iam`](#narrow-roles)).
 
@@ -507,7 +514,8 @@ The template creates four principals, each scoped by the box's tags and its inst
 | --- | --- | --- |
 | **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names |
 | **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents | Interactive access |
-| **Operator role** | Run the TAP documents; start Session Manager on the break-glass document; read logs, metrics and backup state | IAM and KMS policy changes |
+| **Operator role** | Run the TAP documents; read logs, metrics and backup state; read the `first-admin-link` secret | Session Manager, IAM and KMS policy changes |
+| **Break-glass role** | Start a Session Manager shell, which carries `sudo`; assumed only through a separate, logged path the customer controls (for example MFA and a ticket) | Anything else; it is not used for routine operation |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
 
 Snapshot and restore rights sit with the automation role, not the instance, so a compromised `web`
@@ -525,6 +533,7 @@ per the standing rule, and obtains AWS credentials by role.
 | req-tap-ami-iam-1 | Instance Cannot Delete Backups | Proposed | The instance profile is denied `ec2:DeleteSnapshot`, `backup:Delete*` and `s3:DeleteObject*` on the backup bucket. | Policy simulator |
 | req-tap-ami-iam-2 | Agent Reads No Secret | Proposed | The agent role is denied `secretsmanager:GetSecretValue` and `ssm:GetParameter` with decryption on every resource. | |
 | req-tap-ami-iam-3 | Tag Scoped | Proposed | The automation role cannot snapshot, attach or detach a volume not tagged with its installation. | |
+| req-tap-ami-iam-4 | Shell Only By Break-Glass | Proposed | `ssm:StartSession` is denied to every role the template creates except the break-glass role. | Policy simulator |
 
 ### IMDSv2 Only, Hop Limit Declared
 ----
@@ -596,7 +605,8 @@ else to HTTPS). Nothing else. The box can sit in a private subnet with no public
 hostname resolves in the customer's private DNS.
 
 **Egress.** Every outbound destination has a declared reason. The box's own needs are fixed: the SSM,
-EC2 messages, SSM messages, CloudWatch Logs, CloudWatch, KMS, S3 and STS endpoints, the AL2023
+EC2 messages, SSM messages, CloudWatch Logs, CloudWatch, KMS, S3, STS and Secrets Manager endpoints
+(Secrets Manager for the first-admin link and any secret routed there), the AL2023
 package repositories (or a mirror) for OS updates, and, by TLS mode, the ACME directory or ACM. TAP's
 needs are its plugins': a collector reaches the systems it collects from. Core ships no transports, so
 egress is a property of the record's plugins, and each plugin declares its outbound destinations
@@ -712,15 +722,16 @@ introduces a crypto provider ([`req-tap-serving-server-crypto`](spec-tap-serving
 That rules out an edge written in a language that brings its own TLS stack unless its module is
 accounted for.
 
-Three placements satisfy this, and choosing one is [open decision D2](#open-decisions):
+Two placements satisfy this, a third was weighed, and choosing is [open decision D2](#open-decisions):
 
 1. **A TAP-built edge image**: nginx on the same pinned Wolfi base with the same pinned OpenSSL FIPS
    provider and system-wide activation, scanned by the crypto-BOM gate and attested like `tap-web`.
    One crypto module for every TLS hop on the box.
 2. **Host nginx from AL2023**, using the host's OpenSSL, which is FIPS-validated when the host runs in
    FIPS mode. No new image, but TLS then runs outside TAP's crypto-BOM and on a second module.
-3. **gunicorn terminating TLS itself** with the container's FIPS OpenSSL. No new component, but no
-   buffering, which leaves sync workers exposed to slow clients.
+3. **gunicorn terminating TLS itself** with the container's FIPS OpenSSL. Listed because it was asked
+   about, but it does **not** satisfy this requirement: with no buffering, `-tls-edge-1` and `-3`
+   cannot pass. Choosing it means replacing this requirement, not picking an option within it.
 
 The TLS policy is fixed by the edge, not by each mode: TLS 1.2 and 1.3 only, FIPS-approved suites
 only when `fips` is declared, and the policy printed by `TAP-Status`.
@@ -741,8 +752,12 @@ RID: `req-tap-ami-tls-renewal`
 Status: `Proposed`
 
 Every mode has a renewal path (the table in [`req-tap-ami-tls`](#tls-modes)) and every mode is watched
-the same way: a host probe reads the certificate the edge is actually serving and publishes its days
-to expiry as a metric. An alarm fires when it falls below a declared threshold, and a second alarm
+the same way: a host probe reads the certificate actually served at the declared hostname and
+publishes its days to expiry as a metric. In `external-terminator` that is the customer's
+terminator's certificate, reached through the terminator. The probe also reads the box's own edge
+certificate wherever the box serves TLS, which includes an `external-terminator` box declared
+`tls.backend: tls`. A `plaintext-in-vpc` backend has no certificate on the box, and the probe checks
+only that the backend port answers. An alarm fires when it falls below a declared threshold, and a second alarm
 fires when a renewal attempt fails. The threshold and the renewal schedule are declared values; they
 depend on the issuing CA's lifetime, which is moving (45-day Let's Encrypt certificates by 2028, 198
 days for ACM exportable certificates), and are [open decision D7](#open-decisions).
@@ -753,7 +768,7 @@ A renewed certificate is installed by reloading the edge, never by restarting `w
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-tls-renewal-1 | Served, Not Stored | Proposed | The expiry metric is read from the certificate the edge presents on 443, not from a file on disk. | A stale file must not look healthy |
+| req-tap-ami-tls-renewal-1 | Served, Not Stored | Proposed | Each expiry metric is read from a certificate presented over the network (at the declared hostname, and on the box's edge where it serves TLS), never from a file on disk; a `plaintext-in-vpc` box publishes the hostname's metric and a backend reachability metric only. | A stale file must not look healthy |
 | req-tap-ami-tls-renewal-2 | Expiry Alarmed | Proposed | With a certificate inside the declared threshold, the expiry alarm is in ALARM. | |
 | req-tap-ami-tls-renewal-3 | Reload Not Restart | Proposed | Installing a renewed certificate drops no in-flight request and does not restart `web`. | |
 | req-tap-ami-tls-renewal-4 | ACM Renewal Applied | Proposed | In the ACM modes, an ACM renewal event leads to the new certificate being served within the declared window, with no human step. | |
@@ -856,8 +871,9 @@ image's `HEALTHCHECK` runs the readiness set every 120 s (`Dockerfile:497`). A s
 more: there is no load balancer to probe it.
 
 **Health, on the box.** A host probe runs on a declared interval. It reads the engine's health state
-for each container, runs the readiness set inside `web`, checks the edge answers on 443 with the
-declared hostname, and reads the served certificate's expiry. It publishes each as a metric. It
+for each container, runs the readiness set inside `web`, checks the edge answers with the declared
+hostname, and reads the certificates [`req-tap-ami-tls-renewal`](#renewal-is-watched) names for the
+box's TLS mode. It publishes each as a metric. It
 publishes through the CloudWatch agent's StatsD or collectd input (Classic mode), which works in
 GovCloud; the agent's OpenTelemetry metrics path is not offered in GovCloud (see Development). The
 probe publishes `undeclared` and `stopped` as their own states rather than as a missing metric, and
@@ -931,7 +947,10 @@ as secret-bearing everywhere it is copied.
 [`spec-tap-backup.md`](spec-tap-backup.md) (`create`, with the forensic default and a reason) into
 `staging/`, and a host tool uploads it and its `.digest` to the declared bucket with SSE-KMS, each
 under a new key and with a conditional write (`If-None-Match: *`), so an upload can never replace an
-existing object. The bucket must have versioning on; the template refuses a bucket without it. Until the
+existing object. The header alone is not enough, since anything holding the instance role could
+leave it out, so the bucket policy denies `PutObject` and `CompleteMultipartUpload` from the instance
+role unless the request carries `If-None-Match: *`. The bucket must also have versioning on; the
+template refuses a bucket without either. Until the
 backup command is built, the box runs the same primitive the archive's database member uses
 (`pg_dump -Fc`, [`req-tap-backup-database`](spec-tap-backup.md#the-database)) and writes a manifest in
 the archive's shape. This layer survives a Postgres major-version change and a move to another
@@ -962,12 +981,12 @@ which core cannot do without a transport. See Conflicts.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-backup-1 | Snapshot Restores | Proposed | A new box given a volume made from a data-volume snapshot taken under write load starts, Postgres recovers, and the grid id and every entity-type count match the counts recorded when the snapshot was taken. | Counts per `req-tap-backup-restore-5` |
+| req-tap-ami-backup-1 | Snapshot Restores | Proposed | A new box given a volume made from a data-volume snapshot taken under write load starts, Postgres recovers, the grid id matches, and every entity-type row total lies between the totals committed just before the snapshot was requested and just after it was created. | Bracketed, since a crash-consistent snapshot is not a transaction boundary |
 | req-tap-ami-backup-2 | Dump Uploaded With Digest | Proposed | Each scheduled dump lands in the declared bucket with its `.digest`, and `verify --expected-digest` on the downloaded copy passes. | |
 | req-tap-ami-backup-3 | No Secrets In The Dump | Proposed | A scheduled dump contains no secret value; the backup spec's leak gate runs on it. | `req-tap-backup-secrets-1` |
 | req-tap-ami-backup-4 | Failure Is Loud | Proposed | A failed or missing scheduled snapshot or dump puts its alarm in ALARM within one declared period. | |
 | req-tap-ami-backup-5 | Files Carried | Proposed | A box restored from Layer 2 alone serves every file entity's bytes. | Depends on the backup spec adding the members |
-| req-tap-ami-backup-6 | No Overwrite | Proposed | An upload to an existing Layer 2 key is refused by the conditional write, and the template refuses a bucket without versioning. | |
+| req-tap-ami-backup-6 | No Overwrite | Proposed | Using the instance role, an upload to an existing Layer 2 key without `If-None-Match`, as a single put or a multipart completion, is refused by the bucket policy; the template refuses a bucket without versioning or that policy. | Run with the instance role, not the uploader |
 
 ### Retention And Copies
 ----
@@ -1011,18 +1030,27 @@ A backup is not called restorable until it has been restored ([`spec-tap-backup.
 
 1. Picks the newest Layer 1 recovery point and the newest Layer 2 archive.
 2. Creates a volume from the snapshot and launches a **scratch box** from the running AMI in an
-   isolated subnet with no egress except AWS endpoints, attaching that volume.
-3. Starts the scratch box in **restore-test mode**: no TLS on a public name, no inbound rule, the
-   Steady Queue scheduler not started, so no collector or emitter acts on the outside world as this
+   isolated subnet with no egress except AWS endpoints, attaching that volume. The scratch box loads
+   the images the snapshot's journal records from the release bundle in the backup bucket, never from
+   a registry.
+3. Starts the scratch box in **restore-test mode**: no TLS on a public name, no inbound rule, no
+   Steady Queue process of any kind (neither the scheduler nor any queue worker, so no restored job
+   runs), and no collector or emitter started at boot, so no collector or emitter acts on the outside world as this
    installation. A restored box holds the real installation's identity and credentials, which is why
    this mode exists.
 4. Runs the checks and records each result:
    - readiness passes;
    - the grid id equals the source's;
-   - every entity-type count (live and retired) equals the counts the source recorded at snapshot
-     time, the comparison [`req-tap-backup-restore-5`](spec-tap-backup.md#restore) defines;
-   - `verify --restore` of the Layer 2 archive passes on the scratch box
-     ([`req-tap-backup-verify-2`](spec-tap-backup.md#verify)).
+   - every entity-type row total (live plus retired) lies between two totals the source committed,
+     one read just before the snapshot was requested and one just after it was created. A
+     crash-consistent snapshot is not a transaction boundary, so an exact count taken separately
+     cannot be the oracle; entity rows are retired, not deleted, so totals only grow, and the bracket
+     holds. A purge between the two reads breaks that, and the run reports it as a purge, not a pass;
+   - `verify --restore` of the Layer 2 archive passes, run in an **archive sandbox**, never on the
+     scratch box ([`req-tap-backup-verify-2`](spec-tap-backup.md#verify)). The sandbox is a separate
+     instance with an empty `tap-db`, none of the installation's secrets, no egress, and an instance
+     role that can read only that one archive object. Restoring an archive runs its SQL, and an
+     archive may be forged (below), so it is never loaded where the installation's credentials are.
 5. Writes the result as a JSON record to the backup bucket, publishes a pass or fail metric, and
    terminates the scratch box and its volume, on pass or fail.
 
@@ -1036,10 +1064,15 @@ Layer 1 is different: snapshots are taken by AWS Backup's own role, which the in
 
 - the restore test records which Layer 1 recovery point and which Layer 2 object version it restored,
   and a Layer 2 pass never stands in for a Layer 1 pass;
-- a Layer 2 archive whose entity-type counts disagree with the Layer 1 recovery point taken nearest
-  to it fails the run;
-- the usage instructions say that under `allowed`, Layer 2 is authentic only as far as the processes
-  in `web` are trusted, which is one more reason the D3 recommendation is `denied`.
+- under `imds.containers: allowed`, the run marks its Layer 2 result `unauthenticated`, because the
+  archive and its `.digest` could both have been written by a process in `web`, and an
+  unauthenticated pass never counts as a backup pass;
+- under `denied`, only host processes hold the instance role, so the `.digest` written beside the
+  archive is the trusted digest `verify` needs;
+- the layers are not compared with each other. They run on independent cadences and capture
+  different moments, so a difference between them is normal, not evidence;
+- the usage instructions say that under `allowed`, Layer 1 is the only authenticated backup, which is
+  one more reason the D3 recommendation is `denied`.
 
 In commercial regions the runbook can be driven by AWS Backup restore testing, which restores EBS and
 EC2 recovery points on a schedule and accepts a validation result through `PutRestoreValidationResult`.
@@ -1052,8 +1085,8 @@ Manager association. One runbook, two triggers.
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-restore-test-1 | Checks Recorded | Proposed | Each run writes a record naming the recovery point, the archive digest, each check and its result. | |
 | req-tap-ami-restore-test-2 | Catches A Bad Backup | Proposed | A recovery point whose volume has a truncated Postgres data file fails the run. | Seeded in CI |
-| req-tap-ami-restore-test-6 | Forged Archive Caught | Proposed | A newest Layer 2 archive whose entity-type counts disagree with the nearest Layer 1 recovery point fails the run, naming both. | Seeded in CI |
-| req-tap-ami-restore-test-3 | Acts On Nothing | Proposed | During a restore test, no collector or emitter runs and no outbound connection leaves the scratch box except to AWS endpoints. | |
+| req-tap-ami-restore-test-6 | Archive Sandboxed | Proposed | Layer 2 verification runs only in the archive sandbox, which holds no installation secret and has no egress, and under `imds.containers: allowed` the run records its Layer 2 result as `unauthenticated`. | Seed an archive whose SQL tries to reach out; it reaches nothing |
+| req-tap-ami-restore-test-3 | Acts On Nothing | Proposed | During a restore test, no queued job, collector or emitter runs, even with jobs pending in the restored queue, and no outbound connection leaves the scratch box except to AWS endpoints. | Seed a pending job before the snapshot |
 | req-tap-ami-restore-test-4 | Cleans Up | Proposed | No scratch instance or volume exists after a run, on pass or fail. | |
 | req-tap-ami-restore-test-5 | GovCloud Too | Proposed | The runbook passes in `us-gov-west-1` without AWS Backup restore testing. | |
 
@@ -1137,13 +1170,19 @@ declaration without it is refused. The same road serves `db` updates. Both roads
    running `tap-db` is inside the target's supported range. Refuse on any failure, before any state
    changes, naming the stop or the `tap-db` update to take first.
 2. **Fetch** the images by digest, from the registry or from the bundle, and check each digest after
-   loading. Nothing is retagged.
-3. **Back up**: a Layer 2 dump and a Layer 1 snapshot ([`req-tap-ami-backup`](#two-backup-layers)),
+   loading. Nothing is retagged. On either road, the runbook also stages the release's verified
+   images as a bundle in the backup bucket, under the release manifest's digest, kept for as long as
+   any recovery point that records that release. Restore tests and instance replacement load images
+   from there, through the S3 endpoint, whatever the box's road.
+3. **Stop `web`.** Downtime starts here and the edge serves a maintenance page. `db` stays up. The
+   Steady Queue worker runs inside `web`, so from here no request and no background job writes.
+4. **Back up**: a Layer 2 dump and a Layer 1 snapshot ([`req-tap-ami-backup`](#two-backup-layers)),
    waited on until both complete. Because the box takes a whole-volume snapshot here, TAP's own
    pre-migrate dump ([`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)) is turned off
    on the box explicitly, in the runtime definition, with this reason; it is never left to a default.
-4. **Stop `web`.** Downtime starts here and the edge serves a maintenance page. `db` stays up.
-5. **Start `web` on the new digest.** Its start runs the schema-floor preflight, `migrate` under the
+5. **Start `web` on the new digest**, and, if the target manifest names a different edge digest,
+   replace the edge with it too, keeping the previous edge image for rollback; a rollback restores both
+   together. `web`'s start runs the schema-floor preflight, `migrate` under the
    installation lock, and boot's Finish, exactly as today (`docker/entrypoint.sh`). The journal records
    whether any migration applied.
 6. **Gate on health**: readiness passes, the edge answers on the hostname, and `TAP-Preflight` passes,
@@ -1156,8 +1195,8 @@ declaration without it is refused. The same road serves `db` updates. Both roads
 - **No migration applied**: start `web` on the previous digest. Nothing else changes.
 - **A migration applied**: TAP does not promise that older code runs against a newer schema, and its
   migrations are forward-only. The runbook stops the stack, replaces the data volume with one made from
-  step 3's snapshot, and starts the previous release. Because `web` was stopped from step 4, nothing
-  was written in between, so an immediate rollback loses nothing. A rollback after the box has served
+  step 4's snapshot, and starts the previous release. Because `web` stopped before the backups were
+  taken, nothing was written after the snapshot, so an immediate rollback loses nothing. A rollback after the box has served
   users on the new release loses what they wrote, and the runbook says so and asks for confirmation.
 
 There is one serving process tree on the box, so migrate-once-per-deploy (`tap#1017`) and the
@@ -1168,9 +1207,9 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-app-update-1 | Verify Before Touch | Proposed | An update to a manifest with a bad attestation changes nothing on the box: same containers, same images, no snapshot. | |
-| req-tap-ami-app-update-2 | Backups Precede Migration | Proposed | The journal shows both backups complete before `web` stops, in every update. | |
+| req-tap-ami-app-update-2 | Writes Fenced Before Backup | Proposed | The journal shows `web` (and with it the queue worker) stopped before either backup began, and both backups complete before the new `web` starts. | |
 | req-tap-ami-app-update-3 | Rollback Without Migration | Proposed | A release whose `web` fails readiness and applied no migration is rolled back to the previous digest automatically. | |
-| req-tap-ami-app-update-4 | Rollback With Migration | Proposed | A release that applied a migration and then fails its gate is rolled back by restoring the step-3 snapshot, and the box serves the previous release with the pre-update entity counts. | |
+| req-tap-ami-app-update-4 | Rollback With Migration | Proposed | A release that applied a migration and then fails its gate is rolled back by restoring the step-4 snapshot, and the box serves the previous release with the pre-update entity counts. | |
 | req-tap-ami-app-update-5 | Resumable | Proposed | Killing the runbook at any step and re-running it resumes from the journal and reaches either the new release or the old one, never a mix. | |
 | req-tap-ami-app-update-6 | Offline Bundle | Proposed | With `tap_road: bundle`, an update completes in a subnet with no route to any registry. | |
 | req-tap-ami-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
@@ -1191,10 +1230,10 @@ Postgres minor release, a base-image fix, or both. The runbook:
    A different major is refused and pointed at [`req-tap-ami-pg-major`](#postgres-major-upgrades); an
    image outside the range is refused, naming the TAP release that supports it.
 2. **Fetch** by digest through the declared road and check the digest after loading.
-3. **Back up**: a Layer 2 dump and a Layer 1 snapshot, waited on until both complete.
-4. **Stop `web`** (the maintenance page serves), then **stop `db`** within its stop allowance, so
-   Postgres logs a clean shutdown.
-5. **Start `db` on the new digest**, then `web` on the digest it was already running.
+3. **Stop `web`** (the maintenance page serves, and the queue worker inside `web` stops with it).
+4. **Back up**: a Layer 2 dump and a Layer 1 snapshot, waited on until both complete.
+5. **Stop `db`** within its stop allowance, so Postgres logs a clean shutdown, then **start `db` on
+   the new digest**, then `web` on the digest it was already running.
 6. **Gate on health** as for an app update.
 7. **Record** the new `tap-db` as running and keep the previous image for rollback.
 
@@ -1280,7 +1319,8 @@ Amazon Linux's successor. The replacement runbook:
 4. Attaches the data volume. The new instance's first boot finds an activated installation, mints
    nothing ([`req-tap-ami-first-boot-4`](#first-boot-mints-everything)), reads the `web` and `tap-db`
    digests the update journal records as running, and starts exactly those. If the AMI does not carry
-   them, it fetches them by digest through the declared road first. It never starts the AMI's own
+   them, it loads them from the release bundle staged in the backup bucket
+   ([`req-tap-ami-app-update`](#updating-tap-on-the-box) step 2). It never starts the AMI's own
    preloaded release against a volume that records a different one, so a replacement never migrates.
 5. Gates on health, as for an in-place update.
 6. Keeps the old instance stopped for a declared hold time, then terminates it.
@@ -1730,6 +1770,9 @@ it could not be confirmed and must be checked before anything depends on it.
   checksum file; the pinned version is chosen at build time. **Unverified**: that the AL2023 package
   repositories are reachable through an S3 gateway endpoint with a bucket-scoped policy, which the
   strict-egress host-patching path assumes; the build checks it before the mode ships.
+  Also **unverified**: that an S3 bucket policy can require `If-None-Match` on `PutObject` and
+  `CompleteMultipartUpload` (the `s3:if-none-match` condition key), which `req-tap-ami-backup-6`
+  assumes; the build checks it in commercial regions and GovCloud.
 - Live patching (three months per kernel, best-effort), verified: https://docs.aws.amazon.com/linux/al2023/ug/live-patching.html
 - Support ends 2027-06-30 (standard) and 2029-06-30 (maintenance); quarterly minor releases, verified:
   https://docs.aws.amazon.com/linux/al2023/ug/release-cadence.html
