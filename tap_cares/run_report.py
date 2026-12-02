@@ -358,23 +358,45 @@ _RANK = {"complete": 0, "partial": 1, "failed": 2}
 
 
 def sanitize(document: Any, *, extra_values: Iterable[Any] = ()) -> Any:
-    """Every string at every depth: key-name redaction, then known-value masking (req-tap-cares-run-report-6)."""
+    """Every string at every depth, mapping keys included: key-name redaction, then known-value masking.
+
+    req-tap-cares-run-report-6.
+    """
     from tap.secret_masker import mask
     from tap_cares.secrets.redaction import DEFAULT_MASK, is_sensitive_key, redact_known_values
 
     extras = list(extra_values)
 
+    def _masked(text: str) -> str:
+        text = mask(text)
+        return redact_known_values(text, extras) if extras else text
+
+    def _key(key: Any, taken: dict[Any, Any]) -> Any:
+        # A mapping key is a string the report stores too, so a credential used as a key is masked
+        # like any other. Two keys that come out as the same text both stay, the later ones numbered
+        # in the order they came, so masking a key never silently drops the entry under it.
+        if not isinstance(key, str):
+            return key
+        masked = _masked(key)
+        if masked not in taken:
+            return masked
+        number = 2
+        while f"{masked} #{number}" in taken:
+            number += 1
+        return f"{masked} #{number}"
+
     # Key-name redaction masks every string under a sensitive key, at any depth below it. It
     # touches strings only: a count under a key such as "tokens_used" stays a count, and the
     # report's own structural keys (message codes in `by_code`, say) are never strings' parents.
+    # Whether a key is sensitive is judged on the key as the component wrote it, before masking.
     def _walk(node: Any, hidden: bool) -> Any:
         if isinstance(node, str):
-            if hidden:
-                return DEFAULT_MASK
-            text = mask(node)
-            return redact_known_values(text, extras) if extras else text
+            return DEFAULT_MASK if hidden else _masked(node)
         if isinstance(node, dict):
-            return {key: _walk(value, hidden or is_sensitive_key(key)) for key, value in node.items()}
+            out: dict[Any, Any] = {}
+            for key, value in node.items():
+                out[_key(key, out)] = _walk(value, hidden or is_sensitive_key(key))
+            return out
         if isinstance(node, (list, tuple)):
             return [_walk(item, hidden) for item in node]
         return node

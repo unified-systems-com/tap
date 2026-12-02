@@ -47,7 +47,7 @@ from typing import Any, cast
 
 from django.tasks import task
 
-from tap.secret_masker import safe_exception_text
+from tap.secret_masker import mask, safe_exception_text
 from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
 from tap_cares.collectors.config import CollectorConfig
 from tap_cares.exceptions import CollectorNotReadyError
@@ -874,7 +874,9 @@ def _run_collection_job(
             RunStatus.FAILED.value,
             reason=reason,
             report=report,
-            failure=readiness.summary or "",
+            # The summary is the component's text, so it is masked like the report beside it and the
+            # emitter's failure on the same path (req-tap-cares-run-node-4).
+            failure=mask(readiness.summary or ""),
             extra={"self_test": self_test_payload},
         )
         # Re-raise so Django Tasks' own failure machinery sees the failure

@@ -459,3 +459,40 @@ class TestCredentialEchoedInAnError:
         job, (worker, failed) = self._run_on_a_worker(col)
         self._assert_nowhere(job, worker, failed)
         assert job.self_test["checks"][0]["code"] == "SELF_TEST_EXCEPTION"
+
+
+class _NotReadyEchoingSummary(NotConfigurable, CollectorBase):
+    """A self-test that returns not-ready with the credential in its own summary."""
+
+    @classmethod
+    def self_test(cls, config: Any) -> CollectorSelfTestResult:
+        return CollectorSelfTestResult.from_checks(
+            [
+                check_fail(
+                    "AUTH_PROBE_FAILED",
+                    "The auth probe was refused.",
+                    readiness_status=CollectorReadinessStatus.MISCONFIGURED,
+                )
+            ],
+            summary=f"probe refused for token {_LEAKED}",
+        )
+
+    def run(self, ctx: Any) -> None:  # pragma: no cover - phase 1 stops the run
+        ctx.report.declare_no_scopes()
+        raise AssertionError("not reached")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-tap-cares-run-node-4")
+def test_a_not_ready_summary_is_masked_in_the_failure(isolate_collector_registry):
+    """The not-ready close stores the self-test summary as the run's `failure`; it is masked there
+    as it is in the report (PR# 1459 - tap)."""
+    from tap.secret_masker import mask_value
+
+    mask_value(_LEAKED)
+    col = _register_and_fetch("echo-not-ready", _NotReadyEchoingSummary, scope="tap_cares.tests.fakes")
+    job = run_collection(col)
+    job.refresh_from_db()
+    assert (job.status, job.conclusion_reason) == (RunStatus.FAILED, "not_ready")
+    assert _LEAKED not in job.failure and "REDACTED" in job.failure and "probe refused" in job.failure
+    assert _LEAKED not in report_summary(job)

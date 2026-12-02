@@ -291,28 +291,71 @@ class TestHasJobEdge:
 
 
 # ---------------------------------------------------------------------------
-# Migration 0002 — an upgraded RUNNING job keeps its task start
+# Migration 0002 — an upgraded job keeps its task start and gains its kickoff
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-cares-run-collection-job")
-def test_the_state_fold_backfills_the_task_start_of_jobs_whose_task_had_started() -> None:
-    """An old RUNNING row folds into `running` with its task start set from `started_at`, so the
-    mop-up does not read a started job as queued; a READY row stays queued (PR# 1459 - tap)."""
+def test_the_state_fold_moves_both_start_times() -> None:
+    """An old row's `started_at` was its task start: a started row (RUNNING, SUCCESSFUL) keeps it as
+    `task_started_at`, so the mop-up does not read a started job as queued, and a READY row stays
+    queued. `started_at` then takes RunMixin's kickoff from `enqueued_at` (PR# 1459 - tap)."""
     import importlib
 
     from django.apps import apps
 
     migration = importlib.import_module("tap_cares.migrations.0002_collection_job_run_convention")
+    kickoff = datetime(2026, 11, 30, 8, 55, 0, tzinfo=UTC)
     started = datetime(2026, 11, 30, 9, 0, 0, tzinfo=UTC)
-    rows = {old: CollectionJob.objects.create(**_job_kwargs(name=f"Job {old}"), started_at=started) for old in ("READY", "RUNNING", "SUCCESSFUL")}
+    old_rows = {"READY": None, "RUNNING": started, "SUCCESSFUL": started}
+    rows = {old: CollectionJob.objects.create(**_job_kwargs(name=f"Job {old}")) for old in old_rows}
     for old, job in rows.items():
-        CollectionJob.objects.filter(pk=job.pk).update(status=old, task_started_at=None)
+        # The version-3 columns as an old database held them. They go as a mapping because the
+        # manager is typed on BaseModel, whose stubs name none of these fields.
+        version_3: dict[str, Any] = {
+            "status": old,
+            "enqueued_at": kickoff,
+            "started_at": old_rows[old],
+            "task_started_at": None,
+        }
+        CollectionJob.objects.filter(pk=job.pk).update(**version_3)
 
     migration._replace_states(apps, None)
 
     got = {old: CollectionJob.objects.get(pk=job.pk) for old, job in rows.items()}
-    assert (got["READY"].status, got["READY"].task_started_at) == ("running", None)
-    assert (got["RUNNING"].status, got["RUNNING"].task_started_at) == ("running", started)
-    assert (got["SUCCESSFUL"].status, got["SUCCESSFUL"].task_started_at) == ("complete", started)
+    assert (got["READY"].status, got["READY"].task_started_at, got["READY"].started_at) == ("running", None, kickoff)
+    assert (got["RUNNING"].status, got["RUNNING"].task_started_at, got["RUNNING"].started_at) == (
+        "running",
+        started,
+        kickoff,
+    )
+    assert (got["SUCCESSFUL"].status, got["SUCCESSFUL"].task_started_at, got["SUCCESSFUL"].started_at) == (
+        "complete",
+        started,
+        kickoff,
+    )
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job")
+def test_a_version_3_record_moves_both_start_times() -> None:
+    """The collection_job 3 -> 4 step carries what a record asserts: the old task start becomes
+    `task_started_at`, `enqueued_at` becomes the kickoff, and an unasserted source asserts nothing."""
+    from tap_cares.model_links import LINKS
+    from tap_grid.version_links import Step
+
+    step = LINKS["collection_job"].links[4]
+    assert isinstance(step, Step)
+    full = step.upgrade(
+        {"status": "RUNNING", "enqueued_at": "2026-11-30T08:55:00+00:00", "started_at": "2026-11-30T09:00:00+00:00"}
+    )
+    assert (full["status"], full["task_started_at"], full["started_at"], full["enqueued_at"]) == (
+        "running",
+        "2026-11-30T09:00:00+00:00",
+        "2026-11-30T08:55:00+00:00",
+        "2026-11-30T08:55:00+00:00",
+    )
+    queued = step.upgrade({"status": "READY", "enqueued_at": "2026-11-30T08:55:00+00:00", "started_at": None})
+    assert (queued["task_started_at"], queued["started_at"]) == (None, "2026-11-30T08:55:00+00:00")
+    partial = step.upgrade({"started_at": "2026-11-30T09:00:00+00:00"})
+    assert partial == {"task_started_at": "2026-11-30T09:00:00+00:00"}

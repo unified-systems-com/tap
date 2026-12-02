@@ -29,6 +29,9 @@ def _replace_states(apps: Any, schema_editor: Any) -> None:  # noqa: ARG001 - Dj
     for name in ("CollectionJob", "HistoricalCollectionJob"):
         model = apps.get_model("tap_cares", name)
         model.objects.filter(status__in=_STARTED, task_started_at__isnull=True).update(task_started_at=F("started_at"))
+        # Then `started_at` takes RunMixin's meaning, the kickoff, which the old rows recorded as
+        # `enqueued_at` (kickoff writes both). A row with no `enqueued_at` has no recorded kickoff.
+        model.objects.update(started_at=F("enqueued_at"))
         for old, new in _STATES.items():
             model.objects.filter(status=old).update(status=new)
     apps.get_model("tap_cares", "CollectionJob").objects.filter(owner_job_id__isnull=True).update(
@@ -39,6 +42,7 @@ def _replace_states(apps: Any, schema_editor: Any) -> None:  # noqa: ARG001 - Dj
 def _restore_states(apps: Any, schema_editor: Any) -> None:  # noqa: ARG001 - Django's RunPython signature
     for name in ("CollectionJob", "HistoricalCollectionJob"):
         model = apps.get_model("tap_cares", name)
+        model.objects.update(started_at=F("task_started_at"))
         for new, old in _BACK.items():
             model.objects.filter(status=new).update(status=old)
 

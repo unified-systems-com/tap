@@ -616,6 +616,7 @@ class TestDeclarationAndLateEvidence:
             failure_kind="deadline_exceeded", visible_scopes=[{"kind": "destination", "key": "scripted"}]
         )
         after = dict(job.report)
-        after.pop("scopes"), sealed.pop("scopes")
+        del after["scopes"]
+        del sealed["scopes"]
         assert json.dumps(after, sort_keys=True) == json.dumps(sealed, sort_keys=True)
         assert [d["message_code"] for d in job.report["diagnostics"]["error"]["entries"]] == ["RUN_ABANDONED_NO_REPORT"]

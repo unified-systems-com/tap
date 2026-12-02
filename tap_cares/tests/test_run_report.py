@@ -144,6 +144,7 @@ class EchoesCredential(NotConfigurable, CollectorBase):
             message_data={
                 "nested": {"harmless": "envelope-cred-0a1b2c3d4e5f"},
                 "also": "minted-session-token-9f8e7d6c5b4a",
+                "keyed": {"envelope-cred-0a1b2c3d4e5f": "the credential is the key"},
             },
         )
         ctx.report.extension(f"{SCOPE}.echo", schema_version="1", data={"deep": ["envelope-cred-0a1b2c3d4e5f"]})
@@ -262,6 +263,8 @@ class TestTheReportOnARun:
         (entry,) = diagnostics(job, "warn")
         assert "REDACTED" in entry["message_data"]["nested"]["harmless"]
         assert "REDACTED(runtime)" in entry["message_data"]["also"]
+        (keyed,) = entry["message_data"]["keyed"].items()
+        assert "REDACTED" in keyed[0] and keyed[1] == "the credential is the key"
         assert "REDACTED" in job.report["extensions"][f"{SCOPE}.echo"]["data"]["deep"][0]
         assert (job.status, job.conclusion) == ("complete", "complete")
 
@@ -322,6 +325,34 @@ class TestTheReportOnARun:
         )
         assert job.report["scopes_declared"] == "undeclared"
         assert "SCOPES_UNDECLARED" in codes(job, "error"), "the later ending is kept as a core diagnostic"
+
+
+@pytest.mark.spec("req-tap-cares-run-report-6")
+def test_a_credential_used_as_a_mapping_key_is_masked() -> None:
+    from tap_cares.secrets.redaction import DEFAULT_MASK
+
+    out = run_report.sanitize({"outer": {"value-0a1b2c3d4e5f": "kept"}}, extra_values=["value-0a1b2c3d4e5f"])
+    assert out == {"outer": {DEFAULT_MASK: "kept"}}
+    assert "value-0a1b2c3d4e5f" not in json.dumps(out)
+
+
+@pytest.mark.spec("req-tap-cares-run-report-6")
+def test_keys_that_mask_alike_all_stay() -> None:
+    from tap_cares.secrets.redaction import DEFAULT_MASK
+
+    out = run_report.sanitize(
+        {"first-0a1b2c3d4e5f": 1, "second-9f8e7d6c5b4a": 2, DEFAULT_MASK: 3},
+        extra_values=["first-0a1b2c3d4e5f", "second-9f8e7d6c5b4a"],
+    )
+    assert out == {DEFAULT_MASK: 1, f"{DEFAULT_MASK} #2": 2, f"{DEFAULT_MASK} #3": 3}
+
+
+@pytest.mark.spec("req-tap-cares-run-report-6")
+def test_a_key_is_judged_sensitive_as_written_not_as_masked() -> None:
+    from tap_cares.secrets.redaction import DEFAULT_MASK
+
+    out = run_report.sanitize({"api_token-0a1b2c3d4e5f": "hidden"}, extra_values=["0a1b2c3d4e5f"])
+    assert out == {f"api_token-{DEFAULT_MASK}": DEFAULT_MASK}
 
 
 # ---------------------------------------------------------------------------
@@ -397,6 +428,25 @@ def test_closed_conclusion_set(status: str, conclusion: str, reason: str, ok: bo
     else:
         with pytest.raises(ValidationError):
             make()
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-run-conclusion-1")
+def test_a_service_patch_meets_the_conclusion_check() -> None:
+    """The check is a `pre_save` signal, and the service layer's patch saves the typed row, so a
+    patch that gives a running run a conclusion is refused there as well as on a direct save."""
+    from django.core.exceptions import ValidationError
+
+    from tap_grid.services import _patch_node_internal_for_test
+
+    job = CollectionJob.objects.create(name="patched", description="")
+    try:
+        result = _patch_node_internal_for_test(job.entity_id, {"conclusion": "complete"})
+    except ValidationError:
+        result = None
+    assert result is None or not result.success, "a running run took a conclusion through the service layer"
+    job.refresh_from_db()
+    assert (job.status, job.conclusion) == ("running", "")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -641,7 +691,8 @@ def test_a_late_answer_amends_only_the_destination_scope() -> None:
         "2026-12-01T00:00:00+00:00",
     )
     before, after = copy.deepcopy(sealed), copy.deepcopy(amended)
-    before.pop("scopes"), after.pop("scopes")
+    del before["scopes"]
+    del after["scopes"]
     assert before == after
     assert run_report.validate_stored(amended) == ""
 

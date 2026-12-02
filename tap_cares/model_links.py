@@ -22,13 +22,24 @@ _COLLECTION_JOB_STATES_4 = {"READY": "running", "RUNNING": "running", "SUCCESSFU
 
 
 def _collection_job_4(record: dict[str, Any]) -> dict[str, Any]:
-    """collection_job 3 -> 4: the old status becomes its run state; every other field carries over."""
+    """collection_job 3 -> 4: the old status becomes its run state, and the two start times move.
+
+    Version 3's ``started_at`` was the task's start; version 4 calls that ``task_started_at`` and
+    gives ``started_at`` to RunMixin's kickoff, which version 3 recorded as ``enqueued_at`` (kickoff
+    writes both). Each moves only where the record asserts its source, null included: a record that
+    asserts no ``enqueued_at`` asserts no kickoff, and its old task start is not taken for one.
+    Every other field carries over.
+    """
     out = dict(record)
     if "status" in out:
         old = out["status"]
         if old not in _COLLECTION_JOB_STATES_4:
             raise RecordRefused(f"collection_job status {old!r} is not a version-3 state")
         out["status"] = _COLLECTION_JOB_STATES_4[old]
+    if "started_at" in out:
+        out["task_started_at"] = out.pop("started_at")
+    if "enqueued_at" in out:
+        out["started_at"] = out["enqueued_at"]
     return out
 
 
@@ -69,9 +80,12 @@ LINKS: dict[str, TypeLinks] = {
     # 4: the run convention (req-tap-cares-run-collection-job): RunMixin's states and fields.
     "collection_job": TypeLinks(
         {
+            # The start times are declared as derivations, not a rename: `started_at` is a field of
+            # both versions, and a rename would take its source attribution away from the new one.
             4: Step(
                 _collection_job_4,
                 may_refuse="a record whose status is not one of READY, RUNNING, SUCCESSFUL or FAILED",
+                derived={"task_started_at": "started_at", "started_at": "enqueued_at"},
             ),
             # 5: the run report (req-tap-cares-run-report): `summary` and `results` move into it.
             5: Step(
