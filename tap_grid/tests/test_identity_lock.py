@@ -12,6 +12,7 @@ Lock Table.
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -160,10 +161,14 @@ class TestOneHelper:
         for app in self.APP_DIRS:
             base = root / app
             assert base.is_dir(), f"scanned app dir missing: {base}"
-            for path in base.rglob("*.py"):
-                if "/tests/" in str(path) or "/skills/" in str(path):
-                    continue
-                yield str(path.relative_to(root)), path.read_text(encoding="utf-8")
+            # Pruned, not filtered: tests are not runtime code, and listing a specs/ directory would
+            # make this a spec reader to the specs tier's audit (tap.spec_read_audit).
+            for here, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs if d not in {"tests", "skills", "specs"}]
+                for name in files:
+                    if name.endswith(".py"):
+                        path = Path(here) / name
+                        yield str(path.relative_to(root)), path.read_text(encoding="utf-8")
 
     @spec(1)
     def test_only_the_helper_names_the_table_or_its_function(self) -> None:
