@@ -35,7 +35,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection, transaction
+from django.db import transaction
 from django.urls import reverse
 
 from tap_auth.actors import BOOTLOADER, get_builtin_actor
@@ -55,9 +55,6 @@ from tap_auth.roles import ADMIN_ROLE
 
 #: The declared answer to "an active human admin already exists" (req-tap-auth-passkey-genesis-5).
 IF_ADMIN_EXISTS_CHOICES = ("refuse", "add")
-
-#: Serializes the genesis check-then-mint across concurrent `enroll_admin` runs.
-GENESIS_LOCK_KEY = "tap_auth.enroll_admin.genesis"
 
 
 class Command(BaseCommand):
@@ -163,11 +160,12 @@ class Command(BaseCommand):
         # narrow the AbstractUser annotation so it types as the issued_by attribution.
         assert isinstance(bootloader, User)
 
-        # The check and the mint run under one transaction-scoped advisory lock, so two
-        # concurrent `refuse` runs can't both see an empty instance and both mint.
+        # The check and the mint run in one transaction holding a row lock on the bootloader
+        # actor, which every genesis mint is attributed to, so two concurrent `refuse` runs
+        # can't both see an empty instance and both mint. A row lock, not an advisory one:
+        # runtime code takes no advisory transaction locks (req-grid-entity-identity-lock-1).
         with transaction.atomic():
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [GENESIS_LOCK_KEY])
+            User.objects.select_for_update().get(pk=bootloader.pk)
             existing = self._active_human_admin_count()
             pending = _pending_admin_invitation_exists()
             if options["if_admin_exists"] == "refuse" and (existing or pending):
