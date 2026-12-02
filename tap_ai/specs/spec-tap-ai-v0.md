@@ -367,8 +367,9 @@ Every resource bound on the tools is a required setting with no default. The val
 - **The bounds:** rows per result, bytes per response, requests per caller per window, concurrent calls per caller, and Gryphon statement time for tool calls (where it differs from the read-only role's own limit). There is no page size, because phase 1 does not page (tap#1455).
 - **This spec sets no value.** Each value is set by the owner from a measurement, with what breaks if it is wrong either way, under the standing rule that no limit is chosen without that approval.
 - **Over a bound, refused with a remedy.** A result over the row or byte bound is refused with `result_too_large`, naming the bound, the size produced and what to do (narrow the query, add `LIMIT`, ask for fewer runs). No tool truncates a result or returns part of one. A rate or concurrency refusal names when to retry.
+- **What the bounds do not bound, in phase 1.** The row and byte bounds limit what a call returns, not what it executes: Gryphon materialises the whole result before its size is known (tap#1455), so one call over the bound still spends database time, worker memory and serialization before it is refused. Statement time bounds the database side and the rate and concurrency bounds limit how often it can happen; worker memory per call is not bounded until tap#1455. This is a known, named risk, weighed when the owner sets the values and before `/mcp` is exposed, not a property this spec claims.
 - **Unset means not exposed.** The MCP endpoint refuses to start while any bound is unset, and says which. The CLI runs before they are set, inside the container, under the read-only role's existing limits.
-- **Measured.** The values come from timing the acceptance questions (`req-tap-ai-acceptance`) and the development sessions' own use of the CLI on the demo grids, recorded with the measurement.
+- **Measured through the CLI, before the network.** The values come from timing the acceptance questions (`req-tap-ai-acceptance`) through the CLI and from the development sessions' own use of it on the demo grids, recorded with the measurement, and are set by the owner before the OAuth phase first serves `/mcp`.
 
 #### Acceptance Criteria
 
@@ -444,7 +445,7 @@ Development agents check code; a deployed user asks about content. Phase 1 is ac
   5. Which assets have no recorded owner?
   6. Which hosts carry a given vulnerable package?
   7. Is the data current: when did each collector last complete, and did it conclude complete or partial?
-  8. What did the last run of a given collector write, re-observe and retire?
+  8. How did the last run of a given collector go (its conclusion, scopes and counts), and what results did it mint? (Changed 2026-12-01, Q119d: was "write, re-observe and retire", which phase 1 does not return.)
   9. Which stored Searches cover compliance, and what does one return for a given system?
   10. Which plugin versions produced the data behind an answer?
 
@@ -456,7 +457,7 @@ Development agents check code; a deployed user asks about content. Phase 1 is ac
   14. **Cited evidence.** For one failing KSI from question 1, which entities and which query or Search support the claim? A passing answer cites them so a person can re-run it.
   15. **A git-serious roadmap question,** against a git-serious grid of our own org's CI/CD (`step-products-git-serious-self`): which workflows failed most often over the grid's recorded window, on which jobs and branches, and is the data current?
 - **Passing** means an agent using only the phase 1 tools, as a user holding the agent reader role, answers each question correctly against its demo grid, with each call logged. **Every answer cites its evidence:** the queries or Searches it ran and the entity ids behind each claim, so a person can check it rather than trust it.
-- **Timed.** The runs are timed and sized; those measurements feed `req-tap-ai-bounds`.
+- **Timed.** A first run through the CLI is timed and sized, and feeds `req-tap-ai-bounds` before `/mcp` is served; the final run goes through `/mcp`.
 
 #### Acceptance Criteria
 
@@ -508,9 +509,10 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 
 1. The `tap_ai` app and registry, with `grid.query`, `grid.query.help`, the Search tools (Gryphon-backed only), the schema and plugin tools, the CLI, the skill and call logging.
 2. `cares.run.inspect`, once the run report contract (tap#1447) has landed.
-3. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
-4. The remaining tools carried over the MCP endpoint at `/mcp`.
-5. The acceptance run, which also produces the measurements the owner sets the bounds from.
+3. The acceptance questions run through the CLI, timed and sized; the owner sets every bound from those measurements (`req-tap-ai-bounds`). `/mcp` cannot start before this, by design.
+4. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
+5. The remaining tools carried over the MCP endpoint at `/mcp`.
+6. The final acceptance run, through `/mcp` (`req-tap-ai-mcp-3`, `req-tap-ai-acceptance-2`).
 
 ## Relationship To Other Specs
 
