@@ -12,14 +12,95 @@ emitter types are at 1) needs no entry until it moves.
 
 from __future__ import annotations
 
-from tap_grid.version_links import TypeLinks
+from typing import Any
+
+from tap_grid.version_links import RecordRefused, Step, TypeLinks
+
+# Version 4 of collection_job: the run convention's states replace the old ones
+# (req-tap-cares-run-collection-job). READY folds into `running`.
+_COLLECTION_JOB_STATES_4 = {"READY": "running", "RUNNING": "running", "SUCCESSFUL": "complete", "FAILED": "failed"}
+
+
+def _collection_job_4(record: dict[str, Any]) -> dict[str, Any]:
+    """collection_job 3 -> 4: the old status becomes its run state, and the two start times move.
+
+    Version 3's ``started_at`` was the task's start; version 4 calls that ``task_started_at`` and
+    gives ``started_at`` to RunMixin's kickoff, which version 3 recorded as ``enqueued_at`` (kickoff
+    writes both). Each moves only where the record asserts its source, null included: a record that
+    asserts no ``enqueued_at`` asserts no kickoff, and its old task start is not taken for one.
+    Every other field carries over.
+    """
+    out = dict(record)
+    if "status" in out:
+        old = out["status"]
+        if old not in _COLLECTION_JOB_STATES_4:
+            raise RecordRefused(f"collection_job status {old!r} is not a version-3 state")
+        out["status"] = _COLLECTION_JOB_STATES_4[old]
+    if "started_at" in out:
+        out["task_started_at"] = out.pop("started_at")
+    if "enqueued_at" in out:
+        out["started_at"] = out["enqueued_at"]
+    return out
+
+
+def _conclusion_from_status(out: dict[str, Any]) -> dict[str, Any]:
+    """The run report's conclusion fields for a record stated before them (req-tap-cares-run-report).
+
+    A run that closed `failed` or `abandoned` concludes `failed`, its reason the `failure_kind` it
+    recorded (or `error`); one that closed `complete` concludes `complete`, which is what `complete`
+    meant before the report existed (owner ruling 2026-12-01, Q112e). A `running` record has no
+    conclusion. The report itself starts empty: nothing a record stated before it can fill it.
+    """
+    status = out.get("status")
+    if status in ("failed", "abandoned"):
+        out["conclusion"] = "failed"
+        out["conclusion_reason"] = str(out.get("failure_kind") or "error")[:64]
+    elif status == "complete":
+        out["conclusion"] = "complete"
+        out["conclusion_reason"] = ""
+    return out
+
+
+def _collection_job_5(record: dict[str, Any]) -> dict[str, Any]:
+    """collection_job 4 -> 5: `summary` and `results` drop; the conclusion follows from the status."""
+    out = {key: value for key, value in record.items() if key not in ("summary", "results")}
+    return _conclusion_from_status(out)
+
+
+def _emission_job_2(record: dict[str, Any]) -> dict[str, Any]:
+    """emission_job 1 -> 2: the conclusion follows from the status."""
+    return _conclusion_from_status(dict(record))
+
 
 LINKS: dict[str, TypeLinks] = {
     # 2: keyed on collector_registry, and the inbound CONFIGURES edge (req-tap-cares-collector-model-13,
     # req-tap-cares-runconfig-edge).
     "collector": TypeLinks({}, oldest=2),
     # 3: the run record's columns (req-tap-cares-collector-version-9); 2 was its event-time declaration.
-    "collection_job": TypeLinks({}, oldest=3),
+    # 4: the run convention (req-tap-cares-run-collection-job): RunMixin's states and fields.
+    "collection_job": TypeLinks(
+        {
+            # The start times are declared as derivations, not a rename: `started_at` is a field of
+            # both versions, and a rename would take its source attribution away from the new one.
+            4: Step(
+                _collection_job_4,
+                may_refuse="a record whose status is not one of READY, RUNNING, SUCCESSFUL or FAILED",
+                derived={"task_started_at": "started_at", "started_at": "enqueued_at"},
+            ),
+            # 5: the run report (req-tap-cares-run-report): `summary` and `results` move into it.
+            5: Step(
+                _collection_job_5,
+                drops=("summary", "results"),
+                derived={"conclusion": "status", "conclusion_reason": "failure_kind"},
+            ),
+        },
+        oldest=3,
+    ),
+    # 2: the run report's conclusion and report fields on RunMixin (req-tap-cares-run-report).
+    "emission_job": TypeLinks(
+        {2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"})},
+        oldest=1,
+    ),
     # 3: a schedule targets one run configuration (req-tap-cares-runconfig-selection-1).
     "schedule": TypeLinks({}, oldest=3),
     # 2: the target is a run configuration (req-tap-cares-runconfig-selection-1).

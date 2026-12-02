@@ -31,7 +31,8 @@ SCHEMA: dict[str, Any] = {
 
 
 class ConfigurableCollector(CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = SCHEMA

@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tap.dev/schemas/run_report.schema.json",
+  "title": "Run report",
+  "description": "How one run went, sealed by core at the run's close and stored on the run node's `report` field (req-tap-cares-run-report in tap_cares/specs/spec-tap-cares-run.md). Written once, in the same row update as the terminal status; never mid-run. The component builds it on its run context; core stamps the version and the counts, sanitizes every string, applies the conclusion rule and validates this document before storing it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "scopes_declared", "summary", "scopes", "counts", "diagnostics", "pointers", "extensions"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1",
+      "description": "The report schema version. Changes when the schema changes in a way an older reader would misread."
+    },
+    "scopes_declared": {
+      "type": "string",
+      "enum": ["declared", "none", "undeclared", "lost", "core"],
+      "description": "How the scope list came to be: `declared` (the component listed scopes), `none` (it declared it has none), `undeclared` (it never said), `lost` (the run was abandoned and its context died with its process), `core` (a core-only ending such as a self-test-only run or a misconfigured start). Never inferred from an empty list."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 2048,
+      "description": "The human one-liner for the run, success or failure. The 2048-character bound is the one `CollectionJob.summary` had, carried over unchanged."
+    },
+    "scopes": {
+      "type": "array",
+      "description": "The declared scopes, each with its terminal status. A declared scope the run never reported is recorded `failed` / `scope_unreported` by core.",
+      "items": { "$ref": "#/$defs/scope" }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["diagnostics", "component"],
+      "description": "Counts. `diagnostics` is authoritative: exact whatever happened to the stored sample. `component` holds the component's own labelled tallies, which core stores and never reads.",
+      "properties": {
+        "diagnostics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["info", "warn", "error"],
+          "description": "Per level, the number of diagnostics recorded per message code and in total.",
+          "properties": {
+            "info": { "$ref": "#/$defs/level_counts" },
+            "warn": { "$ref": "#/$defs/level_counts" },
+            "error": { "$ref": "#/$defs/level_counts" }
+          }
+        },
+        "component": {
+          "type": "object",
+          "description": "The component's own counts: a mapping of label to non-negative integer (req-tap-cares-run-diagnostics-4).",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "diagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["info", "warn", "error"],
+      "description": "The stored sample of diagnostics per level: the first entries recorded, with a truncation marker when the cap dropped any (req-tap-cares-run-diagnostics).",
+      "properties": {
+        "info": { "$ref": "#/$defs/level_sample" },
+        "warn": { "$ref": "#/$defs/level_sample" },
+        "error": { "$ref": "#/$defs/level_sample" }
+      }
+    },
+    "pointers": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where facts the report does not copy live (req-tap-cares-run-report-pointers).",
+      "properties": {
+        "lifecycle_batch_id": {
+          "type": "string",
+          "description": "The run's lifecycle batch, which holds its completeness statement and candidate record."
+        },
+        "completeness": {
+          "type": "string",
+          "enum": ["recorded", "not_recorded", "no_surfaces"],
+          "description": "`recorded` exactly when the lifecycle batch holds a completeness statement; `not_recorded` when the run's statement was refused (the code is in `completeness_error`); `no_surfaces` when the run made no surface statement at all."
+        },
+        "completeness_error": {
+          "type": "string",
+          "description": "The refusal's error code (or class name) when `completeness` is `not_recorded`."
+        },
+        "candidates": {
+          "type": "string",
+          "enum": ["recorded", "not_recorded"],
+          "description": "Whether the run's reconcile candidate record is on the lifecycle batch. Absent when no derivation was attempted."
+        },
+        "candidates_error": {
+          "type": "string",
+          "description": "The refusal's error code (or class name) when `candidates` is `not_recorded`."
+        }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "description": "Namespaced plugin blocks under `<plugin_slug>.<name>`, each validated against the schema its plugin registered for its version (req-tap-cares-run-extensions). Open content: core never interprets a value inside `data`.",
+      "propertyNames": { "pattern": "^[a-z0-9_]+\\.[A-Za-z0-9_.-]+$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema_version", "data"],
+        "properties": {
+          "schema_version": { "type": "string", "description": "The block's own schema version, one its plugin registered." },
+          "data": { "type": "object", "description": "The block's content, checked against the registered schema." }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "key", "status"],
+      "description": "One unit of work the run declared and its terminal status.",
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "description": "An open list with TAP conventions: `account`, `surface`, `stream`, `destination`; core uses `self_test` for its own readiness scope." },
+        "key": { "type": "string", "minLength": 1, "description": "The component's identifier for the scope." },
+        "status": { "type": "string", "enum": ["complete", "partial", "failed", "not_attempted"], "description": "The scope's terminal status." },
+        "reason": { "type": "string", "minLength": 1, "description": "A machine reason code; required for every status but `complete`." },
+        "message": { "type": "string", "description": "Optional human text, sanitized." },
+        "amended_at": { "type": "string", "format": "date-time", "description": "Set only on an emitter's destination scope that late delivery evidence amended after the close (req-tap-cares-run-report-12)." }
+      },
+      "if": { "properties": { "status": { "const": "complete" } } },
+      "then": { "not": { "required": ["reason"] } },
+      "else": { "required": ["reason"] }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["site", "message_code", "message", "message_data"],
+      "description": "The unified message object (req-tap-logging-message-object): the same shape as the old `CollectionJob.results` entries.",
+      "properties": {
+        "site": { "type": "string", "pattern": "^[0-9a-f]{4}$", "description": "4-hex call-site token minted via scripts/log-site-id." },
+        "message_code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "Machine-readable category in UPPER_SNAKE; what consumers key on." },
+        "message": { "type": "string", "description": "Human-readable text for this occurrence." },
+        "message_data": { "type": "object", "description": "Free-form structured payload; empty object when none." }
+      }
+    },
+    "level_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "by_code"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0, "description": "Every diagnostic recorded at this level." },
+        "by_code": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "Per message code." }
+      }
+    },
+    "level_sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "truncated", "dropped"],
+      "properties": {
+        "entries": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" }, "description": "The first diagnostics recorded at this level, up to the cap." },
+        "truncated": { "type": "boolean", "description": "Whether the cap dropped any entries." },
+        "dropped": { "type": "integer", "minimum": 0, "description": "How many entries the cap dropped; the counts still include them." }
+      }
+    }
+  }
+}

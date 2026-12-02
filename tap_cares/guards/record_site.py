@@ -1,7 +1,9 @@
-"""Record-site within-file uniqueness guard — `req-tap-cares-collector-job-model-15`.
+"""Diagnostic-site within-file uniqueness guard — `req-tap-cares-collector-job-model-15`.
 
-No file may reuse a `record_*` site hex within itself (cross-file reuse is
-namespaced-safe by the module path).
+No file may reuse a diagnostic site hex within itself (cross-file reuse is namespaced-safe by the
+module path). A diagnostic is recorded on a run's report (`ctx.report.info / warn / error`, or
+core's own `report.core(level, site, ...)`, req-tap-cares-run-diagnostics); the old `record_*`
+helpers are matched too, so a plugin still on them is checked until it cuts over.
 """
 
 from __future__ import annotations
@@ -20,8 +22,13 @@ _EXTRA_SKIP_DIRS = frozenset({"static", "build", "dist"})
 _HEX = r"[0-9a-f]{4}"
 # A `_SITE_<NAME> = "<hex>"` module/class constant assignment.
 _SITE_CONST = re.compile(r"^\s*_SITE_[A-Z0-9_]+\s*=\s*[\"'](" + _HEX + r")[\"']\s*$", re.MULTILINE)
-# An inline first-positional string literal to a record_* call.
-_RECORD_INLINE = re.compile(r"record_(?:info|warn|error)\s*\(\s*[\"'](" + _HEX + r")[\"']", re.DOTALL)
+# An inline site literal: the first positional of a record_* / report.info|warn|error call, or the
+# second of report.core(level, site, ...).
+_RECORD_INLINE = re.compile(
+    r"(?:record_(?:info|warn|error)|report\.(?:info|warn|error))\s*\(\s*[\"'](" + _HEX + r")[\"']"
+    r"|report\.core\(\s*[\"'](?:info|warn|error)[\"']\s*,\s*[\"'](" + _HEX + r")[\"']",
+    re.DOTALL,
+)
 
 # This scanner defines the regexes it looks for — exclude it from its own scan.
 _SELF_REL = Path("tap_cares/guards/record_site.py")
@@ -61,7 +68,7 @@ class RecordSiteUniquenessGuard(Guard):
             for match in _SITE_CONST.finditer(text):
                 seen[match.group(1)].append(text.count("\n", 0, match.start()) + 1)
             for match in _RECORD_INLINE.finditer(text):
-                seen[match.group(1)].append(text.count("\n", 0, match.start()) + 1)
+                seen[match.group(1) or match.group(2)].append(text.count("\n", 0, match.start()) + 1)
 
             for hex_tok, lines in sorted(seen.items()):
                 if len(lines) > 1:

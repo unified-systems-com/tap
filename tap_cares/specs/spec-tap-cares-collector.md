@@ -32,7 +32,7 @@ Status messages and richer event records remain backlog (`req-tap-cares-collecto
 | req-tap-cares-collector-registry | [Collector Registry](#collector-registry) | Implemented | Scoped registry mapping collector keys to registered runner code |
 | req-tap-cares-collector-registration | [Collector Registration](#collector-registration) | Proposed | `register_collector(...)` registers the runner read-only at `ready()`; `reconcile_collector_nodes()` materializes the on-grid Collector node under a bound actor |
 | req-tap-cares-collector-concurrency | [Collector Concurrency Policy](#collector-concurrency-policy) | Deprecated | Superseded by `req-tap-cares-runconfig-concurrency`: declared overlap, a tighten-only per-configuration cap |
-| req-tap-cares-collector-module-class | [Collector Module Class](#collector-module-class) | Implemented | Registered collector classes instantiated by tap-cares; `run(self)` becomes `run(self, ctx)` with the run report (`req-tap-cares-run-report`) |
+| req-tap-cares-collector-module-class | [Collector Module Class](#collector-module-class) | Implemented | Registered collector classes instantiated by tap-cares; `run(self, ctx)` reports through the core-owned `CollectionContext` (`req-tap-cares-run-report`) |
 | req-tap-cares-collector-packaging | [Collector Packaging](#collector-packaging) | Refactoring | Each collector is a self-contained `collectors/<name>_collector/` package |
 | req-tap-cares-collector-config | [CollectorConfig](#collectorconfig) | Implemented | JSON-safe collector configuration object |
 | req-tap-cares-collector-self-test | [Collector Self-Test And Readiness](#collector-self-test-and-readiness) | Approved for Development | Synchronous readiness diagnostic run as collection phase 1; result stored on `CollectionJob.self_test`; `full` vs `self_test_only` run modes; failed self-test = standard failure mode |
@@ -40,11 +40,11 @@ Status messages and richer event records remain backlog (`req-tap-cares-collecto
 | req-tap-cares-collector-task-execution | [Collector Task Execution](#collector-task-execution) | Refactoring | Django Tasks worker-process execution boundary; tasks fire only via `run_collection` |
 | req-tap-cares-collector-read-boundary | [Collector Read Boundary](#collector-read-boundary) | Refactoring | Collector modules read through approved search/read surfaces and only submit result mutations through GRIFT import |
 | req-tap-cares-collector-grift-import | [Collector GRIFT Import Surface](#collector-grift-import-surface) | Refactoring | Collector result grid mutations route through the GRIFT importer; batch tracking accumulates on the collector instance |
-| req-tap-cares-collector-job-model | [CollectionJob Model](#collectionjob-model) | Refactoring | INTERNAL_ONLY execution record; `results` + `self_test` accumulators; produced batches via `PRODUCED_BATCH` edges; to be replaced by `RunMixin` (`req-tap-cares-run-collection-job`), with `summary` and `results` moving into the run report (`req-tap-cares-run-report`) |
-| req-tap-cares-collector-job-sole-writer | [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant) | Proposed | Only `run_collection` and the task body write to CollectionJob; helpers accumulate in-memory |
-| req-tap-cares-collector-job-reaper | [CollectionJob Stale-Run Reaper](#collectionjob-stale-run-reaper) | Implemented | Reconciles a RUNNING row whose owning task died, so a dead worker cannot block a schedule forever. Extended to runs (cascade to runs of a reaped or terminal job, abort clean-up enqueue) by `req-tap-cares-run-mopup` and `req-tap-cares-run-abort-cleanup` in `spec-tap-cares-run.md` |
+| req-tap-cares-collector-job-model | [CollectionJob Model](#collectionjob-model) | Refactoring | INTERNAL_ONLY execution record carrying `RunMixin` (`req-tap-cares-run-collection-job`) and its sealed run report (`req-tap-cares-run-report`); `self_test` kept typed; produced batches via `PRODUCED_BATCH` edges; `summary` and `results` moved into the report |
+| req-tap-cares-collector-job-sole-writer | [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant) | Proposed | Only `run_collection`, the task body and the run mop-up's abandon write to CollectionJob; helpers accumulate in-memory |
+| req-tap-cares-collector-job-reaper | [CollectionJob Stale-Run Reaper](#collectionjob-stale-run-reaper) | Implemented | The derive steps that say a running job's task is dead, so a dead worker cannot block a schedule forever. Since `req-tap-cares-run-collection-job-3` the run mop-up (`req-tap-cares-run-mopup`) is the one sweep that closes the job `abandoned`; the reaper writes nothing of its own |
 | req-tap-cares-collector-job-edge | [Collector HAS_COLLECTION_JOB Edge](#collector-has_job-edge) | Implemented | Graph relationship from Collector root node to its CollectionJob nodes |
-| req-tap-cares-collector-job-lifecycle | [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status) | Implemented | Job status reflects Django Tasks lifecycle states; to be replaced by the run convention's four states (`req-tap-cares-run-collection-job`) |
+| req-tap-cares-collector-job-lifecycle | [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status) | Implemented | Job status is the run convention's four states, `running`, `complete`, `failed`, `abandoned` (`req-tap-cares-run-collection-job`); the Django Tasks states are gone |
 | req-tap-cares-collector-version | [Collector Version On The Run](#collector-version-on-the-run) | Proposed | Each run records the installed build and the collector's own `COLLECTOR_VERSION`, a source hash and optional source versions; each batch it imports, and its lifecycle batch, carries a copy in `metadata.collector` |
 | req-tap-cares-collector-failure-mode | [Collector Failure Mode](#collector-failure-mode) | Proposed | Framework convention for how a collector signals failure; KSI and other collectors follow this protocol rather than re-specifying it; the run report adds a stated conclusion and per-scope status beside the raise (`req-tap-cares-run-conclusion`) |
 | req-tap-cares-collector-job-logs | [Collection Job Status Messages And Logs](#collection-job-status-messages-and-logs) | Backlog | Deferred richer in-process status/log/event stream; the open question is answered: the run report is the record, and any progress stream is advisory (`req-tap-cares-run-backlog`) |
@@ -316,20 +316,21 @@ class CollectorBase(ABC):
         self.config = config
 
     @abstractmethod
-    def run(self) -> None: ...
+    def run(self, ctx: CollectionContext) -> None: ...
 ```
 
-v0 collector class shape:
+Collector class shape (`req-tap-cares-run-report`):
 
 ```python
 class ExampleCollector(CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: CollectionContext) -> None:
+        ctx.report.declare_no_scopes()  # or declare_scopes([...]) and scope_done(...) per scope
         ...
 ```
 
 `register_collector` checks `issubclass(cls, CollectorBase)` and rejects anything else — factory functions, lambdas, plain classes that happen to define `run()`, or already-instantiated objects all fail at registration time.
 
-The class constructor receives the `CollectorConfig`. The `run()` method receives no direct arguments in v0. Per-run information should be carried in `CollectorConfig` so the collector instance is self-contained for the duration of a run.
+The class constructor receives the `CollectorConfig`. `run(ctx)` receives the core-owned `CollectionContext` (`req-tap-cares-run-report`, which superseded the no-argument `run()` of v0): every fact core needs about the run is recorded on the context, never on the instance. Per-run information is carried in `CollectorConfig`.
 
 The module class contract intentionally avoids factory functions in v0. Registered classes are simpler to inspect, simpler to document, and easier for future skills to scaffold consistently. Reusable behavior belongs in tap-cares collector runtime helpers and shared base classes, not in plugin-specific factory setup.
 
@@ -348,7 +349,7 @@ Collector classes should be written as thread/process-compatible units of work:
 | req-tap-cares-collector-module-class-1 | Registry Stores Classes | Implemented | `collector_registry` entries resolve to collector classes rather than filesystem paths, import strings, or factory functions. | |
 | req-tap-cares-collector-module-class-2 | Constructor Receives Config | Implemented | tap-cares instantiates collector classes with a `CollectorConfig` object. | |
 | req-tap-cares-collector-module-class-3 | Run Method | Implemented | Collector classes expose `run(self)` as the v0 execution method. | |
-| req-tap-cares-collector-module-class-4 | No Run Arguments | Implemented | v0 `run()` receives no direct arguments; per-run data flows through `CollectorConfig`. | |
+| req-tap-cares-collector-module-class-4 | No Run Arguments | Superseded | v0 `run()` receives no direct arguments; per-run data flows through `CollectorConfig`. | Superseded by `req-tap-cares-run-report` (tap#1447 step 3): `run(self, ctx)` receives the core-owned `CollectionContext`. |
 | req-tap-cares-collector-module-class-5 | Process-Compatible Shape | Implemented | Collector classes are specified so they can later execute outside the web process without changing the public class contract. | |
 | req-tap-cares-collector-module-class-6 | CollectorBase Subclass | Implemented | Registered collector classes must inherit from `tap_cares`'s `CollectorBase` abstract base. `register_collector` rejects non-subclasses at registration time. | |
 | req-tap-cares-collector-module-class-7 | Abstract Run | Implemented | `CollectorBase.run` is declared `@abstractmethod`, so concrete subclasses must override it before instantiation succeeds. | |
@@ -518,7 +519,7 @@ There are intentionally no separate `blocked` or `unavailable` readiness statuse
 - Missing binary or local runtime dependency: `error` with a dependency-specific check.
 - External endpoint unreachable during a read-only connectivity test: `error` with an upstream-specific check.
 
-`blocked` is **not** a status — neither a readiness status nor a `CollectionJob` status. A failed phase-1 self-test is surfaced through the **standard collector failure mode** (`req-tap-cares-collector-failure-mode`): the `CollectionJob` terminates `FAILED`, the self-test summary becomes the failure reason, and the structured result lands in `CollectionJob.self_test`. A passing self-test-only run terminates `SUCCESSFUL` ("self-test passed; no collection performed"). No new lifecycle status is introduced.
+`blocked` is **not** a status — neither a readiness status nor a `CollectionJob` status. A failed phase-1 self-test is surfaced through the **standard collector failure mode** (`req-tap-cares-collector-failure-mode`): the `CollectionJob` closes `failed` (`failure_kind = not_ready`), the self-test summary becomes the failure reason, and the structured result lands in `CollectionJob.self_test`. A passing self-test-only run closes `complete` ("self-test passed; no collection performed"). No new lifecycle status is introduced.
 
 ### Result Shape
 
@@ -670,7 +671,7 @@ Self-test is the first phase of a `CollectionJob`, not a separate persisted enti
 - **Phase 1.** The run-task body calls `self_test_collector(collector)` (see [Service Entry Point](#service-entry-point)) before any external collection work or GRIFT.
 - **Storage.** The full structured `CollectorSelfTestResult` is written to a dedicated `CollectionJob.self_test` field by the run-task body — consistent with the `CollectionJob` sole-writer invariant (`req-tap-cares-collector-job-sole-writer`). It is kept distinct from the `results` phase-2 accumulator and the `PRODUCED_BATCH` edges so readiness stays queryable on its own: "latest readiness for collector X" = the most recent `CollectionJob.self_test`; readiness-over-time = that field across the collector's `CollectionJob` history.
 - **Non-runnable ⇒ standard failure mode.** If phase-1 readiness is not runnable (`unconfigured` / `misconfigured` / `error`), the collector bails before phase 2 via the standard collector failure mode (`req-tap-cares-collector-failure-mode`): `CollectionJob` ends `FAILED`, `summary` from the self-test summary, full detail in `self_test`, no phase-2 work, no GRIFT, no partial writes. Not hidden — an ordinary, visible way a collector fails within its thread.
-- **Runnable.** A `full` job proceeds to phase 2. A `self_test_only` job terminates `SUCCESSFUL` with summary "self-test passed; no collection performed" and `self_test` populated.
+- **Runnable.** A `full` job proceeds to phase 2. A `self_test_only` job closes `complete` with summary "self-test passed; no collection performed" and `self_test` populated.
 - **Redaction-safe.** `self_test` is a place secret-ish material could leak (e.g. an AWS error string carrying an ARN); it carries the same redaction contract as logs and `context`.
 
 There is no separate readiness entity, no transition-append store, and no `blocked` status in v0. The `CollectionJob` history is the unified run+readiness record.
@@ -691,7 +692,7 @@ Per-check detail may be logged at DEBUG. The log is the per-invocation **narrati
 Two gates, different authority:
 
 1. **UI courtesy gate.** Administrivia disables the manual Run button (and renders status) from the latest `CollectionJob.self_test` for that collector — a cheap field read, no live check on the table poll. It stops an operator clicking a doomed run; convenience, not enforcement.
-2. **Authoritative phase-1 gate (default-on).** Every `CollectionJob` runs phase-1 self-test in the run-task body before any external work or GRIFT (see [Self-Test As Run Phase 1](#self-test-as-run-phase-1)). Non-runnable ⇒ the job ends `FAILED` via the standard failure mode; runnable ⇒ a `full` job proceeds to phase 2, a `self_test_only` job stops `SUCCESSFUL`. This is the authoritative answer to what `req-tap-cares-collector-self-test-10` previously deferred.
+2. **Authoritative phase-1 gate (default-on).** Every `CollectionJob` runs phase-1 self-test in the run-task body before any external work or GRIFT (see [Self-Test As Run Phase 1](#self-test-as-run-phase-1)). Non-runnable ⇒ the job closes `failed` via the standard failure mode; runnable ⇒ a `full` job proceeds to phase 2, a `self_test_only` job closes `complete`. This is the authoritative answer to what `req-tap-cares-collector-self-test-10` previously deferred.
 
 The phase-1 gate is **default-on for every collector** and safe by construction: a collector with no meaningful `self_test()` returns the default `ready` and proceeds unchanged. It is uniform across the manual path and the now-implemented scheduler (`tap_cares/specs/spec-tap-cares-scheduler.md`): the scheduler creates a `full` `CollectionJob` like any other caller, and the phase-1 gate protects scheduled runs where no human is watching a Status column. A misconfigured collector on a schedule therefore produces visible `FAILED` jobs with a clear phase-1 reason — deliberately surfaced, not suppressed. It is a fast-fail filter, **not** a correctness guarantee: a self-test passing then phase 2 failing (e.g. a secret rotated in the intervening seconds) is still possible, so collectors must remain robust in phase 2; a green self-test is not "the run cannot fail".
 
@@ -721,7 +722,7 @@ Whether a high-frequency scheduled fire reuses a recent `CollectionJob.self_test
 | req-tap-cares-collector-self-test-13 | Redaction-Safe Everywhere | Proposed | No secret material in result, checks, `context`, log line, or `CollectionJob.self_test`. | Cross-ref `spec-tap-cares-secrets.md` redaction. |
 | req-tap-cares-collector-self-test-14 | Skip Does Not Escalate | Proposed | A `skip` is informational; status derives only from `fail` / `warn`. Skip-only ⇒ `ready`. Implementation `check_skip` / `_derive_status` must align. | |
 | req-tap-cares-collector-self-test-15 | v0 Single Ambient Configuration | Deprecated | A self-test means "this collector with this configuration"; v0 has one ambient configuration the collector discovers itself (AWS = the one well-known secret). Per-configuration and tiered (pre-/post-config) self-tests are Backlog. | Superseded by `req-tap-cares-runconfig-self-test`: the configuration is a `RunConfiguration` passed to `self_test(config)`. Tiered self-tests stay Backlog. |
-| req-tap-cares-collector-self-test-16 | Run Mode | Proposed | `CollectionJob` carries a run mode: `full` (phase 1 → phase 2 if runnable) or `self_test_only` (phase 1 → stop). A one-off readiness check is a `self_test_only` job; passing ⇒ `SUCCESSFUL` ("no collection performed"). | Subsumes the Administrivia Self-test button. |
+| req-tap-cares-collector-self-test-16 | Run Mode | Proposed | `CollectionJob` carries a run mode: `full` (phase 1 → phase 2 if runnable) or `self_test_only` (phase 1 → stop). A one-off readiness check is a `self_test_only` job; passing ⇒ `complete` ("no collection performed"). | Subsumes the Administrivia Self-test button. |
 
 ## Run Collection Entry Point
 ----
@@ -762,7 +763,7 @@ def run_collection(
 
     With ImmediateBackend (v0 default), the returned job will already
     reflect the terminal task outcome. With a worker backend, the job
-    will be READY or RUNNING depending on worker pickup latency.
+    will be `running`, with or without `task_started_at`, depending on worker pickup latency.
     """
 ```
 
@@ -803,7 +804,7 @@ The intended steady-state caller is the future scheduler subsystem. Until that s
 
 #### One run, one lifecycle batch
 
-A collection run's own bookkeeping is one logical unit of work made of several writes: the `CollectionJob` node, its `HAS_COLLECTION_JOB` edge, the enqueue-side `task_result_id` patch, the `READY → RUNNING` transition, the terminal patch, and the `PRODUCED_BATCH` correlation edges. Until this landed, every one of them arrived with no batch of its own, so the service layer minted one per write — **four auto-created batches per run, none of them ever closed** (unified-systems-com/tap#473). At one collector on a ten-minute schedule that is on the order of 210,000 permanently-`open` batches a year, each with a backing `Entity` on the spine, and it destroys the meaning of `status = 'open'`: a batch that says "in flight" about a run that finished months ago.
+A collection run's own bookkeeping is one logical unit of work made of several writes: the `CollectionJob` node, its `HAS_COLLECTION_JOB` edge, the enqueue-side `task_result_id` patch, the task-start write, the close, and the `PRODUCED_BATCH` correlation edges. Until this landed, every one of them arrived with no batch of its own, so the service layer minted one per write — **four auto-created batches per run, none of them ever closed** (unified-systems-com/tap#473). At one collector on a ten-minute schedule that is on the order of 210,000 permanently-`open` batches a year, each with a backing `Entity` on the spine, and it destroys the meaning of `status = 'open'`: a batch that says "in flight" about a run that finished months ago.
 
 `run_collection` therefore opens **one** batch before its first grid write and every lifecycle write rides it. This is the collector instance of the same fix `req-tap-cares-scheduler-trigger-provenance-5` made for the scheduler; what is different here is the **task boundary**. Half of the lifecycle writes happen in a Steady Queue worker, in another process, after `run_collection` has returned — so the batch cannot be held in a context manager around one function. Its entity id travels in the task payload (`run_collector(collector_entity_id, collection_job_entity_id, lifecycle_batch_entity_id)`) and is bound on the far side with `acting_as(..., batch_id=...)`, which scopes the worker's ambient writes without threading a `CallerContext` through every call.
 
@@ -815,9 +816,9 @@ Three consequences are deliberate and worth stating plainly, because each is the
 
 #### Sealing, and the batch that is meant to stay open
 
-The batch is sealed on the way out of the task, from observed state rather than from the caller's belief about it: the `CollectionJob` row is re-read, and the batch is closed only if that row is `SUCCESSFUL`, or failed carrying the job's own summary if it is `FAILED` — so the batch and the job never disagree about how the run ended. Sealing is fail-soft; a seal that raises is logged at ERROR with the batch id rather than turning a completed collection into a failed task.
+The batch is sealed on the way out of the task, from observed state rather than from the caller's belief about it: the `CollectionJob` row is re-read, and the batch is closed only if that row is `complete`, or failed carrying the job's own failure text if it is `failed` or `abandoned` — so the batch and the job never disagree about how the run ended. Sealing is fail-soft; a seal that raises is logged at ERROR with the batch id rather than turning a completed collection into a failed task.
 
-**A non-terminal job leaves its batch `open`, on purpose.** A worker pruned mid-run never reaches its terminal patch, so the job stays `RUNNING` and the batch stays `open` — the same orphan, visible the same way, in two places that agree. Sealing it anyway would assert that the run is over on no evidence, which is precisely the presence-is-not-correctness shape: a `closed` batch that reads as a completed run nobody will look at again. That reconciliation belongs to `unified-systems-com/tap#471`, whose ruling is that terminal state must be level-triggered from observed state by an authority that is **not** the worker (the Kubernetes controller model, SQS visibility timeouts, Temporal heartbeat timeouts). This spec deliberately builds **no second reaper** to race it: two writers of terminal state is how the first one got lost. When #471's reconciler moves an orphaned job off `RUNNING`, it seals that job's lifecycle batch in the same act. Until then, an `open` batch with `source = "tap_cares.collector"` whose `CollectionJob` is non-terminal **is** the interrupted-run signal, and a truer one than a timer-swept `closed`.
+**A non-terminal job leaves its batch `open`, on purpose.** A worker pruned mid-run never reaches its close, so the job stays `running` and the batch stays `open` — the same orphan, visible the same way, in two places that agree. Sealing it anyway would assert that the run is over on no evidence, which is precisely the presence-is-not-correctness shape: a `closed` batch that reads as a completed run nobody will look at again. That reconciliation belongs to `unified-systems-com/tap#471`, whose ruling is that terminal state must be level-triggered from observed state by an authority that is **not** the worker (the Kubernetes controller model, SQS visibility timeouts, Temporal heartbeat timeouts). This spec deliberately builds **no second reaper** to race it: two writers of terminal state is how the first one got lost. When #471's reconciler (now the run mop-up, `req-tap-cares-run-collection-job-3`) moves an orphaned job off `running`, it does not yet seal that job's lifecycle batch: that remains open work. Until then, an `open` batch with `source = "tap_cares.collector"` whose `CollectionJob` is non-terminal **is** the interrupted-run signal, and a truer one than a timer-swept `closed`.
 
 The one case `run_collection` does seal itself is a kickoff that never gets off the ground: if a write between opening the batch and registering the enqueue raises, the batch is failed carrying the reason, so an empty `open` batch is never left behind to be mistaken for a run in flight. That covers **both** kickoff paths, which is not the same guard twice: when a caller wraps `run_collection` in its own `transaction.atomic()`, the enqueue is deferred to `on_commit` and runs *after* `run_collection` has returned, with the in-function handler no longer on the stack. An enqueue that raises there is failed by the callback itself.
 
@@ -827,7 +828,7 @@ That same check runs at the **other** end too, and the ordering is the substance
 
 #### Concurrency
 
-`run_collection` is the authoritative point for collector concurrency enforcement (`req-tap-cares-runconfig-concurrency`, which supersedes `req-tap-cares-collector-concurrency`). When it lands, the guard fires here, at kickoff, under the configuration row lock: an admitted request creates its job, which is the reservation, and enqueues its task in that same transaction, not in `on_commit`, so job and task commit together or not at all (owner ruling 2026-11-27; this replaces the deferred-enqueue path described under Sealing, and the reaper also closes a `READY` job stranded without a live task); a refused request is recorded as a closed job marked `overlap_refused` naming the blocking job, and enqueues nothing (two-phase admission). Manual UI triggers, scheduler triggers, and future API triggers all converge on `run_collection` and therefore share one concurrency contract.
+`run_collection` is the authoritative point for collector concurrency enforcement (`req-tap-cares-runconfig-concurrency`, which supersedes `req-tap-cares-collector-concurrency`). When it lands, the guard fires here, at kickoff, under the configuration row lock: an admitted request creates its job, which is the reservation, and enqueues its task in that same transaction, not in `on_commit`, so job and task commit together or not at all (owner ruling 2026-11-27; this replaces the deferred-enqueue path described under Sealing, and the run mop-up also closes a job its task never started, stranded without a live task); a refused request is recorded as a closed job marked `overlap_refused` naming the blocking job, and enqueues nothing (two-phase admission). Manual UI triggers, scheduler triggers, and future API triggers all converge on `run_collection` and therefore share one concurrency contract.
 
 #### Acceptance Criteria
 
@@ -840,11 +841,11 @@ That same check runs at the **other** end too, and the ordering is the substance
 | req-tap-cares-collector-run-collection-5 | Concurrency Chokepoint | Proposed | `run_collection` is where the future concurrency guard (`req-tap-cares-collector-concurrency`) fires; manual, scheduled, and future API triggers all share it. | The guard is now `req-tap-cares-runconfig-concurrency`'s two-phase admission. |
 | req-tap-cares-collector-run-collection-6 | Scheduler Is Caller, Not Owner | Proposed | The future scheduler subsystem invokes `run_collection`; it does not reach behind it to create CollectionJobs or enqueue tasks directly. | |
 | req-tap-cares-collector-run-collection-7 | Administrivia Caller Permitted In v0 | Proposed | The Administrivia HTMX panel handler is the permitted v0 caller. The path migrates to scheduler-mediated triggering when the scheduler spec lands; `run_collection`'s contract does not change. | See `spec-tap-cares-administrivia.md` `req-tap-cares-administrivia-manual-run`. |
-| req-tap-cares-collector-run-collection-8 | Post-Enqueue Return | Proposed | The function returns the CollectionJob in its post-enqueue state. Under ImmediateBackend the job reflects terminal status; under worker backends it reflects READY or RUNNING. | |
+| req-tap-cares-collector-run-collection-8 | Post-Enqueue Return | Proposed | The function returns the CollectionJob in its post-enqueue state. Under ImmediateBackend the job reflects terminal status; under worker backends it is `running`, with `task_started_at` empty until its task starts it. | |
 | req-tap-cares-collector-run-collection-9 | Manual Run Provenance | Implemented | `run_collection` persists `manual_run` and `manual_run_source` on the created CollectionJob. Scheduler-triggered runs leave both at defaults; the inbound `TRIGGERED_JOB` edge from `ScheduleFire` is the canonical scheduler record. | See `spec-tap-cares-scheduler.md` `req-tap-cares-scheduler-trigger-provenance`. |
 | req-tap-cares-collector-run-collection-10 | One Run One Lifecycle Batch | Implemented | Every write of a collection run's own bookkeeping — the `CollectionJob` node, its `HAS_COLLECTION_JOB` edge, the `task_result_id` patch, the status transitions, and the `PRODUCED_BATCH` edges — shares one batch, named `Collection job lifecycle: …` with `source = "tap_cares.collector"`. A caller-supplied batch scope is not inherited. | Was four auto-created batches per run. `LIFECYCLE_BATCH_SOURCE`. |
-| req-tap-cares-collector-run-collection-11 | Sealed When The Job Is Terminal | Implemented | The lifecycle batch is closed when the job reaches `SUCCESSFUL`, or failed carrying the job's own summary when it reaches `FAILED`, sealed from the re-read job row rather than from the caller's belief. Sealing is fail-soft and logged at ERROR when it fails. | The batch and the job never disagree about how the run ended. |
-| req-tap-cares-collector-run-collection-12 | A Non-Terminal Job Keeps Its Batch Open | Implemented | A job that never reaches a terminal status leaves its lifecycle batch `open`. No reaper is built here; an `open` `tap_cares.collector` batch whose `CollectionJob` is non-terminal is the interrupted-run signal, and `unified-systems-com/tap#471`'s reconciliation seals it from the same authority that moves the job off `RUNNING`. | Deliberate non-behavior. Two writers of terminal state is how the first one got lost. |
+| req-tap-cares-collector-run-collection-11 | Sealed When The Job Is Terminal | Implemented | The lifecycle batch is closed when the job reaches `complete`, or failed carrying the job's own failure text when it reaches `failed` or `abandoned`, sealed from the re-read job row rather than from the caller's belief. Sealing is fail-soft and logged at ERROR when it fails. | The batch and the job never disagree about how the run ended. |
+| req-tap-cares-collector-run-collection-12 | A Non-Terminal Job Keeps Its Batch Open | Implemented | A job that never reaches a terminal status leaves its lifecycle batch `open`. No reaper is built here; an `open` `tap_cares.collector` batch whose `CollectionJob` is non-terminal is the interrupted-run signal, and `unified-systems-com/tap#471`'s reconciliation seals it from the same authority that moves the job off `running` (the run mop-up since `req-tap-cares-run-collection-job-3`). | Deliberate non-behavior. Two writers of terminal state is how the first one got lost. |
 | req-tap-cares-collector-run-collection-13 | No Empty Batch From A Failed Kickoff | In Development | If any write between opening the lifecycle batch and enqueuing the task raises, or the enqueue itself raises, the kickoff's transaction rolls back and leaves no lifecycle batch, no job and no task; the original error is raised. | Two-phase admission makes the kickoff one transaction (`req-tap-cares-runconfig-concurrency-11`); the earlier fail-the-batch handler and its deferred `on_commit` path are gone. |
 | req-tap-cares-collector-run-collection-14 | The Batch Id Crosses The Task Boundary | Implemented | `run_collector` takes the lifecycle batch entity id as a third task argument and binds it via `acting_as(..., batch_id=...)`, so the worker-side status writes join the batch the kickoff opened. An empty value is accepted so a task enqueued before this change can still drain. | A context manager cannot span enqueue → worker → terminal. |
 | req-tap-cares-collector-run-collection-15 | Imported GRIFT Batches Stay Separate | Implemented | The batches the collector imports are unaffected: `grift_import` scopes each to its own `CallerContext` and ignores the ambient lifecycle scope, so collected data keeps its own named, sourced, closed batch. | A run's bookkeeping and a run's findings are different units of work. |
@@ -860,7 +861,7 @@ Collector execution uses Django's Tasks API as the v0 execution contract.
 
 The `run_collector` Django Task is enqueued **only** by `run_collection` (see [Run Collection Entry Point](#run-collection-entry-point)). No other code path in `tap_cares` or in plugins is permitted to call `run_collector.enqueue(...)` directly. The `run_collection` entry point is the chokepoint that owns CollectionJob creation and HAS_COLLECTION_JOB linking before the task is dispatched; bypassing it would create a CollectionJob-less task that has nowhere to record its lifecycle.
 
-A task worker process executes the task outside the request-response lifecycle. The task resolves the on-grid `Collector`, resolves the registered collector class from `collector_registry`, builds `CollectorConfig`, instantiates the class, and calls `run()`. The task body owns CollectionJob lifecycle transitions — RUNNING at task start, SUCCESSFUL/FAILED at task end (see `req-tap-cares-collector-job-sole-writer`).
+A task worker process executes the task outside the request-response lifecycle. The task resolves the on-grid `Collector`, resolves the registered collector class from `collector_registry`, builds `CollectorConfig`, instantiates the class, and calls `run()`. The task body owns CollectionJob lifecycle transitions — `task_started_at` at task start, the conditional close to `complete` or `failed` at task end (see `req-tap-cares-collector-job-sole-writer`).
 
 The Django Task receives only JSON-safe identifiers and execution data. v0 expected task inputs include:
 
@@ -966,7 +967,7 @@ Therefore `submit_grift` takes `on_rejection: Literal["abort","return"]
   records one structured error — code `GRIFT_BATCH_REJECTED`, a
   base-class log-site token, `message_data` carrying `error_count` and
   `batches_imported`, message naming the first few `code: message`
-  issues — onto `self.results` via `record_error`, then raises
+  issues — onto the run's report as a core diagnostic, then raises
   `GriftRejectedError` (a `CollectorBase`-level exception). The
   `run_collector` task body already turns a raised collector exception
   into the standard `FAILED` terminal patch (`req-tap-cares-collector-
@@ -982,15 +983,15 @@ Therefore `submit_grift` takes `on_rejection: Literal["abort","return"]
   the default.
 
 ```python
-# In CollectorBase
+# On CollectionContext (tap_cares/run_context.py), since tap#1447 step 3
 def submit_grift(
     self, document, *, on_rejection="abort", ...
 ) -> GriftImportResult:
     result = grift_import(document, ...)
-    self._produced_batches.extend(...)        # imported + skipped, as above
+    self.produced_batches.extend(...)         # imported + skipped, as above
     if result.errors and on_rejection == "abort":
-        self.record_error(_SITE_GRIFT_REJECTED, "GRIFT_BATCH_REJECTED",
-                          "...nothing landed: <issues>", message_data={...})
+        self.report.core("error", _SITE_GRIFT_REJECTED, "GRIFT_BATCH_REJECTED",
+                         "...nothing landed: <issues>", message_data={...})
         raise GriftRejectedError(...)
     return result
 ```
@@ -1041,7 +1042,7 @@ RID: `req-tap-cares-collector-job-model`
 
 Status: `Refactoring`
 
-> **Planned replacement (owner ruling 2026-11-30, Q101).** `CollectionJob` adopts `RunMixin` (`req-tap-cares-run-collection-job` in `spec-tap-cares-run.md`). `summary` and `results` move into the run report, which core seals from a core-owned context rather than reading the collector instance (`req-tap-cares-run-report`, `req-tap-cares-run-diagnostics`). The text below describes the model until that build lands.
+> **Adopted, in part (owner ruling 2026-11-30, Q101; tap#1447 step 2).** `CollectionJob` carries `RunMixin` (`req-tap-cares-run-collection-job` in `spec-tap-cares-run.md`): its states, its fields, its own owner, the conditional close and the mop-up. Still planned: `summary` and `results` move into the run report, which core seals from a core-owned context rather than reading the collector instance (`req-tap-cares-run-report`, `req-tap-cares-run-diagnostics`). The text below describes those two fields until that build lands.
 
 `CollectionJob` is the on-grid execution record for one collector run.
 
@@ -1049,14 +1050,14 @@ A `Collector` is the root/capability node. A `CollectionJob` is a subordinate ru
 
 `CollectionJob` must be implemented as a standard TAP-managed `BaseModel` node using the model-building skill at `tap_grid/skills/add-model/SKILL.md`. The model should follow ordinary TAP model conventions rather than re-specifying boilerplate in this requirement.
 
-`CollectionJob` declares `INTERNAL_ONLY: ClassVar[bool] = True` per `req-grid-entity-internal`. Generic `create_node` / `patch_node` / `replace_node` / `delete_node` and GRIFT import all reject the `collection_job` entity type. The sole legal creator is `run_collection(...)` (see [Run Collection Entry Point](#run-collection-entry-point)), which uses `_create_node_internal` from `tap_grid.services`. The sole legal post-creation mutator is the `run_collector` task body (RUNNING transition at task start, terminal-state patch at task end); collector code never sees a CollectionJob handle — see [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant).
+`CollectionJob` declares `INTERNAL_ONLY: ClassVar[bool] = True` per `req-grid-entity-internal`. Generic `create_node` / `patch_node` / `replace_node` / `delete_node` and GRIFT import all reject the `collection_job` entity type. The sole legal creator is `run_collection(...)` (see [Run Collection Entry Point](#run-collection-entry-point)), which uses `_create_node_internal` from `tap_grid.services`. The sole legal post-creation mutators are the `run_collector` task body (the task-start write, and the conditional close from `running` at task end) and the run mop-up's abandon (`req-tap-cares-run-collection-job-3`); collector code never sees a CollectionJob handle — see [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant).
 
 CollectionJob-specific model requirements:
 
 - `CollectionJob` has a human-readable `name`.
 - `CollectionJob` has a plain-text `description`.
 - `CollectionJob` carries `manual_run` (bool, default `false`) and `manual_run_source` (string, default `""`) — see [Manual Run Provenance](#manual-run-provenance) below. Scheduler-triggered runs leave both at defaults; the scheduler-trigger relationship is recorded by the inbound `TRIGGERED_JOB` edge from `ScheduleFire`.
-- `CollectionJob` has a `status` `CharField` driven by a `models.TextChoices` enum (see [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status)).
+- `CollectionJob` carries `RunMixin` (`req-tap-cares-run-collection-job`): `status` is `RunStatus` (`running`, `complete`, `failed`, `abandoned`), alongside `closed_by`, `failure_kind`, `failure`, `owner_job_id` (its own entity id) and the clean-up fields; `task_started_at` records when its task started it (see [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status)).
 - `CollectionJob` has a `task_result_id` `CharField(max_length=128, blank=True, default="")`. This stores the `TaskResult.id` returned by Django's Tasks API — a backend-defined string, **not** a UUID. The built-in `immediate` and `dummy` backends use 32-char random strings (`get_random_string(32)`); other backends may differ. `max_length=128` is comfortably above the current built-in but small enough to remain index-friendly. Empty string represents "not yet enqueued / enqueue raised."
 - `CollectionJob` has `enqueued_at`, `started_at`, and `finished_at` `DateTimeField(null=True, blank=True)` timestamps; each is populated as the corresponding lifecycle transition occurs.
 - `CollectionJob` has a `summary` `CharField(max_length=2048, blank=True, default="")` field for the at-a-glance one-liner describing what happened on this run — success or failure. Structured per-event detail (codes, messages, context) lives in `results` (below); `summary` is the human-facing single line that shows up wherever the job is summarized.
@@ -1102,13 +1103,15 @@ Per-entry shape (same for all three buckets):
 
 All four fields are **required** in stored entries. The pinned JSON schema (below) rejects entries missing any of them.
 
+> **Superseded (tap#1447 step 3, `req-tap-cares-run-report`).** `CollectionJob.results`, `summary` and the `record_*` helpers described from here to this section's acceptance criteria are gone: a run's diagnostics and summary are its sealed report's, recorded on `ctx.report` and validated against the `diagnostic` definition of `run_report.schema.json`. The message-object shape carried over unchanged. The text below is kept as the record of the field it replaced.
+
 #### Unified message-object convergence
 
 This per-entry shape is the grid-sink form of the canonical message object specified in [`spec-tap-logging.md`](../../specs/spec-tap-logging.md) (`req-tap-logging-message-object`). `site` / `message_code` / `message` / `message_data` are the same fields with the same meanings; the only difference is the sink — the log stream is ephemeral, `CollectionJob.results` is durable grid state. The optional envelope correlation fields of the message object (`entity_id`, `task_result_id`) are deliberately **not** duplicated per entry here: the parent `CollectionJob` row already *is* the grid subject and already carries `task_result_id`, so per-entry copies would be redundant. Same vocabulary, one place each fact lives.
 
 #### Pinned schema
 
-The shape is pinned at `tap_cares/schemas/collection_job_results.schema.json` per the JSON Schema Policy in `MEMORY.md`. The `record_*` helpers validate every entry against this schema before append; malformed entries raise rather than silently writing bad data.
+The shape is pinned as the `diagnostic` definition of `tap_cares/schemas/run_report.schema.json` (`req-tap-cares-run-report-7`); `collection_job_results.schema.json` went with the `results` field (tap#1447 step 3). The report builder validates every entry when it is recorded; malformed entries raise rather than silently writing bad data (`req-tap-cares-run-diagnostics-1`).
 
 #### Migration (rename to the unified vocabulary)
 
@@ -1165,19 +1168,19 @@ The summary intentionally hides per-message content; operators dig into `results
 | req-tap-cares-collector-job-model-4 | Default Dimension | Implemented | New CollectionJob nodes use the v0 default dimension `{"tap_cares": "collection_job"}`. | |
 | req-tap-cares-collector-job-model-5 | No Registry Snapshot | Implemented | `CollectionJob` does not copy `Collector.collector_registry` in v0; the relationship to Collector carries that provenance. | |
 | req-tap-cares-collector-job-model-6 | task_result_id Is String | Implemented | `task_result_id` is `CharField(max_length=128, blank=True, default="")` matching Django's `TaskResult.id: str` contract, not a UUID. Empty string indicates the task was not enqueued or enqueue raised. | |
-| req-tap-cares-collector-job-model-7 | Bounded summary | Implemented | `summary` is bounded (CharField `max_length=2048`). Long traces and raw payloads are out of scope for this field and belong in the future status/log stream. | |
+| req-tap-cares-collector-job-model-7 | Bounded summary | Superseded | `summary` is bounded (CharField `max_length=2048`). Long traces and raw payloads are out of scope for this field and belong in the future status/log stream. | Superseded by `req-tap-cares-run-report` (tap#1447 step 3): the summary is the report's `summary`, with the same 2048-character bound. |
 | req-tap-cares-collector-job-model-8 | Status Display Projection | Implemented | The CollectionJob display projection emits both the raw `status` value and a `status_display` field carrying the title-case human label from `get_status_display()`. | |
-| req-tap-cares-collector-job-model-9 | Results Field Exists | Implemented | `CollectionJob` has a `results` `JSONField` defaulting to `{"info": [], "warn": [], "error": []}` (via a callable default helper). | |
-| req-tap-cares-collector-job-model-10 | Pre-Defined Severity Buckets | Implemented | The top-level shape of `results` is three pre-defined arrays keyed `info` / `warn` / `error`. No flat-array form; entries never carry a `level` field (severity is implied by which bucket holds them). | |
-| req-tap-cares-collector-job-model-11 | Four-Field Entry Shape | Implemented | Every result entry has exactly four required fields: `site` (4-hex token), `message_code` (UPPER_SNAKE), `message` (string), `message_data` (object). No other fields permitted. Converges on the unified message object (`req-tap-logging-message-object`). | Renamed from `code`/`context`; `site` is now a 4-hex token, not UUIDv7. |
-| req-tap-cares-collector-job-model-12 | Pinned Results Schema | Implemented | The results shape is pinned at `tap_cares/schemas/collection_job_results.schema.json` with `additionalProperties: false` at both the top-level and per-entry. Field names match the unified message object in `spec-tap-logging.md`. | Clean cutover; see Migration note. |
-| req-tap-cares-collector-job-model-13 | record_* Are Instance Methods | Proposed | The result-recording helpers are methods on `CollectorBase` (`self.record_info(site, message_code, message, *, message_data=None)` and the `warn` / `error` siblings). Each validates against the pinned schema and appends to `self.results[<level>]`. They do not accept a `CollectionJob` and do not write to the database. | Replaces the previous free-function shape in `tap_cares/results.py`. |
+| req-tap-cares-collector-job-model-9 | Results Field Exists | Superseded | `CollectionJob` has a `results` `JSONField` defaulting to `{"info": [], "warn": [], "error": []}` (via a callable default helper). | Superseded by `req-tap-cares-run-report` (tap#1447 step 3): `results` is dropped; diagnostics are the report's. |
+| req-tap-cares-collector-job-model-10 | Pre-Defined Severity Buckets | Superseded | The top-level shape of `results` is three pre-defined arrays keyed `info` / `warn` / `error`. No flat-array form; entries never carry a `level` field (severity is implied by which bucket holds them). | Superseded by `req-tap-cares-run-diagnostics` (tap#1447 step 3): the report keeps the same three level buckets. |
+| req-tap-cares-collector-job-model-11 | Four-Field Entry Shape | Superseded | Every result entry has exactly four required fields: `site` (4-hex token), `message_code` (UPPER_SNAKE), `message` (string), `message_data` (object). No other fields permitted. Converges on the unified message object (`req-tap-logging-message-object`). | Superseded by `req-tap-cares-run-diagnostics-1` (tap#1447 step 3): the same four-field entry, now a report diagnostic. |
+| req-tap-cares-collector-job-model-12 | Pinned Results Schema | Superseded | The results shape is pinned at `tap_cares/schemas/collection_job_results.schema.json` with `additionalProperties: false` at both the top-level and per-entry. Field names match the unified message object in `spec-tap-logging.md`. | Superseded by `req-tap-cares-run-report-7` (tap#1447 step 3): the pinned schema is `run_report.schema.json`. |
+| req-tap-cares-collector-job-model-13 | record_* Are Instance Methods | Superseded | The result-recording helpers are methods on `CollectorBase` (`self.record_info(site, message_code, message, *, message_data=None)` and the `warn` / `error` siblings). Each validates against the pinned schema and appends to `self.results[<level>]`. They do not accept a `CollectionJob` and do not write to the database. | Superseded by `req-tap-cares-run-report` (tap#1447 step 3): diagnostics are recorded on `ctx.report`, not instance methods. |
 | req-tap-cares-collector-job-model-14 | Site Is Required Positional | Implemented | `site` is a required positional argument on the helpers. Calls missing it raise `TypeError` at runtime / fail type-checking, ensuring every stored entry traces to one line of source. | |
 | req-tap-cares-collector-job-model-15 | Site Token Uniqueness Test | Implemented | A repository-wide pytest scans every `self.record_info` / `self.record_warn` / `self.record_error` callsite across collector subclasses and asserts no two **in the same file** share a `site` hex. Aligns with `req-tap-logging-site-id-scanner-4` (within-file uniqueness); cross-file reuse is not a violation. | `tap_cares/tests/test_results_site_uniqueness.py`. |
-| req-tap-cares-collector-job-model-16 | summary Stays Distinct | Implemented | `summary` (CharField 2048) is the at-a-glance one-liner for a run (success or failure); structured per-event detail lives in `results["error"]`. The two are complementary, not redundant. | |
+| req-tap-cares-collector-job-model-16 | summary Stays Distinct | Superseded | `summary` (CharField 2048) is the at-a-glance one-liner for a run (success or failure); structured per-event detail lives in `results["error"]`. The two are complementary, not redundant. | Superseded by `req-tap-cares-run-report` (tap#1447 step 3): `summary` and the diagnostics both live in the report. |
 | req-tap-cares-collector-job-model-17 | INTERNAL_ONLY | Proposed | `CollectionJob.INTERNAL_ONLY = True`. Generic `create_node` / `patch_node` / `replace_node` / `delete_node` and GRIFT import all reject the `collection_job` entity type. | |
 | req-tap-cares-collector-job-model-18 | run_collection Is Sole Creator | Proposed | The only legal path that creates a CollectionJob row is `run_collection(...)` (see [Run Collection Entry Point](#run-collection-entry-point)), which uses `_create_node_internal` from `tap_grid.services`. | |
-| req-tap-cares-collector-job-model-19 | Accumulator Pattern For results | Proposed | The collector instance accumulates result entries in `self.results` during `run()`. The task body persists the accumulated dict to `CollectionJob.results` in a single patch at terminal state. No mid-run writes to the row. | Resolves the v0-pre-refactor staleness pattern. |
+| req-tap-cares-collector-job-model-19 | Accumulator Pattern For results | Superseded | The collector instance accumulates result entries in `self.results` during `run()`. The task body persists the accumulated dict to `CollectionJob.results` in a single patch at terminal state. No mid-run writes to the row. | Superseded by `req-tap-cares-run-report-2`, `-3` (tap#1447 step 3): the context, not the instance, holds what the run recorded. |
 | req-tap-cares-collector-job-model-20 | Produced Batches Via Edge | Implemented | `CollectionJob` has no `grift_batches` field. Produced batches are linked by `PRODUCED_BATCH` edges (`disposition` ∈ {`imported`,`skipped`}) created by the task body at terminal state via `create_edge()`. | Supersedes the v0-pre-refactor embedded list; cross-ref `req-grid-edge-produced-batch`. `tap_cares.tasks._link_produced_batches`; field removed in migration 0010. |
 | req-tap-cares-collector-job-model-21 | Manual Run Provenance | Implemented | `CollectionJob` carries `manual_run` (BooleanField, default `false`) and `manual_run_source` (CharField, default `""`) fields. Manual runs (Administrivia run button, future manual surfaces) set `manual_run=True` with a short source identifier. Scheduler-triggered runs leave both at defaults; the inbound `TRIGGERED_JOB` edge from `ScheduleFire` is the canonical scheduler-trigger record. See [Manual Run Provenance](#manual-run-provenance). | Replaces the earlier generic `trigger_source` / `trigger_description` framing per scheduler review feedback. |
 
@@ -1193,18 +1196,18 @@ Exactly one piece of code mutates a `CollectionJob` row in a given run, and it d
 
 | Phase | Writer | Operation | Fields written |
 | --- | --- | --- | --- |
-| Run kickoff | `run_collection` | `_create_node_internal("collection_job", ...)` | `name`, initial `status` (`READY`), `enqueued_at`, default fields |
-| Task start | `run_collector` task body | `_patch_node_internal` (or service-layer patch routed through `_create_node_internal`'s sibling for INTERNAL_ONLY types) | `status` (`RUNNING`), `started_at`, `task_result_id` |
-| Task success | `run_collector` task body | one patch | `status` (`SUCCESSFUL`), `finished_at`, `summary`, `results`, `self_test` |
-| Task failure | `run_collector` task body | one patch | `status` (`FAILED`), `finished_at`, `summary`, `results`, `self_test` |
+| Run kickoff | `run_collection` | `_create_node_internal("collection_job", ...)` | `name`, initial `status` (`running`), `started_at`, `owner_job_id` (its own entity id), `enqueued_at`, default fields |
+| Task start | `run_collector` task body | `_patch_node_internal` (or service-layer patch routed through `_create_node_internal`'s sibling for INTERNAL_ONLY types) | `task_started_at` (written only while the row is `running`), the revision pin and the code identity |
+| Task success | `run_collector` task body | the conditional close | `status` (`complete`), `finished_at`, `closed_by`, `conclusion`, `conclusion_reason`, the sealed `report`, `self_test` |
+| Task failure | `run_collector` task body | the conditional close | `status` (`failed`), `finished_at`, `conclusion`, `conclusion_reason`, the sealed `report`, `self_test` |
 | Terminal (either) | `run_collector` task body | `create_edge()` per produced batch | `CollectionJob --PRODUCED_BATCH--> Batch` edges, each stamped with `disposition` |
 
 Three `CollectionJob`-row patches per run, total — none race. The task body holds no long-lived ORM instance across `collector.run()`; each patch is a fresh service-layer call. Terminal `PRODUCED_BATCH` edge creation is a separate service-layer operation by the same owner (`create_edge()`), not a `CollectionJob` row write — exactly as `run_collection`'s `HAS_COLLECTION_JOB` edge creation is not a row write.
 
 #### What's not a writer
 
-- Collector code is **not** a writer. It accumulates `self.results` and produced-batch references in-memory; the task body persists `results` / `self_test` and creates the `PRODUCED_BATCH` edges at terminal state.
-- `record_info` / `record_warn` / `record_error` are **not** writers. They mutate `self.results` on the collector instance.
+- Collector code is **not** a writer. It records on its `CollectionContext` (the report, produced batches, surfaces) in memory; the task body seals the report, writes it with `self_test` in the close and creates the `PRODUCED_BATCH` edges.
+- `ctx.report.info` / `warn` / `error` are **not** writers. They record on the context's report, in memory.
 - `submit_grift` is **not** a writer of CollectionJob. It writes grid state through `grift_import` (which creates Batch + entity rows) and appends `(batch_entity_id, disposition)` to the collector instance's produced-batch accumulator. It does not touch the CollectionJob row; the `PRODUCED_BATCH` edges are created by the task body at terminal state.
 - `enqueue_collection` is gone; its replacement `run_collection` is the kickoff writer, but it does not write to the row again after `.enqueue()` returns. The redundant post-enqueue `task_result_id` fallback that existed in v0-pre-refactor is removed; the task body writes `task_result_id` at task start.
 
@@ -1216,16 +1219,16 @@ The sole-writer invariant replaces that pattern with a much simpler structural p
 
 #### One known limit, and its resolution
 
-If the task itself dies hard (segfault, OOM, `kill -9`, a container restart), neither terminal patch fires and the job sits at `RUNNING` forever — a Django Tasks reaping concern that exists for any task system. The sole-writer invariant does not pretend to solve uncatchable process death by itself; [CollectionJob Stale-Run Reaper](#collectionjob-stale-run-reaper) (`req-tap-cares-collector-job-reaper`) is the "stuck job sweep" this section originally deferred, and it is the one deliberate second writer: it never races the task body, because it only ever acts once the task body can no longer act at all (a dead process, or steady_queue's own record of the task having failed or finished with nothing here to show for it).
+If the task itself dies hard (segfault, OOM, `kill -9`, a container restart), neither close fires and the job sits at `running` forever — a Django Tasks reaping concern that exists for any task system. The sole-writer invariant does not pretend to solve uncatchable process death by itself; [CollectionJob Stale-Run Reaper](#collectionjob-stale-run-reaper) (`req-tap-cares-collector-job-reaper`) is the "stuck job sweep" this section originally deferred, and it is the one deliberate second writer: it never races the task body, because it only ever acts once the task body can no longer act at all (a dead process, or steady_queue's own record of the task having failed or finished with nothing here to show for it).
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-collector-job-sole-writer-1 | Three Writes Per Run | Proposed | A normal run produces exactly three writes to the CollectionJob row: kickoff (READY), task start (RUNNING), task end (SUCCESSFUL or FAILED). | |
-| req-tap-cares-collector-job-sole-writer-2 | Task Body Is Sole Mid/End Writer | Proposed | After `run_collection` returns, the only writer to the CollectionJob row is the `run_collector` task body. | |
+| req-tap-cares-collector-job-sole-writer-1 | Three Writes Per Run | Proposed | A normal run produces exactly three writes to the CollectionJob row: kickoff (`running`, its own owner), task start (`task_started_at`), task end (the conditional close to `complete` or `failed`). | States per `req-tap-cares-run-collection-job` (tap#1447 step 2). |
+| req-tap-cares-collector-job-sole-writer-2 | Task Body Is Sole Mid/End Writer | Proposed | After `run_collection` returns, the only writers to the CollectionJob row are the `run_collector` task body and the run mop-up's abandon; both close only from `running`, under the row lock, so neither overwrites the other's close. | The mop-up is the one sweep (`req-tap-cares-run-collection-job-3`). |
 | req-tap-cares-collector-job-sole-writer-3 | Collector Code Holds No Job Handle | Proposed | The collector instance has access to `self.config.collection_job_entity_id` (an ID) but never receives or fetches a CollectionJob instance. Helpers do not take a `job` parameter. | |
-| req-tap-cares-collector-job-sole-writer-4 | Accumulators Persist At Terminal | Proposed | At terminal state the task body persists `self.results` → `CollectionJob.results` and `self_test` → `CollectionJob.self_test` in one patch, and creates `PRODUCED_BATCH` edges from the collector instance's produced-batch accumulator. | Edges via `create_edge()`, not a row write. |
+| req-tap-cares-collector-job-sole-writer-4 | The Context Is Sealed At The Close | Proposed | At the close the task body seals the context's report and writes it, with `conclusion`, `conclusion_reason` and `self_test`, in the one conditional close, and creates `PRODUCED_BATCH` edges from the context's produced batches (`req-tap-cares-run-report-1`, tap#1447 step 3). | Edges via `create_edge()`, not a row write. |
 | req-tap-cares-collector-job-sole-writer-5 | No update_fields Gymnastics | Proposed | The task body uses ordinary service-layer patches; no `update_fields=[...]` workarounds for concurrent writers, because there are no concurrent writers. | |
 | req-tap-cares-collector-job-sole-writer-6 | No Long-Lived Stale Instance | Proposed | The task body does not hold a `CollectionJob` ORM instance across `collector.run()`. Each patch operates on a fresh service-layer round trip. | |
 | req-tap-cares-collector-job-sole-writer-7 | Stuck-Job Reaping Superseded | Superseded | Uncatchable task death was acknowledged here as an unsolved case, deferred to a future stuck-job sweep. Superseded by `req-tap-cares-collector-job-reaper` (tap#471), which is that sweep. | |
@@ -1236,7 +1239,9 @@ RID: `req-tap-cares-collector-job-reaper`
 
 Status: `Implemented`
 
-The stuck-job sweep `req-tap-cares-collector-job-sole-writer-7` deferred. Reconciles a `RUNNING` CollectionJob whose owning task can no longer possibly reach its own terminal patch — the "second writer" the sole-writer invariant carves out, active only once the first writer is provably unable to act.
+The stuck-job sweep `req-tap-cares-collector-job-sole-writer-7` deferred: the derive steps that say a `running` CollectionJob's task can no longer possibly reach its own close.
+
+> **One sweep (tap#1447 step 2, `req-tap-cares-run-collection-job-3`).** A `CollectionJob` is a run, so the run mop-up (`req-tap-cares-run-mopup`) is what closes a dead one: `abandoned`, `closed_by = mop_up`, `failure_kind = abandoned`, through the conditional close from `running` under the row lock, using the derive steps below unchanged. The reaper keeps no status write of its own, and a job its task has not started (`running` with `task_started_at` empty) is judged as a `READY` reservation was. Where the text below says "reaped", read "abandoned by the mop-up"; `-3` and `-6` are replaced as their rows say.
 
 #### Why this exists
 
@@ -1246,7 +1251,7 @@ The stuck-job sweep `req-tap-cares-collector-job-sole-writer-7` deferred. Reconc
 
 `tap_cares.services.reaper._reap_stale_collection_jobs()` runs at the top of `evaluate_tick`, once per scheduler tick (every minute), before any schedule's `_active_run_count` is read — so the tick that reconciles a stale row and the tick that fires a new run off the newly-freed slot can be the same tick. This also covers "at startup": the scheduler's first tick fires within a minute of the process coming up, with no separate boot-time hook needed.
 
-For each `RUNNING` CollectionJob, in order (derive, never re-decide from scratch):
+For each `running` CollectionJob, in order (derive, never re-decide from scratch):
 
 1. **A steady_queue `FailedExecution` for its task** — the task genuinely failed (`ProcessPrunedError` from steady_queue's own maintenance, or any other) and nothing reconciled the row. Reaped with that error as the reason.
 2. **No steady_queue `Job` record for its `task_result_id` at all** — pruned, or the id never resolves. Reaped, naming the id.
@@ -1254,7 +1259,7 @@ For each `RUNNING` CollectionJob, in order (derive, never re-decide from scratch
 4. **A live `ClaimedExecution`, but its claiming process's heartbeat is older than `steady_queue.process_alive_threshold`** — derived from steady_queue's own constant, not a second copy of the number, and checked every tick rather than waiting on steady_queue's own maintenance timer (staggered from whenever the current supervisor started, so it can lag well past the threshold after a restart). Reaped, naming the pid and last heartbeat.
 5. **None of the above** — still genuinely claimed and alive, or not yet picked up and within a timeout — left alone.
 
-A `task_result_id` steady_queue's tables have nothing to say about at all (a different backend, or a row old enough to predate this reconciliation) falls back to a flat age check: `started_at` (or `created_at` if the row never reached `RUNNING` cleanly) older than 30 minutes with nothing above resolving it is reaped on age alone.
+A `task_result_id` steady_queue's tables have nothing to say about at all (a different backend, or a row old enough to predate this reconciliation) falls back to a flat age check: `task_started_at` (or `started_at`, or `created_at`) older than 30 minutes with nothing above resolving it is reaped on age alone.
 
 Reaping patches the row through the same write path the task body itself uses (`tap_cares.tasks._patch_job`, under the `tap_cares.collector` program actor) — `status=FAILED`, `finished_at=now`, and a `summary` prefixed `Reaped:` naming the specific reason, so the run history distinguishes a reap from an ordinary collector failure without losing which one happened.
 
@@ -1264,10 +1269,10 @@ Reaping patches the row through the same write path the task body itself uses (`
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-collector-job-reaper-1 | Runs Every Tick, No Second Recurring Task | Implemented | Called from `evaluate_tick`, not a second `@recurring` declaration — `tap_cares/tests/test_recurring_uniqueness.py` (`req-tap-cares-task-backend-recurring-scope-4`) forbids a second one. | |
 | req-tap-cares-collector-job-reaper-2 | Derives From steady_queue, Never Guesses | Implemented | A `FailedExecution` or a `Job.finished_at` steady_queue already recorded is read, not re-derived; the process-alive check reuses `steady_queue.process_alive_threshold` rather than a second constant. | |
-| req-tap-cares-collector-job-reaper-3 | Named Reason, Not A Bare Status Flip | Implemented | Every reap writes a `summary` beginning `Reaped:` naming which of the derive steps fired — a `FailedExecution` error, a stale heartbeat with its pid, or the flat-age backstop. | |
+| req-tap-cares-collector-job-reaper-3 | Named Reason, Not A Bare Status Flip | Superseded | Every reap writes a `summary` beginning `Reaped:` naming which of the derive steps fired — a `FailedExecution` error, a stale heartbeat with its pid, or the flat-age backstop. | Superseded by `req-tap-cares-run-collection-job-3` (tap#1447 step 2): the mop-up's abandon writes `failure` beginning `Abandoned: its task is dead:` with the same named reason. |
 | req-tap-cares-collector-job-reaper-4 | Frees The Schedule In The Same Tick | Implemented | Reaping runs before `_active_run_count` is read for any schedule this tick, so a freshly-reaped row does not block that same tick's fire. | |
 | req-tap-cares-collector-job-reaper-5 | Live Runs Are Never Touched | Implemented | A row with a `ClaimedExecution` whose process heartbeat is within threshold is left alone; the function does not race a task that is actually still running. | |
-| req-tap-cares-collector-job-reaper-6 | Row Locked Through The Re-Check And The Write | Implemented | The re-read between the `RUNNING` scan and the write takes `select_for_update()` and holds it inside one transaction through the reap write; the task body's own terminal patch (an `UPDATE` on the same row) blocks on that lock rather than interleaving with it, so whichever write is real is never silently overwritten by the other. | A plain re-read without holding a lock through the write narrows this window but does not close it — the task body's patch can still land in the instant between the read and the write (Grok, PR# 845 - tap, round 3). The lock closes it: either the task body wrote first and the re-check sees its terminal state and backs off, or the reap wins the lock, writes, and commits first, and the task body's write is queued behind it and lands after — overwriting the reap with the real terminal state. |
+| req-tap-cares-collector-job-reaper-6 | Row Locked Through The Re-Check And The Write | Superseded | The re-read between the `RUNNING` scan and the write takes `select_for_update()` and holds it inside one transaction through the reap write; the task body's own terminal patch (an `UPDATE` on the same row) blocks on that lock rather than interleaving with it, so whichever write is real is never silently overwritten by the other. | A plain re-read without holding a lock through the write narrows this window but does not close it — the task body's patch can still land in the instant between the read and the write (Grok, PR# 845 - tap, round 3). The lock closes it: either the task body wrote first and the re-check sees its terminal state and backs off, or the reap wins the lock, writes, and commits first, and the task body's write is queued behind it and lands after — overwriting the reap with the real terminal state. **Superseded by `req-tap-cares-run-collection-job-3` and `req-tap-cares-run-lifecycle-3` (tap#1447 step 2):** both closes are now conditional from `running` under the row lock, and terminal is sticky, so a task body that resumes after the abandon writes nothing. |
 | req-tap-cares-collector-job-reaper-7 | One Bad Row Cannot Cancel The Sweep Or The Tick | Implemented | An exception evaluating or reaping one row is logged and that row is skipped; every other row, and every schedule's own evaluation later in the same tick, still runs. | The reaper sits ahead of `_active_run_count` for every schedule; an unhandled exception here would otherwise cancel every fire behind it too. |
 
 ## Collector HAS_COLLECTION_JOB Edge
@@ -1303,39 +1308,23 @@ RID: `req-tap-cares-collector-job-lifecycle`
 
 Status: `Implemented`
 
-`CollectionJob.status` reflects the coarse Django Tasks lifecycle for the collector task.
+`CollectionJob.status` is the run convention's state (`req-tap-cares-run-collection-job`, `req-tap-cares-run-lifecycle` in `spec-tap-cares-run.md`): `running`, `complete`, `failed` or `abandoned`, from `RunStatus`. It no longer mirrors Django's `TaskResultStatus`.
 
-v0 intentionally maps `CollectionJob.status` directly to the Django task runner lifecycle because Django Tasks is the only supported collector runner process. If tap-cares later supports multiple runner backends, this requirement should be revisited so TAP-facing collection job status can be distinguished from backend-specific task status.
+`run_collection` creates the job `running`, its own owner, with `started_at` set. `running` covers it from kickoff to close, queued or executing: a job its task has not started yet is `running` with `task_started_at` empty. The `run_collector` task body writes `task_started_at` when it starts the run, only while the row is still `running`, and at task end closes it `complete` or `failed` with the conditional close from `running` (`closed_by = run`). The run mop-up closes a job whose task died `abandoned` (`closed_by = mop_up`). These are the only writers — see [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant). The collector module class does not update job status directly and does not receive a CollectionJob handle.
 
-v0 status values mirror Django's `TaskResultStatus` exactly so no case translation is needed when copying status from a `TaskResult` to a `CollectionJob`. Values are stored uppercase; display labels are title-case:
-
-```python
-class Status(models.TextChoices):
-    READY = "READY", "Ready"
-    RUNNING = "RUNNING", "Running"
-    FAILED = "FAILED", "Failed"
-    SUCCESSFUL = "SUCCESSFUL", "Successful"
-```
-
-Stored values: `READY`, `RUNNING`, `FAILED`, `SUCCESSFUL`. Display labels: `Ready`, `Running`, `Failed`, `Successful`. The CollectionJob display projection exposes both (see `req-tap-cares-collector-job-model-8`).
-
-The enum is tap-cares-owned — declared on `CollectionJob`, not imported from `django.tasks`. The v0 set deliberately mirrors Django's four values, but future TAP-specific states (`CANCEL_REQUESTED`, `CANCELLED`, `BLOCKED`, `PARTIAL`, etc.) are added by extending the local `TextChoices`, not by depending on Django's enum evolving.
-
-tap-cares collector execution owns status updates. `run_collection` creates the job in `READY`. The `run_collector` task body transitions to `RUNNING` at task start and to `SUCCESSFUL` or `FAILED` at task end. These are the only writers — see [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant). The collector module class does not update job status directly and does not receive a CollectionJob handle.
-
-TAP-specific states such as `CANCEL_REQUESTED`, `CANCELLED`, `BLOCKED`, or `PARTIAL` are deferred until concrete needs appear.
+> **Replaced (tap#1447 step 2, owner ruling 2026-11-30, Q101b).** Before this change the states were `READY`, `RUNNING`, `FAILED` and `SUCCESSFUL`, mirroring Django Tasks. The cutover was clean: the migration replaced the stored values in place, and no code path reads the old ones (`req-tap-cares-run-collection-job-2`). Whether a run did what it was asked is not a status: it becomes the run report's `conclusion` (`req-tap-cares-run-conclusion`) in the next build step.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-collector-job-lifecycle-1 | Django Status Values | Implemented | `CollectionJob.status` uses only `READY`, `RUNNING`, `FAILED`, and `SUCCESSFUL` (uppercase) in v0, matching `django.tasks.base.TaskResultStatus`. | |
+| req-tap-cares-collector-job-lifecycle-1 | Django Status Values | Superseded | `CollectionJob.status` uses only `READY`, `RUNNING`, `FAILED`, and `SUCCESSFUL` (uppercase) in v0, matching `django.tasks.base.TaskResultStatus`. | Superseded by `req-tap-cares-run-collection-job-2` (tap#1447 step 2): the run states. |
 | req-tap-cares-collector-job-lifecycle-2 | Runtime Updates Status | Implemented | tap-cares collector execution updates `CollectionJob.status` from task lifecycle changes. | Update site lands with the Django Tasks runtime in Phase 5. |
 | req-tap-cares-collector-job-lifecycle-3 | Module Does Not Update Status | Implemented | Collector module classes do not directly mutate `CollectionJob.status`. | Enforced by contract: `CollectorBase.run` returns `None` and has no access to the `CollectionJob` instance. |
-| req-tap-cares-collector-job-lifecycle-4 | Lifecycle Timestamps | Implemented | tap-cares records enqueued, started, and finished timestamps on the CollectionJob when available. | Timestamp-writing call sites land with the Django Tasks runtime in Phase 5. |
-| req-tap-cares-collector-job-lifecycle-5 | TAP-Specific States Deferred | Implemented | TAP-specific job states are not part of v0 and require future requirements once tap-cares supports runner backends beyond the hardcoded Django task runner. | |
-| req-tap-cares-collector-job-lifecycle-6 | TextChoices Enum | Implemented | `CollectionJob.status` is backed by a `models.TextChoices` enum with uppercase stored values and title-case display labels (`READY`/`"Ready"`, `RUNNING`/`"Running"`, `FAILED`/`"Failed"`, `SUCCESSFUL`/`"Successful"`). | |
-| req-tap-cares-collector-job-lifecycle-7 | Enum Owned By tap-cares | Implemented | The Status enum is declared on `CollectionJob`, not imported from `django.tasks`. v0 mirrors Django's four values; future TAP-specific states extend the local enum rather than rely on Django's set evolving. | |
+| req-tap-cares-collector-job-lifecycle-4 | Lifecycle Timestamps | Implemented | tap-cares records enqueued, started (`started_at` at kickoff, `task_started_at` when the task starts the run), and finished timestamps on the CollectionJob when available. | Timestamp-writing call sites land with the Django Tasks runtime in Phase 5. |
+| req-tap-cares-collector-job-lifecycle-5 | TAP-Specific States Deferred | Superseded | TAP-specific job states are not part of v0 and require future requirements once tap-cares supports runner backends beyond the hardcoded Django task runner. | Superseded by `req-tap-cares-run-collection-job` (tap#1447 step 2): the states are the run convention's, owned by `tap_cares.runs`. |
+| req-tap-cares-collector-job-lifecycle-6 | TextChoices Enum | Superseded | `CollectionJob.status` is backed by a `models.TextChoices` enum with uppercase stored values and title-case display labels (`READY`/`"Ready"`, `RUNNING`/`"Running"`, `FAILED`/`"Failed"`, `SUCCESSFUL`/`"Successful"`). | Superseded by `req-tap-cares-run-collection-job-2` (tap#1447 step 2): `RunStatus`, lowercase values, title-case labels. |
+| req-tap-cares-collector-job-lifecycle-7 | Enum Owned By tap-cares | Implemented | The Status enum is owned by tap-cares, not imported from `django.tasks`. | Since tap#1447 step 2 it is `tap_cares.runs.RunStatus`, shared with every run type. |
 
 ## Collector Version On The Run
 ----
@@ -1350,7 +1339,7 @@ Proposed; nothing is built. Issue# 1307 - tap holds the rulings and the comparis
 
 This text was corrected on 2026-11-23 after a read of the code it will land in, so that each rule says what the code can do. The owner accepted every correction on Issue# 1284 - tap, among them two rulings of substance: only a registered class's own body declares `COLLECTOR_VERSION`, with no inheritance (rule 1), and the lifecycle batch that records reconcile retirements is stamped too (rule 7). What the read found, by file (read, not run):
 
-- At the write that moves a run to `RUNNING` the collector class is not loaded yet: the task body patches the job first and resolves the `collector` node and its class afterwards (`tap_cares/tasks.py`, `_run_collection_job`). Rule 3 reorders it.
+- At the task-start write the collector class is not loaded yet: the task body patches the job first and resolves the `collector` node and its class afterwards (`tap_cares/tasks.py`, `_run_collection_job`). Rule 3 reorders it.
 - The boot record (`tap_boot/record.py`) is a log of one boot and pins nothing a worker can read. What a worker can read is the installed distribution's PEP 610 commit, which `tap_plugins/report.py` already reports. Rule 2 uses that.
 - `export_grid` never writes out an existing batch: it mints a new one with metadata from its caller (`tap_grid/grift/exporter.py`). So an export cannot carry a batch's `metadata.collector`; the earlier sentence saying it does is removed and the question is deferred to the GRIFT forms.
 - `Batch.metadata` already holds `reconcile_config`, `completeness`, `removals` and `arm_reconcile`, none protected. `collector` is the first reserved key.
@@ -1376,11 +1365,11 @@ What the comparison supports: wherever work happens in discrete executions the r
 
 1. Every collector class registered with the collector registry declares an authored integer version, `COLLECTOR_VERSION`, of 1 or more, **in its own class body**. A value inherited from a parent class does not count: a collector that subclasses another's states its own number, because its output can change meaning when its parent's does not. A class that is not registered (an abstract base) is not asked. The author raises the number when the collector's output changes meaning: a field filled from a different place, a unit or convention changed, an object keyed differently, something collected before and no longer. A change that leaves the output as it was does not raise it.
 2. The build is stamped by core and declared by nobody: the plugin's slug, its manifest's `plugin_version`, and the commit the installed distribution records under PEP 610. A plugin installed from an index records no commit, and the field is empty.
-3. The task body resolves the `collector` node and loads its class before it moves the run to `RUNNING`, and writes rule 1's and rule 2's values in that same write. That is the code about to run, which a value copied at enqueue time or from the `collector` node might not be. A run whose node or class cannot be resolved has the fields empty and fails as it does today. `req-tap-cares-collector-job-sole-writer` is unchanged: the task body is still the only writer.
+3. The task body resolves the `collector` node and loads its class before its task-start write, and writes rule 1's and rule 2's values in that same write. That is the code about to run, which a value copied at enqueue time or from the `collector` node might not be. A run whose node or class cannot be resolved has the fields empty and fails as it does today. `req-tap-cares-collector-job-sole-writer` is unchanged: the task body is still the only writer.
 4. The run also records a hash of the collector's source. The files hashed are the package directory the class's module lives in when that module is part of a package of its own, otherwise the module's one file; data files in that directory are included; parent packages are not followed. Excluded, so that running or importing the collector never changes its hash: `__pycache__` directories, compiled bytecode (`.pyc`, `.pyo`), and runtime output, any file a run, a test or the interpreter writes into the directory (logs, caches, temporary files) rather than one the source tree ships. Each file's bytes are hashed with SHA-256, the relative paths sorted, and one SHA-256 is taken over the sorted list of path and hash pairs. The same rule serves an installed wheel and a development checkout. A file that cannot be read leaves the field empty and never fails a run. The hash gates nothing. It is the only check on a forgotten rule 1, because two runs with the same authored number and different hashes are visible as such, and it tells apart development builds that share a release number.
 5. A collector may state the version of each source it read, as the source reports it: an API version header, a product version, a schema date. It is optional. It is an object from a name the collector chooses for the source to a short text value, written with the run's other results, and it is empty when the collector states none. Core never fills it.
 6. Each batch a run produces carries a copy of what a reader needs to know which collector wrote it: the collector's registry key, its authored version, the plugin's slug and the plugin's release, under the key `collector` in the batch's existing `metadata` field. The collector's GRIFT import surface (`CollectorBase.submit_grift`) writes it when it imports the batch. No column is added to the batch. A collector's own document that already sets `metadata.collector` is refused: the key is core's statement, not the author's.
-7. The run's lifecycle batch, under which the reconcile phase retires rows, carries the same copy. That batch is opened by `run_collection` before the job is enqueued, before any class is loaded (Status Details), so the copy is not written when it opens. The task body writes it onto the already-open batch: after it has verified the batch as the job's (`req-tap-cares-collector-run-collection-16`) and loaded the collector class (rule 3), in the step that moves the run to `RUNNING`. It adds the `collector` key to the batch's `metadata` and changes nothing else about the batch; its opening time (`started_at`) and its other metadata keys are preserved. A payload whose batch does not verify runs unscoped, as today, and no batch is stamped. A run whose class cannot be loaded leaves the lifecycle batch without the key.
+7. The run's lifecycle batch, under which the reconcile phase retires rows, carries the same copy. That batch is opened by `run_collection` before the job is enqueued, before any class is loaded (Status Details), so the copy is not written when it opens. The task body writes it onto the already-open batch: after it has verified the batch as the job's (`req-tap-cares-collector-run-collection-16`) and loaded the collector class (rule 3), in the task-start write. It adds the `collector` key to the batch's `metadata` and changes nothing else about the batch; its opening time (`started_at`) and its other metadata keys are preserved. A payload whose batch does not verify runs unscoped, as today, and no batch is stamped. A run whose class cannot be loaded leaves the lifecycle batch without the key.
 8. Outside rules 6 and 7, a caller that opens a batch with `collector` in its metadata is refused. A batch that arrives inside a GRIFT document written elsewhere keeps the key as the document wrote it: that is the other grid's statement, and the importer keeps it, does not check it, and creates no run, no `PRODUCED_BATCH` edge and no other local record from it. No exporter produces such a document today (see Status Details).
 9. A row reaches the version through the pointers on its spine (`req-grid-entity-batch-pointers` in `tap_grid/specs/spec-grid-entity.md`): from `last_changed_batch_id` or `last_observed_batch_id` to the batch, then to the run by one of two traversals, depending on the batch.
    - **An imported batch** reaches the run along its inbound `PRODUCED_BATCH` edge with disposition `imported`, to the run that first imported it. A batch also linked with disposition `skipped` keeps the first run's stamp.
@@ -1407,7 +1396,7 @@ Whether an export carries a batch's `metadata.collector` is deferred to the GRIF
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-collector-version-1 | Declared In Its Own Body | Proposed | A registered collector class with no `COLLECTOR_VERSION` in its own body, or with one only inherited, is reported by plugin validation as an info note naming the class, and fails it under `TAP_REQUIRE_COLLECTOR_VERSION=1`; `0`, `True` and `"2"` fail in both modes. | Staged per rule 10 |
 | req-tap-cares-collector-version-2 | Run Records Both | In Development | After a run, its `collection_job` node holds the collector's authored version, the plugin's slug and release, and the installed distribution's commit when it records one. | |
-| req-tap-cares-collector-version-3 | Stamped From Loaded Code | In Development | A run whose collector class changed version between enqueue and start records the version of the class the worker loaded, in the write that moves it to `RUNNING`. | |
+| req-tap-cares-collector-version-3 | Stamped From Loaded Code | In Development | A run whose collector class changed version between enqueue and start records the version of the class the worker loaded, in its task-start write. | |
 | req-tap-cares-collector-version-4 | Source Hash Gates Nothing | In Development | Two runs of one collector at one authored version with different source record different hashes, and both succeed; a source file that cannot be read leaves the hash empty and the run succeeds. | |
 | req-tap-cares-collector-version-5 | Source Versions Are Optional | Proposed | A run whose collector states a source version records it under the name given; a run whose collector states none has the field empty. | |
 | req-tap-cares-collector-version-6 | Batch Describes Itself | In Development | Every batch a run imports has `metadata.collector` naming the collector's key, authored version, plugin slug and release, and the document's other `metadata` keys survive. | Export deferred to the GRIFT forms |
@@ -1417,7 +1406,7 @@ Whether an export carries a batch's `metadata.collector` is deferred to the GRIF
 | req-tap-cares-collector-version-10 | Carried Claim Makes No Local Run | Proposed | Importing by hand a document whose batch sets `metadata.collector` keeps it as written and creates no `collection_job` node and no `PRODUCED_BATCH` edge; a query from one of its rows reaches the claim on the batch and no run. | |
 | req-tap-cares-collector-version-11 | Retirements Reach The Version | Proposed | A row retired by a run's reconcile phase reaches that run's authored version through its lifecycle batch's `metadata.collector`, and reaches the run through the `collection_job` whose verified `last_changed_batch_id` is that batch, with no `PRODUCED_BATCH` edge involved. | Owner ruling, Issue# 1284 - tap; rule 9 |
 | req-tap-cares-collector-version-12 | Fingerprint Record Rebuilt | Proposed | The fingerprint guard passes with `CollectionJob`'s new fields recorded at version 1. | |
-| req-tap-cares-collector-version-13 | Lifecycle Batch Stamped In Place | In Development | A run's lifecycle batch, opened at enqueue, carries `metadata.collector` from the class the worker loaded after the run reaches `RUNNING`, with its `started_at` and its other metadata keys unchanged; a run whose lifecycle batch does not verify stamps no batch. | Rule 7 |
+| req-tap-cares-collector-version-13 | Lifecycle Batch Stamped In Place | In Development | A run's lifecycle batch, opened at enqueue, carries `metadata.collector` from the class the worker loaded in the task-start write, with its `started_at` and its other metadata keys unchanged; a run whose lifecycle batch does not verify stamps no batch. | Rule 7 |
 | req-tap-cares-collector-version-14 | A Missing Link Is Unknown | Proposed | A run imports a batch and its `PRODUCED_BATCH` link fails: the batch keeps `metadata.collector`, the job records the failed claim, and a query from one of the batch's rows reports the collector as claimed with the run unknown, never as another grid's. | Rule 9 |
 | req-tap-cares-collector-version-15 | Bytecode And Output Not Hashed | Proposed | Two runs of one collector, the second after its directory has gained `__pycache__`, `.pyc` files and a log file, record the same source hash. | Rule 4 |
 
@@ -1427,52 +1416,50 @@ RID: `req-tap-cares-collector-failure-mode`
 
 Status: `Proposed`
 
-> **Planned extension (owner ruling 2026-11-30, Q101c).** Raising stays how a collector fails its code, but whether a run did what it was asked becomes a stated `conclusion` with per-scope terminal status (`req-tap-cares-run-conclusion`), so a run that read part of its scope is `partial`, not `SUCCESSFUL` with warnings.
+> **Extended (owner ruling 2026-11-30, Q101c; tap#1447 step 3).** Raising stays how a collector fails its code, and whether a run did what it was asked is its stated `conclusion` with per-scope terminal status (`req-tap-cares-run-conclusion`), so a run that read part of its scope concludes `partial`, not `complete` with warnings. The run's summary and diagnostics are its report's.
 
 How a collector signals a failed run is a framework convention, not a per-collector decision. Individual collectors specify *which conditions* trigger failure (their safety checks, threshold values, vocabulary of error codes) but they all use this single protocol to communicate failure to the runtime.
 
 #### Failure protocol (collector side)
 
-To fail a run, a collector:
+To fail a run, a collector (`req-tap-cares-run-report`, tap#1447 step 3):
 
-1. Calls `self.record_error(site, message_code, message, *, message_data=...)` one or more times to accumulate structured error entries in `self.results["error"]`. Each entry traces to a specific source location via its 4-hex `site` token.
-2. Raises a Python exception out of `run()`. The exception terminates the run; control returns to the task body, which writes terminal state.
+1. Records structured error diagnostics on its context, `ctx.report.error(site, message_code, message, *, message_data=...)`, one or more times. Each traces to a source location via its 4-hex `site` token.
+2. Raises a Python exception out of `run(ctx)`. The exception terminates the run; control returns to the task body, which seals the context's report and closes the run.
 
-Collectors may set `self.summary` with a human-readable description of what went wrong (e.g. "Upstream returned malformed JSON", "Mass-deletion threshold exceeded"). When the collector does not set `self.summary`, the task body derives a count-based fallback (`"Failed with N error(s)"`) from `self.results["error"]`, then falls back to the exception's class and message when no errors were recorded. The collector-set value wins whenever it is non-empty.
+A run that read part of what it was asked to read and finished does not raise: it ends the affected scopes `partial` or `failed` and concludes `partial` (`req-tap-cares-run-conclusion`). A collector may set its summary (`ctx.report.set_summary(...)`) with what went wrong; when it does not, core derives one (`req-tap-cares-collector-failure-mode-3`).
 
-Whether *any particular* `record_error` call must be paired with a raise is a per-collector decision. Collectors are encouraged to accumulate every detectable error in a single pass (e.g. report all schema-drift sites in one run) and raise once at the end so the operator gets a complete picture. The framework's `record_error` does not auto-raise.
+Whether a particular error diagnostic must be paired with a raise is a per-collector decision. Collectors are encouraged to record every detectable error in a single pass and raise once at the end, so the operator gets a complete picture. Recording a diagnostic never raises on its own.
 
 #### Failure protocol (runtime side)
 
 The `run_collector` task body:
 
-1. Catches any exception raised by `instance.run()`.
-2. Writes a single FAILED-state patch to `CollectionJob` per `req-tap-cares-collector-job-sole-writer`: `status=FAILED`, `finished_at`, `summary` (collector-set `self.summary` if non-empty; otherwise derived from `len(results["error"])` as `"Failed with N error(s)"`; otherwise the exception's class and message), `results` (the full accumulator including all error entries), and `self_test` if phase 1 ran. It then creates `PRODUCED_BATCH` edges for whatever batches were produced before the abort (from the produced-batch accumulator).
-3. Re-raises so Django Tasks' own failure machinery sees the failure.
+1. Catches any exception raised by `run(ctx)`, keeping only its scrubbed text.
+2. Seals the context's report (`req-tap-cares-run-report`, "Sealing") and writes it in the one conditional close from `running`: `status = failed`, `conclusion = failed`, `conclusion_reason` the exception's `failure_kind` or `error`, the report with every diagnostic and scope the run recorded before it raised (`req-tap-cares-run-report-3`), and `self_test`. The batches it produced are linked first, so partial progress stays visible.
+3. Re-raises, scrubbed, so Django Tasks' own failure machinery sees the failure.
 
 #### What this guarantees
 
-- Exactly one terminal-state write to `CollectionJob` per failed run.
-- Structured failure detail (codes, messages, context, source sites) lives in `results["error"]`.
-- At-a-glance failure summary lives in `summary` — either the collector-set string or a derived count (`"Failed with N error(s)"`) over the same accumulator.
-- Both come from the same accumulator at the same write moment — no risk of `results["error"]` and `summary` disagreeing about what failed.
+- One close per run, carrying everything the context held when the code raised.
+- The report's diagnostics and its summary come from the same context at the same moment, so they cannot disagree about what failed.
 
 #### What this does not guarantee
 
-- That a particular error code halts the run. That's per-collector policy; collectors signal "abort" by raising, not by calling `record_error`.
-- That all collected results survive uncatchable process death (segfault, OOM, `kill -9`). The task body never runs in that case; the job sits at `RUNNING` until a future stuck-job sweep reaps it. See `req-tap-cares-collector-job-sole-writer-7`.
+- That a particular error code halts the run. That's per-collector policy; collectors signal "abort" by raising, not by recording an error.
+- That anything the context held survives uncatchable process death (segfault, OOM, `kill -9`). The task body never runs in that case; the job sits at `running` until the run mop-up abandons it with a report of its own (`req-tap-cares-run-collection-job-3`, `req-tap-cares-run-report-5`).
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-collector-failure-mode-1 | record_error + Raise Is The Protocol | Proposed | A collector fails a run by calling `self.record_error(...)` to accumulate structured detail and then raising an exception. The task body catches and persists. | |
-| req-tap-cares-collector-failure-mode-2 | Single Terminal Write | Proposed | Failure produces exactly one terminal-state patch to `CollectionJob`, carrying status=FAILED plus the full accumulator. | See `req-tap-cares-collector-job-sole-writer`. |
-| req-tap-cares-collector-failure-mode-3 | Failure summary precedence | Proposed | On failure the task body writes `summary` using this precedence: (1) collector-set `self.summary` if non-empty, (2) count-derived `"Failed with N error(s)"` from `len(results["error"])`, (3) the exception's class and message. Collectors that know what failed should set `self.summary` directly; the count-derived fallback covers collectors that just call `record_error` and raise. | Replaces the prior "count-always-wins" pattern; the collector now owns the summary on both success and failure. |
-| req-tap-cares-collector-failure-mode-4 | Framework Does Not Auto-Halt | Proposed | `record_error` is a pure accumulator call; it does not raise. Per-collector policy decides whether a recorded error halts the run. | |
+| req-tap-cares-collector-failure-mode-1 | record_error + Raise Is The Protocol | Proposed | A collector fails a run by recording error diagnostics on `ctx.report` and then raising an exception. The task body catches it and seals what the context holds. |  |
+| req-tap-cares-collector-failure-mode-2 | Single Terminal Write | Proposed | Failure produces exactly one terminal-state write to `CollectionJob`, the conditional close carrying `status = failed`, the conclusion and the sealed report. | See `req-tap-cares-collector-job-sole-writer`. |
+| req-tap-cares-collector-failure-mode-3 | Failure summary precedence | Proposed | On failure core gives the run report a `summary` when the collector set none, in this precedence: (1) the collector's own `ctx.report.set_summary(...)`, (2) a count-derived `"Failed with N error(s)"` from the report's error diagnostics, (3) the exception's scrubbed class and message (`req-tap-cares-run-report`, tap#1447 step 3). | Replaces the prior "count-always-wins" pattern; the collector now owns the summary on both success and failure. |
+| req-tap-cares-collector-failure-mode-4 | Framework Does Not Auto-Halt | Proposed | Recording an error diagnostic does not raise. Per-collector policy decides whether a recorded error halts the run. |  |
 | req-tap-cares-collector-failure-mode-5 | Re-Raise For Task Backend | Proposed | The task body re-raises after writing FAILED state so Django Tasks' own failure machinery sees the failure. | |
 | req-tap-cares-collector-failure-mode-6 | Plugin Specs Reference This | Proposed | Per-collector safety specs (KSI, future Emitter receivers, etc.) describe their own check vocabulary and policy but reference this requirement for the failure-signaling protocol instead of re-specifying mechanics. | |
-| req-tap-cares-collector-failure-mode-7 | Collectors Set summary On Success | Implemented | Collectors should set `self.summary` near the end of a successful run with a human-readable one-liner describing what landed (counts, identifiers, "no changes"). The task body writes `self.summary` verbatim to `CollectionJob.summary` on the SUCCESSFUL terminal patch. Empty is allowed (the field stays blank in the UI) but discouraged. | Mirrors the failure-side precedence in `-3`; keeps the collector as the single source of truth for the summary on both outcomes. |
+| req-tap-cares-collector-failure-mode-7 | Collectors Set summary On Success | Implemented | Collectors should set the report's summary (`ctx.report.set_summary(...)`) near the end of a successful run with a human-readable one-liner describing what landed (counts, identifiers, "no changes"). Core stores it in the report verbatim; empty is allowed. | Mirrors the failure-side precedence in `-3`; keeps the collector as the single source of truth for the summary on both outcomes. |
 
 ## Collection Job Status Messages And Logs
 ----

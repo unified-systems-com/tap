@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/8f8d95e9a905 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5e7fffe0ecb2 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/8f8d95e9a905 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/5e7fffe0ecb2 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -656,6 +656,7 @@ def _preflight_collectors(
     before_live()
 
     from tap_cares.models import Collector
+    from tap_cares.run_report import summary_of
     from tap_cares.services import fire_collector_and_await
 
     say(f"Population preflight: self-testing {len(fire_keys)} collector(s) ...")
@@ -697,7 +698,7 @@ def _preflight_collectors(
                 "status": "ok" if ok else "failed",
                 "duration_seconds": round(time.monotonic() - t0, 3),
                 "job_id": _job_entity_id(job),
-                "summary": job.summary or None,
+                "summary": summary_of(job) or None,
             }
             if configuration is not None:
                 entry["configuration"] = configuration
@@ -707,9 +708,9 @@ def _preflight_collectors(
             else:
                 checks = _failing_checks(job, key)
                 entry["failing_checks"] = checks
-                failures.append((key, checks, job.summary or ""))
-                logger.error("[244a] boot preflight failed for %s: %s", shown, job.summary or "see CollectionJob")
-                say(f"    FAILED — preflight {shown}: {job.summary or 'see CollectionJob'}")
+                failures.append((key, checks, summary_of(job) or ""))
+                logger.error("[244a] boot preflight failed for %s: %s", shown, summary_of(job) or "see CollectionJob")
+                say(f"    FAILED — preflight {shown}: {summary_of(job) or 'see CollectionJob'}")
                 _say_checks(checks, say)
             rec.record_step(entry)
 
@@ -1154,6 +1155,7 @@ def _apply_seed_plugin(
 
 def _apply_fire_collector(step: FireCollectorStep, say: Echo) -> tuple[bool, dict[str, Any]]:
     from tap_cares.models import Collector
+    from tap_cares.run_report import summary_of
     from tap_cares.services import fire_collector_and_await
 
     # The Collector grid node exists now (reconcile ran after pre-resolution); the
@@ -1173,14 +1175,14 @@ def _apply_fire_collector(step: FireCollectorStep, say: Echo) -> tuple[bool, dic
         "type": "fire-collector",
         "key": step.key,
         "job_id": _job_entity_id(job),
-        "summary": job.summary or None,
+        "summary": summary_of(job) or None,
     }
     if ok:
-        logger.info("[75b3] fired collector %s: %s", step.key, job.summary or "successful")
-        say(f"    OK — {step.key}: {job.summary or 'successful'}")
+        logger.info("[75b3] fired collector %s: %s", step.key, summary_of(job) or "successful")
+        say(f"    OK — {step.key}: {summary_of(job) or 'successful'}")
         return True, entry
-    logger.error("[1324] collector failed %s: status=%s %s", step.key, job.status, job.summary or "")
-    say(f"    FAILED — {step.key}: status={job.status} {job.summary or 'see CollectionJob'}")
+    logger.error("[1324] collector failed %s: status=%s %s", step.key, job.status, summary_of(job) or "")
+    say(f"    FAILED — {step.key}: status={job.status} {summary_of(job) or 'see CollectionJob'}")
     # Surface the persisted self-test checks — the evidence that names the actual
     # cause (a 401 vs a timeout vs a missing scope), req-boot-obs-abort-detail-1.
     checks = _failing_checks(job, step.key)

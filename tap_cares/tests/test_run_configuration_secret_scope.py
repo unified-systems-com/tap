@@ -39,7 +39,8 @@ class OwnScope(CollectorBase):
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
     SECRET_KINDS: ClassVar[dict[str, Any]] = {"scope_token": None}
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 

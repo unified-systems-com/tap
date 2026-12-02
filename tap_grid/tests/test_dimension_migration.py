@@ -152,7 +152,9 @@ class TestTheTrustHatchHasOneCaller:
     # Files that ENTER the scope (`with collector_derivation_scope(`); naming it in a docstring is not
     # entering it.
     ALLOWED = {
-        "tap_cares/collectors/base.py",  # the collector runner, the one caller
+        # The collector runner, the one caller: `CollectionContext.submit_grift`, the run context's
+        # import (tap#1447 moved it there from `CollectorBase.submit_grift`, which no longer exists).
+        "tap_cares/run_context.py",
         "tap_grid/tests/test_dimension_migration.py",  # these tests
         "tap_grid/tests/test_dimension_map.py",  # the provenance tests
     }

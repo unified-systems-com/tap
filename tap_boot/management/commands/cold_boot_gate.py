@@ -1,10 +1,10 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@c879094afebc/45ffde6a5711 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@8ff78435ea13/4345bbf3ebf8 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
-TAP-IMPLEMENTS: req-dev-validation-real-backend@02c4a054f62f/45ffde6a5711 (enforcement) — the
+TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/4345bbf3ebf8 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
-TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/45ffde6a5711 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/4345bbf3ebf8 (derivation) — the
     known-broken manifest's semantics (expected-fail vs must-pass) are applied here.
 
 The ordered, halt-on-failure check that a freshly-built environment can boot from
@@ -47,7 +47,7 @@ known-broken manifest):
                                drain (never ImmediateBackend), the scheduler queue is
                                evaluated in the same drain, and grid mutation is
                                positively asserted via PRODUCED_BATCH edges (an
-                               idempotent no-op is a valid SUCCESSFUL outcome).
+                               idempotent no-op is a valid `complete` outcome).
   6. health                    `run_health` — the assembled instance's real backends
                                (db / cache round-trip / queue / secrets) actually work.
 
@@ -385,7 +385,8 @@ class Command(BaseCommand):
     def _step_collector_cycle(self, _cmd: Command) -> str:
         from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
         from tap_cares.dev_validation import DrainTimeout, drain_ready_executions
-        from tap_cares.models import CollectionJobStatus, Collector
+        from tap_cares.models import Collector
+        from tap_cares.runs import TERMINAL_RUN_STATUSES, RunStatus
         from tap_cares.services import run_collection
         from tap_grid.batch import produced_batches
 
@@ -412,28 +413,30 @@ class Command(BaseCommand):
             raise GateStepFailed(str(exc)) from exc
 
         job.refresh_from_db()
-        if job.status not in {CollectionJobStatus.SUCCESSFUL.value, CollectionJobStatus.FAILED.value}:
+        if job.status not in {s.value for s in TERMINAL_RUN_STATUSES}:
             raise GateStepFailed(
                 f"collector '{key}' did not reach a terminal state within {self._collector_timeout}s "
                 f"(status={job.status}) after {performed} drained execution(s) — delivery hang."
             )
-        if job.status == CollectionJobStatus.FAILED.value:
+        if job.status != RunStatus.COMPLETE.value or job.conclusion != "complete":
+            report = job.report or {}
+            errors = ((report.get("diagnostics") or {}).get("error") or {}).get("entries")
             raise GateStepFailed(
-                f"collector '{key}' ran through the real backend but FAILED: "
-                f"summary={job.summary!r} errors={(job.results or {}).get('error')}"
+                f"collector '{key}' ran through the real backend but ended {job.status} / {job.conclusion} "
+                f"({job.conclusion_reason}): failure={job.failure!r} summary={report.get('summary')!r} errors={errors}"
             )
 
         imported = produced_batches(job_id)["imported"]
         if imported:
             return (
-                f"collector '{key}' → terminal SUCCESSFUL via real backend "
+                f"collector '{key}' → terminal complete via real backend "
                 f"({performed} drained), {len(imported)} GRIFT batch(es) imported "
                 f"(PRODUCED_BATCH, disposition=imported); scheduler evaluated"
             )
-        # SUCCESSFUL with no import is a legitimate idempotent no-op — the linchpin
+        # `complete` with no import is a legitimate idempotent no-op — the linchpin
         # (real backend → terminal) is proven; not a failure (req-dev-validation-smoke-gate-4 note).
         return (
-            f"collector '{key}' → terminal SUCCESSFUL via real backend ({performed} drained), "
+            f"collector '{key}' → terminal complete via real backend ({performed} drained), "
             f"idempotent no-op (no PRODUCED_BATCH this run); scheduler evaluated"
         )
 

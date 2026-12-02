@@ -20,7 +20,14 @@ from pathlib import Path
 import pytest
 
 from tap import schema_parity
-from tap.migration_transforms import Transform, TransformDeclarationError, declared, exempt_columns
+from tap.migration_transforms import (
+    Drop,
+    Transform,
+    TransformDeclarationError,
+    declared,
+    dropped_columns,
+    exempt_columns,
+)
 from tap.schema_parity import Meaning
 from tap_boot.tests import upgrade_probe
 
@@ -133,6 +140,57 @@ def test_only_the_applied_migrations_declarations_count() -> None:
         "app.0003_y": [{"table": TABLE, "columns": ["name"], "reason": "why"}],
     }
     assert exempt_columns(declarations, {"app.0002_x"}) == {TABLE: {"description": ["app.0002_x"]}}
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-8")
+def test_a_declared_drop_is_checked_not_failed() -> None:
+    """Q121a: a migration may drop a column that holds data if it declares the Drop."""
+    before = _meaning({TABLE: {"id=1": dict(_ROW)}})
+    trimmed = _meaning({TABLE: {"id=1": {k: v for k, v in _ROW.items() if k != "description"}}})
+    drop = {TABLE: {"description": ["app.0004_run_report"]}}
+    # Undeclared, the drop still fails (req-boot-upgrade-parity-2).
+    assert schema_parity.compare_meaning(before, trimmed)[0]
+    problems, notes = schema_parity.compare_meaning(before, trimmed, dropped=drop)
+    assert problems == []
+    assert notes == [f"{TABLE}.description dropped: app.0004_run_report declares it drops it"]
+    # A declared drop the upgrade did not make fails, and so does one of a column the source lacks.
+    assert schema_parity.compare_meaning(before, before, dropped=drop)[0] == [
+        f"app.0004_run_report declares a drop of {TABLE}.description, which upgraded still has"
+    ]
+    assert schema_parity.compare_meaning(before, trimmed, dropped={TABLE: {"nope": ["app.0004_run_report"]}})[0] == [
+        f"app.0004_run_report declares a drop of {TABLE}.nope, which source does not have",
+        f'{TABLE}.description: changed in 1 row(s), e.g. key id=1: "before" -> <column dropped>',
+    ]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-8")
+def test_a_transform_cannot_cover_a_drop() -> None:
+    before = _meaning({TABLE: {"id=1": dict(_ROW)}})
+    trimmed = _meaning({TABLE: {"id=1": {k: v for k, v in _ROW.items() if k != "description"}}})
+    problems, _ = schema_parity.compare_meaning(before, trimmed, {TABLE: {"description": ["app.0004_x"]}})
+    assert problems == [
+        f"app.0004_x declares a transform of {TABLE}.description, which upgraded dropped (declare a Drop)"
+    ]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-8")
+def test_drops_and_transforms_are_listed_apart() -> None:
+    drop = Drop(table=TABLE, columns=("summary",), reason="why")
+    assert drop.as_json() == {"kind": "drop", "table": TABLE, "columns": ["summary"], "reason": "why"}
+    with pytest.raises(TransformDeclarationError):
+        Drop(table=TABLE, columns=("summary",), reason="")
+
+    class Declares:
+        app_label, name = "app", "0004_x"
+        tap_transforms = (drop, Transform(table=TABLE, columns=("status",), reason="why"))
+
+    declarations = {"app.0004_x": [t.as_json() for t in declared(Declares)]}
+    assert dropped_columns(declarations, {"app.0004_x"}) == {TABLE: {"summary": ["app.0004_x"]}}
+    assert exempt_columns(declarations, {"app.0004_x"}) == {TABLE: {"status": ["app.0004_x"]}}
+    # A declaration listed before kinds existed is a transform.
+    assert exempt_columns({"app.0002": [{"table": TABLE, "columns": ["a"], "reason": "w"}]}, {"app.0002"}) == {
+        TABLE: {"a": ["app.0002"]}
+    }
 
 
 def test_main_routes_the_upgraded_road(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

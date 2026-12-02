@@ -16,10 +16,11 @@ import pytest
 from django.utils import timezone
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
-from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import NotConfigurable, report_summary, seed_test_configurations
 from tap_cares.tests.test_completeness_flow import _lifecycle_batch
 from tap_grid.batch import batch_summary, produced_batches
 from tap_grid.candidates import ABSENT, candidates_of
@@ -59,14 +60,15 @@ class DescentCollector(NotConfigurable, CollectorBase):
     EDGES: ClassVar[dict[str, str]] = {name: str(uuid.uuid4()) for name in ("c1", "c2", "c3")}
     SEEN: ClassVar[tuple[str, ...]] = ("c1", "c2", "c3")
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         from tap_grid.tests.test_grift import _batch_container, _minimal_doc
 
         started = timezone.now().isoformat()
         nodes = [_node(self.PARENT, SOURCE, "P")] + [_node(self.CHILDREN[n], TARGET, n) for n in self.SEEN]
         edges = [_edge(self.EDGES[n], self.PARENT, self.CHILDREN[n]) for n in self.SEEN]
-        self.submit_grift(_minimal_doc([_batch_container(str(uuid.uuid4()), nodes=nodes, edges=edges)]))
-        self.record_surface(
+        ctx.submit_grift(_minimal_doc([_batch_container(str(uuid.uuid4()), nodes=nodes, edges=edges)]))
+        ctx.record_surface(
             relation="source.targets",
             edge_type=CONTAINS,
             subject=self.PARENT,
@@ -75,7 +77,7 @@ class DescentCollector(NotConfigurable, CollectorBase):
             enumeration_complete=True,
             source_consistent="unknown",
             admitted=True,
-            applied_batches=[batch_id for batch_id, _ in self._produced_batches],
+            applied_batches=[batch_id for batch_id, _ in ctx.produced_batches],
             reasons={"source_consistent": "fixture source makes no snapshot promise"},
         )
 
@@ -83,9 +85,10 @@ class DescentCollector(NotConfigurable, CollectorBase):
 class LocatorSubjectCollector(NotConfigurable, CollectorBase):
     """Names its subject as a source locator: the statement is recorded, the derivation skips it."""
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         now = timezone.now().isoformat()
-        self.record_surface(
+        ctx.record_surface(
             relation="repository.workflows",
             subject="repo:fixture",
             interval={"first": now, "last": now},
@@ -99,7 +102,8 @@ class LocatorSubjectCollector(NotConfigurable, CollectorBase):
 
 
 class SilentCollector(NotConfigurable, CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
@@ -117,7 +121,7 @@ def _register(key: str, cls: type[CollectorBase]) -> Collector:
 def _run(collector: Collector) -> Any:
     job = run_collection(collector)
     job.refresh_from_db()
-    assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+    assert job.status == RunStatus.COMPLETE.value, report_summary(job)
     return job
 
 

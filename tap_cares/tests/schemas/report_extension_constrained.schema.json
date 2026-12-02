@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tap.example/tap_cares/tests/report_extension_constrained.schema.json",
+  "title": "Test report extension: constrained",
+  "description": "A test extension block whose one field's pattern masking breaks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code"],
+  "properties": {
+    "code": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "Lower-case letters, digits and dashes only." }
+  }
+}
