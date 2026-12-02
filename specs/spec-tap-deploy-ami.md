@@ -254,7 +254,11 @@ host, and only the trigger for the last one differs:
    stay held, so jobs already waiting in the queue stay where they are.
 3. **Full queue.** The scheduler and the `default` worker start. On a development host or a
    Codespace the entrypoint fires this itself once boot has finished. On the box the host fires it,
-   and only after the start's health gate passes.
+   and only after the start's health gate passes. **Firing stage 3 on the box includes confirming
+   it**: within the gate's declared time, the scheduler and the `default` worker must be registered
+   with Steady Queue and heartbeating. Every runbook that fires stage 3 (app update, database
+   update, replacement) treats a stage 3 that does not come up as a failed gate, and records
+   nothing as running until it is confirmed.
 
 **Restore-test mode runs no queue process at all**, not even the preflight lane
 ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)): a self-test executes restored
@@ -1176,7 +1180,11 @@ installation.
   reach. So restore-test mode sets the `local` log driver and runs no CloudWatch agent shipping,
   and the scratch profile has no Logs write. The container and host logs are destroyed with the
   scratch box. What the run needs leaves only as the runbook's own check results, which the
-  automation role writes to the restore-test record (step 5).
+  automation role writes to the restore-test record (step 5). Run Command is the other channel off
+  the box: a command's standard output and error are kept and returned by `GetCommandInvocation`.
+  So every check the runbook sends to the scratch box redirects the output of anything it runs to a
+  local file and prints only a fixed result token from an allow-list (`pass`, `fail` and a fixed
+  reason code), never text that restored code produced.
 - **Restore-test mode before first start.** The runbook sets the mode in the scratch instance's user
   data, which the box reads before anything else at boot, so the mode is in force before the systemd
   unit starts any container. It takes precedence over the declaration copy on the restored volume for
@@ -1220,7 +1228,7 @@ Manager association. One runbook, two triggers.
 | req-tap-ami-restore-test-3 | Acts On Nothing | Proposed | During a restore test, no queued job, collector or emitter runs, even with jobs pending in the restored queue, and no outbound connection leaves the scratch box except to AWS endpoints. | Seed a pending job before the snapshot |
 | req-tap-ami-restore-test-4 | Cleans Up | Proposed | No scratch instance or volume exists after a run, on pass or fail. | |
 | req-tap-ami-restore-test-5 | GovCloud Too | Proposed | The runbook passes in `us-gov-west-1` without AWS Backup restore testing. | |
-| req-tap-ami-restore-test-7 | Scratch Box Confined | Proposed | With the scratch-box profile, every object write to the backup bucket (`journal/` included), every CloudWatch Logs write, `ssm:GetParameter` on the production declaration and `secretsmanager:GetSecretValue` on every secret are denied; a known value written to stdout during a run reaches no log destination off the box; no production-scoped automation statement matches the scratch instance or its volume; and each run's scratch journal records restore-test mode set before the first container start. | Policy simulator, plus the journal check in every run |
+| req-tap-ami-restore-test-7 | Scratch Box Confined | Proposed | With the scratch-box profile, every object write to the backup bucket (`journal/` included), every CloudWatch Logs write, `ssm:GetParameter` on the production declaration and `secretsmanager:GetSecretValue` on every secret are denied; a known value written to stdout during a run reaches no log destination off the box and appears in no check's `GetCommandInvocation` output; no production-scoped automation statement matches the scratch instance or its volume; and each run's scratch journal records restore-test mode set before the first container start. | Policy simulator, plus the journal check in every run |
 
 ### One Release, One Manifest
 ----
@@ -1362,7 +1370,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-ami-app-update-6 | Offline Bundle | Proposed | With `tap_road: bundle`, an update completes in a subnet with no route to any registry. | |
 | req-tap-ami-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
 | req-tap-ami-app-update-8 | Road Required | Proposed | A declaration without `updates.tap_road` is refused, naming the field. | |
-| req-tap-ami-app-update-11 | Queue Up Before Recorded | Proposed | An update whose scheduler or `default` worker fails to start after stage 3 is never recorded as running and is rolled back; a successful update's journal shows both registered before the release was recorded. | Seed a worker that exits at start |
+| req-tap-ami-app-update-11 | Queue Up Before Recorded | Proposed | An app update, a database update or a replacement whose scheduler or `default` worker fails to start after stage 3 is never recorded as running and is rolled back; a successful one's journal shows both registered before it was recorded. | Seed a worker that exits at start, once per runbook |
 | req-tap-ami-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
 | req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the runbook after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, and the volume's journal afterwards records the failed update and the rollback. | |
 
@@ -1385,7 +1393,8 @@ Postgres minor release, a base-image fix, or both. The runbook:
 4. **Back up**: a Layer 2 dump and a Layer 1 snapshot, waited on until both complete.
 5. **Stop `db`** within its stop allowance, so Postgres logs a clean shutdown, then **start `db` on
    the new digest**, then the app containers on the digest they were already running, through stage 2.
-6. **Gate on health** as for an app update, then fire stage 3.
+6. **Gate on health** as for an app update, then fire and confirm stage 3; a stage 3 that does not come
+   up rolls `db` back like a failed gate.
 7. **Record** the new `tap-db` as running and keep the previous image for rollback.
 
 **Rollback** is starting `db` on the previous digest. Postgres minor releases within a major do not
@@ -1473,8 +1482,9 @@ Amazon Linux's successor. The replacement runbook:
    them, it loads them from the release bundle staged in the backup bucket
    ([`req-tap-ami-app-update`](#updating-tap-on-the-box) step 2). It never starts the AMI's own
    preloaded release against a volume that records a different one, so a replacement never migrates.
-5. Gates on health, as for an in-place update, with the queue at stage 2, and fires stage 3 only
-   once the gate passes.
+5. Gates on health, as for an in-place update, with the queue at stage 2, and fires and confirms
+   stage 3 only once the gate passes; a stage 3 that does not come up is a failed replacement, and
+   the volume goes back to the old instance.
 6. Keeps the old instance stopped for a declared hold time, then terminates it.
 
 Rollback is reattaching the volume to the old instance; nothing migrated, so nothing needs restoring.
