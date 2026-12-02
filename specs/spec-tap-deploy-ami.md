@@ -115,7 +115,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | req-tap-ami-replacement | [Replacing The Instance](#replacing-the-instance) | Proposed | New instance, same data volume, same running release; recovery, resizing and OS succession, never an update road |
 | req-tap-ami-pg-major | [Postgres Major Upgrades](#postgres-major-upgrades) | Proposed | Detected and refused in place; dump and restore by a deliberate act |
 | req-tap-ami-fips | [FIPS On The Box](#fips-on-the-box) | Proposed | AL2023 FIPS mode on the host; TAP's own provider in the containers; a stated boundary per hop |
-| req-tap-ami-postgres | [Postgres On The Box](#postgres-on-the-box) | Proposed | Durable settings, derived connection budget, memory from the instance, locks per tap#1348 |
+| req-tap-ami-postgres | [Postgres On The Box](#postgres-on-the-box) | Proposed | Durable settings, derived connection budget, memory from the instance, no lock-table override after tap#1348 |
 | req-tap-ami-sizing | [Sizing And Vertical Scaling](#sizing-and-vertical-scaling) | Proposed | Measured presets; resize by stop, change type, start |
 | req-tap-ami-failure-model | [The Single-Host Failure Model](#the-single-host-failure-model) | Proposed | Named failures, stated RPO and RTO, automatic recovery where AWS offers it |
 | req-tap-ami-support-bundle | [Support Bundles](#support-bundles) | Proposed | An allow-listed document collects a redacted bundle into the customer's S3 |
@@ -230,7 +230,7 @@ named ways and no others:
 | No restart policy | Restart on failure for every service, and the whole stack under one systemd unit ordered after the data volume's mount and the engine |
 | Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`); `/run/tap-gunicorn` stays a tmpfs as it is today |
 | No logging section | The declared log driver ([`req-tap-ami-logs`](#structured-logs-leave-the-box)) |
-| `max_connections=150`, `max_locks_per_transaction=512` as literals | Derived on the box ([`req-tap-ami-postgres`](#postgres-on-the-box)) |
+| `max_connections=150`, `max_locks_per_transaction=512` as literals | `max_connections` derived on the box; no lock-table override after `tap#1348` ([`req-tap-ami-postgres`](#postgres-on-the-box)) |
 
 **The app containers.** The containers that run TAP's code against the database are the **app
 containers**. Today there is one, `web`, which runs gunicorn and the Steady Queue supervisor side by
@@ -1641,13 +1641,19 @@ Postgres runs in `tap-db` with its data directory on the data volume. On the box
   are computed at each start from the instance's memory, so a resize carries them along
   ([`req-tap-ami-sizing`](#sizing-and-vertical-scaling)). The formula's fractions are numbers, and
   per the standing rule they are [open decision D12](#open-decisions), to be set from measurement.
-- **The lock table.** Large GRIFT batches take one advisory lock per natural key and hold them all to
-  commit, which exhausts Postgres's shared lock table (`tap#1348`). The reference compose works around
-  it with `max_locks_per_transaction=512`. A core fix for `tap#1348` is being specified separately.
-  Until it lands, the box sets `max_locks_per_transaction` as a declared value with that issue as its
-  reason, and publishes lock-table use as a metric with an alarm
-  ([`req-tap-ami-health-metrics`](#health-metrics-and-alarms)), so the failure is seen before it
-  aborts an import. When the fix lands, the box's value returns to whatever that fix's spec says.
+- **The lock table.** Large GRIFT batches used to take one advisory lock per natural key and hold
+  them all to commit, which exhausted Postgres's shared lock table (`tap#1348`); the reference compose
+  worked around it with `max_locks_per_transaction=512`. The fix merged on 2026-12-02 (PR# 1476 - tap,
+  `c266bef9`): identity locks are now row claims on `tap_identity_lock`
+  ([`req-grid-entity-identity-lock`](../tap_grid/specs/spec-grid-import-grift.md), Implemented). A
+  142,200-row single-batch load imported at Postgres's own `max_locks_per_transaction` of 64 with no
+  exhaustion, and the importer's `pg_locks` peaked at 48 relation rows with no advisory rows
+  (measured by the make-it-fast session). So the box does not override `max_locks_per_transaction`,
+  and says so in `TAP-Status` as a deliberate choice, not an omission. It still publishes lock-table
+  use as a metric with an alarm ([`req-tap-ami-health-metrics`](#health-metrics-and-alarms)). The
+  development and CI compose files keep 512 for parallel test flushes, which is unrelated to the box.
+  A release that crosses this change is never rolled across: every writer on the old code stops
+  before a writer on the new code starts, which `req-tap-ami-runtime-7` already guarantees.
 - **Role settings.** The search role's `temp_file_limit` is a superuser-only parameter that boot pins
   with `ALTER ROLE … SET` (`tap/settings.py:671`, `tap_grid/search_role.py`). On the box Postgres's
   superuser is the installation's own, so this works as it does today.
@@ -2156,7 +2162,7 @@ at all.
 | D9 | AL2023 patch baseline and AMI refresh cadence | The default AL2023 baseline inside the window; a new AMI on every product release and on every Marketplace scan finding, and no fixed calendar cadence until a buyer requires one | Too slow, and Marketplace restricts the version; too fast, and untested OS changes reach customers |
 | D10 | FIPS host mode: a separate FIPS AMI, or a first-boot switch that reboots | A separate FIPS AMI per release, built and tested in FIPS mode, pinned to the 6.1 kernel line until AWS lifts the 6.12 note | A first-boot switch ships an untested combination and adds a reboot to first launch |
 | D11 | Bridge networking or host networking for the containers | Bridge, until a measurement on a preset shows the NAT cost matters; host networking requires binding Postgres and gunicorn to loopback explicitly, and is refused under `imds.containers: denied` (`req-tap-ami-imds-4`) | Host networking adopted on an unmeasured claim risks exposing Postgres on the instance address by one wrong bind, and hands the instance role to every container whatever the hop limit |
-| D12 | The Postgres memory formula and `max_locks_per_transaction` until `tap#1348`'s fix lands | Fractions set from a measured run per preset; keep 512 for the lock setting, as the reference compose does, with `tap#1348` as its reason and the lock-table alarm watching it | Wrong fractions cause swapping or an idle cache; too low a lock setting aborts large imports, too high a one costs shared memory on small presets |
+| D12 | The Postgres memory formula (the lock setting is settled: `tap#1348`'s fix merged 2026-12-02, and the box no longer overrides `max_locks_per_transaction`) | Fractions set from a measured run per preset; the lock-table alarm stays | Wrong fractions cause swapping or an idle cache |
 | D13 | Instance families, architectures and the number of presets | x86_64 first (FIPS and GovCloud coverage are simplest to state there), two presets, each measured; arm64 later | Too many presets multiplies the measurement and test matrix; arm64 first risks a FIPS or GovCloud gap found late |
 | D14 | The RPO and RTO the listing promises | Promise only what restore tests measure, per preset; recommend a Layer 1 cadence that gives an RPO you are willing to state | A promised RTO without a measurement is a claim a buyer's assessor will test |
 | D15 | Pricing: free or BYOL with a support offer, hourly, or a contract | Free or BYOL with a professional-services listing, which needs no metering code; any metering later goes in a plugin, never core | Hourly pricing needs a metering call from the box, which is a transport and has to live outside core |
