@@ -479,7 +479,10 @@ all through AWS Systems Manager:
 
   Each document's parameters are typed and pattern-checked; none accepts a free-form command. The
   table is the complete set: a requirement that needs another document adds it here, and the IAM grant
-  is generated from this table.
+  is generated from this table. The three update documents (`TAP-Update`, `TAP-UpdateDatabase`,
+  `TAP-OSUpgrade`) are sent only by the automation role, from inside its runbooks, so their backups,
+  journal and health gate cannot be skipped by running a document on its own. A person starts an
+  update by starting the runbook ([`req-tap-ami-iam`](#narrow-roles)).
 - **Session Manager for a person who needs a shell.** Break-glass only, granted to a separate role,
   logged to an encrypted S3 bucket or CloudWatch log group with KMS session encryption. A custom
   session document can narrow a session to fixed commands. Port-forwarding sessions are not logged by
@@ -514,7 +517,7 @@ The template creates four principals, each scoped by the box's tags and its inst
 | --- | --- | --- |
 | **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names |
 | **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents | Interactive access |
-| **Operator role** | Run the TAP documents; read logs, metrics and backup state; read the `first-admin-link` secret | Session Manager, IAM and KMS policy changes |
+| **Operator role** | `ssm:SendCommand` on the TAP documents that do not update software (every row of the allow-list except `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade`); `ssm:StartAutomationExecution` on the update, replacement and restore-test runbooks, with `iam:PassRole` on the automation role only; read logs, metrics and backup state; read the `first-admin-link` secret | `ssm:SendCommand` on the three update documents, Session Manager, IAM and KMS policy changes |
 | **Break-glass role** | Start a Session Manager shell, which carries `sudo`; assumed only through a separate, logged path the customer controls (for example MFA and a ticket) | Anything else; it is not used for routine operation |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
 
@@ -534,6 +537,7 @@ per the standing rule, and obtains AWS credentials by role.
 | req-tap-ami-iam-2 | Agent Reads No Secret | Proposed | The agent role is denied `secretsmanager:GetSecretValue` and `ssm:GetParameter` with decryption on every resource. | |
 | req-tap-ami-iam-3 | Tag Scoped | Proposed | The automation role cannot snapshot, attach or detach a volume not tagged with its installation. | |
 | req-tap-ami-iam-4 | Shell Only By Break-Glass | Proposed | `ssm:StartSession` is denied to every role the template creates except the break-glass role. | Policy simulator |
+| req-tap-ami-iam-5 | Updates Only Through Runbooks | Proposed | `ssm:SendCommand` on `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade` is allowed to the automation role and denied to every other role; the operator role can start the update runbooks and pass only the automation role to them. | Policy simulator |
 
 ### IMDSv2 Only, Hop Limit Declared
 ----
