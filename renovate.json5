@@ -1,8 +1,10 @@
 // Renovate config (req-cicd-base-image-lifecycle-1 / req-cicd-dep-automation).
-// Runs BY HAND since 2026-09-29 (George, bom-bom Q75a): org-bots
-// `scripts/run-as-maintainer.sh tap renovate --yes`, with the maintainer's own gh login and the
-// pinned Renovate image. The tap-renovate App and .github/workflows/renovate.yml are retired;
-// org-bots' fork-bot Renovate takes tap over later (tap#879).
+// Runs NIGHTLY from org-bots (`.github/workflows/renovate.yml`, 07:15 UTC) as the `tap-renovate`
+// GitHub App, over tap and every `tap-plugin` repository in one run; a `workflow_dispatch` with
+// `only: tap` runs it for tap alone. This file is tap's repository config; org-bots'
+// `renovate/global.js` is the global one and wins where it forces a value (it turns the
+// dependency dashboard off fleet-wide, below). tap's own .github/workflows/renovate.yml stays
+// retired. (Replaces the 2026-09-29 by-hand note, bom-bom Q75a, which no longer held.)
 //
 // PR-ONLY MODE: automerge is globally off. The flip to auto-merge-on-green is a
 // deliberate later step, now unblocked server-side by the `main-required-checks`
@@ -12,7 +14,9 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
     "config:recommended",
-    ":dependencyDashboard", // rolling issue = the machine-legible worklist (Player-3-friendly)
+    // Overridden: org-bots' global config forces dependencyDashboard off for the whole fleet,
+    // so no dashboard issue is opened for tap even with this preset.
+    ":dependencyDashboard",
     // Convert every `uses:` to an immutable commit-SHA pin (`@<sha> # vX.Y.Z`) and
     // maintain it. Mutable tag pins are the exact vector of the 2026-03-19
     // trivy-action compromise (imposter commits + moved tags shipping a credential
