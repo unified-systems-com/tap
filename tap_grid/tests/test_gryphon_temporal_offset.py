@@ -325,8 +325,9 @@ class TestTemporalOffsetExecutor(_TemporalFixture):
         self._build()
         captured = explain_gryphon_raw(HOP + LOOKUP_GOLD + f"WHERE {DUE} RETURN a.name AS n", {}, clock=lambda: NOW)
         main = [s.sql for s in captured["sql"].statements if "LIMIT 2" not in s.sql][0]
-        assert 'U1."deleted_at" IS NULL' in main
-        assert "SELECT U0." in main
+        # Django 6.1 quotes its generated aliases ("U1"); 6.0 left them bare.
+        assert '"U1"."deleted_at" IS NULL' in main
+        assert 'SELECT "U0".' in main
 
     @pytest.mark.spec("req-grid-traversal-lang-temporal-offset-16")
     def test_order_by_and_limit_follow_the_one_hop_path(self):

@@ -246,9 +246,12 @@ class TestTheAppliedVersion:
         assert _applied() == 2
 
     def test_setting_the_applied_version_needs_a_transaction(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from django.db import connection
+        from django.db import DEFAULT_DB_ALIAS, connections
 
-        monkeypatch.setattr(connection, "in_atomic_block", False)
+        # Patch the wrapper itself, never the `django.db.connection` proxy: pytest 9.2's undo
+        # deletes an attribute the target's own __dict__ did not hold, and the proxy forwards that
+        # delete to the wrapper, leaving every later test on the worker without `in_atomic_block`.
+        monkeypatch.setattr(connections[DEFAULT_DB_ALIAS], "in_atomic_block", False)
         with pytest.raises(mv.ModelVersionError, match="inside the transaction"):
             mv.set_applied_version(_TYPE, 2)
 

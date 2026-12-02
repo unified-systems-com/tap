@@ -32,7 +32,14 @@ from django.http import HttpRequest, HttpResponse
 from django.test import Client, RequestFactory
 from django.urls import URLPattern, URLResolver, get_resolver, include, path, reverse
 
-from tap_auth.allauth_surface import ACCOUNT_SURFACE, SERVE, apply_surface
+from tap_auth.allauth_surface import (
+    ACCOUNT_SURFACE,
+    CLOSED,
+    PROVIDER_EXTRA_SURFACE,
+    SERVE,
+    apply_surface,
+    tap_allauth_urlpatterns,
+)
 from tap_auth.models import ExternalIdentity
 
 # Generated per run, never literals. A credential written into the tree is a
@@ -217,6 +224,9 @@ def test_provider_routes_are_exactly_login_and_callback_per_installed_provider()
     from allauth.socialaccount import providers
 
     expected = {f"{cls.id}_{suffix}" for cls in providers.registry.get_class_list() for suffix in ("login", "callback")}
+    # Routes beyond the contract are admitted only by an explicit, by-name ruling, never derived.
+    installed = {cls.id for cls in providers.registry.get_class_list()}
+    expected |= {name for name in PROVIDER_EXTRA_SURFACE if any(name.startswith(f"{pid}_") for pid in installed)}
     mounted = _provider_route_names()
     assert mounted == expected, (
         f"provider URLConf(s) mount routes TAP has not ruled on: {sorted(mounted - expected)} "
@@ -236,6 +246,27 @@ def test_no_two_mounted_routes_share_a_name() -> None:
     names = _auth_route_names()
     duplicates = sorted({name for name in names if names.count(name) > 1})
     assert duplicates == [], f"two routes under /auth/ share a URL name: {duplicates}"
+
+
+@pytest.mark.spec("req-tap-auth-allauth-surface-6")
+def test_every_provider_route_beyond_the_contract_is_ruled_closed_and_refuses() -> None:
+    """allauth 65.23's OIDC logout routes are ruled CLOSED by name, and each mounted one answers 403."""
+    from django.test import RequestFactory
+
+    assert PROVIDER_EXTRA_SURFACE and all(d.verdict == CLOSED for d in PROVIDER_EXTRA_SURFACE.values())
+    seen: set[str] = set()
+
+    def walk(patterns: list[Any]) -> None:
+        for pattern in patterns:
+            if hasattr(pattern, "url_patterns"):
+                walk(list(pattern.url_patterns))
+            elif getattr(pattern, "name", None) in PROVIDER_EXTRA_SURFACE:
+                seen.add(pattern.name)
+                request = RequestFactory().post("/auth/oidc/x/logout/backchannel/")
+                assert pattern.callback(request).status_code == 403, pattern.name
+
+    walk(tap_allauth_urlpatterns())
+    assert seen == set(PROVIDER_EXTRA_SURFACE)
 
 
 @pytest.mark.spec("req-tap-auth-allauth-surface-1")
