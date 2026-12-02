@@ -136,7 +136,15 @@ runs:
         sha="$HARNESS_SHA"
         skip=""
         if [ -z "$sha" ]; then
-          if ! git fetch origin main --depth 1 --quiet; then
+          # `--depth 1` only into a checkout that is already shallow. Into a full clone it marks
+          # origin/main's tip shallow, cutting that commit's parents; when the tip is HEAD (a
+          # release tag, run before main moves on) HEAD^ stops existing and the release gate's
+          # `git describe HEAD^` fails (v0.6.3, run 46322469553).
+          depth=()
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            depth=(--depth 1)
+          fi
+          if ! git fetch origin main "${depth[@]}" --quiet; then
             skip="origin/main could not be fetched"
           elif git diff --quiet FETCH_HEAD HEAD -- Dockerfile pyproject.toml uv.lock .dockerignore docker/entrypoint.sh; then
             sha="$(git rev-parse FETCH_HEAD)"

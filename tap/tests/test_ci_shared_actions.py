@@ -347,6 +347,50 @@ def test_a_tag_naming_no_commit_is_refused(tmp_path: Path) -> None:
     assert done.returncode == 1 and "does not name a commit" in done.stdout
 
 
+def test_previous_release_refuses_a_shallow_checkout_by_name(tmp_path: Path) -> None:
+    stubs = {"git": '#!/bin/sh\ncase "$1" in rev-parse) echo true ;; describe) echo v0.6.2 ;; esac\n'}
+    (tmp_path / "out").write_text("")
+    env = {"FROM": "previous-release", "COMMIT_IN": "", "IMAGES": "tap-web tap-db", "GH_TOKEN": "x"}
+    done = _run(_body("ci-release-images"), tmp_path, stubs, {**env, "GITHUB_OUTPUT": str(tmp_path / "out")})
+    assert done.returncode == 1 and "this checkout is shallow" in done.stdout
+    assert (tmp_path / "out").read_text() == ""
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — git on a temp repo the test made; argv list, no shell
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def test_the_web_image_decision_keeps_a_full_clone_full_for_previous_release(tmp_path: Path) -> None:
+    """v0.6.3 (run 46322469553): the release gate checks out a tag with fetch-depth 0, and the tag's
+    commit is still main's tip. The decide step's `git fetch origin main --depth 1` then marked that
+    commit shallow, HEAD^ stopped existing, and previous-release's `git describe HEAD^` failed. Run
+    the committed decide body on that exact shape and require HEAD^ and its tag to survive it."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q")
+    for n in ("1", "2"):
+        _git(origin, "commit", "-q", "--allow-empty", "-m", n)
+    _git(origin, "tag", "v0.0.1", "HEAD~1")
+    _git(origin, "tag", "v0.0.2")
+    _git(tmp_path, "clone", "-q", "--no-local", str(origin), "harness")
+    harness = tmp_path / "harness"
+    _git(harness, "checkout", "-q", "refs/tags/v0.0.2")
+    decide = next(s for s in _action("ci-web-image")["runs"]["steps"] if s.get("id") == "decide")
+    (tmp_path / "out").write_text("")
+    env = {"HARNESS_SHA": "", "GITHUB_OUTPUT": str(tmp_path / "out")}
+    done = _run(str(decide["run"]), harness, {}, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "skip=origin/main could not be fetched" not in (tmp_path / "out").read_text()
+    assert _git(harness, "rev-parse", "--is-shallow-repository") == "false"
+    assert _git(harness, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", "HEAD^") == "v0.0.1"
+
+
 def test_release_images_are_pulled_by_verified_digest_only() -> None:
     pull = _body("ci-release-images", 1)
     assert '--source-digest "$COMMIT"' in pull and "--deny-self-hosted-runners" in pull
