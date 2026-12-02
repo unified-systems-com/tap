@@ -573,7 +573,7 @@ The template creates seven principals, in six rows below (the restore-test row i
 | **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents, put and get on the backup bucket's `journal/` prefix | Interactive access |
 | **Operator role** | `ssm:SendCommand` on the TAP documents that do not update software (every row of the allow-list except `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade`); `ssm:StartAutomationExecution` on the update, replacement and restore-test runbooks, with `iam:PassRole` on the automation role only; read logs, metrics and backup state; read the `first-admin-link` secret | `ssm:SendCommand` on the three update documents, Session Manager, IAM and KMS policy changes |
 | **Break-glass role** | Start a Session Manager shell, which carries `sudo`; assumed only through a separate, logged path the customer controls (for example MFA and a ticket) | Anything else; it is not used for routine operation |
-| **Restore-test profiles** | Two instance profiles, one per restore-test instance ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)). The scratch box's: SSM core, write to its own restore-test log group, get on the release bundle the run names. The archive sandbox's: SSM core and get on the one archive object and `.digest` the run names. Each: `kms:Decrypt` on the installation's key through S3 only, for those reads | Any write to the backup bucket (Layer 2 prefixes, `journal/`, the restore-test records); the production declaration parameter; any Secrets Manager secret |
+| **Restore-test profiles** | Two instance profiles, one per restore-test instance ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)). The scratch box's: SSM core and get on the release bundle the run names, and no CloudWatch Logs write. The archive sandbox's: SSM core and get on the one archive object and `.digest` the run names. Each: `kms:Decrypt` on the installation's key through S3 only, for those reads | Any write to the backup bucket (Layer 2 prefixes, `journal/`, the restore-test records); the production declaration parameter; any Secrets Manager secret |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
 
 Snapshot and restore rights sit with the automation role, not the instance, so a compromised `web`
@@ -1161,7 +1161,7 @@ must not run what it is given; the scratch box holds everything and must not act
 installation.
 
 - **Its own instance profile**, the scratch-box row of [`req-tap-ami-iam`](#narrow-roles). It reads
-  the release bundle the run names and writes its own log group, and nothing else. It cannot write
+  the release bundle the run names, and nothing else. It cannot write
   any object in the backup bucket (`journal/` included), read the production declaration parameter,
   or read any Secrets Manager secret. A restored process that tries to add an archive, write a
   rollback record or mint a first-admin link is refused by IAM, not by its own good behaviour.
@@ -1171,12 +1171,12 @@ installation.
   update, backup or replacement runbook can act on the scratch box, and no snapshot of its volume can
   enter the installation's recovery points. The restore-test runbook's own create, attach and
   terminate rights are scoped by `tap:restore-test`.
-- **Its own log group**, `/tap/<installation>/restore-test`, encrypted with the installation's key
-  and separate from production's, so a restored box's lines, which carry the real installation's
-  identity, never mix into the live stream or trip production's metric filters and alarms. It has
-  exactly production's readers, and TAP's lines pass through the same scrubbing formatter
-  (`tap/logging.py`, `tap/secret_masker.py`), so a restored box can expose through its logs nothing
-  the production box's own logs could not: the same code holding the same secrets.
+- **No logs leave it.** Restored code holds the real installation's secrets and could write one to
+  stdout past TAP's scrubbing formatter, and CloudWatch Logs is an AWS endpoint the scratch box can
+  reach. So restore-test mode sets the `local` log driver and runs no CloudWatch agent shipping,
+  and the scratch profile has no Logs write. The container and host logs are destroyed with the
+  scratch box. What the run needs leaves only as the runbook's own check results, which the
+  automation role writes to the restore-test record (step 5).
 - **Restore-test mode before first start.** The runbook sets the mode in the scratch instance's user
   data, which the box reads before anything else at boot, so the mode is in force before the systemd
   unit starts any container. It takes precedence over the declaration copy on the restored volume for
@@ -1220,7 +1220,7 @@ Manager association. One runbook, two triggers.
 | req-tap-ami-restore-test-3 | Acts On Nothing | Proposed | During a restore test, no queued job, collector or emitter runs, even with jobs pending in the restored queue, and no outbound connection leaves the scratch box except to AWS endpoints. | Seed a pending job before the snapshot |
 | req-tap-ami-restore-test-4 | Cleans Up | Proposed | No scratch instance or volume exists after a run, on pass or fail. | |
 | req-tap-ami-restore-test-5 | GovCloud Too | Proposed | The runbook passes in `us-gov-west-1` without AWS Backup restore testing. | |
-| req-tap-ami-restore-test-7 | Scratch Box Confined | Proposed | With the scratch-box profile, every object write to the backup bucket (`journal/` included), `ssm:GetParameter` on the production declaration and `secretsmanager:GetSecretValue` on every secret are denied; no production-scoped automation statement matches the scratch instance or its volume; and each run's scratch journal records restore-test mode set before the first container start. | Policy simulator, plus the journal check in every run |
+| req-tap-ami-restore-test-7 | Scratch Box Confined | Proposed | With the scratch-box profile, every object write to the backup bucket (`journal/` included), every CloudWatch Logs write, `ssm:GetParameter` on the production declaration and `secretsmanager:GetSecretValue` on every secret are denied; a known value written to stdout during a run reaches no log destination off the box; no production-scoped automation statement matches the scratch instance or its volume; and each run's scratch journal records restore-test mode set before the first container start. | Policy simulator, plus the journal check in every run |
 
 ### One Release, One Manifest
 ----
@@ -1330,8 +1330,10 @@ declaration without it is refused. The same road serves `db` updates. Both roads
    whether any migration applied.
 6. **Gate on health**: readiness passes, the edge answers on the hostname, and `TAP-Preflight` passes
    on the `preflight` queue, within a declared time.
-7. **Release the queue**: fire stage 3 only once the gate has passed, then **record** the new release
-   as running. The previous release's images stay on the box until the
+7. **Release the queue**: fire stage 3 only once the gate has passed, and wait, within the gate's
+   declared time, until the scheduler and the `default` worker are registered with Steady Queue and
+   heartbeating. Only then **record** the new release as running. If they do not come up, the update
+   has failed and rolls back like a failed gate. The previous release's images stay on the box until the
    next update, for rollback.
 
 **Rollback** depends on whether the schema moved, which the journal knows:
@@ -1360,6 +1362,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-ami-app-update-6 | Offline Bundle | Proposed | With `tap_road: bundle`, an update completes in a subnet with no route to any registry. | |
 | req-tap-ami-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
 | req-tap-ami-app-update-8 | Road Required | Proposed | A declaration without `updates.tap_road` is refused, naming the field. | |
+| req-tap-ami-app-update-11 | Queue Up Before Recorded | Proposed | An update whose scheduler or `default` worker fails to start after stage 3 is never recorded as running and is rolled back; a successful update's journal shows both registered before the release was recorded. | Seed a worker that exits at start |
 | req-tap-ami-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
 | req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the runbook after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, and the volume's journal afterwards records the failed update and the rollback. | |
 
