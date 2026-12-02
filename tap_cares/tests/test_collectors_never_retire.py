@@ -133,7 +133,7 @@ def test_the_finder_catches_each_forbidden_shape(tmp_path: Path) -> None:
         "reconcile_write_scope",
     ]
     clean = tmp_path / "ok.py"
-    clean.write_text("def run(self):\n    self.submit_grift({})\n    self.record_surface(relation='x')\n")
+    clean.write_text("def run(self, ctx):\n    ctx.submit_grift({})\n    ctx.record_surface(relation='x')\n")
     assert _offences(clean) == []
 
 

@@ -11,6 +11,8 @@ tap/tests/test_requirement_dispositions.py
 tap/tests/test_requirement_evidence.py
 tap/tests/test_sbom_oob.py
 tap_boot/tests/test_guards_command.py
+tap_cares/tests/test_collection_job_model.py
+tap_cares/tests/test_run_report.py
 tap_files/tests/test_gateway.py
 tap_files/tests/test_grid_file.py
 tap_files/tests/test_scope.py

@@ -88,8 +88,8 @@ JSON file; the **filename is the profile id** (`boot/full.boot.json` → profile
 - Profiles (data): `boot/<profile>.boot.json`
 - Schema: `tap_cares/schemas/boot-profile.schema.json` — co-located with its
   loader (the `fire_boot_collectors` command lives in `tap_cares`; see
-  [Fire Command](#fire-command)), next to the existing
-  `tap_cares/schemas/collection_job_results.schema.json`. Authored in the same
+  [Fire Command](#fire-command)), next to the run report's
+  `tap_cares/schemas/run_report.schema.json`. Authored in the same
   change; the command validates each profile against it and fails loud on a
   violation, per the standing "new structured format ships a JSON Schema,
   validated at load" rule. `boot/` holds profile **data only** — the schema does
@@ -174,7 +174,7 @@ commands), is the executable surface:
 4. For each enabled entry, in declared order: fires the collector via
    `tap_cares.services.run_collection` (`manual_run=True`,
    `manual_run_source="fire_boot_collectors"`, `run_mode` per entry) and
-   **awaits its `CollectionJob` to a terminal state** (`SUCCESSFUL` / `FAILED`)
+   **awaits its `CollectionJob` to a terminal state** (`complete` / `failed` / `abandoned`, `req-tap-cares-run-collection-job`)
    before firing the next. The real app runs collectors asynchronously on the
    Steady Queue backend — a worker drains the job out-of-process — so
    `run_collection` only enqueues; the command polls `CollectionJob.status` to

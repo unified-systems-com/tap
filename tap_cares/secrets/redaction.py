@@ -1,6 +1,6 @@
 """Redaction helper for structured diagnostic data.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-redaction@c752df4d0b74/059d27d13e49 (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-redaction@c752df4d0b74/acf9520bf70f (derivation) — the
     recursive redaction helper every diagnostic surface routes through.
 
 req-tap-cares-secrets-redaction (spec-tap-cares-secrets.md).
@@ -38,7 +38,8 @@ _SENSITIVE_SUBSTRINGS: Final[tuple[str, ...]] = (
 )
 
 
-def _is_sensitive_key(key: Any) -> bool:
+def is_sensitive_key(key: Any) -> bool:
+    """Whether a mapping key's name marks its value as sensitive (the key-name half of redaction)."""
     if not isinstance(key, str):
         return False
     lowered = key.lower()
@@ -67,7 +68,7 @@ def redact(
     extras = tuple(s.lower() for s in extra_sensitive)
 
     def _sensitive(key: Any) -> bool:
-        if _is_sensitive_key(key):
+        if is_sensitive_key(key):
             return True
         if not isinstance(key, str) or not extras:
             return False

@@ -226,7 +226,7 @@ class Emitter(BaseModel):
 
 
 def _empty_results_dict() -> dict[str, list]:
-    """Default for `CollectionJob.results`.
+    """Default the dropped `CollectionJob.results` had; kept because the baseline migration names it.
 
     Module-level callable so Django migrations can import it by path. Returns a
     fresh dict per call (mutable defaults must never be shared).
@@ -245,22 +245,6 @@ def _empty_self_test() -> dict[str, Any]:
     return {}
 
 
-class CollectionJobStatus(models.TextChoices):
-    """v0 CollectionJob lifecycle states — mirror django.tasks.TaskResultStatus.
-
-    req-tap-cares-collector-job-lifecycle. Stored values are uppercase to match
-    Django Tasks; display labels are title-case. Future TAP-specific states
-    (`CANCEL_REQUESTED`, `CANCELLED`, `BLOCKED`, `PARTIAL`, etc.) extend this
-    local enum rather than depending on Django's set evolving
-    (req-tap-cares-collector-job-lifecycle-7).
-    """
-
-    READY = "READY", "Ready"
-    RUNNING = "RUNNING", "Running"
-    FAILED = "FAILED", "Failed"
-    SUCCESSFUL = "SUCCESSFUL", "Successful"
-
-
 class CollectionJobRunMode(models.TextChoices):
     """Run-mode discriminator (req-tap-cares-collector-self-test-16).
 
@@ -275,8 +259,15 @@ class CollectionJobRunMode(models.TextChoices):
     SELF_TEST_ONLY = "self_test_only", "Self-test only"
 
 
-class CollectionJob(BaseModel):
+class CollectionJob(BaseModel, RunMixin):
     """The on-grid run record for one attempted execution of a Collector.
+
+    A run under the run convention (req-tap-cares-run-collection-job): it carries `RunMixin` as
+    `EmissionJob` does, so its states are `running`, `complete`, `failed` and `abandoned`. It is
+    its own owner job: `owner_job_id` is its entity id, written in the same create
+    (req-tap-cares-run-node-5, -collection-job-1). `running` covers it from kickoff to close; a
+    run its task has not started yet is `running` with `task_started_at` empty. A run whose task
+    died is closed `abandoned` by the run mop-up (-collection-job-3).
 
     Created by the tap_cares orchestration service when a collector is
     enqueued; updated as the Django task transitions through its lifecycle.
@@ -305,8 +296,13 @@ class CollectionJob(BaseModel):
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
     # 3: the run record (req-tap-cares-runconfig-traceability; req-tap-cares-collector-version).
-    MODEL_VERSION: ClassVar[int] = 3
+    # 4: the run convention (req-tap-cares-run-collection-job): RunMixin's fields and states replace
+    # READY / RUNNING / SUCCESSFUL / FAILED; `task_started_at` records the task's start.
+    # 5: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and `report`
+    # on RunMixin; `summary` and `results` move into the report and are dropped.
+    MODEL_VERSION: ClassVar[int] = 5
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "collection_job"}
+    SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
 
     INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
@@ -315,33 +311,28 @@ class CollectionJob(BaseModel):
     ]
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_CRUD_SCHEMA,
         "name": {"type": "string"},
         "description": {"type": "string"},
-        "status": {"type": "string", "enum": [s.value for s in CollectionJobStatus]},
         # Run-mode discriminator (req-tap-cares-collector-self-test-16). Set
         # at create by run_collection; not patched after.
         "run_mode": {"type": "string", "enum": [m.value for m in CollectionJobRunMode]},
         "task_result_id": {"type": "string"},
-        "summary": {"type": "string"},
         # Manual run provenance — req-tap-cares-collector-job-model-21.
         # Scheduler-triggered runs leave both at defaults; the inbound
         # TRIGGERED_JOB edge from ScheduleFire is the scheduler-trigger record.
         "manual_run": {"type": "boolean"},
         "manual_run_source": {"type": "string"},
-        # Lifecycle timestamps — set by run_collection (enqueued_at) and the
-        # run_collector task body (started_at, finished_at). Datetimes flow in
-        # as ISO-8601 strings through the service-layer patch path; Django's
-        # DateTimeField parses them on save.
+        # Lifecycle timestamps — run_collection sets enqueued_at and RunMixin's started_at at
+        # kickoff; the run_collector task body sets task_started_at when it starts and RunMixin's
+        # finished_at at the close. Datetimes flow in as ISO-8601 strings through the
+        # service-layer patch path; Django's DateTimeField parses them on save.
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
-        "started_at": {"type": ["string", "null"], "format": "date-time"},
-        "finished_at": {"type": ["string", "null"], "format": "date-time"},
-        # Accumulator — written once at terminal state by the task body from
-        # the collector instance's self.results. (Produced batches are a graph
-        # relationship: CollectionJob --PRODUCED_BATCH--> Batch, not a field.)
-        "results": {"type": "object"},
+        "task_started_at": {"type": ["string", "null"], "format": "date-time"},
         # Phase-1 self-test result, written once at terminal state by the
         # task body from the CollectorSelfTestResult (sole-writer invariant,
-        # req-tap-cares-collector-self-test-2). Distinct from `results`.
+        # req-tap-cares-collector-self-test-2). How the run went is RunMixin's `report`
+        # (req-tap-cares-run-report); produced batches are PRODUCED_BATCH edges, not a field.
         "self_test": {"type": "object"},
         # The four-part run record (req-tap-cares-runconfig-traceability). run_collection writes
         # the configuration id and the idempotency key with the admitted job; the task body binds
@@ -363,10 +354,7 @@ class CollectionJob(BaseModel):
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
 
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
-        "status": {
-            "validation": "jsonschema",
-            "schema": {"type": "string", "enum": [s.value for s in CollectionJobStatus]},
-        },
+        **RUN_FIELD_VALIDATION_SCHEMA,
         "run_mode": {
             "validation": "jsonschema",
             "schema": {"type": "string", "enum": [m.value for m in CollectionJobRunMode]},
@@ -374,10 +362,6 @@ class CollectionJob(BaseModel):
         "task_result_id": {
             "validation": "jsonschema",
             "schema": {"type": "string", "maxLength": 128},
-        },
-        "summary": {
-            "validation": "jsonschema",
-            "schema": {"type": "string", "maxLength": 2048},
         },
         "manual_run_source": {
             "validation": "jsonschema",
@@ -387,12 +371,6 @@ class CollectionJob(BaseModel):
 
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
-    status = models.CharField(
-        max_length=16,
-        choices=CollectionJobStatus.choices,
-        default=CollectionJobStatus.READY,
-        db_index=True,
-    )
     run_mode = models.CharField(
         max_length=16,
         choices=CollectionJobRunMode.choices,
@@ -400,25 +378,21 @@ class CollectionJob(BaseModel):
         db_index=True,
     )
     task_result_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
-    summary = models.CharField(max_length=2048, blank=True, default="")
     manual_run = models.BooleanField(default=False, db_index=True)
     manual_run_source = models.CharField(max_length=255, blank=True, default="")
     enqueued_at = models.DateTimeField(null=True, blank=True)
-    started_at = models.DateTimeField(null=True, blank=True)
-    finished_at = models.DateTimeField(null=True, blank=True)
+    # When the task body started this run; empty while it waits in the queue (-collection-job).
+    task_started_at = models.DateTimeField(null=True, blank=True)
     # Batches this run produced are NOT stored on the row: at terminal state the
     # task body creates one CollectionJob --PRODUCED_BATCH--> Batch edge per
     # produced batch, with a `disposition` ∈ {imported, skipped} property
     # (req-grid-edge-produced-batch / req-tap-cares-collector-grift-import-6).
     # Read them via tap_grid.batch.produced_batches(job.entity_id).
-    # Structured per-event log for this run; appended by tap_cares.results
-    # record_info / record_warn / record_error helpers. Pinned shape lives at
-    # tap_cares/schemas/collection_job_results.schema.json. Per
-    # req-tap-cares-collector-job-model-9 through -16.
-    results = models.JSONField(default=_empty_results_dict, blank=True)
+    # How the run went (its summary and diagnostics) is RunMixin's `report`, sealed by core at the
+    # close (req-tap-cares-run-report); `summary` and `results` moved into it.
     # Phase-1 self-test result (CollectorSelfTestResult.to_dict()), written
     # once at terminal state by the run-task body. Empty {} until phase 1
-    # runs. Kept distinct from `results` so readiness stays queryable on its
+    # runs. Kept distinct from the report so readiness stays queryable on its
     # own: latest readiness for a collector = the most recent CollectionJob's
     # self_test. Per req-tap-cares-collector-self-test-2; redaction-safe per
     # req-tap-cares-collector-self-test-13.
@@ -511,6 +485,10 @@ class EmissionJob(BaseModel, RunMixin):
     """
 
     ENTITY_TYPE: ClassVar[str] = "emission_job"
+    # Version 2: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and
+    # `report` on RunMixin, and a normal return closes `complete` with the delivery in the conclusion.
+    MODEL_VERSION: ClassVar[int] = 2
+    SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Emission Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
         "One run of an emitter: whether it was a dry run and why, each send attempt it recorded before "

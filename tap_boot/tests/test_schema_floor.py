@@ -129,10 +129,11 @@ def test_this_suite_s_model_built_database_records_every_baseline_and_passes() -
     on_disk: dict[str, set[str]] = {}
     for app, name in MigrationLoader(None, ignore_no_migrations=True).disk_migrations:
         on_disk.setdefault(app, set()).add(name)
-    # Every migration on disk is recorded, the baseline among them: later migrations (tap_grid's
-    # 0002_identity_lock, for one) are recorded as applied by the build too.
+    # Each app records its baseline and every migration after it on disk: the model-built road
+    # stands where `migrate` from zero would (req-boot-reset-baselines-1, relaxed by Q111).
+    for app in sorted(covered):
+        assert schema_floor.BASELINE in (recorded.get(app) or set()), app
     assert {app: recorded.get(app) for app in sorted(covered)} == {app: on_disk[app] for app in sorted(covered)}
-    assert all(schema_floor.BASELINE in on_disk[app] for app in covered)
     schema_floor.check_schema_floor()
     call_command("check_schema_floor")
 
@@ -146,7 +147,7 @@ def test_the_same_database_recording_a_pre_reset_name_is_refused() -> None:
 
     recorder = MigrationRecorder(connection)
     for app, name in list(recorder.applied_migrations()):
-        if app == "tap_grid":
+        if app == "tap_grid":  # the baseline and any migration after it
             recorder.record_unapplied(app, name)
     recorder.record_applied("tap_grid", "0001_initial")
     with pytest.raises(schema_floor.SchemaFloorRefused, match=r"tap_grid \(1 recorded: 0001_initial\)"):

@@ -36,7 +36,6 @@ from tap_auth.models import Capability
 from tap_cares.models import (
     CollectionJob,
     CollectionJobRunMode,
-    CollectionJobStatus,
     Collector,
     RunConfiguration,
     Schedule,
@@ -44,6 +43,7 @@ from tap_cares.models import (
 )
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.run_record import configurations_of
+from tap_cares.runs import RunStatus
 from tap_cares.services import create_schedule, evaluate_tick, run_collection
 from tap_cares.tasks import run_collector
 from tap_cares.tests.fakes import HappyCollector, seed_test_configurations
@@ -91,7 +91,7 @@ def _make_ready_job(collector: Collector) -> str:
         {
             "name": f"no-ambient {now.isoformat()}",
             "description": "prod-realism: bare worker thread, no ambient actor",
-            "status": CollectionJobStatus.READY.value,
+            "status": RunStatus.RUNNING.value,
             "run_mode": CollectionJobRunMode.FULL.value,
             "enqueued_at": now.isoformat(),
             "manual_run": False,
@@ -155,7 +155,7 @@ class TestNoAmbientActorSelfBinds:
         # terminal) committed — i.e. the task's `acting_as(COLLECTOR)` bound the
         # actor. Without that binding this path raised UnguardedOperation at the
         # first write and the job stayed READY.
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert HappyCollector.runs == [job_id]
 
     def test_scheduler_tick_runs_as_bound_scheduler(self, isolate_collector_registry):
@@ -246,7 +246,7 @@ class TestProductionCallersLabelTheirOwnBatches:
         set_caller_context(None)
         run_collector.enqueue(str(col.entity_id), job_id)
 
-        assert CollectionJob.objects.get(entity_id=job_id).status == CollectionJobStatus.SUCCESSFUL
+        assert CollectionJob.objects.get(entity_id=job_id).status == RunStatus.COMPLETE
 
 
 @pytest.mark.django_db(transaction=True)
@@ -280,4 +280,4 @@ class TestRunCollectionTriggerGate:
         trigger = _ctx_with_caps("cares.run_collectors", username="runner")
         job = run_collection(col, caller_context=trigger)
 
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE

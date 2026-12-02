@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tap.example/tap_cares/tests/report_extension_echo.schema.json",
+  "title": "Test report extension: echo",
+  "description": "A test extension block whose data holds one list of strings.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deep"],
+  "properties": {
+    "deep": { "type": "array", "items": { "type": "string" }, "description": "Any strings." }
+  }
+}

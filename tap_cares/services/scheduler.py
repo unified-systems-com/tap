@@ -592,16 +592,10 @@ def evaluate_tick(
     current_slot = _floor_to_minute(wallclock)
 
     # Reconcile before any schedule's _active_run_count is read this tick
-    # (unified-systems-com/tap#471): a stale RUNNING row left by a dead worker
-    # reads as "still active" otherwise, and the guard blocks every fire on it
-    # forever rather than for one tick.
-    from tap_cares.services.reaper import _reap_stale_collection_jobs
-
-    reaped = _reap_stale_collection_jobs()
-    if reaped:
-        logger.error("[b3d2] scheduler: reaped %d stale CollectionJob(s): %s", len(reaped), reaped)
-    # Then every run type, emissions included, and their pending clean-ups (req-tap-cares-run-mopup),
-    # before any schedule's active-run count is read.
+    # (unified-systems-com/tap#471): a stale running job left by a dead worker reads as "still
+    # active" otherwise, and the guard blocks every fire on it forever rather than for one tick.
+    # One sweep closes every run type, collection jobs and emissions included, and dispatches their
+    # pending clean-ups (req-tap-cares-run-mopup, req-tap-cares-run-collection-job-3).
     from tap_cares.run_lifecycle import mop_up
 
     closed = mop_up()

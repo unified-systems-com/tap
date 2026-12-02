@@ -143,10 +143,10 @@ Initial columns:
 | Source Plugin | `collector_registry` scope (raw dotted path) | Shown as a small code badge. Human-readable plugin names are a future enhancement (deferred — see Future). |
 | Description | `Collector.description` | Plain text; gets the dominant horizontal column space |
 | Status | collector self-test result | `ready`, `warning`, `unconfigured`, `misconfigured`, or `error`, with short next-step text and docs link when applicable |
-| Run State | latest `CollectionJob.status` | `idle`, `running`, or current status |
-| Last Run | latest finished `CollectionJob.status` | `successful`, `failed`, or `never run` |
+| Run State | latest `CollectionJob.status` | `idle`, `queued` (`running` with `task_started_at` empty), `running`, or current status (`req-tap-cares-run-collection-job`) |
+| Last Run | latest finished `CollectionJob.conclusion` | The finished run's outcome: `complete`, `partial`, `failed`, or `abandoned` (status `abandoned`), or `never run`; a partial run is never shown as a success (`req-tap-cares-run-conclusion`) |
 | Last Run At | latest finished `CollectionJob.finished_at` | Empty for never run |
-| Summary | latest finished `CollectionJob.summary` | At-a-glance one-liner describing the last run (success or failure); collector-authored on success, count-derived fallback on failure. Empty for collectors that don't set one. |
+| Summary | latest finished `CollectionJob.report` summary | At-a-glance one-liner describing the last run, from the run report's summary (`req-tap-cares-run-report`); empty when the component set none. |
 | Action | Administrivia panel POST | One entry per run configuration of the collector, each with its own Self-test and Run buttons; there is no per-collector Run (`req-tap-cares-runconfig-web-3`). The entry names the configuration and links its page; a not-configurable collector's one entry reads "Not configurable". A configurable collector with no configuration shows a link to create one. |
 
 The Status column is distinct from run history. A collector can have a successful previous run and still be `misconfigured` today because a secret file was removed, a binary disappeared, or a required upstream is unreachable. Conversely, a collector can be `ready` even if it has never been run.
@@ -368,24 +368,25 @@ Run history columns:
 | Column | Source | Notes |
 | --- | --- | --- |
 | Name | `CollectionJob.name` | Link to object viewer or expanded detail |
-| Status | `CollectionJob.status_display` | Display label with raw status available |
+| Status | `CollectionJob.status` and `CollectionJob.conclusion` | The run's state and, once finished, its conclusion with the reason code |
 | Enqueued | `CollectionJob.enqueued_at` | |
-| Started | `CollectionJob.started_at` | |
+| Started | `CollectionJob.task_started_at` | Empty while queued |
 | Finished | `CollectionJob.finished_at` | |
 | Duration | derived from timestamps | Blank while running |
 | Task Result ID | `CollectionJob.task_result_id` | Backend-defined string |
 | GRIFT Batches | `CollectionJob --PRODUCED_BATCH--> Batch` edges | imported/skipped counts and IDs, from the edge `disposition` property (`req-grid-edge-produced-batch`); there is no `CollectionJob.grift_batches` field |
-| Summary | `CollectionJob.summary` | At-a-glance one-liner for the run (success or failure); collector-authored when set, count-derived fallback on failure. |
+| Summary | `CollectionJob.report` summary | At-a-glance one-liner for the run, from the run report's summary. |
 
 v0 does not require a rich log/event stream because that remains backlog work in `spec-tap-cares-collector.md`. The UI should not pretend detailed logs exist until the run-record/log spec exists.
 
 #### Per-run deep dive
 
-The Run column links to a dedicated CARES Run Detail page at slug `/administrivia/cares/run` with query parameter `?entity_id=<CollectionJob entity_id>`. The page renders the full structured event record stored on `CollectionJob.results`:
+The Run column links to a dedicated CARES Run Detail page at slug `/administrivia/cares/run` with query parameter `?entity_id=<CollectionJob entity_id>`. The page renders the run report stored on `CollectionJob.report` (`req-tap-cares-run-report`):
 
-- Run header — collector name + link to its detail page, status pill, lifecycle timestamps, derived duration, `summary`, task result ID.
-- Counts strip — `info` / `warn` / `error` entry counts plus GRIFT imported / skipped batch counts.
-- Three structured event sections (Errors, Warnings, Info), each listing every entry with its `code`, `message`, `site` UUIDv7, and an expandable `context` payload (pretty-printed JSON).
+- Run header — collector name + link to its detail page, status pill, the conclusion and its reason, lifecycle timestamps, derived duration, the report's summary, task result ID.
+- Scopes table — every declared scope with its terminal status (`req-tap-cares-run-conclusion`).
+- Counts strip — the report's exact diagnostic counts by level plus GRIFT imported / skipped batch counts; when the stored sample is capped, a note says how many entries were dropped (`req-tap-cares-run-diagnostics`).
+- Diagnostics sections (Errors, Warnings, Info), each listing the stored sample's entries with their `code`, `message`, `site` UUIDv7, and an expandable `context` payload (pretty-printed JSON).
 - GRIFT batches section listing imported and skipped batch entity IDs.
 
 The deep dive is read-only; running a collector remains the responsibility of the collector_table and collector_detail panels. The page exists so an operator can answer "what specifically went wrong in this run" without leaving the Administrivia surface — particularly useful for collectors like KSI that accumulate every detected error in a single run.
@@ -395,7 +396,7 @@ The deep dive is read-only; running a collector remains the responsibility of th
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-administrivia-run-observability-1 | Lifecycle Fields Visible | Implemented | Run history displays status and lifecycle timestamps. | |
-| req-tap-cares-administrivia-run-observability-2 | Summary Visible | Implemented | Every finished run shows its bounded `summary` text — collector-authored on success ("Imported 46 indicators (rev_pin v0.1.4)"), count-derived or exception-derived on failure. Empty for collectors that don't set one on a successful run. | |
+| req-tap-cares-administrivia-run-observability-2 | Summary Visible | Implemented | Every finished run shows its conclusion with the reason code and the run report's summary ("Imported 46 indicators (rev_pin v0.1.4)"); the summary is empty when the component set none. | Amended for the run report (tap#1447): `CollectionJob.summary` is gone; the administrivia cutover (administrivia-tap#60) renders this. |
 | req-tap-cares-administrivia-run-observability-3 | GRIFT Correlation Visible | Implemented | Imported and skipped GRIFT batch IDs/counts are visible from run history. | |
 | req-tap-cares-administrivia-run-observability-4 | Logs Not Invented | Implemented | UI does not invent rich logs before CARES specifies log/event records. | |
 | req-tap-cares-administrivia-run-observability-5 | Per-Run Deep-Dive Page | Implemented | Each run history row links to `/administrivia/cares/run?entity_id=<job_uuid>` which renders the full `results["info"]`, `results["warn"]`, `results["error"]` structured events plus per-entry context payloads. Read-only. | Implemented by the `cares_run_detail` panel in `plugins/administrivia/tap_cares/panels/run_detail/`. |
@@ -559,7 +560,7 @@ RID: `req-tap-cares-administrivia-configuration-list`
 
 Status: `In Development`
 
-Hosts the list `req-tap-cares-runconfig-web-1` and `-5` specify, at `/administrivia/cares/configurations` (panel type `cares_run_configuration_list`, bundle `cares-run-configurations`). One row per live configuration of every collector and emitter: component (registry key), name (linked to its page; "Not configurable" for a not-configurable one), description, configurability, stored schema version, valid (with the contradictory / awaits-migration / newer-than-code flag), last successful run, last run's status, and current failure streak. A `seeded` badge marks a configuration whose `seeded_by` is set. The homepage links to it.
+Hosts the list `req-tap-cares-runconfig-web-1` and `-5` specify, at `/administrivia/cares/configurations` (panel type `cares_run_configuration_list`, bundle `cares-run-configurations`). One row per live configuration of every collector and emitter: component (registry key), name (linked to its page; "Not configurable" for a not-configurable one), description, configurability, stored schema version, valid (with the contradictory / awaits-migration / newer-than-code flag), last successful run, last run's status and conclusion (with its reason, from `RunStatusSummary`), and current failure streak. A `seeded` badge marks a configuration whose `seeded_by` is set. The homepage links to it.
 
 **Data loading.** Gryphon cannot express validity, failure streak or admission limits; owner ruling 2026-11-29 (cares-config Q26): panels call tap_cares service functions. The panel calls `configuration_states` and `run_status` and re-derives none of their rules (`req-grid-search-canonical-read-3`).
 

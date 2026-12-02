@@ -15,10 +15,18 @@ from typing import Any
 
 import pytest
 
-from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
-from tap_cares.tests.fakes import BoomCollector, HappyCollector, NotConfigurable, fake_config, seed_test_configurations
+from tap_cares.tests.fakes import (
+    BoomCollector,
+    HappyCollector,
+    NotConfigurable,
+    fake_config,
+    report_summary,
+    seed_test_configurations,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -61,12 +69,22 @@ class TestHappyPath:
         col = _register_and_fetch("happy", HappyCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.started_at is not None
         assert job.finished_at is not None
         # HappyCollector does not set self.summary, so the task body writes
         # an empty string on success.
-        assert job.summary == ""
+        assert report_summary(job) == ""
+
+    @pytest.mark.spec("req-tap-cares-run-collection-job-1")
+    def test_created_as_its_own_owner_and_closed_by_its_run(self, isolate_collector_registry):
+        col = _register_and_fetch("happy", HappyCollector, scope="tap_cares.tests.fakes")
+        job = run_collection(col)
+        job.refresh_from_db()
+        assert job.owner_job_id == job.entity_id
+        assert (job.status, job.closed_by, job.failure_kind) == (RunStatus.COMPLETE, "run", "")
+        assert job.task_started_at is not None and job.started_at is not None
+        assert job.started_at <= job.task_started_at
 
     def test_run_receives_correct_config(self, isolate_collector_registry):
         col = _register_and_fetch("happy", HappyCollector, scope="tap_cares.tests.fakes")
@@ -104,12 +122,15 @@ class TestFailurePath:
         col = _register_and_fetch("boom", BoomCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         # BoomCollector raises without calling record_error or setting
         # self.summary, so the task body falls back to the exception message.
-        assert "boom from BoomCollector" in job.summary
+        assert "boom from BoomCollector" in report_summary(job)
+        assert (job.closed_by, job.failure_kind) == ("run", "error")
+        assert "boom from BoomCollector" in job.failure
         assert job.finished_at is not None
 
+    @pytest.mark.spec("req-tap-cares-run-report-10")
     def test_unregistered_collector_marks_job_failed(self, isolate_collector_registry, monkeypatch):
         # Special case: a Collector node whose runner is NOT registered (the
         # "uninstalled-plugin" scenario). Under the phase-1 gate this now
@@ -132,14 +153,17 @@ class TestFailurePath:
         monkeypatch.setattr(tasks, "_run_collection_job", stale_worker)
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
+        # An unloadable class is `misconfigured`, a core-only ending (req-tap-cares-run-report-10).
+        assert (job.conclusion, job.conclusion_reason, job.failure_kind) == ("failed", "misconfigured", "misconfigured")
+        assert job.report["scopes_declared"] == "core"
         # Phase-1 standard failure mode: summary is the self-test summary —
         # now loud + self-diagnosing (names the likely stale-supervisor cause
         # and the one-line fix) rather than a bare "not registered". Assert
         # the actionable behavior, not the exact prose.
-        assert "not registered" in job.summary
-        assert "scripts/dc restart web" in job.summary
-        assert "req-tap-cares-task-backend-deployment-3" in job.summary
+        assert "not registered" in report_summary(job)
+        assert "scripts/dc restart web" in report_summary(job)
+        assert "req-tap-cares-task-backend-deployment-3" in report_summary(job)
         # The structured readiness result is persisted on the job.
         assert job.self_test["status"] == "error"
         assert job.self_test["runnable"] is False
@@ -150,14 +174,15 @@ class TestFailurePath:
         from tap_cares.collectors import CollectorBase
 
         class LongBoom(NotConfigurable, CollectorBase):
-            def run(self) -> None:
+            def run(self, ctx: Any) -> None:
+                ctx.report.declare_no_scopes()
                 raise RuntimeError("X" * 5000)
 
         col = _register_and_fetch("long", LongBoom, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
-        assert len(job.summary) <= 2048
+        assert job.status == RunStatus.FAILED
+        assert len(report_summary(job)) <= 2048
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +254,8 @@ class _RunCountingCollector(NotConfigurable, CollectorBase):
 
     run_calls: list[str] = []
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         type(self).run_calls.append(str(self.config.collection_job_entity_id))
 
 
@@ -267,7 +293,7 @@ class TestPhaseOneGate:
         col = _register_and_fetch("happy-st", HappySelfTestCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.run_mode == CollectionJobRunMode.FULL
         # Phase-1 self_test rides on the successful terminal patch.
         assert job.self_test["status"] == "ready"
@@ -280,20 +306,25 @@ class TestPhaseOneGate:
         col = _register_and_fetch("happy-sto", HappySelfTestCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col, run_mode=CollectionJobRunMode.SELF_TEST_ONLY)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.run_mode == CollectionJobRunMode.SELF_TEST_ONLY
-        assert job.summary == "Self-test passed; no collection performed."
+        assert report_summary(job) == "Self-test passed; no collection performed."
         assert job.self_test["status"] == "ready"
         # run() must NOT have been called — phase 1 only.
         assert _RunCountingCollector.run_calls == []
 
+    @pytest.mark.spec("req-tap-cares-run-report-10")
     def test_non_runnable_self_test_fails_before_phase_two(self, isolate_collector_registry):
         col = _register_and_fetch("not-ready", NotReadyCollector, scope="tap_cares.tests.fakes")
         job = run_collection(col)
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
+        # A core-only ending (req-tap-cares-run-report-10): not_ready, with the readiness scope.
+        assert (job.conclusion, job.conclusion_reason, job.failure_kind) == ("failed", "not_ready", "not_ready")
+        assert job.report["scopes_declared"] == "core"
+        assert job.report["scopes"][0]["reason"] == "not_ready"
         # Standard failure mode: summary is the self-test summary.
-        assert job.summary == "Fake collector is misconfigured."
+        assert report_summary(job) == "Fake collector is misconfigured."
         assert job.self_test["status"] == "misconfigured"
         assert job.self_test["runnable"] is False
         assert job.self_test["checks"][0]["code"] == "FAKE_MISCONFIGURED"
@@ -306,7 +337,7 @@ class TestPhaseOneGate:
         job.refresh_from_db()
         # A self_test_only job that is not runnable still fails — the run mode
         # only changes what happens on a *passing* phase 1.
-        assert job.status == CollectionJobStatus.FAILED
+        assert job.status == RunStatus.FAILED
         assert job.self_test["runnable"] is False
         assert _RunCountingCollector.run_calls == []
 
@@ -350,7 +381,7 @@ class TestTransactionalIntegrity:
             job = run_collection(col)
         job.refresh_from_db()
         assert HappyCollector.runs == [str(job.entity_id)]
-        assert job.status == CollectionJobStatus.SUCCESSFUL
+        assert job.status == RunStatus.COMPLETE
         assert job.started_at is not None and job.finished_at is not None
 
 
@@ -364,7 +395,8 @@ _LEAKED = "collector-tok-" + "9f8e7d6c5b4a"  # assembled: no literal credential 
 class _EchoingCollector(NotConfigurable, CollectorBase):
     """A collector whose HTTP library echoes the query-string credential into its error."""
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         raise RuntimeError(f"401 Client Error for url: https://api.example/v1?api_key={_LEAKED}")
 
 
@@ -373,7 +405,8 @@ class _EchoingSelfTest(NotConfigurable, CollectorBase):
     def self_test(cls, config: Any) -> Any:
         raise RuntimeError(f"auth probe failed: Authorization: Bearer {_LEAKED}")
 
-    def run(self) -> None:  # pragma: no cover - phase 1 stops the run
+    def run(self, ctx: Any) -> None:  # pragma: no cover - phase 1 stops the run
+        ctx.report.declare_no_scopes()
         raise AssertionError("not reached")
 
 
@@ -404,9 +437,9 @@ class TestCredentialEchoedInAnError:
         import json
         import traceback
 
-        assert job.status == CollectionJobStatus.FAILED
-        assert _LEAKED not in job.summary and _LEAKED not in json.dumps(job.self_test, default=str)
-        assert _LEAKED not in json.dumps(job.results, default=str)
+        assert job.status == RunStatus.FAILED
+        assert _LEAKED not in report_summary(job) and _LEAKED not in json.dumps(job.self_test, default=str)
+        assert _LEAKED not in json.dumps(job.report, default=str)
         for exc in worker.errors:
             assert _LEAKED not in "".join(traceback.format_exception(exc))
         assert all(_LEAKED not in text for text in failed)
@@ -415,7 +448,7 @@ class TestCredentialEchoedInAnError:
         col = _register_and_fetch("echo", _EchoingCollector, scope="tap_cares.tests.fakes")
         job, (worker, failed) = self._run_on_a_worker(col)
         self._assert_nowhere(job, worker, failed)
-        assert "401 Client Error" in job.summary and "***REDACTED(runtime)***" in job.summary
+        assert "401 Client Error" in report_summary(job) and "***REDACTED(runtime)***" in report_summary(job)
         from tap_cares.tasks import CollectionFailed
 
         assert [type(e) for e in worker.errors] == [CollectionFailed]
@@ -426,3 +459,40 @@ class TestCredentialEchoedInAnError:
         job, (worker, failed) = self._run_on_a_worker(col)
         self._assert_nowhere(job, worker, failed)
         assert job.self_test["checks"][0]["code"] == "SELF_TEST_EXCEPTION"
+
+
+class _NotReadyEchoingSummary(NotConfigurable, CollectorBase):
+    """A self-test that returns not-ready with the credential in its own summary."""
+
+    @classmethod
+    def self_test(cls, config: Any) -> CollectorSelfTestResult:
+        return CollectorSelfTestResult.from_checks(
+            [
+                check_fail(
+                    "AUTH_PROBE_FAILED",
+                    "The auth probe was refused.",
+                    readiness_status=CollectorReadinessStatus.MISCONFIGURED,
+                )
+            ],
+            summary=f"probe refused for token {_LEAKED}",
+        )
+
+    def run(self, ctx: Any) -> None:  # pragma: no cover - phase 1 stops the run
+        ctx.report.declare_no_scopes()
+        raise AssertionError("not reached")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-tap-cares-run-node-4")
+def test_a_not_ready_summary_is_masked_in_the_failure(isolate_collector_registry):
+    """The not-ready close stores the self-test summary as the run's `failure`; it is masked there
+    as it is in the report (PR# 1459 - tap)."""
+    from tap.secret_masker import mask_value
+
+    mask_value(_LEAKED)
+    col = _register_and_fetch("echo-not-ready", _NotReadyEchoingSummary, scope="tap_cares.tests.fakes")
+    job = run_collection(col)
+    job.refresh_from_db()
+    assert (job.status, job.conclusion_reason) == (RunStatus.FAILED, "not_ready")
+    assert _LEAKED not in job.failure and "REDACTED" in job.failure and "probe refused" in job.failure
+    assert _LEAKED not in report_summary(job)

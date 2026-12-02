@@ -23,7 +23,7 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
 
 Read these before writing code; do not guess from memory.
 
-- **[`tap_cares/collectors/base.py`](../../../tap_cares/collectors/base.py)** — the `CollectorBase` ABC. `run()` is abstract; `record_info`/`record_warn`/`record_error` accumulate structured events; `submit_grift(document)` is the only path to grid writes and defaults to **abort-on-rejection** (a GRIFT-rejected batch raises `GriftRejectedError` automatically — every collector inherits the safe default).
+- **[`tap_cares/collectors/base.py`](../../../tap_cares/collectors/base.py)** and **[`tap_cares/run_context.py`](../../../tap_cares/run_context.py)** — the `CollectorBase` ABC (`run(self, ctx)` is abstract) and the `CollectionContext` core hands it: `ctx.report` takes scopes, diagnostics, the summary, counts and extension blocks (`tap_cares/run_report.py`, `req-tap-cares-run-report`); `ctx.submit_grift(document)` is the only path to grid writes and defaults to **abort-on-rejection** (a GRIFT-rejected batch raises `GriftRejectedError` automatically).
 - **[`tap_cares/registry.py`](../../../tap_cares/registry.py)** — `register_collector(key, cls, *, name, description)`. Called from the plugin's `apps.py` `ready()`. Key must match `^[A-Za-z0-9][A-Za-z0-9_.\-]*$`.
 - **[`tap_cares/specs/spec-tap-cares-collector.md`](../../../tap_cares/specs/spec-tap-cares-collector.md)** — the collector subsystem spec, including `req-tap-cares-collector-call-ceiling` (Step 1.6 below).
 - **[`tap_grid/schemas/grift-document.schema.json`](../../schemas/grift-document.schema.json)** — the GRIFT document schema your batches are validated against. Read this *before* assembling batches; the gotchas section below names the easy traps.
@@ -356,32 +356,32 @@ The boto3 and samsite `batch.py` modules are minimal — copy the shape, change 
 ```python
 class <X>Collector(CollectorBase):
 
-    def _abort(self, site: str, code: str, message: str) -> None:
-        self.record_error(site, code, message)
-        raise <X>CollectorError(message)
+    def run(self, ctx: CollectionContext) -> None:
+        # Say what this run will do, up front: one scope per account / surface / stream it reads,
+        # or ctx.report.declare_no_scopes(). A run that says neither fails (req-tap-cares-run-conclusion-2).
+        accounts = load_accounts(self.config)
+        ctx.report.declare_scopes([Scope("account", a.id) for a in accounts])
 
-    def run(self) -> None:
-        self.record_info(_SITE_RUN_STARTED, "RUN_STARTED", "...")
+        for account in accounts:
+            try:
+                document = assemble_batch(fetch(account))
+            except UpstreamError as exc:
+                ctx.report.warn(_SITE_ACCOUNT_FAILED, "ACCOUNT_FAILED", str(exc), message_data={"account": account.id})
+                ctx.report.scope_done(Scope("account", account.id), "failed", reason="upstream_error")
+                continue
+            ctx.submit_grift(document)   # abort-on-rejection by default
+            ctx.report.scope_done(Scope("account", account.id), "complete")
 
-        try:
-            manifest = load_manifest()
-        except ManifestError as exc:
-            self._abort(_SITE_MANIFEST_INVALID, "MANIFEST_INVALID", str(exc))
-
-        # Fetch / enumerate.
-        # Decompose.
-        # Assemble batch + submit.
-
-        document = assemble_batch(...)
-        self.submit_grift(document)   # abort-on-rejection by default
-
-        self.summary = f"Submitted {len(nodes)} node(s) + {len(edges)} edge(s)."
-        self.record_info(_SITE_RUN_FINISHED, "RUN_FINISHED", self.summary)
+        ctx.report.set_summary(f"Imported {len(accounts)} account(s).")
+        # Optional: plugin-specific run status goes in a registered extension block, never in fields
+        # of your own (req-tap-cares-run-extensions): ctx.report.extension("<slug>.<name>", ...).
 ```
 
-**Site tokens.** Every `record_*` call needs a `site` — a 4-hex token unique within the file. **Mint them with `scripts/log-site-id N`; never guess.** Module-level `_SITE_<NAME> = "<hex>"` constants are the convention.
+**The context, not the instance.** Everything a run reports goes through `ctx` (`ctx.report`, `ctx.submit_grift`, `ctx.record_surface` / `ctx.declare_no_surfaces`, `ctx.confirm_account`); core reads the context, never attributes of your collector (`req-tap-cares-run-report`). The instance keeps only `self.config`.
 
-**Failure mode.** Per-item failures (one fetch fails, one document doesn't parse) are `record_warn(...)` + `continue` — visible, not fatal. Unrecoverable failures are `_abort(...)` (records `record_error` and raises). The `tap_cares` task body turns the raise into a `FAILED` terminal patch.
+**Site tokens.** Every diagnostic (`ctx.report.info` / `warn` / `error`) needs a `site`: a 4-hex token unique within the file. **Mint them with `scripts/log-site-id N`; never guess.** Module-level `_SITE_<NAME> = "<hex>"` constants are the convention.
+
+**Failure mode.** Per-item failures are a `ctx.report.warn(...)` plus the item's scope ended `partial` or `failed`: the run then concludes `partial`, visibly, instead of `complete` with warnings. Unrecoverable failures raise; core records the run `failed` and keeps everything the context already holds (`req-tap-cares-run-report-3`). Never conclude better than your scopes say.
 
 **GRIFT rejection.** `submit_grift` defaults to `on_rejection="abort"` (see [GRIFT-atomic-batch-rejection memory + spec](../../../tap_cares/specs/spec-tap-cares-collector.md)). Don't override unless you have a multi-batch partial-success need and you've thought through what to do with the errors.
 
@@ -427,7 +427,7 @@ print('job:', job.entity_id)
 "
 ```
 
-Poll the `CollectionJob` until `SUCCESSFUL` / `FAILED`; inspect `j.results['info' | 'warn' | 'error']` and `j.summary`. Verify counts of grid rows for each model the collector emits.
+Poll the `CollectionJob` until it is no longer `running`; read `j.conclusion` (`complete` / `partial` / `failed`) and `j.report` (its `summary`, `scopes`, `diagnostics` and `counts`). Verify counts of grid rows for each model the collector emits.
 
 ### The second pass is part of the done-test
 
@@ -475,7 +475,7 @@ The target is the collector's **derived** id (the recorded exception to `req-gri
 to a registered collector. Choose the cadence from what one fire costs (the incremental github fetch
 is ~1 call per repository; the config layer is a GraphQL page per 100 repositories). Then observe:
 the next cron slot must produce a `ScheduleFire` with status `TRIGGERED`, a `CollectionJob` that
-reaches `SUCCESSFUL`, and grid counts that moved if upstream moved. A schedule that exists but has
+closes `complete` and concludes `complete`, and grid counts that moved if upstream moved. A schedule that exists but has
 not been seen firing is a declaration that is false until proven — leave the PR in draft until the
 fire is observed and note the timestamps in it. The secret resolves through the same envelope as
 the boot-time fire; nothing extra to place.
