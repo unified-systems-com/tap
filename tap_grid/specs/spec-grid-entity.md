@@ -1015,18 +1015,18 @@ Today each identity lock is `pg_advisory_xact_lock(hashtextextended(key, 0))`, h
      LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SECURITY INVOKER AS $$
    DECLARE h bigint;
    BEGIN
-     IF current_setting('transaction_isolation') <> 'read committed' THEN
-       RAISE EXCEPTION 'identity claims run only under READ COMMITTED, not %', current_setting('transaction_isolation')
+     IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+       RAISE EXCEPTION 'identity claims run only under READ COMMITTED, not %', pg_catalog.current_setting('transaction_isolation')
          USING ERRCODE = 'invalid_transaction_state';
      END IF;
-     FOR h IN SELECT DISTINCT hashtextextended(k, 0) AS x FROM unnest(keys) AS k WHERE k IS NOT NULL ORDER BY x LOOP
+     FOR h IN SELECT DISTINCT pg_catalog.hashtextextended(k, 0) AS x FROM pg_catalog.unnest(keys) AS k WHERE k IS NOT NULL ORDER BY x LOOP
        INSERT INTO public.tap_identity_lock (key_hash) VALUES (h)
        ON CONFLICT (key_hash) DO UPDATE SET key_hash = EXCLUDED.key_hash WHERE false;
      END LOOP;
    END $$;
    ```
 
-   The function and its table are schema-qualified, so every writer reaches the same physical table and no session's temporary schema can shadow it. TAP's tables live in `public`, and the installer names whatever schema they are created in. Its attributes are stated, not inherited. The loop claims one row at a time, in ascending `key_hash` order, so the order is the loop's, not an executor's choice. Each claim creates the row, or finds and row-locks it without writing a new version: PostgreSQL locks the conflicting row of an `ON CONFLICT DO UPDATE` even when its `WHERE` rejects the update (PostgreSQL 18 `INSERT` documentation). A row another transaction holds makes that claim wait for that transaction. The helper refuses to run outside the caller's transaction, before it sends any SQL: a claim taken in autocommit would be released when its statement ended, before the lookup or write it protects. The keys travel as one array parameter, so the call has no bind-parameter bound to chunk under. Duplicates are removed by hash, not by key, so two keys that collide are claimed once. A `NULL` key, which is a hole (rule 2), is skipped by the function itself, so a caller that forwards one claims the rest rather than failing the batch.
+   The function and its table are schema-qualified, and so are the built-in functions its body calls, so every writer reaches the same physical table and the same hash, and no schema on a session's search path can shadow either (PR# 1476 - tap, Grok). TAP's tables live in `public`, and the installer names whatever schema they are created in. Its attributes are stated, not inherited. The loop claims one row at a time, in ascending `key_hash` order, so the order is the loop's, not an executor's choice. Each claim creates the row, or finds and row-locks it without writing a new version: PostgreSQL locks the conflicting row of an `ON CONFLICT DO UPDATE` even when its `WHERE` rejects the update (PostgreSQL 18 `INSERT` documentation). A row another transaction holds makes that claim wait for that transaction. The helper refuses to run outside the caller's transaction, before it sends any SQL: a claim taken in autocommit would be released when its statement ended, before the lookup or write it protects. The keys travel as one array parameter, so the call has no bind-parameter bound to chunk under. Duplicates are removed by hash, not by key, so two keys that collide are claimed once. A `NULL` key, which is a hole (rule 2), is skipped by the function itself, so a caller that forwards one claims the rest rather than failing the batch.
 4. **Every caller uses the helper.** The batch's up-front claims (`_take_identity_locks` in `tap_grid/grift/importer.py`, and the set engine's identity claim, `req-grid-service-batch-setbased` rule 7) and the per-object verbs (`resolve_identity`, `resolve_edge_identity` and `find_edge_by_identity` in `tap_grid/services/__init__.py`) call `claim_identity_keys`. No `pg_advisory_xact_lock` remains on an identity path. The installation lock in `tap/initialize.py` is a different, session-level lock and is out of scope.
 5. **What does not change.**
    - *Who waits for whom.* Two transactions claiming one key serialise; two claiming different keys (different hashes) never wait on each other.

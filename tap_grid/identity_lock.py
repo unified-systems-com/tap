@@ -50,23 +50,24 @@ class IdentityClaimRefused(RuntimeError):
     """A claim asked for outside the caller's transaction (rule 3)."""
 
 
-# The function's attributes are stated, not inherited, and its table is schema-qualified, so no
-# session's temporary schema can shadow it (rule 3). The isolation check runs first, inside the
-# function, because the transaction's level is only known to the server: a client-side check is
-# bypassed by ``SET TRANSACTION ISOLATION LEVEL`` (rule 5a; PR# 1451 - tap, Copilot). The loop claims
-# one row per iteration in ascending hash order, so the acquisition order is the loop's. ``DO UPDATE
-# … WHERE false`` row-locks an existing row without writing a new version of it.
+# The function's attributes are stated, not inherited, and its table and the built-ins it calls are
+# schema-qualified, so no schema on a session's search path can shadow them (rule 3; PR# 1476 - tap,
+# Grok). The isolation check runs first, inside the function, because the transaction's level is only
+# known to the server: a client-side check is bypassed by ``SET TRANSACTION ISOLATION LEVEL`` (rule 5a;
+# PR# 1451 - tap, Copilot). The loop claims one row per iteration in ascending hash order, so the
+# acquisition order is the loop's. ``DO UPDATE … WHERE false`` row-locks an existing row without
+# writing a new version of it.
 _FUNCTION_SQL = """
 CREATE OR REPLACE FUNCTION public.tap_claim_identity_keys(keys text[]) RETURNS void
   LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SECURITY INVOKER AS $fn$
 DECLARE h bigint;
 BEGIN
-  IF current_setting('transaction_isolation') <> 'read committed' THEN
-    RAISE EXCEPTION 'identity claims run only under READ COMMITTED, not %', current_setting('transaction_isolation')
+  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'identity claims run only under READ COMMITTED, not %', pg_catalog.current_setting('transaction_isolation')
       USING ERRCODE = 'invalid_transaction_state',
             HINT = 'req-grid-entity-identity-lock rule 5a: under a higher level a waiter keeps a snapshot from before the previous owner committed.';
   END IF;
-  FOR h IN SELECT DISTINCT hashtextextended(k, 0) AS x FROM unnest(keys) AS k WHERE k IS NOT NULL ORDER BY x LOOP
+  FOR h IN SELECT DISTINCT pg_catalog.hashtextextended(k, 0) AS x FROM pg_catalog.unnest(keys) AS k WHERE k IS NOT NULL ORDER BY x LOOP
     INSERT INTO public.tap_identity_lock (key_hash) VALUES (h)
     ON CONFLICT (key_hash) DO UPDATE SET key_hash = EXCLUDED.key_hash WHERE false;
   END LOOP;
@@ -114,7 +115,7 @@ def claim_identity_keys(keys: Iterable[str | None]) -> None:
     released when its statement ended, before the lookup or write it protects. Refused by the
     function, before any key is claimed, under any isolation level but READ COMMITTED (rule 5a).
 
-    TAP-IMPLEMENTS: req-grid-entity-identity-lock@76c9ce274945/70c7ce28fe9a (derivation) — the one helper every
+    TAP-IMPLEMENTS: req-grid-entity-identity-lock@e5040d711001/70c7ce28fe9a (derivation) — the one helper every
         identity path claims through (rules 3 and 5a).
     """
     if not connection.in_atomic_block:
