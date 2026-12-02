@@ -27,6 +27,12 @@ Every statement is counted by a connection execute wrapper and bucketed by its n
 result, one entry per load, is written to ``<out>/grift-bench-h<hosts>.json``: wall time, time inside SQL,
 the Python time that leaves, the statement count, the rows written, the batches by engine, and the peak
 resident memory.
+
+``--one-batch`` puts the whole load, records and hosts, in one batch, so it imports in one batch
+transaction: the identity lock's hit condition (``req-grid-entity-identity-lock-7``, Issue# 1348 - tap),
+run against a server started at ``max_locks_per_transaction=64``. Each load then also records the WAL it
+wrote, the most rows ``pg_locks`` showed for the importing backend at once, by lock type, and, with
+``--probe-wait``, how long a second connection claiming one of the load's identities waited for it.
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ import json
 import pstats
 import re
 import resource
+import threading
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -46,7 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.db import connection
+from django.db import OperationalError, connection, transaction
 
 NODE_TYPE = "grid_fixtures__node"
 LEAF_TYPE = "grid_fixtures__leaf"
@@ -143,12 +150,17 @@ def _document(tag: str, label: str, nodes: list[dict[str, Any]], edges: list[dic
     return document
 
 
-def build_documents(tag: str, hosts: int, detections: int, qids: int) -> list[dict[str, Any]]:
-    """The load as a sequence of one-batch documents: the shared records first, then the hosts."""
+def build_documents(
+    tag: str, hosts: int, detections: int, qids: int, *, one_batch: bool = False
+) -> list[dict[str, Any]]:
+    """The load as a sequence of one-batch documents: the shared records first, then the hosts.
+
+    With ``one_batch`` the records and every host ride in one document of one batch.
+    """
     shared = [_node(NODE_TYPE, f"q{q}", f"{tag}-q-{q}") for q in range(qids)]
     documents = [_document(tag, "records", shared, [])]
     per_host = 1 + 3 * detections  # the host, its detections, and two edges each
-    hosts_per_batch = max(1, KEYS_PER_BATCH // per_host)
+    hosts_per_batch = hosts if one_batch else max(1, KEYS_PER_BATCH // per_host)
     for start in range(0, hosts, hosts_per_batch):
         nodes: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
@@ -161,14 +173,97 @@ def build_documents(tag: str, hosts: int, detections: int, qids: int) -> list[di
                 edges.append(_edge(f"e-h-{ref}", {"from_ref": f"h{h}", "to_ref": ref}))
                 edges.append(_edge(f"e-q-{ref}", {"from_ref": ref, "to_key": record}))
         documents.append(_document(tag, f"hosts {start}+", nodes, edges))
+    if one_batch:
+        (records, whole) = documents
+        whole["batches"][0]["nodes"][:0] = records["batches"][0]["nodes"]
+        whole["batches"][0]["batch_node"]["name"] = whole["batches"][0]["batch_entity"]["name"] = "one batch"
+        from tap_grid.grift.upgrade import build_header
+
+        whole["metadata"] = build_header(whole)
+        return [whole]
     return documents
+
+
+def probe_key(tag: str) -> str:
+    """The identity key of the load's first host, which its batch claims up front and holds to commit."""
+    from tap_grid.natural_key import identity_lock_key
+
+    key = identity_lock_key(NODE_TYPE, {"kind": f"{tag}-h-0"})
+    if key is None:
+        raise CommandError(f"{NODE_TYPE} has no identity key to probe")
+    return key
+
+
+class _Watch:
+    """A second connection that samples the importer's lock-table use and, if asked, times a waiter.
+
+    Every ``interval`` seconds it reads the importing backend's ``pg_locks`` rows by lock type and keeps
+    the largest count of each. With ``probe`` it also tries, under a short ``lock_timeout``, to claim that
+    key; once the claim is found held, it claims again without a timeout and records how long it waited.
+    Each probe transaction rolls back, so it writes nothing.
+    """
+
+    def __init__(self, pid: int, probe: str | None, interval: float = 0.2) -> None:
+        self.pid, self.probe, self.interval = pid, probe, interval
+        self.peak: Counter[str] = Counter()
+        self.waited_s: float | None = None
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _sample(self, cursor: Any) -> None:
+        cursor.execute("SELECT locktype, count(*) FROM pg_locks WHERE pid = %s GROUP BY locktype", [self.pid])
+        for locktype, n in cursor.fetchall():
+            self.peak[locktype] = max(self.peak[locktype], n)
+
+    def _try_probe(self) -> None:
+        from tap_grid.identity_lock import claim_identity_keys
+
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '50ms'")
+                claim_identity_keys([self.probe])
+                transaction.set_rollback(True)
+        except OperationalError:  # held: now wait it out, and time it
+            started = time.perf_counter()
+            with transaction.atomic():
+                claim_identity_keys([self.probe])
+                self.waited_s = round(time.perf_counter() - started, 3)
+                transaction.set_rollback(True)
+
+    def _run(self) -> None:
+        try:
+            while not self.stop.is_set():
+                with connection.cursor() as cursor:
+                    self._sample(cursor)
+                if self.probe is not None and self.waited_s is None:
+                    self._try_probe()
+                self.stop.wait(self.interval)
+        finally:
+            connection.close()
+
+    def __enter__(self) -> _Watch:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop.set()
+        self.thread.join(timeout=60)
+
+
+def _wal_bytes() -> int:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_current_wal_lsn() - '0/0'::pg_lsn")
+        return int(cursor.fetchone()[0])
 
 
 def _peak_rss_mb() -> float:
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
 
 
-def load(documents: list[dict[str, Any]], label: str, *, actor: Any, out: Path, profile: bool) -> dict[str, Any]:
+def load(
+    documents: list[dict[str, Any]], label: str, *, actor: Any, out: Path, profile: bool, probe: str | None = None
+) -> dict[str, Any]:
     """Import every document in order and say what it cost."""
     from tap_grid.grift import grift_import
 
@@ -177,8 +272,12 @@ def load(documents: list[dict[str, Any]], label: str, *, actor: Any, out: Path, 
     rows = 0
     engines: Counter[str] = Counter()
     error = None
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_backend_pid()")
+        (pid,) = cursor.fetchone()
+    wal_before = _wal_bytes()
     started = time.perf_counter()
-    with connection.execute_wrapper(counted):
+    with _Watch(pid, probe) as watch, connection.execute_wrapper(counted):
         if profile:
             profiler.enable()
         try:
@@ -196,6 +295,7 @@ def load(documents: list[dict[str, Any]], label: str, *, actor: Any, out: Path, 
             if profile:
                 profiler.disable()
     wall = time.perf_counter() - started
+    wal = _wal_bytes() - wal_before
     sql = sum(counted.seconds.values())
     statements = sum(counted.count.values())
     if profile:
@@ -216,9 +316,19 @@ def load(documents: list[dict[str, Any]], label: str, *, actor: Any, out: Path, 
         "statements_per_row": round(statements / rows, 2) if rows else None,
         "ms_per_row": round(1000 * wall / rows, 3) if rows else None,
         "peak_rss_mb": _peak_rss_mb(),
+        "wal_mb": round(wal / 2**20, 1),
+        "peak_pg_locks": dict(sorted(watch.peak.items())),
+        "probe_waited_s": watch.waited_s,
+        "max_locks_per_transaction": _setting("max_locks_per_transaction"),
         "error": error,
         "top_by_time": [{"n": n, "s": round(counted.seconds[k], 3), "sql": k} for k, n in top],
     }
+
+
+def _setting(name: str) -> str:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting(%s)", [name])
+        return str(cursor.fetchone()[0])
 
 
 class Command(BaseCommand):
@@ -237,6 +347,14 @@ class Command(BaseCommand):
             "--tag", default=None, help="Prefix for every key; a fresh one by default, so runs never meet."
         )
         parser.add_argument("--profile", action="store_true", help="Also write a cProfile of each load.")
+        parser.add_argument(
+            "--one-batch", action="store_true", help="Import the whole load as one batch, in one batch transaction."
+        )
+        parser.add_argument(
+            "--probe-wait",
+            action="store_true",
+            help="Time how long a second connection claiming one of the load's identities waits for it.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         from tap_auth.actors import COLLECTOR, get_builtin_actor
@@ -252,8 +370,13 @@ class Command(BaseCommand):
         results = []
         with _declared():
             for label in ("first", "again"):
-                documents = build_documents(tag, hosts, options["detections"], options["qids"])
-                results.append(load(documents, f"h{hosts}-{label}", actor=actor, out=out, profile=options["profile"]))
+                documents = build_documents(
+                    tag, hosts, options["detections"], options["qids"], one_batch=options["one_batch"]
+                )
+                probe = probe_key(tag) if options["probe_wait"] else None
+                results.append(
+                    load(documents, f"h{hosts}-{label}", actor=actor, out=out, profile=options["profile"], probe=probe)
+                )
         target = out / f"grift-bench-h{hosts}.json"
         target.write_text(
             json.dumps(
@@ -264,7 +387,9 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"{result['label']}: {result['rows']} rows in {result['wall_s']} s "
                 f"({result['sql_s']} s SQL, {result['python_s']} s Python), {result['statements']} statements "
-                f"({result['statements_per_row']}/row), engines {result['engines']}, peak {result['peak_rss_mb']} MB"
+                f"({result['statements_per_row']}/row), engines {result['engines']}, peak {result['peak_rss_mb']} MB, "
+                f"WAL {result['wal_mb']} MB, peak pg_locks {result['peak_pg_locks']}, probe waited "
+                f"{result['probe_waited_s']} s, max_locks_per_transaction {result['max_locks_per_transaction']}"
                 + (f"; FAILED: {result['error']}" if result["error"] else "")
             )
         self.stdout.write(f"wrote {target}")

@@ -35,6 +35,7 @@ from tap_grid.event_time import (
     derive_for_instance,
 )
 from tap_grid.history import HistoricalBatchRecord, TapHistoricalRecords, _get_history_user
+from tap_grid.identity_lock import IdentityLock  # noqa: F401 -- registered with the app; lives with its helper
 from tap_grid.natural_key import (
     KEYLESS,
     PREFIX_INDEX_CHARS,

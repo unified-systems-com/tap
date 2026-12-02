@@ -146,7 +146,9 @@ def test_the_same_database_recording_a_pre_reset_name_is_refused() -> None:
     from django.db.migrations.recorder import MigrationRecorder
 
     recorder = MigrationRecorder(connection)
-    recorder.record_unapplied("tap_grid", schema_floor.BASELINE)
+    for app, name in list(recorder.applied_migrations()):
+        if app == "tap_grid":  # the baseline and any migration after it
+            recorder.record_unapplied(app, name)
     recorder.record_applied("tap_grid", "0001_initial")
     with pytest.raises(schema_floor.SchemaFloorRefused, match=r"tap_grid \(1 recorded: 0001_initial\)"):
         schema_floor.check_schema_floor()
