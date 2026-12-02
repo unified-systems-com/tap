@@ -294,7 +294,7 @@ jobs:
       # restated a version the lock owns (it had drifted to 4.23.0 vs 4.26.0) and
       # verified no bytes (tap#507, SonarCloud S8541). No Actions cache: this lane
       # feeds a signing job, so it restores nothing another run wrote.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: false
       - name: Sync the SBOM tooling's locked dependency group
