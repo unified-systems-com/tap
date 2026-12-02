@@ -411,7 +411,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no cache_page or per-site cache).",
         OPTOUT_RID,
         count=2,
-        digest="5a76288b424e787e03c98813cd19184d10786164944334b80230321b3d5ec76a",
+        digest="6374ef7258c7325aad1f1fcf4c127f75dcc72e09082cd6c0bfa75e5773556e8e",
     ),
     Disposition(
         "django/utils/cache.py::_generate_cache_header_key",
@@ -431,7 +431,7 @@ FIPS_OPT_OUTS: tuple[Disposition, ...] = (
         "Unreached today (no {% cache %} tag).",
         OPTOUT_RID,
         count=1,
-        digest="12dbe3fec24f106b66a69a4a0e9bf2530ce7dafbb4878a0a461a3f36bbe20812",
+        digest="ccbf8972e160acd88b6d8a11ae3a6a9177cb071a2136ee4e714f523a86536759",
     ),
     Disposition(
         "django/core/cache/backends/filebased.py::FileBasedCache._key_to_file",
