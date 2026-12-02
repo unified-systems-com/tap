@@ -406,14 +406,16 @@ class TestCompiledQueryCheck:
         live = read_scope.node_relation(self._live(), None, db_alias="default").values("pk")
         tombstoned = Entity.objects.filter(deleted_at__isnull=False).values("pk")
         with pytest.raises(SearchExecutionError, match="spine alias"):
-            list(live.union(tombstoned))
+            # `.order_by()` on the COMBINED query clears Entity's Meta ordering: from Django 6.1 a
+            # union applies it and refuses an ORDER BY on a column its values() branches don't select.
+            list(live.union(tombstoned).order_by())
 
     def test_a_scoped_union_passes(self) -> None:
         from tap_grid.gryphon import read_scope
 
         first = read_scope.node_relation(self._live(), None, db_alias="default").values("pk")
         second = read_scope.node_relation(self._live(), None, db_alias="default").values("pk")
-        assert list(first.union(second)) is not None
+        assert list(first.union(second).order_by()) is not None
 
     def test_values_and_iterator_paths_are_checked(self) -> None:
         from tap_grid.gryphon import read_scope

@@ -175,6 +175,35 @@ ACCOUNT_SURFACE: Final[dict[str, Disposition]] = {
         "login-by-code is not enabled (ACCOUNT_LOGIN_BY_CODE_ENABLED is off) yet allauth "
         "mounts the confirm step unconditionally",
     ),
+    "account_request_reauthentication_code": Disposition(
+        CLOSED,
+        "reauthentication by emailed code (allauth 65.23): the same purpose as "
+        "account_reauthenticate, unlocking sensitive account views that are all closed, and "
+        "TAP sends no email",
+    ),
+    "account_confirm_reauthentication_code": Disposition(
+        CLOSED, "confirm step of the closed reauthentication-by-code flow (allauth 65.23)"
+    ),
+}
+
+#: Provider routes BEYOND the derived ``{<id>_login, <id>_callback}`` contract, each ruled by name.
+#: allauth 65.23 mounts OpenID Connect logout under every openid_connect app: RP-initiated logout,
+#: its return, and back-channel logout. TAP ends a session at ``account_logout`` and has never ruled
+#: that an IdP may end one, so all three stay closed until it does.
+PROVIDER_EXTRA_SURFACE: Final[dict[str, Disposition]] = {
+    "openid_connect_logout": Disposition(
+        CLOSED,
+        "RP-initiated OIDC logout (allauth 65.23); TAP's logout is account_logout, and sending the "
+        "user on to the IdP's end_session endpoint is a feature nobody has ruled on",
+    ),
+    "openid_connect_logout_callback": Disposition(
+        CLOSED, "return leg of the closed RP-initiated OIDC logout (allauth 65.23)"
+    ),
+    "openid_connect_backchannel_logout": Disposition(
+        CLOSED,
+        "OIDC back-channel logout (allauth 65.23): an unauthenticated POST from the IdP that ends "
+        "sessions on a logout token. A new inbound authentication endpoint, closed until ruled",
+    ),
 }
 
 #: ``allauth.socialaccount.urls`` — mounted under ``3rdparty/``.
@@ -362,11 +391,12 @@ def provider_dispositions() -> dict[str, Disposition]:
     """
     from allauth.socialaccount import providers
 
-    return {
+    derived = {
         f"{cls.id}_{suffix}": Disposition(SERVE, f"{suffix} route of installed provider class '{cls.id}'")
         for cls in providers.registry.get_class_list()
         for suffix in ("login", "callback")
     }
+    return {**derived, **PROVIDER_EXTRA_SURFACE}
 
 
 def assert_allauth_apps_accounted() -> None:
