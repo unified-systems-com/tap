@@ -99,8 +99,8 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | req-tap-ami-imds | [IMDSv2 Only, Hop Limit Declared](#imdsv2-only-hop-limit-declared) | Proposed | `HttpTokens=required`; whether containers may reach IMDS is a declared choice |
 | req-tap-ami-kms | [Encrypted With The Customer's Key](#encrypted-with-the-customers-key) | Proposed | One customer-managed KMS key per installation for EBS, snapshots, logs, backups and S3 |
 | req-tap-ami-network | [Ingress, Egress And Strict Egress](#ingress-egress-and-strict-egress) | Proposed | 443 in, per-plugin declared egress out, a strict-egress mode with VPC endpoints only |
-| req-tap-ami-tls | [TLS Modes](#tls-modes) | Proposed | ACME HTTP-01, ACME DNS-01 (Route 53), customer-supplied, ACM exportable, Private CA, or behind the customer's terminator; one declared |
-| req-tap-ami-tls-edge | [The TLS Edge](#the-tls-edge) | Proposed | A buffering terminator in front of gunicorn, inside the crypto-BOM; FIPS cipher policy |
+| req-tap-ami-tls | [TLS Modes](#tls-modes) | Proposed | An internal ALB with an ACM certificate (recommended), or ACME HTTP-01, ACME DNS-01 (Route 53), customer-supplied, ACM exportable, Private CA, or the customer's terminator; one declared |
+| req-tap-ami-tls-edge | [The TLS Edge (`tap-nginx`)](#the-tls-edge-tap-nginx) | Proposed | `tap-nginx`, a buffering terminator in front of gunicorn, inside the crypto-BOM; FIPS cipher policy |
 | req-tap-ami-tls-renewal | [Renewal Is Watched](#renewal-is-watched) | Proposed | Renewal runs on a declared schedule; expiry is a metric with an alarm |
 | req-tap-ami-logs | [Structured Logs Leave The Box](#structured-logs-leave-the-box) | Proposed | JSON message objects on stdout/stderr; the engine ships them to a declared destination |
 | req-tap-ami-siem | [SIEM Ingestion](#siem-ingestion) | Proposed | CloudWatch subscription, OpenTelemetry, syslog or Splunk HEC; reserved signals are routable fields |
@@ -115,7 +115,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | req-tap-ami-replacement | [Replacing The Instance](#replacing-the-instance) | Proposed | New instance, same data volume, same running release; recovery, resizing and OS succession, never an update road |
 | req-tap-ami-pg-major | [Postgres Major Upgrades](#postgres-major-upgrades) | Proposed | Detected and refused in place; dump and restore by a deliberate act |
 | req-tap-ami-fips | [FIPS On The Box](#fips-on-the-box) | Proposed | AL2023 FIPS mode on the host; TAP's own provider in the containers; a stated boundary per hop |
-| req-tap-ami-postgres | [Postgres On The Box](#postgres-on-the-box) | Proposed | Durable settings, derived connection budget, memory from the instance, locks per tap#1348 |
+| req-tap-ami-postgres | [Postgres On The Box](#postgres-on-the-box) | Proposed | Durable settings, derived connection budget, memory from the instance, no lock-table override after tap#1348 |
 | req-tap-ami-sizing | [Sizing And Vertical Scaling](#sizing-and-vertical-scaling) | Proposed | Measured presets; resize by stop, change type, start |
 | req-tap-ami-failure-model | [The Single-Host Failure Model](#the-single-host-failure-model) | Proposed | Named failures, stated RPO and RTO, automatic recovery where AWS offers it |
 | req-tap-ami-support-bundle | [Support Bundles](#support-bundles) | Proposed | An allow-listed document collects a redacted bundle into the customer's S3 |
@@ -177,7 +177,7 @@ Status: `Proposed`
 
 TAP code runs on the box only inside the published images: the release's product image (`tap-web`
 plus the record's plugins), `tap-db`, and the TLS edge image if
-[`req-tap-ami-tls-edge`](#the-tls-edge) settles on one. The AMI build never runs `pip`, `uv` or a
+[`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx) settles on one. The AMI build never runs `pip`, `uv` or a
 plugin install on the host, and the host has no Python environment holding TAP.
 
 Three properties ride on this, and a host install would lose each one:
@@ -230,7 +230,7 @@ named ways and no others:
 | No restart policy | Restart on failure for every service, and the whole stack under one systemd unit ordered after the data volume's mount and the engine |
 | Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`); `/run/tap-gunicorn` stays a tmpfs as it is today |
 | No logging section | The declared log driver ([`req-tap-ami-logs`](#structured-logs-leave-the-box)) |
-| `max_connections=150`, `max_locks_per_transaction=512` as literals | Derived on the box ([`req-tap-ami-postgres`](#postgres-on-the-box)) |
+| `max_connections=150`, `max_locks_per_transaction=512` as literals | `max_connections` derived on the box; no lock-table override after `tap#1348` ([`req-tap-ami-postgres`](#postgres-on-the-box)) |
 
 **The app containers.** The containers that run TAP's code against the database are the **app
 containers**. Today there is one, `web`, which runs gunicorn and the Steady Queue supervisor side by
@@ -681,7 +681,9 @@ Status: `Proposed`
 **Ingress.** The security group allows TCP 443 from the declared CIDRs or prefix lists, and TCP 80
 only when the TLS mode is ACME HTTP-01 (where port 80 answers the challenge and redirects everything
 else to HTTPS). Nothing else. The box can sit in a private subnet with no public address; then its
-hostname resolves in the customer's private DNS.
+hostname resolves in the customer's private DNS. In `external-terminator` mode the box's 443 is open
+only to the terminator's security group (the template's ALB, or the customer's own), never to an
+address range of users.
 
 **Egress.** Every outbound destination has a declared reason. The box's own needs are fixed: the SSM,
 EC2 messages, SSM messages, CloudWatch Logs, CloudWatch, KMS, S3, STS and Secrets Manager endpoints
@@ -738,7 +740,7 @@ fallback that would teach users to click through a warning.
 | `customer-supplied` | The customer puts a certificate and key in AWS Secrets Manager under a declared name; `TAP-InstallCertificate` installs it | The customer's, by updating the secret and running the document | Nothing from the box | Enterprise PKI, wildcard certificates, any CA |
 | `acm-exportable` | An ACM public certificate requested as exportable; `TAP-InstallCertificate` calls `ExportCertificate` with a passphrase it generates and discards, and installs the result | ACM renews ahead of expiry; an EventBridge rule on the renewal event runs `TAP-InstallCertificate` | The certificate's ARN; `acm:ExportCertificate` on it | Customers who want ACM to own validation and renewal |
 | `private-ca` | A private certificate issued through ACM by AWS Private CA, exported the same way | As `acm-exportable` | A Private CA the customer runs | No public DNS at all; internal-only names; GovCloud enclaves |
-| `external-terminator` | The customer's own load balancer or proxy terminates TLS and forwards to the box over a declared backend hop | Theirs | The terminator's address range, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.backend` | Customers who already front everything with their own load balancer |
+| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an internal ALB the template creates with an ACM certificate (`tls.terminator: template-alb`), or the customer's own (`customer`) | ACM's, on the ALB, for `template-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`template-alb`), and customers who already front everything with their own load balancer |
 
 The brief that commissioned this spec assumed ACM certificates cannot reach an instance without an
 ALB, NLB or CloudFront. That was true until 2025-06-17. ACM now issues **exportable** public
@@ -749,18 +751,48 @@ Nitro Enclaves remains the other road to an ACM key on an instance, but it rewri
 Apache configuration and does not fit a terminator that runs in a container. Sources are in
 Development.
 
+**The recommended way in: an internal ALB (ruled 2026-12-02).** For a box on an internal VPC, the
+template creates an internal-scheme ALB in two of the customer's subnets, with an HTTPS listener
+holding an ACM certificate: a public certificate validated by one DNS record under a domain the
+customer controls, or one issued by the customer's AWS Private CA. Nothing is exported and nothing is
+installed on the box; ACM renews the certificate on the ALB. The hostname's alias to the ALB lives in a
+Route 53 private hosted zone attached to the VPC, so it resolves only inside it. The listener uses an
+ALB FIPS security policy when `fips` is declared, which terminates TLS in AWS-LC, AWS's FIPS 140-3
+validated module, in commercial regions and GovCloud. This is the industry's standard shape:
+GitLab's AWS guide, Atlassian's Data Center deployment and Mattermost's reference architecture all
+terminate at an ALB with an ACM certificate, and GitLab's chart notes that ACM certificates cannot be
+exported, so on AWS the load balancer holds them. A public certificate is logged in Certificate
+Transparency, so its name is public; a buyer for whom that is unacceptable uses Private CA. The
+on-box modes above remain for a box with no ALB, including one launched from the website with no
+template.
+
 **The backend hop in `external-terminator`.** The customer's terminator still has to reach the box,
 and that hop carries sessions, passkey ceremonies and the forwarded headers TAP trusts. Its protection
 is declared, `tls.backend`, with no default:
 
 - `tls`: the box's edge serves HTTPS on the backend port with a certificate from one of the other
-  modes, and the terminator re-encrypts to it. This is the recommendation.
+  modes, and the terminator re-encrypts to it.
+- `tls-self-issued`: `tap-nginx` serves HTTPS on the backend port with a key and certificate it mints
+  for itself, re-minted at every start into `tls/`, and the terminator re-encrypts to it. No PKI, no
+  renewal, nothing for anyone to trust: an ALB does not validate the certificates of its HTTPS
+  targets, so it accepts this one. No browser ever sees it, so it is not the self-signed fallback the
+  TLS rule forbids. It is accepted only with `tls.terminator: template-alb`; a customer terminator
+  that validates its targets needs `tls`. This is the recommendation for `template-alb`
+  (Keycloak's "re-encrypt" shape; the plain-HTTP shape below is its "edge").
 - `plaintext-in-vpc`: the hop is plain HTTP. It is accepted only when ingress is limited to the
   terminator's security group (not an address range), and the usage instructions and the boundary
   package state that the hop's confidentiality and integrity rest on the VPC
   ([`req-tap-ami-boundary`](#authorization-boundary-documentation)).
 
-**No public DNS.** A box with no public name uses `private-ca`, `customer-supplied`, or
+**The ALB's health check.** An ALB target health check needs an unauthenticated path that returns
+200. `tap-nginx` answers a fixed path itself, from its own configuration, and never forwards it to
+TAP, so TAP gains no unauthenticated route ([`req-tap-health-exposure`](spec-tap-health-v0.md#tiered-exposure-and-projections)).
+It says only that `tap-nginx` is up. TAP's own health stays the host probe's
+([`req-tap-ami-health-metrics`](#health-metrics-and-alarms)). With one target, an ALB whose target is
+unhealthy fails open and routes to it anyway, so nothing more is needed.
+
+**No public DNS.** A box with no public name uses `template-alb` with a public name in a private
+zone or a Private CA certificate, `private-ca`, `customer-supplied`, or
 `acme-dns-01-route53` with a public zone that holds only the TXT record. A box reachable only through
 port forwarding is a diagnostic road, not a TLS mode ([`req-tap-ami-access`](#ssm-only-no-ssh)).
 
@@ -778,13 +810,16 @@ build PR, and as a new dependency it needs approval by name there.
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-tls-1 | Mode Required | Proposed | A declaration without `tls.mode`, or with a mode whose parameters are incomplete, is refused, naming what is missing. | |
 | req-tap-ami-tls-2 | No Plain HTTP Service | Proposed | TAP is not reachable over plain HTTP, except on the backend port of an `external-terminator` box declared `plaintext-in-vpc`; port 80, when open, answers only ACME challenges and redirects. | |
-| req-tap-ami-tls-7 | Backend Hop Declared | Proposed | An `external-terminator` declaration without `tls.backend` is refused; with `plaintext-in-vpc`, the backend port's ingress names only the terminator's security group, and an address-range rule is refused. | |
+| req-tap-ami-tls-7 | Backend Hop Declared | Proposed | An `external-terminator` declaration without `tls.terminator` or `tls.backend` is refused; with `plaintext-in-vpc`, the backend port's ingress names only the terminator's security group, and an address-range rule is refused. | |
+| req-tap-ami-tls-8 | Self-Issued Only Behind The ALB | Proposed | `tls.backend: tls-self-issued` is refused unless `tls.terminator` is `template-alb`; with it, the box's 443 accepts connections only from the ALB's security group, and the backend certificate changes at every `tap-nginx` start. | |
+| req-tap-ami-tls-9 | Health Path Stays In nginx | Proposed | The ALB's health-check path is answered by `tap-nginx` with 200 while it runs, reaches no TAP process, and returns nothing about TAP. | Keeps `req-tap-health-exposure-4` intact |
+| req-tap-ami-tls-10 | Template ALB End To End | Proposed | A box launched by the template with `template-alb` serves the declared hostname through the internal ALB with its ACM certificate, which a stock browser trusts with no root installed, and a passkey enrols on it. | The X1 target of the build |
 | req-tap-ami-tls-3 | Each Mode End To End | Proposed | For each mode, a box launched in CI serves a certificate for the declared hostname that a stock client trusts (the private CA's root installed for `private-ca`). | One case per mode; `acme-*` against a staging CA |
 | req-tap-ami-tls-4 | Export Passphrase Ephemeral | Proposed | In the ACM modes, the export passphrase is generated per export and is not present on disk or in any log after the key is installed. | |
 | req-tap-ami-tls-5 | Key Not Readable By TAP | Proposed | The TLS private key is readable by the terminator only; the `web` container has no mount that contains it. | |
 | req-tap-ami-tls-6 | Trusted Proxy Derived | Proposed | `TAP_SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`, `ALLOWED_HOSTS` and `TAP_PASSKEY_ORIGIN` are derived from the declaration's `hostname` and mode, and gunicorn trusts forwarded headers only from the terminator. | The one-source-of-truth fix tap#503 asks for |
 
-### The TLS Edge
+### The TLS Edge (`tap-nginx`)
 ----
 RID: `req-tap-ami-tls-edge`
 
@@ -794,7 +829,16 @@ gunicorn's sync workers handle one request at a time, which is what makes TAP's 
 derivation ([`req-tap-serving-server`](spec-tap-serving.md#the-production-server)). It is also why
 gunicorn should not face the network directly: a slow client holds a worker for as long as it likes.
 So TLS terminates in a **buffering edge** in front of gunicorn on the box, which also enforces the
-request size and header time limits, sets HSTS, and redirects HTTP.
+request size and header time limits, sets HSTS, and redirects HTTP. The edge is the `tap-nginx`
+container (named `tap-edge` until 2026-12-02).
+
+**Behind an ALB the edge stays (ruled 2026-12-02).** An ALB routes on host and path, so it reads a
+request's headers before it opens anything to a target; whether it buffers a slow request body is not
+documented by AWS. `tap-nginx` buffers the whole request by default. It also serves the maintenance
+page while an update has the app containers stopped (an ALB with no healthy target answers 502), is
+the HTTPS endpoint the ALB re-encrypts to, answers the ALB's health check, and keeps one shape for boxes
+with and without an ALB. `req-tap-ami-tls-edge-3` is run through the ALB with and without `tap-nginx`,
+and the result recorded in Development, so the slow-body question is settled by measurement.
 
 The edge is a crypto provider, so it falls under the FIPS standing filter: every provider that can
 execute in the artifact is the validated module, a validated equivalent, proven unreached, or
@@ -826,7 +870,7 @@ were accepted, and both nginx processes mapped `fips.so`. So the edge inherits `
 word for word: covered by the pinned provider's certificate (CMVP #5586 at 3.5.9), or "not
 CMVP-validated as shipped" whenever the pin moves to an uncertified version (D17).
 
-The edge image is `tap-edge`, built from the same digest-pinned Wolfi base, the same `ossl-builder`
+The edge image is `tap-nginx`, built from the same digest-pinned Wolfi base, the same `ossl-builder`
 stage (`docker/build-openssl-fips.sh`) and the same activation script
 (`docker/activate-fips-system-wide.sh`) as `tap-web`, with nginx and the ACME client added and nothing
 else: no Python, no TAP code.
@@ -840,9 +884,9 @@ only when `fips` is declared, and the policy printed by `TAP-Status`.
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-tls-edge-1 | Gunicorn Not Exposed | Proposed | gunicorn's port is reachable only from the edge. | |
 | req-tap-ami-tls-edge-2 | Provider Accounted | Proposed | The edge's crypto provider appears in the box's crypto inventory with its validation status, and in FIPS mode a non-approved suite offered by a client is refused. | Executes a handshake and observes the refusal, per `spec-fips.md` |
-| req-tap-ami-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second does not hold a gunicorn worker. | |
+| req-tap-ami-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second, and one that sends a request body one byte per second, does not hold a gunicorn worker. | Run direct and through the ALB, with and without `tap-nginx`; record all four |
 | req-tap-ami-tls-edge-4 | HSTS And Redirect | Proposed | Responses carry HSTS, and a plain HTTP request is redirected to HTTPS. | |
-| req-tap-ami-tls-edge-5 | Edge Built Like Web | Proposed | `tap-edge` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
+| req-tap-ami-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
 
 ### Renewal Is Watched
 ----
@@ -852,11 +896,12 @@ Status: `Proposed`
 
 Every mode has a renewal path (the table in [`req-tap-ami-tls`](#tls-modes)) and every mode is watched
 the same way: a host probe reads the certificate actually served at the declared hostname and
-publishes its days to expiry as a metric. In `external-terminator` that is the customer's
-terminator's certificate, reached through the terminator. The probe also reads the box's own edge
-certificate wherever the box serves TLS, which includes an `external-terminator` box declared
-`tls.backend: tls`. A `plaintext-in-vpc` backend has no certificate on the box, and the probe checks
-only that the backend port answers. An alarm fires when it falls below a declared threshold, and a second alarm
+publishes its days to expiry as a metric. In `external-terminator` that is the terminator's
+certificate (the ALB's ACM certificate for `template-alb`), reached through the terminator. The probe
+also reads the box's own edge certificate wherever the box serves TLS, which includes an
+`external-terminator` box declared `tls.backend: tls`. A `plaintext-in-vpc` backend has no certificate
+on the box, and a `tls-self-issued` one is re-minted at every start and checked by no one, so for both
+the probe checks only that the backend port answers. An alarm fires when it falls below a declared threshold, and a second alarm
 fires when a renewal attempt fails. The threshold and the renewal schedule are declared values; they
 depend on the issuing CA's lifetime, which is moving (45-day Let's Encrypt certificates by 2028, 198
 days for ACM exportable certificates), and are [open decision D7](#open-decisions).
@@ -1246,7 +1291,7 @@ artifacts:
 - the `tap-db` digest the release was tested with, and the range of `tap-db` images it supports: one
   Postgres major and an oldest `tap-db` release, because `db` is updated on its own
   ([`req-tap-ami-db-update`](#updating-the-database-container));
-- the `tap-edge` image digest ([`req-tap-ami-tls-edge`](#the-tls-edge));
+- the `tap-nginx` image digest ([`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx));
 - one AMI per region and partition, carrying those images.
 
 A core bump and a plugin bump are the same act: a new product image digest, a new product release.
@@ -1553,7 +1598,9 @@ certificate numbers are to be confirmed on the CMVP site before any document quo
 
 | Hop | Crypto | Covered by |
 | --- | --- | --- |
-| Browser to edge | TLS | The edge's module ([`req-tap-ami-tls-edge`](#the-tls-edge), D2) |
+| Browser to edge | TLS | The edge's module ([`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx), D2) |
+| Browser to ALB (`template-alb`) | TLS | AWS-LC under the ALB's FIPS security policy; AWS's module, listed as outside TAP's |
+| ALB to `tap-nginx` (`tls-self-issued`) | TLS | The edge's module |
 | Edge to gunicorn, `web` to `db` | None; plain traffic inside the host's container network | Not crypto; stays inside one instance |
 | Plugin clients to the systems they collect from | TLS from inside `web` | TAP's provider and the crypto-BOM gate |
 | Host tools (AWS CLI) to AWS | TLS | AL2023's OpenSSL in FIPS mode |
@@ -1594,13 +1641,19 @@ Postgres runs in `tap-db` with its data directory on the data volume. On the box
   are computed at each start from the instance's memory, so a resize carries them along
   ([`req-tap-ami-sizing`](#sizing-and-vertical-scaling)). The formula's fractions are numbers, and
   per the standing rule they are [open decision D12](#open-decisions), to be set from measurement.
-- **The lock table.** Large GRIFT batches take one advisory lock per natural key and hold them all to
-  commit, which exhausts Postgres's shared lock table (`tap#1348`). The reference compose works around
-  it with `max_locks_per_transaction=512`. A core fix for `tap#1348` is being specified separately.
-  Until it lands, the box sets `max_locks_per_transaction` as a declared value with that issue as its
-  reason, and publishes lock-table use as a metric with an alarm
-  ([`req-tap-ami-health-metrics`](#health-metrics-and-alarms)), so the failure is seen before it
-  aborts an import. When the fix lands, the box's value returns to whatever that fix's spec says.
+- **The lock table.** Large GRIFT batches used to take one advisory lock per natural key and hold
+  them all to commit, which exhausted Postgres's shared lock table (`tap#1348`); the reference compose
+  worked around it with `max_locks_per_transaction=512`. The fix merged on 2026-12-02 (PR# 1476 - tap,
+  `c266bef9`): identity locks are now row claims on `tap_identity_lock`
+  ([`req-grid-entity-identity-lock`](../tap_grid/specs/spec-grid-import-grift.md), Implemented). A
+  142,200-row single-batch load imported at Postgres's own `max_locks_per_transaction` of 64 with no
+  exhaustion, and the importer's `pg_locks` peaked at 48 relation rows with no advisory rows
+  (measured by the make-it-fast session). So the box does not override `max_locks_per_transaction`,
+  and says so in `TAP-Status` as a deliberate choice, not an omission. It still publishes lock-table
+  use as a metric with an alarm ([`req-tap-ami-health-metrics`](#health-metrics-and-alarms)). The
+  development and CI compose files keep 512 for parallel test flushes, which is unrelated to the box.
+  A release that crosses this change is never rolled across: every writer on the old code stops
+  before a writer on the new code starts, which `req-tap-ami-runtime-7` already guarantees.
 - **Role settings.** The search role's `temp_file_limit` is a superuser-only parameter that boot pins
   with `ALTER ROLE … SET` (`tap/settings.py:671`, `tap_grid/search_role.py`). On the box Postgres's
   superuser is the installation's own, so this works as it does today.
@@ -1837,6 +1890,7 @@ template creates, computed from the AWS Price List API at release time, not from
 - CloudWatch Logs ingestion and storage at a measured log volume per preset, custom metrics and
   alarms;
 - the S3 dump bucket, with Object Lock's effect on retained versions;
+- the internal ALB for `template-alb` (hourly plus capacity units);
 - the KMS key; VPC interface endpoints in strict-egress mode, which are a noticeable share of a small
   box's cost;
 - by TLS mode: ACM exportable public certificates now carry no additional charge (they were priced
@@ -2098,17 +2152,17 @@ at all.
 | # | Decision | Recommendation | Failure impact |
 | --- | --- | --- | --- |
 | D1 | Ship the AMI with no SSH daemon at all, or with `sshd` installed, keyless and closed by the security group, if Marketplace's scan requires it | Run "Test this version" on an SSH-less build first. If it passes, no `sshd`. If not, `sshd` with no keys, password auth off, bound to the scan path, and the security group closed | If the scan needs SSH and the design assumed none, the listing is blocked at submission; if `sshd` ships unnecessarily, it is an attack surface with nothing using it |
-| D2 | Ruled 2026-12-02: TLS terminates in `tap-edge`, open-source nginx on the pinned Wolfi base with TAP's FIPS provider (verified by probe), with a shell ACME client inside it; the specific client is approved by name in the build PR | Ruled | — |
+| D2 | Ruled 2026-12-02: TLS terminates in `tap-nginx`, open-source nginx on the pinned Wolfi base with TAP's FIPS provider (verified by probe), with a shell ACME client inside it; the specific client is approved by name in the build PR | Ruled | — |
 | D3 | Whether containers may reach IMDS (hop limit 1 or 2) | Declared per box, no default; the listing's template asks. Recommend `denied` unless the record has a component that needs ambient AWS identity (an AWS secret source or an AWS collector), and say in the usage instructions that `allowed` gives every process in `web` the instance role | `allowed` by habit hands the instance role to any code in `web`; `denied` by habit breaks AWS collectors and the Secrets Manager source at first preflight |
 | D4 | Ruled 2026-12-01: TAP updates by replacing containers in place, `web` and `db` separately; `updates.tap_road` is `pull` or `bundle`, declared per box with no default; instance replacement is recovery, not an update road | Ruled | — |
 | D5 | Where release signatures are verified | In TAP's release pipeline before the AMI is baked, and on the box for in-place roads with `gh attestation verify --bundle --custom-trusted-root --signer-workflow`, which puts `gh` (a Go binary and crypto provider) on the host | Verifying only in the pipeline leaves in-place updates trusting a digest alone; adding `gh` adds an unvalidated provider to the FIPS inventory |
 | D6 | Whether the AMI carries a syslog daemon (the runtime itself is ruled: the Compose plugin under one systemd unit, 2026-12-01) | No syslog daemon unless a buyer needs the syslog route | A daemon nobody uses is attack surface and patch load; without one, the syslog route has nothing on the host to forward through |
-| D7 | Every operational number: log retention, alarm thresholds and periods, probe interval, certificate renewal lead and alert threshold, dropped-log buffer, update health-gate time, replacement hold time | Each a required declaration field; the template offers values you approve, each with its failure impact written beside it in the usage instructions | A silent default is exactly what the standing rule forbids; a missing threshold means an alarm that never fires or always fires |
+| D7 | Every operational number: log retention, alarm thresholds and periods, probe interval, certificate renewal lead and alert threshold, dropped-log buffer, update health-gate time, replacement hold time, the validity of `tap-nginx`'s self-issued backend certificate | Each a required declaration field; the template offers values you approve, each with its failure impact written beside it in the usage instructions | A silent default is exactly what the standing rule forbids; a missing threshold means an alarm that never fires or always fires |
 | D8 | AWS Backup or DLM for Layer 1 | AWS Backup (one plan for snapshots, vault lock, cross-account copy, restore testing in commercial regions), plus a DLM policy only if the `CHECKPOINT` pre-script proves worth it | DLM alone loses Vault Lock and restore testing; AWS Backup alone has no Linux pre-script, which only costs recovery time |
 | D9 | AL2023 patch baseline and AMI refresh cadence | The default AL2023 baseline inside the window; a new AMI on every product release and on every Marketplace scan finding, and no fixed calendar cadence until a buyer requires one | Too slow, and Marketplace restricts the version; too fast, and untested OS changes reach customers |
 | D10 | FIPS host mode: a separate FIPS AMI, or a first-boot switch that reboots | A separate FIPS AMI per release, built and tested in FIPS mode, pinned to the 6.1 kernel line until AWS lifts the 6.12 note | A first-boot switch ships an untested combination and adds a reboot to first launch |
 | D11 | Bridge networking or host networking for the containers | Bridge, until a measurement on a preset shows the NAT cost matters; host networking requires binding Postgres and gunicorn to loopback explicitly, and is refused under `imds.containers: denied` (`req-tap-ami-imds-4`) | Host networking adopted on an unmeasured claim risks exposing Postgres on the instance address by one wrong bind, and hands the instance role to every container whatever the hop limit |
-| D12 | The Postgres memory formula and `max_locks_per_transaction` until `tap#1348`'s fix lands | Fractions set from a measured run per preset; keep 512 for the lock setting, as the reference compose does, with `tap#1348` as its reason and the lock-table alarm watching it | Wrong fractions cause swapping or an idle cache; too low a lock setting aborts large imports, too high a one costs shared memory on small presets |
+| D12 | The Postgres memory formula (the lock setting is settled: `tap#1348`'s fix merged 2026-12-02, and the box no longer overrides `max_locks_per_transaction`) | Fractions set from a measured run per preset; the lock-table alarm stays | Wrong fractions cause swapping or an idle cache |
 | D13 | Instance families, architectures and the number of presets | x86_64 first (FIPS and GovCloud coverage are simplest to state there), two presets, each measured; arm64 later | Too many presets multiplies the measurement and test matrix; arm64 first risks a FIPS or GovCloud gap found late |
 | D14 | The RPO and RTO the listing promises | Promise only what restore tests measure, per preset; recommend a Layer 1 cadence that gives an RPO you are willing to state | A promised RTO without a measurement is a claim a buyer's assessor will test |
 | D15 | Pricing: free or BYOL with a support offer, hourly, or a contract | Free or BYOL with a professional-services listing, which needs no metering code; any metering later goes in a plugin, never core | Hourly pricing needs a metering call from the box, which is a transport and has to live outside core |
