@@ -410,9 +410,17 @@ credential for the first admin, would be copied into systems many people read.
 
 On the box the initializer issues **no** link on its own. The first admin's link is minted by the
 allow-listed `TAP-EnrollFirstAdmin` SSM document, which runs `manage.py enroll_admin --email <declared
-first_admin> --print-token` inside `web` and returns the link only in that command's output. The
-document is configured so its output is not written to S3 or CloudWatch Logs. Whoever may run it is
-decided by IAM ([`req-tap-ami-iam`](#narrow-roles)). The link still expires as it does today.
+first_admin>` inside `web` and writes the link into one Secrets Manager secret,
+`tap/<installation>/first-admin-link`, encrypted with the installation's key. The secret's resource
+policy lets only the operator role read it ([`req-tap-ami-iam`](#narrow-roles)).
+
+The link never appears in the command's output. Run Command keeps each invocation's standard output in
+its command history, readable through `GetCommandInvocation` by any principal with SSM read access,
+whether or not it may run the document. Turning off S3 and CloudWatch output does not remove that copy.
+So the document prints only the secret's name, and the operator reads the link with
+`GetSecretValue`. The box deletes the secret, with no recovery window, when the invitation is used or
+expires, whichever comes first. The link still expires as it does today. The instance profile gets
+create, put and delete rights on that one secret name and nothing else in Secrets Manager.
 
 This needs one change in core: a declared way to tell the initializer not to issue the link (the box
 sets it, every other host keeps today's behaviour). Today the only suppression is a named instance
@@ -428,7 +436,9 @@ refuses to change live ([`req-tap-ami-declaration`](#the-box-declaration)).
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-first-admin-1 | Not In The Log | Proposed | After first boot, no enrolment token appears in the container log, the journal, or any shipped log destination. | Search for the token's shape |
 | req-tap-ami-first-admin-2 | Minted On Request | Proposed | Running `TAP-EnrollFirstAdmin` returns one link, for the declared email, and the link enrols a passkey on the declared hostname. | |
-| req-tap-ami-first-admin-3 | Output Not Persisted | Proposed | The document's invocations write no output to S3 or CloudWatch Logs, whatever the account's Run Command output defaults are. | |
+| req-tap-ami-first-admin-3 | Not In Command Output | Proposed | After `TAP-EnrollFirstAdmin` runs, `GetCommandInvocation`'s standard output and error contain no part of the link, and no output is written to S3 or CloudWatch Logs whatever the account's Run Command defaults are. | |
+| req-tap-ami-first-admin-5 | Secret Removed | Proposed | Once the invitation is used, or its expiry passes, the `first-admin-link` secret no longer exists. | |
+| req-tap-ami-first-admin-6 | Read By Operator Only | Proposed | A principal other than the operator role is refused `GetSecretValue` on the `first-admin-link` secret. | Policy simulator |
 | req-tap-ami-first-admin-4 | Hostname Locked | Proposed | `TAP-ApplyDeclaration` refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
 
 ### SSM Only, No SSH
@@ -454,10 +464,15 @@ all through AWS Systems Manager:
   | `TAP-ApplyDeclaration` | [`req-tap-ami-declaration`](#the-box-declaration) | Yes |
   | `TAP-BackupNow` | [`req-tap-ami-backup`](#two-backup-layers) | Writes a backup |
   | `TAP-Update` | [`req-tap-ami-app-update`](#updating-tap-on-the-box), run by the update automation | Yes |
+  | `TAP-UpdateDatabase` | [`req-tap-ami-db-update`](#updating-the-database-container), run by the update automation | Yes |
+  | `TAP-OSUpgrade` | [`req-tap-ami-os-update`](#updating-the-host): move to a newer AL2023 release version the release index lists | Yes |
+  | `TAP-GrowVolume` | [`req-tap-ami-sizing`](#sizing-and-vertical-scaling): grow the data volume's filesystem after an EBS resize | Yes |
   | `TAP-InstallCertificate` | [`req-tap-ami-tls`](#tls-modes) | Yes |
   | `TAP-Restart` | Restart the stack through its systemd unit | Yes |
 
-  Each document's parameters are typed and pattern-checked; none accepts a free-form command.
+  Each document's parameters are typed and pattern-checked; none accepts a free-form command. The
+  table is the complete set: a requirement that needs another document adds it here, and the IAM grant
+  is generated from this table.
 - **Session Manager for a person who needs a shell.** Break-glass only, granted to a separate role,
   logged to an encrypted S3 bucket or CloudWatch log group with KMS session encryption. A custom
   session document can narrow a session to fixed commands. Port-forwarding sessions are not logged by
@@ -478,6 +493,7 @@ settled with the "Test this version" scan before anything else is built on it.
 | req-tap-ami-access-2 | Arbitrary Commands Refused | Proposed | Every role the template creates is denied `ssm:SendCommand` with `AWS-RunShellScript` against the box. | IAM policy simulator in CI |
 | req-tap-ami-access-3 | Typed Parameters | Proposed | Every TAP document's parameters carry an `allowedPattern` or `allowedValues`; a parameter containing a shell metacharacter is rejected before the script runs. | |
 | req-tap-ami-access-4 | Sessions Logged | Proposed | A Session Manager shell session's transcript lands in the declared encrypted destination. | Needs `screen` on the box |
+| req-tap-ami-access-5 | Table Is The Grant | Proposed | The documents the template installs, and the ARNs in its `ssm:SendCommand` grants, are exactly the documents in this table. | A test compares the template with the table |
 
 ### Narrow Roles
 ----
@@ -489,7 +505,7 @@ The template creates four principals, each scoped by the box's tags and its inst
 
 | Principal | Holds | Never holds |
 | --- | --- | --- |
-| **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names |
+| **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names |
 | **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents | Interactive access |
 | **Operator role** | Run the TAP documents; start Session Manager on the break-glass document; read logs, metrics and backup state | IAM and KMS policy changes |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
@@ -566,7 +582,7 @@ at launch with the installation's key.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-kms-1 | Everything Keyed | Proposed | After launch, every EBS volume, snapshot, log group, backup object and vault the template made reports the installation's key. | AWS Config rule or a CI check |
-| req-tap-ami-kms-2 | Key Policy Narrow | Proposed | The key policy lets the instance profile use the key only through EBS, Logs, S3 and SSM, by `kms:ViaService`. | |
+| req-tap-ami-kms-2 | Key Policy Narrow | Proposed | The key policy lets the instance profile use the key only through EBS, Logs, S3, SSM and Secrets Manager, by `kms:ViaService`. | |
 
 ### Ingress, Egress And Strict Egress
 ----
@@ -633,7 +649,7 @@ fallback that would teach users to click through a warning.
 | `customer-supplied` | The customer puts a certificate and key in AWS Secrets Manager under a declared name; `TAP-InstallCertificate` installs it | The customer's, by updating the secret and running the document | Nothing from the box | Enterprise PKI, wildcard certificates, any CA |
 | `acm-exportable` | An ACM public certificate requested as exportable; `TAP-InstallCertificate` calls `ExportCertificate` with a passphrase it generates and discards, and installs the result | ACM renews ahead of expiry; an EventBridge rule on the renewal event runs `TAP-InstallCertificate` | The certificate's ARN; `acm:ExportCertificate` on it | Customers who want ACM to own validation and renewal |
 | `private-ca` | A private certificate issued through ACM by AWS Private CA, exported the same way | As `acm-exportable` | A Private CA the customer runs | No public DNS at all; internal-only names; GovCloud enclaves |
-| `external-terminator` | The customer's own load balancer or proxy terminates TLS and forwards to the box | Theirs | The terminator's address range, which becomes the only allowed ingress and the only trusted proxy | Customers who already front everything with their own load balancer |
+| `external-terminator` | The customer's own load balancer or proxy terminates TLS and forwards to the box over a declared backend hop | Theirs | The terminator's address range, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.backend` | Customers who already front everything with their own load balancer |
 
 The brief that commissioned this spec assumed ACM certificates cannot reach an instance without an
 ALB, NLB or CloudFront. That was true until 2025-06-17. ACM now issues **exportable** public
@@ -643,6 +659,17 @@ certificates are not renewed onto the instance: ACM renews, and the box must exp
 Nitro Enclaves remains the other road to an ACM key on an instance, but it rewrites a host nginx or
 Apache configuration and does not fit a terminator that runs in a container. Sources are in
 Development.
+
+**The backend hop in `external-terminator`.** The customer's terminator still has to reach the box,
+and that hop carries sessions, passkey ceremonies and the forwarded headers TAP trusts. Its protection
+is declared, `tls.backend`, with no default:
+
+- `tls`: the box's edge serves HTTPS on the backend port with a certificate from one of the other
+  modes, and the terminator re-encrypts to it. This is the recommendation.
+- `plaintext-in-vpc`: the hop is plain HTTP. It is accepted only when ingress is limited to the
+  terminator's security group (not an address range), and the usage instructions and the boundary
+  package state that the hop's confidentiality and integrity rest on the VPC
+  ([`req-tap-ami-boundary`](#authorization-boundary-documentation)).
 
 **No public DNS.** A box with no public name uses `private-ca`, `customer-supplied`, or
 `acme-dns-01-route53` with a public zone that holds only the TXT record. A box reachable only through
@@ -659,7 +686,8 @@ box ships is part of [open decision D2](#open-decisions); it is a new dependency
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-tls-1 | Mode Required | Proposed | A declaration without `tls.mode`, or with a mode whose parameters are incomplete, is refused, naming what is missing. | |
-| req-tap-ami-tls-2 | No Plain HTTP Service | Proposed | In every mode except `external-terminator`, TAP is not reachable over plain HTTP; port 80, when open, answers only ACME challenges and redirects. | |
+| req-tap-ami-tls-2 | No Plain HTTP Service | Proposed | TAP is not reachable over plain HTTP, except on the backend port of an `external-terminator` box declared `plaintext-in-vpc`; port 80, when open, answers only ACME challenges and redirects. | |
+| req-tap-ami-tls-7 | Backend Hop Declared | Proposed | An `external-terminator` declaration without `tls.backend` is refused; with `plaintext-in-vpc`, the backend port's ingress names only the terminator's security group, and an address-range rule is refused. | |
 | req-tap-ami-tls-3 | Each Mode End To End | Proposed | For each mode, a box launched in CI serves a certificate for the declared hostname that a stock client trusts (the private CA's root installed for `private-ca`). | One case per mode; `acme-*` against a staging CA |
 | req-tap-ami-tls-4 | Export Passphrase Ephemeral | Proposed | In the ACM modes, the export passphrase is generated per export and is not present on disk or in any log after the key is installed. | |
 | req-tap-ami-tls-5 | Key Not Readable By TAP | Proposed | The TLS private key is readable by the terminator only; the `web` container has no mount that contains it. | |
@@ -901,7 +929,9 @@ as secret-bearing everywhere it is copied.
 **Layer 2: an application-consistent dump to the customer's S3.** On a declared cadence, the
 `TAP-BackupNow` document produces the full-backup archive of
 [`spec-tap-backup.md`](spec-tap-backup.md) (`create`, with the forensic default and a reason) into
-`staging/`, and a host tool uploads it and its `.digest` to the declared bucket with SSE-KMS. Until the
+`staging/`, and a host tool uploads it and its `.digest` to the declared bucket with SSE-KMS, each
+under a new key and with a conditional write (`If-None-Match: *`), so an upload can never replace an
+existing object. The bucket must have versioning on; the template refuses a bucket without it. Until the
 backup command is built, the box runs the same primitive the archive's database member uses
 (`pg_dump -Fc`, [`req-tap-backup-database`](spec-tap-backup.md#the-database)) and writes a manifest in
 the archive's shape. This layer survives a Postgres major-version change and a move to another
@@ -937,6 +967,7 @@ which core cannot do without a transport. See Conflicts.
 | req-tap-ami-backup-3 | No Secrets In The Dump | Proposed | A scheduled dump contains no secret value; the backup spec's leak gate runs on it. | `req-tap-backup-secrets-1` |
 | req-tap-ami-backup-4 | Failure Is Loud | Proposed | A failed or missing scheduled snapshot or dump puts its alarm in ALARM within one declared period. | |
 | req-tap-ami-backup-5 | Files Carried | Proposed | A box restored from Layer 2 alone serves every file entity's bytes. | Depends on the backup spec adding the members |
+| req-tap-ami-backup-6 | No Overwrite | Proposed | An upload to an existing Layer 2 key is refused by the conditional write, and the template refuses a bucket without versioning. | |
 
 ### Retention And Copies
 ----
@@ -995,6 +1026,21 @@ A backup is not called restorable until it has been restored ([`spec-tap-backup.
 5. Writes the result as a JSON record to the backup bucket, publishes a pass or fail metric, and
    terminates the scratch box and its volume, on pass or fail.
 
+**What Layer 2 can and cannot prove.** The instance profile writes Layer 2, so anything that acts as
+the instance profile can add an archive. With `imds.containers: allowed`
+([`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared)), that includes every process in `web`, so a
+compromised plugin could upload a forged newest archive with a matching `.digest`. Conditional writes
+and versioning stop it replacing or hiding a real archive. They do not stop it adding a forged one.
+Layer 1 is different: snapshots are taken by AWS Backup's own role, which the instance cannot act as
+(`req-tap-ami-iam-1`). So:
+
+- the restore test records which Layer 1 recovery point and which Layer 2 object version it restored,
+  and a Layer 2 pass never stands in for a Layer 1 pass;
+- a Layer 2 archive whose entity-type counts disagree with the Layer 1 recovery point taken nearest
+  to it fails the run;
+- the usage instructions say that under `allowed`, Layer 2 is authentic only as far as the processes
+  in `web` are trusted, which is one more reason the D3 recommendation is `denied`.
+
 In commercial regions the runbook can be driven by AWS Backup restore testing, which restores EBS and
 EC2 recovery points on a schedule and accepts a validation result through `PutRestoreValidationResult`.
 AWS Backup restore testing is not available in GovCloud, so there the same runbook runs from a State
@@ -1006,6 +1052,7 @@ Manager association. One runbook, two triggers.
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-restore-test-1 | Checks Recorded | Proposed | Each run writes a record naming the recovery point, the archive digest, each check and its result. | |
 | req-tap-ami-restore-test-2 | Catches A Bad Backup | Proposed | A recovery point whose volume has a truncated Postgres data file fails the run. | Seeded in CI |
+| req-tap-ami-restore-test-6 | Forged Archive Caught | Proposed | A newest Layer 2 archive whose entity-type counts disagree with the nearest Layer 1 recovery point fails the run, naming both. | Seeded in CI |
 | req-tap-ami-restore-test-3 | Acts On Nothing | Proposed | During a restore test, no collector or emitter runs and no outbound connection leaves the scratch box except to AWS endpoints. | |
 | req-tap-ami-restore-test-4 | Cleans Up | Proposed | No scratch instance or volume exists after a run, on pass or fail. | |
 | req-tap-ami-restore-test-5 | GovCloud Too | Proposed | The runbook passes in `us-gov-west-1` without AWS Backup restore testing. | |
@@ -1386,7 +1433,7 @@ The box scales **vertically** only:
 - **Compute**: stop the box, change the instance type, start it. Derived settings (Postgres memory,
   connection budget) follow at start; the gunicorn worker count is a declared value
   (`TAP_WEB_WORKERS`, `tap/serving.py`) because it is an input to the connection budget.
-- **Storage**: grow the data volume online (EBS elastic volumes) and grow the filesystem, through an
+- **Storage**: grow the data volume online (EBS elastic volumes) and grow the filesystem, through `TAP-GrowVolume`, an
   allow-listed document. gp3 IOPS and throughput change independently of size.
 
 Horizontal scale is the HA tier's (Future).
