@@ -22,6 +22,7 @@ from django.apps import apps
 from tap_plugin.grid_fixtures.models.pg_hub import PgHub
 from tap_plugin.grid_fixtures.models.pg_node import PgNode
 
+from tap_cares.runs import RunStatus
 from tap_grid import event_time
 from tap_grid.caller_context import CallerContext
 from tap_grid.dimension_map import DimensionWriteError, grid_derived_ids, settle, with_grid_derived
@@ -1056,14 +1057,15 @@ class TestOurRunsHaveNoEventTime:
         assert _four(batch.entity_id) == (None, None, None, None)
 
     def test_a_finished_collection_job_keeps_the_three_columns_and_tap_time_empty(self) -> None:
-        from tap_cares.models import CollectionJob, CollectionJobStatus
+        from tap_cares.models import CollectionJob
 
         job = CollectionJob.objects.create(name="event-time-39", description="", enqueued_at=_utc(2026, 11, 1))
         assert _four(job.entity_id) == (None, None, None, None)
-        job.status = CollectionJobStatus.SUCCESSFUL
+        job.status = RunStatus.COMPLETE
+        job.conclusion = "complete"  # a closed run carries its conclusion (req-tap-cares-run-conclusion-1)
         job.started_at = _utc(2026, 11, 1, 0, 1)
         job.finished_at = _utc(2026, 11, 1, 0, 9)
-        job.save(update_fields=["status", "started_at", "finished_at"])
+        job.save(update_fields=["status", "conclusion", "started_at", "finished_at"])
         job.save()  # and a whole-row save
         assert _four(job.entity_id) == (None, None, None, None)
 

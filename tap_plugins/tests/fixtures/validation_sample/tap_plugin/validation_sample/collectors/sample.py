@@ -8,10 +8,13 @@ complete plugin that declares one collector like a real one would.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import CollectorBase
+
+if TYPE_CHECKING:
+    from tap_cares.run_context import CollectionContext
 
 
 class SampleCollector(CollectorBase):
@@ -23,5 +26,7 @@ class SampleCollector(CollectorBase):
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
 
-    def run(self) -> None:
-        self.summary = "validation_sample no-op collector: nothing to collect."
+    def run(self, ctx: CollectionContext) -> None:
+        # It reads nothing, and says so: no scopes, and no listing surfaces (req-tap-cares-run-conclusion-2).
+        ctx.report.declare_no_scopes()
+        ctx.report.set_summary("validation_sample no-op collector: nothing to collect.")

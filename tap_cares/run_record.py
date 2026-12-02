@@ -251,12 +251,12 @@ OVERLAP_REFUSED = "overlap_refused"
 def occupying_statuses() -> tuple[str, ...]:
     """The one occupancy predicate (-concurrency-6): a job occupies capacity while non-terminal.
 
-    Admission and the scheduler's overlap count both read this. A collection job has no
-    deadline-abandoned state; the emission half of the rule lands with emitters (P4).
+    Admission and the scheduler's overlap count both read this. A collection job is a run
+    (req-tap-cares-run-collection-job), so it occupies capacity while `running`, queued or started.
     """
-    from tap_cares.models import CollectionJobStatus
+    from tap_cares.runs import RunStatus
 
-    return (CollectionJobStatus.READY.value, CollectionJobStatus.RUNNING.value)
+    return (RunStatus.RUNNING.value,)
 
 
 def live_emission_jobs() -> Any:
@@ -475,11 +475,13 @@ def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> A
     """The `observed_elsewhere` predicate for candidate derivation of one configuration's run.
 
     Given entity ids, it returns those whose `last_observed_batch_id` is a batch of another
-    configuration's successful collection job: a batch that job imported (its PRODUCED_BATCH edge)
+    configuration's `complete` collection job (`conclusion = complete` once the run report lands,
+    tap#1447 step 3): a batch that job imported (its PRODUCED_BATCH edge)
     or its lifecycle batch. The same successful-jobs rule the watermark will use
     (req-tap-cares-progressive-watermark-8). A batch no run is known for names no other series.
     """
-    from tap_cares.models import CollectionJob, CollectionJobStatus
+    from tap_cares.models import CollectionJob
+    from tap_cares.runs import RunConclusion, RunStatus
     from tap_grid.models import Edge, Entity
 
     this = uuid.UUID(str(run_configuration_id))
@@ -508,7 +510,10 @@ def observed_by_other_configurations(run_configuration_id: uuid.UUID | str) -> A
         jobs = {j for js in job_of_batch.values() for j in js}
         other = set(
             CollectionJob.objects.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
-                entity_id__in=jobs, status=CollectionJobStatus.SUCCESSFUL.value, run_configuration_id__isnull=False
+                entity_id__in=jobs,
+                status=RunStatus.COMPLETE.value,
+                conclusion=RunConclusion.COMPLETE.value,  # a good run (req-tap-cares-run-conclusion)
+                run_configuration_id__isnull=False,
             )
             .exclude(run_configuration_id=this)
             .values_list("entity_id", flat=True)
@@ -633,12 +638,13 @@ ACCOUNT_IDENTITY_KEY = "account_identity"
 
 
 def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
-    """The latest successful run of this run's series, other than it: same configuration, same secret_ref.
+    """The latest `complete` run of this run's series, other than it: same configuration, same secret_ref.
 
     The series is the run configuration, and within it the `secret_ref` its pinned revision named
     (req-tap-cares-runconfig-series-1, -3). None when there is none.
     """
-    from tap_cares.models import CollectionJob, CollectionJobStatus, RunConfiguration
+    from tap_cares.models import CollectionJob, RunConfiguration
+    from tap_cares.runs import RunConclusion, RunStatus
     from tap_grid.models import Edge
 
     this = (
@@ -658,7 +664,8 @@ def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
         list(
             CollectionJob.objects.filter(
                 entity_id__in=list(job_ids),
-                status=CollectionJobStatus.SUCCESSFUL.value,
+                status=RunStatus.COMPLETE.value,
+                conclusion=RunConclusion.COMPLETE.value,  # a good run (req-tap-cares-run-conclusion)
                 run_configuration_id=this[0],
                 run_configuration_history_id__isnull=False,
             )
@@ -674,7 +681,12 @@ def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
 
 
 class AccountMismatchError(RuntimeError):
-    """The account a credential reached is not the one this configuration's series observed."""
+    """The account a credential reached is not the one this configuration's series observed.
+
+    The run ends `misconfigured`, a core refusal like the emitter's (req-tap-cares-runconfig-credential-5).
+    """
+
+    failure_kind = "misconfigured"
 
 
 def previous_account_identity(config: Any) -> str | None:

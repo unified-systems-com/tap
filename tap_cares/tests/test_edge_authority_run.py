@@ -14,10 +14,11 @@ from typing import Any, ClassVar
 import pytest
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
-from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import NotConfigurable, diagnostics, report_summary, seed_test_configurations
 from tap_grid.grift import grift_import
 from tap_grid.models import BatchEvent, BatchEventType
 from tap_grid.tests.test_grift import _batch_container, _minimal_doc
@@ -44,7 +45,8 @@ class ClaimsTheHub(NotConfigurable, CollectorBase):
 
     IDS: ClassVar[dict[str, str]] = {}
 
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         ids = self.IDS
         container = _batch_container(str(uuid.uuid4()), edges=[_edge(ids["hub_b"], ids["hub"], ids["b"])])
         container["edge_cases"] = {
@@ -52,7 +54,7 @@ class ClaimsTheHub(NotConfigurable, CollectorBase):
                 {"edge_type": LINK, "anchor": {"entity_id": ids["hub"]}, "direction": "outbound", "read": "complete"}
             ]
         }
-        self.submit_grift(_minimal_doc([container]))
+        ctx.submit_grift(_minimal_doc([container]))
 
 
 @pytest.mark.django_db(transaction=True)
@@ -87,8 +89,8 @@ class TestAClaimInARun:
         job = run_collection(collector)
         job.refresh_from_db()
 
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
-        (record,) = [e for e in job.results["info"] if e["message_code"] == "EDGE_AUTHORITY_PROPOSED"]
+        assert job.status == RunStatus.COMPLETE.value, report_summary(job)
+        (record,) = [e for e in diagnostics(job, "info") if e["message_code"] == "EDGE_AUTHORITY_PROPOSED"]
         assert record["message_data"]["proposed"] == 1
         (claim,) = record["message_data"]["claim_records"]
         assert (claim["outcome"], claim["reason"]) == ("claimed", None), "the run supplied the read boundary"
@@ -103,8 +105,9 @@ class DeclaresAndClaims(NotConfigurable, CollectorBase):
     IDS: ClassVar[dict[str, str]] = {}
     KEEP: ClassVar[list[str]] = []
 
-    def run(self) -> None:
-        self.declare_no_surfaces()
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.declare_no_surfaces()
         ids = self.IDS
         edges = [_edge(ids[f"hub_{t}"], ids["hub"], ids[t]) for t in self.KEEP]
         container = _batch_container(str(uuid.uuid4()), edges=edges)
@@ -113,7 +116,7 @@ class DeclaresAndClaims(NotConfigurable, CollectorBase):
                 {"edge_type": LINK, "anchor": {"entity_id": ids["hub"]}, "direction": "outbound", "read": "complete"}
             ]
         }
-        self.submit_grift(_minimal_doc([container]))
+        ctx.submit_grift(_minimal_doc([container]))
 
 
 REGISTRY = "tap_cares.tests.authority:declares-and-claims"
@@ -157,7 +160,7 @@ def _collect(ids: dict[str, str], keep: list[str], monkeypatch: pytest.MonkeyPat
         arm_reconcile(REGISTRY, authority=True)
     job = run_collection(Collector.objects.get(collector_registry=REGISTRY))
     job.refresh_from_db()
-    assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+    assert job.status == RunStatus.COMPLETE.value, report_summary(job)
     return job
 
 
@@ -192,7 +195,7 @@ class TestArmedRuns:
         assert unlink.metadata["reason"] == "authority"
         edge = _edge_record(job)
         assert (edge["authority"], edge["counts"]["applied"]) == ("on", 1)
-        (applied,) = [e for e in job.results["info"] if e["message_code"] == "EDGE_AUTHORITY_APPLIED"]
+        (applied,) = [e for e in diagnostics(job, "info") if e["message_code"] == "EDGE_AUTHORITY_APPLIED"]
         assert applied["message_data"]["counts"]["applied"] == 1
 
     @pytest.mark.spec("req-grid-reconcile-edge-authority-9")
@@ -216,7 +219,7 @@ class TestArmedRuns:
         edge = _edge_record(job)
         (held,) = edge["held_claims"]
         assert (held["in_scope"], edge["counts"]["held"], edge["counts"]["applied"]) == (3, 3, 0)
-        (warning,) = [e for e in job.results["warn"] if e["message_code"] == "EDGE_AUTHORITY_HELD"]
+        (warning,) = [e for e in diagnostics(job, "warn") if e["message_code"] == "EDGE_AUTHORITY_HELD"]
         assert f"--claim {held['claim_event_id']}" in warning["message"]
-        applied = [e for e in job.results.get("info", []) if e["message_code"] == "EDGE_AUTHORITY_APPLIED"]
+        applied = [e for e in diagnostics(job, "info") if e["message_code"] == "EDGE_AUTHORITY_APPLIED"]
         assert applied == [], "a run whose only outcome is a hold applied nothing, and does not say it did"

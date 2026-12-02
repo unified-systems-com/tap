@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -21,7 +22,8 @@ from tap_cares.tests.fakes import fake_config
 
 
 class BasicCollector(CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 

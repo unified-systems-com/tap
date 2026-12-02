@@ -1032,6 +1032,1058 @@
         },
         "fingerprint": "53b3fef4473ece3b5bbb626e5990ebfe51685d67b213b9f481f434201b242a84",
         "version": 3
+      },
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "idempotency_key",
+                      ""
+                    ]
+                  ],
+                  "negated": true,
+                  "q": "AND"
+                },
+                "fields": [
+                  "run_configuration_id",
+                  "idempotency_key"
+                ],
+                "name": "collection_job_idempotency_per_configuration"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_COLLECTION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collector"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              }
+            ],
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "blocked_by_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "cleanup_failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "cleanup_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "cleanup_status": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "cleanup_task_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "closed_by": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "collector_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "enqueued_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "failure_kind": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "finished_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "idempotency_key": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "manual_run": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "manual_run_source": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "owner_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "plugin_commit": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_release": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_slug": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "refusal_reason": {
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "results": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "results_written": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "run_configuration_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "run_configuration_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "run_configuration_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "run_mode": {
+              "choices": [
+                "full",
+                "self_test_only"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "self_test": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "source_hash": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "source_versions": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "abandoned",
+                "complete",
+                "failed",
+                "running"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "summary": {
+              "max_length": 2048,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_result_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "blocked_by_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_failure": {
+                "type": "string"
+              },
+              "cleanup_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_status": {
+                "enum": [
+                  "",
+                  "pending",
+                  "enqueued",
+                  "succeeded",
+                  "failed",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              "cleanup_task_id": {
+                "type": "string"
+              },
+              "closed_by": {
+                "enum": [
+                  "",
+                  "run",
+                  "mop_up"
+                ],
+                "type": "string"
+              },
+              "collector_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enqueued_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failure": {
+                "type": "string"
+              },
+              "failure_kind": {
+                "type": "string"
+              },
+              "finished_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "idempotency_key": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "manual_run": {
+                "type": "boolean"
+              },
+              "manual_run_source": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plugin_commit": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_release": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_slug": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "refusal_reason": {
+                "enum": [
+                  "",
+                  "overlap_refused"
+                ],
+                "type": "string"
+              },
+              "results": {
+                "type": "object"
+              },
+              "results_written": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "run_configuration_history_id": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_configuration_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_configuration_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_mode": {
+                "enum": [
+                  "full",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
+              "self_test": {
+                "type": "object"
+              },
+              "source_hash": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "source_versions": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "complete",
+                  "failed",
+                  "abandoned"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "task_result_id": {
+                "type": "string"
+              },
+              "task_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "validation": {
+              "cleanup_status": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "pending",
+                    "enqueued",
+                    "succeeded",
+                    "failed",
+                    "refused"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "closed_by": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "run",
+                    "mop_up"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "manual_run_source": {
+                "schema": {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "run_mode": {
+                "schema": {
+                  "enum": [
+                    "full",
+                    "self_test_only"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "running",
+                    "complete",
+                    "failed",
+                    "abandoned"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "summary": {
+                "schema": {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "task_result_id": {
+                "schema": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "e0672b780ad307da6fd41c7106deab5843580a66507c365a0f546f1328827f8c",
+        "version": 4
+      },
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "idempotency_key",
+                      ""
+                    ]
+                  ],
+                  "negated": true,
+                  "q": "AND"
+                },
+                "fields": [
+                  "run_configuration_id",
+                  "idempotency_key"
+                ],
+                "name": "collection_job_idempotency_per_configuration"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_COLLECTION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collector"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              }
+            ],
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "blocked_by_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "cleanup_failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "cleanup_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "cleanup_status": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "cleanup_task_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "closed_by": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "collector_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "conclusion": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "conclusion_reason": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "declared_scopes": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "enqueued_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "failure_kind": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "finished_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "idempotency_key": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "manual_run": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "manual_run_source": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "owner_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "plugin_commit": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_release": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_slug": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "refusal_reason": {
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "report": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "results_written": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "run_configuration_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "run_configuration_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "run_configuration_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "run_mode": {
+              "choices": [
+                "full",
+                "self_test_only"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "self_test": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "source_hash": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "source_versions": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "abandoned",
+                "complete",
+                "failed",
+                "running"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_result_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "blocked_by_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_failure": {
+                "type": "string"
+              },
+              "cleanup_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_status": {
+                "enum": [
+                  "",
+                  "pending",
+                  "enqueued",
+                  "succeeded",
+                  "failed",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              "cleanup_task_id": {
+                "type": "string"
+              },
+              "closed_by": {
+                "enum": [
+                  "",
+                  "run",
+                  "mop_up"
+                ],
+                "type": "string"
+              },
+              "collector_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "conclusion": {
+                "enum": [
+                  "",
+                  "complete",
+                  "partial",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "conclusion_reason": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "declared_scopes": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "key"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enqueued_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failure": {
+                "type": "string"
+              },
+              "failure_kind": {
+                "type": "string"
+              },
+              "finished_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "idempotency_key": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "manual_run": {
+                "type": "boolean"
+              },
+              "manual_run_source": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plugin_commit": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_release": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_slug": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "refusal_reason": {
+                "enum": [
+                  "",
+                  "overlap_refused"
+                ],
+                "type": "string"
+              },
+              "report": {
+                "type": "object"
+              },
+              "results_written": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "run_configuration_history_id": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_configuration_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_configuration_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_mode": {
+                "enum": [
+                  "full",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
+              "self_test": {
+                "type": "object"
+              },
+              "source_hash": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "source_versions": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "complete",
+                  "failed",
+                  "abandoned"
+                ],
+                "type": "string"
+              },
+              "task_result_id": {
+                "type": "string"
+              },
+              "task_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "validation": {
+              "cleanup_status": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "pending",
+                    "enqueued",
+                    "succeeded",
+                    "failed",
+                    "refused"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "closed_by": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "run",
+                    "mop_up"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "conclusion": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "complete",
+                    "partial",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "manual_run_source": {
+                "schema": {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "run_mode": {
+                "schema": {
+                  "enum": [
+                    "full",
+                    "self_test_only"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "running",
+                    "complete",
+                    "failed",
+                    "abandoned"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "task_result_id": {
+                "schema": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "385b0ab1a867ef4a2f708a3ea80ec34ec018377ed67e9245b5eff364318ca429",
+        "version": 5
       }
     ],
     "collector": [
@@ -1885,6 +2937,677 @@
         },
         "fingerprint": "cf0fff41190390e51936ebdba029db5053b571b0a9cc43d48acb1987cfabe80b",
         "version": 1
+      },
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "idempotency_key",
+                      ""
+                    ]
+                  ],
+                  "negated": true,
+                  "q": "AND"
+                },
+                "fields": [
+                  "run_configuration_id",
+                  "idempotency_key"
+                ],
+                "name": "emission_job_idempotency_per_configuration"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_EMISSION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "emitter"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_EMISSION"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "EMITTED_PAYLOAD"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "account_identity": {
+              "null": true,
+              "type": "TextField"
+            },
+            "blocked_by_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "cleanup_failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "cleanup_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "cleanup_status": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "cleanup_task_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "closed_by": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "conclusion": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "conclusion_reason": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "deadline_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "declared_scopes": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "delivery_conclusion": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "destination_api_version": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "dry_run": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "dry_run_reason": {
+              "choices": [
+                "",
+                "arm_stale",
+                "requested",
+                "self_test_only",
+                "unarmed"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "emitter_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "enqueued_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "failure_kind": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "finished_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "idempotency_key": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "manual_run": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "manual_run_source": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "outcome": {
+              "choices": [
+                "delivered",
+                "not_sent",
+                "partial",
+                "refused",
+                "unknown"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "owner_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "payload_format_version": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_commit": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_release": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_slug": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "refusal_reason": {
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "report": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "results_written": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "run_configuration_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "run_configuration_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "run_configuration_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "run_mode": {
+              "choices": [
+                "full",
+                "self_test_only"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "self_test": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "sends": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "source_hash": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "abandoned",
+                "complete",
+                "failed",
+                "running"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_result_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "account_identity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "blocked_by_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_failure": {
+                "type": "string"
+              },
+              "cleanup_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_status": {
+                "enum": [
+                  "",
+                  "pending",
+                  "enqueued",
+                  "succeeded",
+                  "failed",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              "cleanup_task_id": {
+                "type": "string"
+              },
+              "closed_by": {
+                "enum": [
+                  "",
+                  "run",
+                  "mop_up"
+                ],
+                "type": "string"
+              },
+              "conclusion": {
+                "enum": [
+                  "",
+                  "complete",
+                  "partial",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "conclusion_reason": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "deadline_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "declared_scopes": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "key"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "delivery_conclusion": {
+                "type": "object"
+              },
+              "description": {
+                "type": "string"
+              },
+              "destination_api_version": {
+                "type": "string"
+              },
+              "dry_run": {
+                "type": "boolean"
+              },
+              "dry_run_reason": {
+                "enum": [
+                  "",
+                  "requested",
+                  "unarmed",
+                  "arm_stale",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
+              "emitter_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enqueued_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failure": {
+                "type": "string"
+              },
+              "failure_kind": {
+                "type": "string"
+              },
+              "finished_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "idempotency_key": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "manual_run": {
+                "type": "boolean"
+              },
+              "manual_run_source": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "not_sent",
+                  "delivered",
+                  "refused",
+                  "partial",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "owner_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "payload_format_version": {
+                "type": "string"
+              },
+              "plugin_commit": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_release": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_slug": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "refusal_reason": {
+                "enum": [
+                  "",
+                  "overlap_refused"
+                ],
+                "type": "string"
+              },
+              "report": {
+                "type": "object"
+              },
+              "results_written": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "run_configuration_history_id": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_configuration_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_configuration_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_mode": {
+                "enum": [
+                  "full",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
+              "secret_ref": {
+                "type": "string"
+              },
+              "self_test": {
+                "type": "object"
+              },
+              "sends": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source_hash": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "complete",
+                  "failed",
+                  "abandoned"
+                ],
+                "type": "string"
+              },
+              "task_result_id": {
+                "maxLength": 128,
+                "type": "string"
+              },
+              "task_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "validation": {
+              "cleanup_status": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "pending",
+                    "enqueued",
+                    "succeeded",
+                    "failed",
+                    "refused"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "closed_by": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "run",
+                    "mop_up"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "conclusion": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "complete",
+                    "partial",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "dry_run_reason": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "requested",
+                    "unarmed",
+                    "arm_stale",
+                    "self_test_only"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "outcome": {
+                "schema": {
+                  "enum": [
+                    "not_sent",
+                    "delivered",
+                    "refused",
+                    "partial",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "run_mode": {
+                "schema": {
+                  "enum": [
+                    "full",
+                    "self_test_only"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "running",
+                    "complete",
+                    "failed",
+                    "abandoned"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "7ccd9ccca8d5f2b9958c6177bdcbd4346f36e9b365628c051360ee4aa7e61af4",
+        "version": 2
       }
     ],
     "emitter": [

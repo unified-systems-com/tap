@@ -436,10 +436,10 @@ For v0, active runs are `CollectionJob` nodes linked from this schedule through:
 Schedule --HAS_FIRED--> ScheduleFire --TRIGGERED_JOB--> CollectionJob
 ```
 
-where `CollectionJob.status` is `READY` or `RUNNING`. Both states are "in flight":
+where `CollectionJob.status` is `running` (`req-tap-cares-run-collection-job`). Both of its phases are "in flight":
 
-- `READY` means the job has been enqueued but a worker has not picked it up yet.
-- `RUNNING` means a worker is actively executing the collector body.
+- queued: `task_started_at` is empty, so the job has been enqueued but a worker has not started it yet.
+- started: `task_started_at` is set, so a worker is executing the collector body.
 
 Both count as active so the overlap guard does not pile additional fires on top of a queue that has not yet drained.
 
@@ -459,7 +459,7 @@ This policy is intentionally similar to production systems that support "forbid 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-scheduler-concurrency-1 | Per-Schedule Limit | Implemented | `max_active_runs` applies to runs triggered by the same schedule, not all runs of the target collector. | |
-| req-tap-cares-scheduler-concurrency-2 | Active Statuses | Implemented | `READY` and `RUNNING` collection jobs both count as active for scheduler overlap checks. | Counts enqueued-but-not-started together with currently-executing as in-flight. A `RUNNING` row this guard trusts is only as correct as the row itself — `tap_cares.specs.spec-tap-cares-collector.md`'s `req-tap-cares-collector-job-reaper` reconciles a dead worker's stale row on every tick, before this count is read (tap#471). |
+| req-tap-cares-scheduler-concurrency-2 | Active Statuses | Implemented | `running` collection jobs, queued or started, count as active for scheduler overlap checks. | Counts enqueued-but-not-started together with currently-executing as in-flight. A `running` row this guard trusts is only as correct as the row itself — the run mop-up (`req-tap-cares-run-collection-job-3`, using `req-tap-cares-collector-job-reaper`'s derive steps) abandons a dead worker's stale row on every tick, before this count is read (tap#471). States renamed by tap#1447 step 2. |
 | req-tap-cares-scheduler-concurrency-3 | Skipped Fire | Implemented | A due slot blocked by the active-run limit creates a skipped `ScheduleFire` with a `summary` explaining the reason. | |
 | req-tap-cares-scheduler-concurrency-4 | No Replace In v0 | Implemented | v0 does not cancel, replace, or interrupt already-active collection jobs. | |
 

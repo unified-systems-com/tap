@@ -16,11 +16,12 @@ from typing import Any, ClassVar
 import pytest
 
 from tap_cares.collectors import CollectorBase
-from tap_cares.models import CollectionJob, CollectionJobStatus, Collector
+from tap_cares.models import CollectionJob, Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import RunStatus
 from tap_cares.services import run_collection
 from tap_cares.tasks import _collapse_claims, _link_produced_batches
-from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+from tap_cares.tests.fakes import NotConfigurable, diagnostics, report_summary, seed_test_configurations
 from tap_grid.batch import imported_by, produced_batches
 from tap_grid.models import Edge
 
@@ -43,16 +44,18 @@ class SubmitsTwice(NotConfigurable, CollectorBase):
 
     BATCH: ClassVar[str] = ""
 
-    def run(self) -> None:
-        self.submit_grift(_document(self.BATCH))
-        self.submit_grift(_document(self.BATCH))
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.submit_grift(_document(self.BATCH))
+        ctx.submit_grift(_document(self.BATCH))
 
 
 class SubmitsOnce(NotConfigurable, CollectorBase):
     BATCH: ClassVar[str] = ""
 
-    def run(self) -> None:
-        self.submit_grift(_document(self.BATCH))
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.submit_grift(_document(self.BATCH))
 
 
 class ClaimsAnothersBatch(NotConfigurable, CollectorBase):
@@ -61,8 +64,9 @@ class ClaimsAnothersBatch(NotConfigurable, CollectorBase):
     BATCH: ClassVar[str] = ""
     FAIL: ClassVar[bool] = False
 
-    def run(self) -> None:
-        self._produced_batches.append((self.BATCH, "imported"))
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.produced_batches.append((self.BATCH, "imported"))
         if self.FAIL:
             raise RuntimeError("fixture: the collector fails after its claims")
 
@@ -70,12 +74,14 @@ class ClaimsAnothersBatch(NotConfigurable, CollectorBase):
 class ClaimsAMissingBatch(NotConfigurable, CollectorBase):
     """Reports a batch that does not exist, so its claim cannot become an edge."""
 
-    def run(self) -> None:
-        self._produced_batches.append((str(uuid.uuid4()), "skipped"))
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.produced_batches.append((str(uuid.uuid4()), "skipped"))
 
 
 class Silent(NotConfigurable, CollectorBase):
-    def run(self) -> None:
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
         return None
 
 
@@ -88,10 +94,10 @@ def _register(key: str, cls: type[CollectorBase]) -> Collector:
     return collector
 
 
-def _run(collector: Collector, *, expect: str = CollectionJobStatus.SUCCESSFUL.value) -> CollectionJob:
+def _run(collector: Collector, *, expect: str = RunStatus.COMPLETE.value) -> CollectionJob:
     job = run_collection(collector)
     job.refresh_from_db()
-    assert job.status == expect, job.summary
+    assert job.status == expect, report_summary(job)
     return job
 
 
@@ -100,7 +106,7 @@ def _edges(job: CollectionJob, batch_id: str) -> list[Any]:
 
 
 def _conflicts(job: CollectionJob) -> list[dict[str, Any]]:
-    return [e for e in job.results["error"] if e["message_code"] == "PRODUCED_BATCH_CONFLICT"]
+    return [e for e in diagnostics(job, "error") if e["message_code"] == "PRODUCED_BATCH_CONFLICT"]
 
 
 @SPEC[2]
@@ -168,7 +174,7 @@ class TestClaims:
         monkeypatch.setattr(ClaimsAnothersBatch, "BATCH", batch)
         monkeypatch.setattr(ClaimsAnothersBatch, "FAIL", True)
         _run(_register("producer", SubmitsOnce))
-        claimant = _run(_register("failing", ClaimsAnothersBatch), expect=CollectionJobStatus.FAILED.value)
+        claimant = _run(_register("failing", ClaimsAnothersBatch), expect=RunStatus.FAILED.value)
         assert len(_conflicts(claimant)) == 1
 
     @SPEC[2]
@@ -204,7 +210,7 @@ class TestClaims:
     @SPEC[4]
     def test_a_claim_that_cannot_be_linked_is_recorded_on_the_job(self, isolate_collector_registry: Any) -> None:
         job = _run(_register("missing", ClaimsAMissingBatch))  # status unchanged: SUCCESSFUL
-        (failed,) = [e for e in job.results["error"] if e["message_code"] == "PRODUCED_BATCH_LINK_FAILED"]
+        (failed,) = [e for e in diagnostics(job, "error") if e["message_code"] == "PRODUCED_BATCH_LINK_FAILED"]
         assert failed["message_data"]["disposition"] == "skipped"
         assert failed["message_data"]["error"] == "DoesNotExist"
 
@@ -222,9 +228,9 @@ class TestClaims:
         batch = str(uuid.uuid4())
         monkeypatch.setattr(SubmitsOnce, "BATCH", batch)
         job = _run(_register("leaky", SubmitsOnce))
-        (failed,) = [e for e in job.results["error"] if e["message_code"] == "PRODUCED_BATCH_LINK_FAILED"]
+        (failed,) = [e for e in diagnostics(job, "error") if e["message_code"] == "PRODUCED_BATCH_LINK_FAILED"]
         assert failed["message_data"]["error"] == "RuntimeError"
-        assert "s3cr3t" not in str(job.results)
+        assert "s3cr3t" not in str(job.report)
 
     @SPEC[4]
     def test_two_jobs_claiming_the_same_batches_in_opposite_orders_do_not_deadlock(

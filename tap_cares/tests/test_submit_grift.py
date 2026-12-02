@@ -1,4 +1,4 @@
-"""CollectorBase.submit_grift rejection contract (no DB, no tap_grid).
+"""CollectionContext.submit_grift rejection contract (no DB, no tap_grid).
 
 Covers req-tap-cares-collector-grift-import-9..11: GRIFT rejects a batch
 atomically; a rejected batch is in neither imported_batches nor
@@ -10,20 +10,23 @@ explicit partial-success opt-out.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.exceptions import GriftRejectedError
+from tap_cares.run_context import CollectionContext
 from tap_cares.tests.fakes import fake_config
 
 
 class _Collector(CollectorBase):
-    def run(self) -> None:  # abstract; unused — we call submit_grift directly
+    def run(self, ctx: Any) -> None:  # abstract; unused — we call submit_grift on the context directly
         raise NotImplementedError
 
 
-def _make() -> _Collector:
-    return _Collector(fake_config())
+def _make() -> CollectionContext:
+    return CollectionContext(fake_config(), collector_class=_Collector, registry_key="")
 
 
 class _Issue:
@@ -71,7 +74,7 @@ class TestSubmitGriftRejectionContract:
         c = _make()
         with pytest.raises(GriftRejectedError):
             c.submit_grift({"batches": []})  # on_rejection defaults to "abort"
-        errs = [e for e in c.results["error"] if e["message_code"] == "GRIFT_BATCH_REJECTED"]
+        errs = [e for e in c.report.entries("error") if e["message_code"] == "GRIFT_BATCH_REJECTED"]
         assert len(errs) == 1
         assert "duplicate_entity_id" in errs[0]["message"]
         assert "nothing landed" in errs[0]["message"]
@@ -82,12 +85,12 @@ class TestSubmitGriftRejectionContract:
         c = _make()
         result = c.submit_grift({"batches": []}, on_rejection="return")
         assert result.errors  # caller now owns this
-        assert c.results["error"] == []  # base did not record/raise
+        assert c.report.entries("error") == []  # base did not record/raise
 
     def test_clean_import_returns_and_accumulates(self, monkeypatch):
         _stub_import(monkeypatch, _CleanResult())
         c = _make()
         result = c.submit_grift({"batches": []})
         assert result.counts.batches_imported == 1
-        assert c.results["error"] == []
-        assert c._produced_batches == [("b-1", "imported")]
+        assert c.report.entries("error") == []
+        assert c.produced_batches == [("b-1", "imported")]

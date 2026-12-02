@@ -8,6 +8,7 @@ Covers:
 
 import dataclasses
 import uuid
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -49,7 +50,8 @@ def _make_collector_class(name: str = "Fake", module: str = "tap_cares.tests.fak
     """Create a CollectorBase subclass with a controllable __module__."""
 
     class _Fake(CollectorBase):
-        def run(self) -> None:
+        def run(self, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
             return None
 
     _Fake.__name__ = name
@@ -168,9 +170,12 @@ class TestCollectorBase:
         assert inst.config is cfg
 
     def test_run_returns_none(self):
+        from tap_cares.run_context import CollectionContext
+
         Cls = _make_collector_class()
-        inst = Cls(_make_config())
-        assert inst.run() is None
+        cfg = _make_config()
+        inst = Cls(cfg)
+        assert inst.run(CollectionContext(cfg, collector_class=Cls, registry_key="")) is None
 
 
 # ---------------------------------------------------------------------------
