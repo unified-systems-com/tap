@@ -99,7 +99,9 @@ def test_only_the_floor_s_own_exit_status_is_reported_as_a_refusal(status: int, 
     assert block.count(command) == 1
     script = "set -e\nTAP_LOCKED=()\n" + 'emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n'
     script += block.replace(command, f"(exit {status})") + "\necho PASSED\n"
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed entrypoint block with its one command replaced by a literal exit status IS the test; argv list, no shell=True  # nosec B603 B607  # noqa: S603, S607
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
     if expected is None:
         assert result.returncode == 0 and result.stdout.strip() == "PASSED" and not result.stderr
     else:
