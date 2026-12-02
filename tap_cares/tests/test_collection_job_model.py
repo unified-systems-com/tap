@@ -288,3 +288,31 @@ class TestHasJobEdge:
     # would suggest it should be. Explicit rejection requires the target node
     # type to opt into INBOUND_EDGES constraints. The edge-type registration
     # is still the right place to document HAS_COLLECTION_JOB's intended source/target.
+
+
+# ---------------------------------------------------------------------------
+# Migration 0002 — an upgraded RUNNING job keeps its task start
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-run-collection-job")
+def test_the_state_fold_backfills_the_task_start_of_jobs_whose_task_had_started() -> None:
+    """An old RUNNING row folds into `running` with its task start set from `started_at`, so the
+    mop-up does not read a started job as queued; a READY row stays queued (PR# 1459 - tap)."""
+    import importlib
+
+    from django.apps import apps
+
+    migration = importlib.import_module("tap_cares.migrations.0002_collection_job_run_convention")
+    started = datetime(2026, 11, 30, 9, 0, 0, tzinfo=UTC)
+    rows = {old: CollectionJob.objects.create(**_job_kwargs(name=f"Job {old}"), started_at=started) for old in ("READY", "RUNNING", "SUCCESSFUL")}
+    for old, job in rows.items():
+        CollectionJob.objects.filter(pk=job.pk).update(status=old, task_started_at=None)
+
+    migration._replace_states(apps, None)
+
+    got = {old: CollectionJob.objects.get(pk=job.pk) for old, job in rows.items()}
+    assert (got["READY"].status, got["READY"].task_started_at) == ("running", None)
+    assert (got["RUNNING"].status, got["RUNNING"].task_started_at) == ("running", started)
+    assert (got["SUCCESSFUL"].status, got["SUCCESSFUL"].task_started_at) == ("complete", started)

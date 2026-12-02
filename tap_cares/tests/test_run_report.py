@@ -466,7 +466,6 @@ def test_no_reader_takes_complete_as_a_good_run() -> None:
         ("tap_cares/tasks.py", "_close_with_reconcile"),
         ("tap_cares/emission.py", "_run_emission_job"),
         ("tap_cares/emission.py", "close_core"),
-        ("tap_cares/services/__init__.py", "_seal_lifecycle_batch"),  # the lifecycle batch follows the code finishing
         ("tap_cares/model_links.py", "_conclusion_from_status"),
         ("tap_cares/run_report.py", "seal"),
         ("tap_cares/run_report.py", "derive_conclusion"),

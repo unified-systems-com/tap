@@ -19,9 +19,16 @@ _STATES = {"READY": "running", "RUNNING": "running", "SUCCESSFUL": "complete", "
 _BACK = {"running": "RUNNING", "complete": "SUCCESSFUL", "failed": "FAILED", "abandoned": "FAILED"}
 
 
+# Old states whose task had started. Their task start is backfilled from `started_at` before the
+# states fold, so a live RUNNING job is not read as queued by the mop-up (which times out a queued
+# run differently) and history keeps the start it had. READY rows stay empty: their task never ran.
+_STARTED = ("RUNNING", "SUCCESSFUL", "FAILED")
+
+
 def _replace_states(apps: Any, schema_editor: Any) -> None:  # noqa: ARG001 - Django's RunPython signature
     for name in ("CollectionJob", "HistoricalCollectionJob"):
         model = apps.get_model("tap_cares", name)
+        model.objects.filter(status__in=_STARTED, task_started_at__isnull=True).update(task_started_at=F("started_at"))
         for old, new in _STATES.items():
             model.objects.filter(status=old).update(status=new)
     apps.get_model("tap_cares", "CollectionJob").objects.filter(owner_job_id__isnull=True).update(

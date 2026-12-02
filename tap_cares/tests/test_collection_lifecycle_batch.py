@@ -230,7 +230,7 @@ class TestGriftBatchStaysSeparate:
         assert [b for b in created if b.source == AUTO_BATCH_SOURCE] == []
 
 
-def _job_in_its_own_lifecycle_batch(status: str) -> tuple[Any, str]:
+def _job_in_its_own_lifecycle_batch(status: str, conclusion: str = "") -> tuple[Any, str]:
     """A lifecycle batch and a job whose spine row records that batch, at `status`.
 
     The binding is the whole point: a job created OUTSIDE the batch fails
@@ -257,8 +257,10 @@ def _job_in_its_own_lifecycle_batch(status: str) -> tuple[Any, str]:
                     {}
                     if status == "running"
                     else {
-                        "conclusion": "complete" if status == "complete" else "failed",
-                        "conclusion_reason": "" if status == "complete" else "error",
+                        "conclusion": conclusion or ("complete" if status == "complete" else "failed"),
+                        "conclusion_reason": (
+                            "" if (conclusion or ("complete" if status == "complete" else "failed")) == "complete" else "error"
+                        ),
                     }
                 ),
             },
@@ -305,6 +307,20 @@ class TestNonTerminalJobKeepsItsBatchOpen:
 
         batch.refresh_from_db()
         assert batch.status == BatchStatus.CLOSED
+
+    @pytest.mark.spec("req-tap-cares-run-conclusion-9")
+    @pytest.mark.parametrize("conclusion", ["partial", "failed"])
+    def test_a_complete_run_that_did_not_conclude_complete_fails_its_batch(self, isolate_collector_registry, conclusion):
+        """The collector seal keys on the conclusion as the emitter's does: returning normally
+        with a partial or failed conclusion is not a successful lifecycle batch (PR# 1459 - tap)."""
+        from tap_cares.services import _seal_lifecycle_batch
+
+        batch, job_entity_id = _job_in_its_own_lifecycle_batch(RunStatus.COMPLETE.value, conclusion)
+
+        _seal_lifecycle_batch(str(batch.entity_id), job_entity_id)
+
+        batch.refresh_from_db()
+        assert batch.status == BatchStatus.FAILED
 
 
 @pytest.mark.django_db(transaction=True)

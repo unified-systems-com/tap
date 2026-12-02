@@ -40,7 +40,7 @@ from tap_cares.models import (
 )
 from tap_cares.registry import get_collector
 from tap_cares.run_report import core_report
-from tap_cares.runs import TERMINAL_RUN_STATUSES, ClosedBy, RunStatus
+from tap_cares.runs import TERMINAL_RUN_STATUSES, ClosedBy, RunConclusion, RunStatus
 from tap_cares.tasks import run_collector
 from tap_grid.batch import close_batch, create_batch, fail_batch
 from tap_grid.caller_context import CallerContext
@@ -520,10 +520,18 @@ def _seal_lifecycle_batch(batch_entity_id: str, job_entity_id: str) -> None:
             acting_as(get_builtin_actor(COLLECTOR)),
             authorized(ctx, WRITE_CAPABILITY, operation="tap_cares.collector.seal_lifecycle_batch"),
         ):
-            if job.status != RunStatus.COMPLETE.value:
-                fail_batch(batch, job.failure or f"Collection job {job.status}.")
-            else:
+            # Keyed on the conclusion as well as the status, as the emitter's seal is: a collector
+            # that returned normally but concluded partial or failed does not close its lifecycle
+            # batch as a success (req-tap-cares-run-conclusion-9).
+            if job.status == RunStatus.COMPLETE.value and job.conclusion == RunConclusion.COMPLETE.value:
                 close_batch(batch)
+            else:
+                fail_batch(
+                    batch,
+                    job.failure
+                    or (f"Collection job concluded {job.conclusion}: {job.conclusion_reason}" if job.conclusion else "")
+                    or f"Collection job {job.status}.",
+                )
     except Exception:
         logger.exception(
             "[3a06] collector: could not seal lifecycle batch %s; it stays open",
