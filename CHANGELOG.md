@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.6.4](https://github.com/unified-systems-com/tap/compare/v0.6.3...v0.6.4) (2026-12-02)
+
+
+### Features
+
+* **boot:** a migration may declare a column it drops; declare the run-report upgrade ([6c8953a](https://github.com/unified-systems-com/tap/commit/6c8953a8c22a5a802688a908da2a47b19be2c55b))
+* **cares:** CollectionJob adopts the run convention ([0e1d164](https://github.com/unified-systems-com/tap/commit/0e1d164265f64fd6c2cff7c4808cdb5f429d3ce5))
+* **cares:** count collectors and emitters in plugin reports; public schedule_active_runs read (+1 spec) [via cares-config] ([a60c39d](https://github.com/unified-systems-com/tap/commit/a60c39d85c2b3b9e68207d38b9ee96e3502b15df))
+* **cares:** persist the scope declaration at declare time; cite Q112 rulings ([57ee812](https://github.com/unified-systems-com/tap/commit/57ee8125b49412c691af825fbae109e934016aa1))
+* **cares:** public schedule_active_runs read, the scheduler's own overlap count ([d15386d](https://github.com/unified-systems-com/tap/commit/d15386d3d8cde218498584dee2f0574a7fa3e05b))
+* **cares:** run report for collectors and emitters; CollectionJob adopts the run convention [via hard-things.runreport] ([3fae2ad](https://github.com/unified-systems-com/tap/commit/3fae2adfb0e9304a26fd4d46d67439838dc5fca7))
+* **cares:** the run report, its context, and run(self, ctx) ([7a2baf6](https://github.com/unified-systems-com/tap/commit/7a2baf61565747d535648ece1ef7c2367fb21445))
+* **cares:** the run-status summary carries the last run's conclusion; administrivia spec reads the report ([bf99288](https://github.com/unified-systems-com/tap/commit/bf99288c80a9803a9f5dbde1175c879985fe965b))
+* **grid:** identity locks become row claims on tap_identity_lock (tap[#1348](https://github.com/unified-systems-com/tap/issues/1348)) ([7acf09e](https://github.com/unified-systems-com/tap/commit/7acf09eee642ce840d1cb242885004ea10b9a04e))
+* **grid:** identity locks become row claims on tap_identity_lock (tap[#1348](https://github.com/unified-systems-com/tap/issues/1348)) [via make-it-fast] ([c266bef](https://github.com/unified-systems-com/tap/commit/c266bef9cd1e6c8f3c995c16d779954757451589))
+* **plugins:** count collectors and emitters in each plugin's report surfaces ([19b7423](https://github.com/unified-systems-com/tap/commit/19b7423d3d15e3fc1da4703addf1859102b41044))
+
+
+### Bug Fixes
+
+* **cares:** a collector's lifecycle batch closes only on a complete conclusion; upgraded jobs keep their task start ([4cd02fd](https://github.com/unified-systems-com/tap/commit/4cd02fd8aa41c50d0da0c54650fd07c1cce8194c))
+* **cares:** a scope declaration is sanitized before it is stored ([0c878d6](https://github.com/unified-systems-com/tap/commit/0c878d67405f64f7eeaae51e100051e4a0686497))
+* **cares:** keep each row rewrite in a migration of its own ([e246c1c](https://github.com/unified-systems-com/tap/commit/e246c1c7ec9bb8f7e9cf0f45b453f16fd1c3ce3a))
+* **cares:** mask a credential used as a report key; carry both start times across the run convention ([6805a62](https://github.com/unified-systems-com/tap/commit/6805a621dd554cd42898d01c17e80ce64cf2429f))
+* **ci:** keep the upgrade lane's full clone full, so a release can find the one before it ([b52588e](https://github.com/unified-systems-com/tap/commit/b52588e0b44e87894e64f699ca6b8ced38145910))
+* **ci:** keep the upgrade lane's full clone full, so a release can find the one before it [via hard-things.reltag] ([00bc0ab](https://github.com/unified-systems-com/tap/commit/00bc0ab56db8ec9ad86cf62590f4b953ee0f70bd))
+* **ci:** pull every tap image a CI stack boots by verified digest ([6ae236f](https://github.com/unified-systems-com/tap/commit/6ae236f14b572ff44fcaf461057feb7dd817be98))
+* **ci:** pull every tap image a CI stack boots by verified digest (+1 more) [via hard-things.verifypulls] ([a665dcd](https://github.com/unified-systems-com/tap/commit/a665dcdec46ee93fac8b03ec477e6a80ed2b531e))
+* **ci:** scan only the image digests whose provenance verified ([809b5f2](https://github.com/unified-systems-com/tap/commit/809b5f2195cc6d6ea9a4d9ddcf935be0ced7e3dc))
+* **compose:** the db container gets 1GB of shared memory by default, not Docker's 64MB ([a4d6a72](https://github.com/unified-systems-com/tap/commit/a4d6a72be1aa35c9f430e392840d3784450e445d))
+* **compose:** the db container gets 1GB of shared memory by default, not Docker's 64MB [via regscale] ([19e2c84](https://github.com/unified-systems-com/tap/commit/19e2c84d38cf0b15dde0a981e8b4cae27855b84a))
+* **deps:** refresh uv.lock (Django 6.1.3 and 41 more), with Django 6.1's re-read FIPS opt-outs ([5b81316](https://github.com/unified-systems-com/tap/commit/5b813168e1451027ffb90122e4c0654d15d4c2fc))
+* **deps:** refresh uv.lock (Django 6.1.3 and 41 more), with Django 6.1's re-read FIPS opt-outs [via cares-config] ([03450ab](https://github.com/unified-systems-com/tap/commit/03450ab5048df05efa9983b85ec00af6f4c17174))
+* **deps:** repin gryphon_playground to v0.7.1 for Django 6.1's quoted aliases ([bea1ec1](https://github.com/unified-systems-com/tap/commit/bea1ec10651defd9895d6375faf8e896ee8194b1))
+* **deps:** what the new lock's Django 6.1, allauth 65.23 and pytest 9.2 need ([f8b6cea](https://github.com/unified-systems-com/tap/commit/f8b6ceac74534a42f3b6addeed3f5f0a09f554d7))
+* **grid:** B608 annotation on the line bandit reports; linear transport-type regex (PR# 1446 - tap review 5) ([90ee92f](https://github.com/unified-systems-com/tap/commit/90ee92f585ebf9564d6d8d438cdc957861e1f61a))
+* **grid:** both natural-key searches name the same eleven candidates (PR# 1446 - tap review 2) ([a627971](https://github.com/unified-systems-com/tap/commit/a6279712e5823afe89ae781c4d189d8243aaca2a))
+* **grid:** grift_bench takes no shared temp default; _canon returns one tuple shape (PR# 1446 - tap review 1) ([7c91545](https://github.com/unified-systems-com/tap/commit/7c91545b2ec7be57e6617409777ddcbc59915531))
+* **grid:** identity-lock SQL as literals, no formatted queries (PR# 1476 - tap review 1) ([24381cf](https://github.com/unified-systems-com/tap/commit/24381cf18e656507eb550f9d854c4677b5f5faf2))
+* **grid:** parity test docstring names the search without the guarded column token (PR# 1446 - tap review 7) ([b7d65e3](https://github.com/unified-systems-com/tap/commit/b7d65e379a68dbafe5d1949bddfa2152056558b3))
+* **grid:** qualify the claim function's built-ins with pg_catalog (PR# 1476 - tap review 2) ([b9d35c8](https://github.com/unified-systems-com/tap/commit/b9d35c88df321ff584ac7f1800515c219870f660))
+* **grid:** set lookups compare scalars as the column does; SQL text annotated (PR# 1446 - tap review 4) ([8e6d864](https://github.com/unified-systems-com/tap/commit/8e6d86468be7bc202a268bb94df4efde7650bacd))
+* **grid:** set searches run the per-object search per key, capped in SQL; endpoints read after the read gate (PR# 1446 - tap review 3) ([289a414](https://github.com/unified-systems-com/tap/commit/289a414f5d568cdf75c4d94d5c850d442cd7d34e))
+* **grid:** the identity-lock scan prunes specs/, so it reads no spec (PR# 1476 - tap) ([7f6e23f](https://github.com/unified-systems-com/tap/commit/7f6e23fc051157c26987426b894e446ee83d8fd6))
+
+
+### Performance Improvements
+
+* **grid:** batched GRIFT resolution — one authorisation per call, locks in one statement (set search backlogged to [#1449](https://github.com/unified-systems-com/tap/issues/1449)) ([dd5a62e](https://github.com/unified-systems-com/tap/commit/dd5a62e6f7d84af71f70653b4d768ef37749953a))
+* **grid:** resolve a GRIFT batch's identities as sets, one query per type (Issue# 1443 - tap, step 1) ([47a969f](https://github.com/unified-systems-com/tap/commit/47a969f09cd22a58557ebe376bf701f60ca3a95d))
+
+
+### Documentation
+
+* **renovate:** the header says how tap's Renovate actually runs ([ac42fe6](https://github.com/unified-systems-com/tap/commit/ac42fe65d16a270c703bad32603257a0e4204223))
+* **renovate:** the header says how tap's Renovate actually runs [via cares-config] ([f65d88e](https://github.com/unified-systems-com/tap/commit/f65d88e72b7116d75c4898cfa97f314e259553a7))
+* **spec:** a run report for CARES components, and CollectionJob on RunMixin ([a3014aa](https://github.com/unified-systems-com/tap/commit/a3014aae0e14a1e307d6504e5c0f2da7ad18389e))
+* **spec:** a run report for CARES components, and CollectionJob on RunMixin [via hard-things.runreport] ([5557339](https://github.com/unified-systems-com/tap/commit/5557339b265939d1167e4557a4bac74d632f4db5))
+* **spec:** agent access acceptance and build order agree with Q119; close review round 3 ([f0d544f](https://github.com/unified-systems-com/tap/commit/f0d544f94d049c7857bc9cb95f147ed4646d6afe))
+* **spec:** agent access phase 1 — read tools, CLI adapter, OAuth server ([8394481](https://github.com/unified-systems-com/tap/commit/839448124c893f1364eb88971f270bf512ac80dd))
+* **spec:** apply owner rulings Q119a-e to agent access; close review round 2 ([bc7042d](https://github.com/unified-systems-com/tap/commit/bc7042dce8c9f7b8df27bef5d4f637f4a1d56fb3))
+* **spec:** home agent access in a new core tap_ai app; close review round 1 ([0ef9423](https://github.com/unified-systems-com/tap/commit/0ef9423f625d20c3e05d2645d83a84f261668452))
+* **spec:** id existence recognises tombstones; revocation cutoff is the commit-time backstop (Codex on 319715c9) ([fb1a420](https://github.com/unified-systems-com/tap/commit/fb1a420266889a1ac1b421df7871609d1b3bebac))
+* **spec:** name the write-scope guard apart from the commit backstop; set lookups state their predicates (PR# 1444 - tap review 4) ([319715c](https://github.com/unified-systems-com/tap/commit/319715c9a7562dfbc3d8239b4843b7cb475cc068))
+* **spec:** order-dependent batches decline, eligibility covers the bypassed hooks, chunked statement contract, precise revocation points (PR# 1444 - tap review 3) ([0affce3](https://github.com/unified-systems-com/tap/commit/0affce3bf9ca58e704c334049a08489756bf8f61))
+* **spec:** per-scope reconciliation of a partial run is backlogged as tap[#1457](https://github.com/unified-systems-com/tap/issues/1457) ([dc0f2a4](https://github.com/unified-systems-com/tap/commit/dc0f2a4dbe3ddd953c57ea77c70a2d6024853d57))
+* **spec:** restore the Status Vocabulary heading the set-based section displaced (PR# 1444 - tap review 1) ([22c205d](https://github.com/unified-systems-com/tap/commit/22c205d43e01de19736f20468fc572d2a9ccddfd))
+* **spec:** run every Search mode through the CLI; no superuser refusal ([b26c081](https://github.com/unified-systems-com/tap/commit/b26c081742bfc3b8966cd1243935fd49fe7f5b83))
+* **spec:** run report review fixes: reconcile gate, core-only endings, sanitize-then-validate ([2b8d612](https://github.com/unified-systems-com/tap/commit/2b8d612b0a48683855bc1beb6769560d909409b8))
+* **spec:** run report: emitter readers move together, whole-report bound, extension wording ([ff7b77a](https://github.com/unified-systems-com/tap/commit/ff7b77a72a3bf12ea9d913b0b4529ef0b870d7b2))
+* **spec:** run report: runtime secrets via mask_value; EmissionJob complete is not delivered ([168c043](https://github.com/unified-systems-com/tap/commit/168c043b12f859d7f02f5c08c96ad20c3f20a20f))
+* **spec:** set engine eligibility covers save signals; every save() step has a pinned counterpart (PR# 1444 - tap review 2) ([24a4075](https://github.com/unified-systems-com/tap/commit/24a4075451f464cbe7c7f69f54b7fb8444c2892b))
+* **spec:** set-based batch execution and resolution for GRIFT import speed ([3b38907](https://github.com/unified-systems-com/tap/commit/3b38907645b005a4dbb00578e52756fa7fa11006))
+* **spec:** set-based batch execution and resolution for GRIFT import speed [via make-it-fast] ([4c71500](https://github.com/unified-systems-com/tap/commit/4c715006f3a71a2442d68705e689978eed1760d7))
+* **spec:** state the CLI's container trust boundary; drop the input hash from call logs ([ce1358a](https://github.com/unified-systems-com/tap/commit/ce1358aa7e3a142a1194dacc8f9011b32cfcb0e5))
+* **spec:** tap_ai app and agent access phase 1 — read tools, CLI, /mcp, OAuth [via hard-things.agentspec] ([8b77b27](https://github.com/unified-systems-com/tap/commit/8b77b279745a769d1802135e28ecb6a3ae3a7974))
+
 ## [0.6.3](https://github.com/unified-systems-com/tap/compare/v0.6.2...v0.6.3) (2026-11-29)
 
 
