@@ -232,6 +232,17 @@ named ways and no others:
 | No logging section | The declared log driver ([`req-tap-ami-logs`](#structured-logs-leave-the-box)) |
 | `max_connections=150`, `max_locks_per_transaction=512` as literals | Derived on the box ([`req-tap-ami-postgres`](#postgres-on-the-box)) |
 
+**The app containers.** The containers that run TAP's code against the database are the **app
+containers**. Today there is one, `web`, which runs gunicorn and the Steady Queue supervisor side by
+side (`docker/entrypoint.sh`). Splitting the queue workers and the scheduler into their own containers
+from the same image is `tap#632`, the next build after `tap#1348` (ruled 2026-12-02). So that the split
+needs no rework here, every rule in this spec that stops, starts, updates, fences, rolls back or
+restore-tests `web` applies to **every app container**: they all run the same release digest, stop
+together before `db`, and start together after it. No step stops some of them while another keeps
+writing. The edge is not an app container. It holds no database connection, and it keeps serving the
+maintenance page while the app containers are stopped. Each app container carries a role label in the
+runtime definition, and runbooks act on that label, never on the service name `web`.
+
 The systemd unit is the only way the stack starts. It starts on boot, stops `web` before `db` on
 shutdown within the container stop allowance that
 [`req-tap-serving-budgets`](spec-tap-serving.md#the-four-time-budgets) derives, and refuses to start
@@ -260,6 +271,7 @@ the crypto inventory records it as out of boundary for that reason.
 | req-tap-ami-runtime-4 | Clean Stop | Proposed | A host shutdown stops `web` before `db`, and Postgres logs a clean shutdown. | |
 | req-tap-ami-runtime-5 | Database Unpublished | Proposed | No port of `db` is reachable from outside the engine's network namespace. | |
 | req-tap-ami-runtime-6 | Compose Pinned And Offline | Proposed | The AMI carries one Compose plugin version, checked against its published checksum at bake time and listed in the AMI SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
+| req-tap-ami-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no runbook step stops or starts an app container by service name or leaves one running while another is stopped. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
 
 ### The Box Declaration
 ----
@@ -565,6 +577,12 @@ the instance's hop limit from it:
 The trade-off is real either way, so neither is a default; [open decision D3](#open-decisions) records
 the recommendation.
 
+**Host networking defeats `denied`.** The hop limit stops a request that crosses the bridge's extra
+hop. A container on host networking makes no such hop, so it reaches the metadata service exactly as a
+host process does, whatever the hop limit. So a box declared `imds.containers: denied` puts no
+container on host networking, and the declaration check refuses the combination, whatever
+[open decision D11](#open-decisions) settles.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
@@ -572,6 +590,7 @@ the recommendation.
 | req-tap-ami-imds-1 | Tokens Required | Proposed | An IMDSv1 request from the host or from `web` gets no credentials. | |
 | req-tap-ami-imds-2 | Denied Means Denied | Proposed | With `imds.containers: denied`, a token request from inside `web` fails. | |
 | req-tap-ami-imds-3 | Matches The Declaration | Proposed | `TAP-Status` reports the instance's actual hop limit and fails when it differs from the declaration. | |
+| req-tap-ami-imds-4 | Denied Refuses Host Networking | Proposed | A box declared `imds.containers: denied` whose runtime definition puts any container on host networking refuses to start, naming the container; on a running box, a token request from every container fails. | |
 
 ### Encrypted With The Customer's Key
 ----
@@ -692,8 +711,10 @@ port forwarding is a diagnostic road, not a TLS mode ([`req-tap-ami-access`](#ss
 **ACME is an outbound dependency.** The ACME modes need the CA's directory reachable, which strict
 egress must then allow by name. Let's Encrypt's certificate lifetimes are shrinking (the default
 profile moves to 64 days on 2027-02-10 and 45 days on 2028-02-16), so renewal must be automatic and
-watched ([`req-tap-ami-tls-renewal`](#renewal-is-watched)), never a calendar task. Which ACME client the
-box ships is part of [open decision D2](#open-decisions); it is a new dependency and needs approval.
+watched ([`req-tap-ami-tls-renewal`](#renewal-is-watched)), never a calendar task. The ACME client is a
+shell client inside the edge image (ruled 2026-12-02, D2). It uses the image's own `openssl` for every
+key, signature and TLS connection, so it adds no crypto provider. The specific client is named in the
+build PR, and as a new dependency it needs approval by name there.
 
 #### Acceptance Criteria
 
@@ -726,7 +747,7 @@ introduces a crypto provider ([`req-tap-serving-server-crypto`](spec-tap-serving
 That rules out an edge written in a language that brings its own TLS stack unless its module is
 accounted for.
 
-Two placements satisfy this, a third was weighed, and choosing is [open decision D2](#open-decisions):
+Two placements satisfy this, a third was weighed. **Option 1 is ruled (2026-12-02, D2).**
 
 1. **A TAP-built edge image**: nginx on the same pinned Wolfi base with the same pinned OpenSSL FIPS
    provider and system-wide activation, scanned by the crypto-BOM gate and attested like `tap-web`.
@@ -736,6 +757,19 @@ Two placements satisfy this, a third was weighed, and choosing is [open decision
 3. **gunicorn terminating TLS itself** with the container's FIPS OpenSSL. Listed because it was asked
    about, but it does **not** satisfy this requirement: with no buffering, `-tls-edge-1` and `-3`
    cannot pass. Choosing it means replacing this requirement, not picking an option within it.
+
+Open-source nginx needs no commercial edition for this. NGINX Plus is sold as FIPS-compliant only
+because it uses the operating system's OpenSSL in FIPS mode; nginx does no cryptography of its own in
+either edition. Probed 2026-12-02: Wolfi's `nginx-mainline` 1.31.10, built against the shared OpenSSL
+4.0.3 TAP already ships, was run on `tap-web` with `ssl_ciphers ALL`, and a non-FIPS client was refused
+ChaCha20-Poly1305 (TLS 1.2 and 1.3), X25519 and X448, while AES-GCM, P-256 and `X25519MLKEM768`
+were accepted, and both nginx processes mapped `fips.so`. So the edge inherits `tap-web`'s FIPS claim
+word for word, including "not CMVP-validated as shipped" while the pin is on an uncertified version.
+
+The edge image is `tap-edge`, built from the same digest-pinned Wolfi base, the same `ossl-builder`
+stage (`docker/build-openssl-fips.sh`) and the same activation script
+(`docker/activate-fips-system-wide.sh`) as `tap-web`, with nginx and the ACME client added and nothing
+else: no Python, no TAP code.
 
 The TLS policy is fixed by the edge, not by each mode: TLS 1.2 and 1.3 only, FIPS-approved suites
 only when `fips` is declared, and the policy printed by `TAP-Status`.
@@ -748,6 +782,7 @@ only when `fips` is declared, and the policy printed by `TAP-Status`.
 | req-tap-ami-tls-edge-2 | Provider Accounted | Proposed | The edge's crypto provider appears in the box's crypto inventory with its validation status, and in FIPS mode a non-approved suite offered by a client is refused. | Executes a handshake and observes the refusal, per `spec-fips.md` |
 | req-tap-ami-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second does not hold a gunicorn worker. | |
 | req-tap-ami-tls-edge-4 | HSTS And Redirect | Proposed | Responses carry HSTS, and a plain HTTP request is redirected to HTTPS. | |
+| req-tap-ami-tls-edge-5 | Edge Built Like Web | Proposed | `tap-edge` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
 
 ### Renewal Is Watched
 ----
@@ -1110,7 +1145,7 @@ artifacts:
 - the `tap-db` digest the release was tested with, and the range of `tap-db` images it supports: one
   Postgres major and an oldest `tap-db` release, because `db` is updated on its own
   ([`req-tap-ami-db-update`](#updating-the-database-container));
-- the edge image digest, if [open decision D2](#open-decisions) chooses one;
+- the `tap-edge` image digest ([`req-tap-ami-tls-edge`](#the-tls-edge));
 - one AMI per region and partition, carrying those images.
 
 A core bump and a plugin bump are the same act: a new product image digest, a new product release.
@@ -1178,8 +1213,9 @@ declaration without it is refused. The same road serves `db` updates. Both roads
    images as a bundle in the backup bucket, under the release manifest's digest, kept for as long as
    any recovery point that records that release. Restore tests and instance replacement load images
    from there, through the S3 endpoint, whatever the box's road.
-3. **Stop `web`.** Downtime starts here and the edge serves a maintenance page. `db` stays up. The
-   Steady Queue worker runs inside `web`, so from here no request and no background job writes.
+3. **Stop the app containers** (`web` today). Downtime starts here and the edge serves a maintenance
+   page. `db` stays up. The Steady Queue supervisor runs only in app containers, so from here no
+   request and no background job writes.
 4. **Back up**: a Layer 2 dump and a Layer 1 snapshot ([`req-tap-ami-backup`](#two-backup-layers)),
    waited on until both complete. Because the box takes a whole-volume snapshot here, TAP's own
    pre-migrate dump ([`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)) is turned off
@@ -1203,7 +1239,8 @@ declaration without it is refused. The same road serves `db` updates. Both roads
   taken, nothing was written after the snapshot, so an immediate rollback loses nothing. A rollback after the box has served
   users on the new release loses what they wrote, and the runbook says so and asks for confirmation.
 
-There is one serving process tree on the box, so migrate-once-per-deploy (`tap#1017`) and the
+There is one release on the box, whose app containers start together and run `migrate` once under the
+installation lock, so migrate-once-per-deploy (`tap#1017`) and the
 multi-host initializer concerns do not arise here; they belong to the HA tier.
 
 #### Acceptance Criteria
@@ -1211,7 +1248,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-app-update-1 | Verify Before Touch | Proposed | An update to a manifest with a bad attestation changes nothing on the box: same containers, same images, no snapshot. | |
-| req-tap-ami-app-update-2 | Writes Fenced Before Backup | Proposed | The journal shows `web` (and with it the queue worker) stopped before either backup began, and both backups complete before the new `web` starts. | |
+| req-tap-ami-app-update-2 | Writes Fenced Before Backup | Proposed | The journal shows every app container (today `web`, with the queue supervisor inside it) stopped before either backup began, and both backups complete before any app container starts on the new digest. | |
 | req-tap-ami-app-update-3 | Rollback Without Migration | Proposed | A release whose `web` fails readiness and applied no migration is rolled back to the previous digest automatically. | |
 | req-tap-ami-app-update-4 | Rollback With Migration | Proposed | A release that applied a migration and then fails its gate is rolled back by restoring the step-4 snapshot, and the box serves the previous release with the pre-update entity counts. | |
 | req-tap-ami-app-update-5 | Resumable | Proposed | Killing the runbook at any step and re-running it resumes from the journal and reaches either the new release or the old one, never a mix. | |
@@ -1234,10 +1271,10 @@ Postgres minor release, a base-image fix, or both. The runbook:
    A different major is refused and pointed at [`req-tap-ami-pg-major`](#postgres-major-upgrades); an
    image outside the range is refused, naming the TAP release that supports it.
 2. **Fetch** by digest through the declared road and check the digest after loading.
-3. **Stop `web`** (the maintenance page serves, and the queue worker inside `web` stops with it).
+3. **Stop the app containers** (the maintenance page serves, and the queue supervisor stops with them).
 4. **Back up**: a Layer 2 dump and a Layer 1 snapshot, waited on until both complete.
 5. **Stop `db`** within its stop allowance, so Postgres logs a clean shutdown, then **start `db` on
-   the new digest**, then `web` on the digest it was already running.
+   the new digest**, then the app containers on the digest they were already running.
 6. **Gate on health** as for an app update.
 7. **Record** the new `tap-db` as running and keep the previous image for rollback.
 
@@ -1710,7 +1747,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 | Choices | The declaration schema (the host-independent fields) | SSM parameter | The same parameter, read by the stack |
 | Initializer | One per installation, under the advisory lock in the maintenance database | `web`'s start | A one-off task per release (`tap#1017`) |
 | State paths | `TAP_INSTALLATION_DIR`, `TAP_SECRETS_ROOT`, `TAP_FILES_ROOT`, `TAP_PLUGIN_DATA_ROOT`, `/app/logs` | Data volume | EFS, and the platform secret store for identity and secrets |
-| Process roles | One image, today one container with gunicorn and the queue supervisor | One `web` | Separate web, worker and scheduler roles (`tap#632`) |
+| Process roles | One image, today one container with gunicorn and the queue supervisor | The app containers: one `web` today; web, worker and scheduler from the same digest once `tap#632` lands, moving together | Separate web, worker and scheduler roles (`tap#632`) |
 | Sessions and cache | In Postgres (`SESSION_ENGINE` db, `DatabaseCache`, `tap/settings.py:966-969`); the queue is Postgres-backed | Same | Same; no sticky sessions or Redis needed |
 | Health | `manage.py health --set <liveness or readiness> --json` | Host probe | A liveness check the load balancer can reach, without readiness driving replacement (`tap#634`, `tap#545`) |
 | Proxy trust | Derived from the declaration's hostname and terminator | The box's edge | The ALB |
@@ -1931,7 +1968,7 @@ at all.
 | # | Decision | Recommendation | Failure impact |
 | --- | --- | --- | --- |
 | D1 | Ship the AMI with no SSH daemon at all, or with `sshd` installed, keyless and closed by the security group, if Marketplace's scan requires it | Run "Test this version" on an SSH-less build first. If it passes, no `sshd`. If not, `sshd` with no keys, password auth off, bound to the scan path, and the security group closed | If the scan needs SSH and the design assumed none, the listing is blocked at submission; if `sshd` ships unnecessarily, it is an attack surface with nothing using it |
-| D2 | Where TLS terminates, and which ACME client | A TAP-built edge image (nginx on the pinned Wolfi base with TAP's FIPS provider, attested and crypto-BOM-scanned), with the ACME client in it. The ACME client is a new dependency and needs your approval by name | Host nginx puts TLS outside TAP's crypto-BOM and on a second module; gunicorn-direct leaves sync workers open to slow clients; an unapproved client is a dependency nobody reviewed |
+| D2 | Ruled 2026-12-02: TLS terminates in `tap-edge`, open-source nginx on the pinned Wolfi base with TAP's FIPS provider (verified by probe), with a shell ACME client inside it; the specific client is approved by name in the build PR | Ruled | — |
 | D3 | Whether containers may reach IMDS (hop limit 1 or 2) | Declared per box, no default; the listing's template asks. Recommend `denied` unless the record has a component that needs ambient AWS identity (an AWS secret source or an AWS collector), and say in the usage instructions that `allowed` gives every process in `web` the instance role | `allowed` by habit hands the instance role to any code in `web`; `denied` by habit breaks AWS collectors and the Secrets Manager source at first preflight |
 | D4 | Ruled 2026-12-01: TAP updates by replacing containers in place, `web` and `db` separately; `updates.tap_road` is `pull` or `bundle`, declared per box with no default; instance replacement is recovery, not an update road | Ruled | — |
 | D5 | Where release signatures are verified | In TAP's release pipeline before the AMI is baked, and on the box for in-place roads with `gh attestation verify --bundle --custom-trusted-root --signer-workflow`, which puts `gh` (a Go binary and crypto provider) on the host | Verifying only in the pipeline leaves in-place updates trusting a digest alone; adding `gh` adds an unvalidated provider to the FIPS inventory |
@@ -1940,7 +1977,7 @@ at all.
 | D8 | AWS Backup or DLM for Layer 1 | AWS Backup (one plan for snapshots, vault lock, cross-account copy, restore testing in commercial regions), plus a DLM policy only if the `CHECKPOINT` pre-script proves worth it | DLM alone loses Vault Lock and restore testing; AWS Backup alone has no Linux pre-script, which only costs recovery time |
 | D9 | AL2023 patch baseline and AMI refresh cadence | The default AL2023 baseline inside the window; a new AMI on every product release and on every Marketplace scan finding, and no fixed calendar cadence until a buyer requires one | Too slow, and Marketplace restricts the version; too fast, and untested OS changes reach customers |
 | D10 | FIPS host mode: a separate FIPS AMI, or a first-boot switch that reboots | A separate FIPS AMI per release, built and tested in FIPS mode, pinned to the 6.1 kernel line until AWS lifts the 6.12 note | A first-boot switch ships an untested combination and adds a reboot to first launch |
-| D11 | Bridge networking or host networking for the containers | Bridge, until a measurement on a preset shows the NAT cost matters; host networking requires binding Postgres and gunicorn to loopback explicitly | Host networking adopted on an unmeasured claim risks exposing Postgres on the instance address by one wrong bind |
+| D11 | Bridge networking or host networking for the containers | Bridge, until a measurement on a preset shows the NAT cost matters; host networking requires binding Postgres and gunicorn to loopback explicitly, and is refused under `imds.containers: denied` (`req-tap-ami-imds-4`) | Host networking adopted on an unmeasured claim risks exposing Postgres on the instance address by one wrong bind, and hands the instance role to every container whatever the hop limit |
 | D12 | The Postgres memory formula and `max_locks_per_transaction` until `tap#1348`'s fix lands | Fractions set from a measured run per preset; keep 512 for the lock setting, as the reference compose does, with `tap#1348` as its reason and the lock-table alarm watching it | Wrong fractions cause swapping or an idle cache; too low a lock setting aborts large imports, too high a one costs shared memory on small presets |
 | D13 | Instance families, architectures and the number of presets | x86_64 first (FIPS and GovCloud coverage are simplest to state there), two presets, each measured; arm64 later | Too many presets multiplies the measurement and test matrix; arm64 first risks a FIPS or GovCloud gap found late |
 | D14 | The RPO and RTO the listing promises | Promise only what restore tests measure, per preset; recommend a Layer 1 cadence that gives an RPO you are willing to state | A promised RTO without a measurement is a claim a buyer's assessor will test |
