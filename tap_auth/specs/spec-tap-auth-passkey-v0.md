@@ -341,10 +341,11 @@ A fresh instance has no users and no prior trust anchor, so the **first** passke
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-passkey-genesis-1 | Shell Genesis | Implemented | `manage.py enroll_admin --print-token` mints a first-admin enrollment (works on a zero-user instance; warns non-fatally if an admin already exists), printing the URL to stdout. | Assurance: `test_enroll_admin_mints_pending_*`, `test_enroll_admin_without_print_token_withholds_the_secret` |
+| req-tap-auth-passkey-genesis-1 | Shell Genesis | Implemented | `manage.py enroll_admin --print-token` mints a first-admin enrollment (works on a zero-user instance), printing the URL to stdout. What happens when an admin already exists is `-genesis-5`. | Assurance: `test_enroll_admin_mints_pending_*`, `test_enroll_admin_without_print_token_withholds_the_secret` |
 | req-tap-auth-passkey-genesis-2 | Grants As Invitations | Proposed | First boot can mint pending invitations from `initial_admins`/`initial_grants`. | Deferred from MVP: boot-time minting from `initial_admins` not built; `enroll_admin` is the CLI genesis path |
 | req-tap-auth-passkey-genesis-3 | Zero-Provider Invariant | Implemented | The last-admin invariant is satisfiable with no federated provider; a no-admin/no-invitation boot warns loudly, never silently unreachable. | `boot._enforce_last_admin_invariant` accepts a pending admin invitation; assurance `test_pending_admin_invitation_*` |
 | req-tap-auth-passkey-genesis-4 | Named Surface | Implemented | Genesis runs below the capability gate attributed to the named `tap_bootloader` program actor (attribution, not authority — precedent `ensure_initial_admin`). | Assurance: `test_enroll_admin_mints_pending_tap_admin_invitation_attributed_to_bootloader` |
+| req-tap-auth-passkey-genesis-5 | Declared When An Admin Exists | Implemented | The mint path requires `--if-admin-exists refuse` or `add`, with no default; without it the command fails naming both. `refuse` mints nothing while any active human `tap_admin` exists and names break-glass recovery; `add` mints an additional admin invitation with a note. The initializer's automatic first-activation mint declares `refuse`. | Assurance: `test_enroll_admin_without_if_admin_exists_is_refused_and_mints_nothing`, `test_refuse_mints_nothing_once_an_active_human_admin_exists`, `test_add_mints_an_additional_admin_and_says_so`, `test_the_initializer_mints_the_first_admin_link_with_refuse`. Consumer: `req-tap-ami-first-admin-7` (Issue# 1484 - tap) |
 
 ---
 

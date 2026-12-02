@@ -15,9 +15,15 @@ the printed one-time link, registers a passkey, and is logged in as the admin. T
 secret rides the URL *fragment* and is emitted to stdout only under ``--print-token``;
 it is never accepted or echoed as an argv value (process listings are world-visible).
 
+What happens when a live admin already exists is a declared choice, never a default
+(req-tap-auth-passkey-genesis-5): ``--if-admin-exists refuse`` mints nothing and points at
+break-glass recovery (the first-admin-only mode a deployment's operator role uses,
+req-tap-ami-first-admin-7); ``--if-admin-exists add`` is a deliberate additional-admin mint by
+whoever holds ``manage.py``.
+
 Example (fresh instance):
     manage.py migrate && manage.py sync_auth
-    manage.py enroll_admin --email me@example.com --print-token
+    manage.py enroll_admin --email me@example.com --if-admin-exists refuse --print-token
     # → open the printed http://<host>/auth/enroll/<public-id>#<secret> link
 """
 
@@ -45,6 +51,9 @@ from tap_auth.passkey.dev_record import (
     load_dev_record,
 )
 from tap_auth.roles import ADMIN_ROLE
+
+#: The declared answer to "an active human admin already exists" (req-tap-auth-passkey-genesis-5).
+IF_ADMIN_EXISTS_CHOICES = ("refuse", "add")
 
 
 class Command(BaseCommand):
@@ -79,6 +88,16 @@ class Command(BaseCommand):
             default="",
             metavar="URL",
             help="Origin for the enrollment link (default: TAP_PASSKEY_ORIGIN). Must match it — the ceremony compares origins exactly.",
+        )
+        parser.add_argument(
+            "--if-admin-exists",
+            choices=IF_ADMIN_EXISTS_CHOICES,
+            default=None,
+            help=(
+                "Required for the mint path, with no default (req-tap-auth-passkey-genesis-5). "
+                "'refuse': if an active human tap_admin exists, mint nothing and exit non-zero "
+                "(first admin only). 'add': mint an additional admin invitation anyway."
+            ),
         )
         parser.add_argument(
             "--print-token",
@@ -120,6 +139,12 @@ class Command(BaseCommand):
 
         if not options["email"]:
             raise CommandError("--email is required when minting an enrollment invitation.")
+        if options["if_admin_exists"] is None:
+            raise CommandError(
+                "--if-admin-exists is required when minting an enrollment invitation: 'refuse' mints "
+                "only while no active human tap_admin exists (first admin only); 'add' mints an "
+                "additional admin invitation even if one does (req-tap-auth-passkey-genesis-5)."
+            )
 
         # Resolve the bootloader actor for the audit attribution. If it is absent, auth
         # sync has not run — refuse loudly rather than mint an unattributable invitation.
@@ -134,7 +159,21 @@ class Command(BaseCommand):
         # narrow the AbstractUser annotation so it types as the issued_by attribution.
         assert isinstance(bootloader, User)
 
-        self._warn_if_admins_exist()
+        existing = self._active_human_admin_count()
+        if existing and options["if_admin_exists"] == "refuse":
+            raise CommandError(
+                f"refusing: {existing} active human tap_admin already exist(s), and "
+                "--if-admin-exists refuse mints only the first admin. Further admins are invited "
+                "inside TAP by an admin. If every admin is lost, recovery is a break-glass act: run "
+                "enroll_admin with --if-admin-exists add from the installation's break-glass shell."
+            )
+        if existing:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Note: {existing} active human tap_admin already exist(s); minting an additional "
+                    "admin enrollment invitation (--if-admin-exists add)."
+                )
+            )
 
         try:
             invitation, secret = _mint_invitation(
@@ -238,13 +277,13 @@ class Command(BaseCommand):
         except ImproperlyConfigured as exc:
             raise CommandError(str(exc)) from exc
 
-    def _warn_if_admins_exist(self) -> None:
-        """Genesis targets an empty instance; if a live admin already exists this is a
-        deliberate additional-admin mint. Note it (not fatal — manage.py access is the
-        root of trust) so an accidental re-run is visible."""
+    def _active_human_admin_count(self) -> int:
+        """Live human admins. Genesis targets an empty instance; with one present, the declared
+        ``--if-admin-exists`` decides between refusing (first admin only) and a deliberate,
+        noted additional-admin mint."""
         from django.contrib.auth import get_user_model
 
-        existing = (
+        return (
             get_user_model()
             .objects.filter(
                 is_active=True,
@@ -252,12 +291,6 @@ class Command(BaseCommand):
                 user_kind=UserKind.HUMAN,
                 groups__name=ADMIN_ROLE,
             )
+            .distinct()
             .count()
         )
-        if existing:
-            self.stdout.write(
-                self.style.WARNING(
-                    f"Note: {existing} active human tap_admin already exist(s); minting an additional "
-                    "admin enrollment invitation."
-                )
-            )

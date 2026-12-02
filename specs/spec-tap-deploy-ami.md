@@ -462,7 +462,7 @@ credential for the first admin, would be copied into systems many people read.
 
 On the box the initializer issues **no** link on its own. The first admin's link is minted by the
 allow-listed `TAP-EnrollFirstAdmin` SSM document, which runs `manage.py enroll_admin --email <declared
-first_admin> --print-token` inside `web`, captures that command's output inside the document's own
+first_admin> --if-admin-exists refuse --print-token` inside `web`, captures that command's output inside the document's own
 script (never passing it to Run Command's output or to any log), and writes the link into one Secrets
 Manager secret,
 `tap/<installation>/first-admin-link`, encrypted with the installation's key. The secret's resource
@@ -481,13 +481,16 @@ only warns when an active human admin already exists and mints anyway
 (`tap_auth/management/commands/enroll_admin.py:241-263`), which on a laptop is a deliberate
 additional-admin mint by whoever holds `manage.py`. On the box that would let the operator role, an
 infrastructure role, mint application administrators at will. So `TAP-EnrollFirstAdmin` refuses once
-any active human admin exists, before minting anything. Further admins are invited inside TAP by an
+any active human admin exists, before minting anything: it passes `--if-admin-exists refuse`, which
+core now requires every mint to declare (`req-tap-auth-passkey-genesis-5`, Issue# 1484 - tap). Further admins are invited inside TAP by an
 admin. Recovering a box whose every admin is lost is a break-glass act: the break-glass role's logged
-shell session ([`req-tap-ami-access`](#ssm-only-no-ssh)) runs `enroll_admin` itself.
+shell session ([`req-tap-ami-access`](#ssm-only-no-ssh)) runs `enroll_admin --if-admin-exists add` itself,
+since an admin whose passkey is lost is still an active admin.
 
 This needs two changes in core: a declared way to tell the initializer not to issue the link (the box
 sets it, every other host keeps today's behaviour), and an `enroll_admin` mode that refuses, rather
-than warns, when an active human admin exists, which the document always uses. Today the only suppression is a named instance
+than warns, when an active human admin exists, which the document always uses (built:
+`--if-admin-exists refuse`, `req-tap-auth-passkey-genesis-5`). Today the only suppression is a named instance
 owner (`_owner_named()`), which is a Codespace's fact and the wrong one to borrow.
 
 The passkey that the first admin enrols is bound to the declared `hostname` as its relying-party ID.
