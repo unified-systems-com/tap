@@ -261,8 +261,10 @@ host, and only the trigger for the last one differs:
 plugin code and authenticates as the real installation, which that mode exists to prevent. Boot
 runs there with its collector preflight declared off and no `fire-collector` step.
 
-So a release that fails its gate has run no queued job, and no collector or emitter has acted on the
-outside world under it before a rollback. As built, the entrypoint starts the whole supervisor before
+So a release that fails its gate has run no scheduler tick and no `default`-queue job before a
+rollback: no collection landed and nothing was emitted under it. Its only outbound contact is each
+collector's self-test, which authenticates to the source, performs no collection and records only
+its own result (`req-tap-cares-collector-self-test-16`). As built, the entrypoint starts the whole supervisor before
 gunicorn and before boot (`docker/entrypoint.sh:492-494`), so that boot's collector preflight has a
 worker (`docker/entrypoint.sh:455-464`). The stages need a core change: the stage lever, the
 `preflight` queue, and a stage-3 trigger the host can fire into a running container. It is a
@@ -1171,7 +1173,10 @@ installation.
   terminate rights are scoped by `tap:restore-test`.
 - **Its own log group**, `/tap/<installation>/restore-test`, encrypted with the installation's key
   and separate from production's, so a restored box's lines, which carry the real installation's
-  identity, never mix into the live stream or trip production's metric filters and alarms.
+  identity, never mix into the live stream or trip production's metric filters and alarms. It has
+  exactly production's readers, and TAP's lines pass through the same scrubbing formatter
+  (`tap/logging.py`, `tap/secret_masker.py`), so a restored box can expose through its logs nothing
+  the production box's own logs could not: the same code holding the same secrets.
 - **Restore-test mode before first start.** The runbook sets the mode in the scratch instance's user
   data, which the box reads before anything else at boot, so the mode is in force before the systemd
   unit starts any container. It takes precedence over the declaration copy on the restored volume for
