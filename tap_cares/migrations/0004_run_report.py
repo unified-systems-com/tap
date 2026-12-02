@@ -1,39 +1,19 @@
-"""The run report (req-tap-cares-run-report, tap#1447 step 3).
+"""The run report (req-tap-cares-run-report, tap#1447 step 3): the schema half.
 
 RunMixin gains `conclusion`, `conclusion_reason` and `report` on both owner job types, and
-`CollectionJob.summary` and `.results` drop: they moved into the report. A run that already closed
-gets its conclusion from its status, which is what that status meant before the report existed:
-`complete` concludes `complete`, `failed` and `abandoned` conclude `failed` with their
-`failure_kind` (or `error`) as the reason. Its report stays empty; nothing it stored can fill it
-(owner ruling 2026-12-01, Q112e). Both also gain `declared_scopes`, the scope declaration core
-persists at declare time (owner ruling 2026-12-01, Q112a).
+`CollectionJob.summary` and `.results` drop: they moved into the report. Both also gain
+`declared_scopes`, the scope declaration core persists at declare time (owner ruling 2026-12-01,
+Q112a). A run that already closed gets its conclusion from its status in
+`0005_run_report_conclusions`, a migration of its own so the indexes this one adds are built before
+any row is rewritten.
 """
 
-from typing import Any
-
 from django.db import migrations, models
-from django.db.models import F, Value
-from django.db.models.functions import Coalesce, NullIf
-
-
-def _conclude_closed_runs(apps: Any, schema_editor: Any) -> None:  # noqa: ARG001 - Django's RunPython signature
-    for name in ("CollectionJob", "HistoricalCollectionJob", "EmissionJob", "HistoricalEmissionJob"):
-        model = apps.get_model("tap_cares", name)
-        model.objects.filter(status="complete").update(conclusion="complete", conclusion_reason="")
-        model.objects.filter(status__in=("failed", "abandoned")).update(
-            conclusion="failed",
-            conclusion_reason=Coalesce(NullIf(F("failure_kind"), Value("")), Value("error")),
-        )
-
-
-def _clear_conclusions(apps: Any, schema_editor: Any) -> None:  # noqa: ARG001 - Django's RunPython signature
-    for name in ("CollectionJob", "HistoricalCollectionJob", "EmissionJob", "HistoricalEmissionJob"):
-        apps.get_model("tap_cares", name).objects.update(conclusion="", conclusion_reason="")
 
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("tap_cares", "0002_collection_job_run_convention"),
+        ("tap_cares", "0003_collection_job_run_states"),
     ]
 
     operations = [
@@ -133,5 +113,4 @@ class Migration(migrations.Migration):
             name="declared_scopes",
             field=models.JSONField(blank=True, default=None, null=True),
         ),
-        migrations.RunPython(_conclude_closed_runs, _clear_conclusions),
     ]

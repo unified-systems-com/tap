@@ -83,6 +83,28 @@ def test_every_in_repository_app_is_reset_to_one_baseline_with_nothing_to_carry(
     assert _makemigrations_check_in_a_fresh_process(sorted(labels)) == ""
 
 
+@pytest.mark.spec("req-boot-reset-baselines-1")
+def test_no_migration_after_a_baseline_rewrites_rows_beside_a_schema_change() -> None:
+    """A later migration that rewrites rows does nothing else.
+
+    On PostgreSQL the row updates queue trigger events, and Django builds a migration's indexes at
+    its end, inside the same transaction, which PostgreSQL then refuses ("cannot CREATE INDEX ...
+    because it has pending trigger events"). An empty test database never shows it; the upgrade
+    lane did, on tap_cares 0002 (PR# 1459 - tap). Keeping the data change in its own migration is
+    what lets a database at the floor upgrade by ``migrate``.
+    """
+    data_ops = (migrations.RunPython, migrations.RunSQL)
+    labels = {t.label for t in reset_baselines.targets()}
+    mixed = [
+        f"{app}.{name}"
+        for app, name, migration in reset_baselines._chain_migrations(labels)
+        if name != BASELINE
+        and any(isinstance(op, data_ops) for op in migration.operations)
+        and not all(isinstance(op, data_ops) for op in migration.operations)
+    ]
+    assert mixed == []
+
+
 def _makemigrations_check_in_a_fresh_process(labels: list[str]) -> str:
     """``makemigrations --check --dry-run`` for ``labels`` in a new interpreter; its output when not clean."""
     from django.db import connection

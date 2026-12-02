@@ -305,7 +305,7 @@ def test_the_state_fold_moves_both_start_times() -> None:
 
     from django.apps import apps
 
-    migration = importlib.import_module("tap_cares.migrations.0002_collection_job_run_convention")
+    migration = importlib.import_module("tap_cares.migrations.0003_collection_job_run_states")
     kickoff = datetime(2026, 11, 30, 8, 55, 0, tzinfo=UTC)
     started = datetime(2026, 11, 30, 9, 0, 0, tzinfo=UTC)
     old_rows = {"READY": None, "RUNNING": started, "SUCCESSFUL": started}
