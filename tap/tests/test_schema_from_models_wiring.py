@@ -66,10 +66,48 @@ def test_the_entrypoint_runs_the_schema_preflight_before_it_chooses_a_road() -> 
     def first(pattern: str) -> int:
         return next(i for i, line in enumerate(lines) if re.search(pattern, line))
 
-    preflight = first(r"manage\.py check_schema_floor \|\| \{ emit_abort")
+    preflight = first(r"manage\.py check_schema_floor \|\| schema_floor_rc=\$\?")
     assert preflight < first(r"manage\.py createcachetable")
     assert preflight < first(r"python -m tap\.preboot --profile \"\$BOOT_PROFILE_ID\" --schema-from-models")
     assert preflight < first(r'manage\.py "\$MIGRATE_COMMAND" --noinput')
+
+
+def _schema_floor_block() -> str:
+    """The entrypoint's preflight block, from ``schema_floor_rc=0`` to its closing ``fi``."""
+    lines = (ROOT / "docker/entrypoint.sh").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == "schema_floor_rc=0")
+    end = next(i for i in range(start, len(lines)) if lines[i].strip() == "fi")
+    return "\n".join(lines[start : end + 1])
+
+
+@pytest.mark.spec("req-boot-schema-floor-7")
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (0, None),
+        (3, "TAP-ABORT: migrate: the compatibility floor refused this database or a plugin's migrations"),
+        (1, "TAP-ABORT: migrate: the schema preflight failed before reaching a verdict (exit 1)"),
+        (2, "TAP-ABORT: migrate: the schema preflight failed before reaching a verdict (exit 2)"),
+    ],
+)
+def test_only_the_floor_s_own_exit_status_is_reported_as_a_refusal(status: int, expected: str | None) -> None:
+    """Run the entrypoint's real block under bash, with the command replaced by a fixed exit status."""
+    import subprocess
+
+    block = _schema_floor_block()
+    command = '"${TAP_LOCKED[@]}" uv run python manage.py check_schema_floor'
+    assert block.count(command) == 1
+    script = "set -e\nTAP_LOCKED=()\n" + 'emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n'
+    script += block.replace(command, f"(exit {status})") + "\necho PASSED\n"
+    result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — executing the committed entrypoint block with its one command replaced by a literal exit status IS the test; argv list, no shell=True  # nosec B603 B607  # noqa: S603, S607
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
+    if expected is None:
+        assert result.returncode == 0 and result.stdout.strip() == "PASSED" and not result.stderr
+    else:
+        assert result.returncode == 1 and "PASSED" not in result.stdout
+        assert result.stderr.startswith(expected)
+        assert "predates" not in result.stderr or status == 3
 
 
 @pytest.mark.spec("req-boot-schema-from-models-4")
