@@ -313,6 +313,7 @@ The CLI adapter is the first door. It runs inside the stack, needs no network cr
 
 - **Command:** `manage.py agent_tools list`, `manage.py agent_tools describe <tool>`, and `manage.py agent_tools call <tool> --input '<json>'` (or `--input-file`).
 - **Actor:** the caller names it with `--user-id` (authoritative) or `--email` (a lookup that fails loud on zero or several matches), the selector convention of `req-tap-auth-user-lookup`. There is no default actor and no flag that skips authorization.
+- **The trust boundary is the container.** The CLI does not authenticate its invoker: whoever can run `manage.py` inside the stack already holds the database credentials and `manage.py shell`, so naming any user, the superuser included, grants nothing that access did not already grant. The CLI makes that access named, schema-checked and logged; it is not a boundary against it, and it is never reachable from outside the container. Whether the CLI should also refuse superuser or admin actors, so the supported path steers sessions to a least-privileged reader, is an open question for the owner.
 - **Output:** JSON on stdout, exactly the tool's output schema; errors as a JSON error object on stdout with a non-zero exit code; nothing else on stdout.
 - **Bounds:** the CLI runs under the read-only role's limits and the same per-call row and byte bounds as the MCP endpoint, once those are set (`req-tap-ai-bounds`); until they are, it returns whole results under the role's existing statement limits. It never truncates and never pages.
 
@@ -391,8 +392,8 @@ Every tool call writes one structured log record. Reads are frequent, so they ar
 
 #### Implementation
 
-- **The record:** the actor and, for a delegated call, the human it acts for and the OAuth client; the adapter; the tool; the input's size and a hash of it; the rows and bytes returned; the duration; the outcome and error code.
-- **Not the content.** The record holds sizes and a hash, never the query text's literals or any returned value, and passes through the secret masker like every log record (`req-tap-auth-logging`).
+- **The record:** the actor and, for a delegated call, the human it acts for and the OAuth client; the adapter; the tool; the input's size; a random per-call correlation id; the rows and bytes returned; the duration; the outcome and error code.
+- **Not the content, and no fingerprint of it.** The record holds sizes, never the query text's literals, any returned value, or an unkeyed hash of the input: Gryphon parameters can carry low-entropy values a plain hash would let anyone holding the log confirm by guessing. If repeated queries ever need counting, a keyed fingerprint is proposed then, with its key management. The record passes through the secret masker like every log record (`req-tap-auth-logging`).
 - **Machine-legible.** It uses the structured message object with a stable code, so usage can be counted by tool, actor and outcome.
 
 #### Acceptance Criteria
@@ -400,7 +401,7 @@ Every tool call writes one structured log record. Reads are frequent, so they ar
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ai-audit-1 | One Record Per Call | Proposed | Each call through either adapter, allowed or refused, writes exactly one record with actor, delegator, client, adapter, tool, sizes, duration and outcome. | |
-| req-tap-ai-audit-2 | No Content Logged | Proposed | The record contains no query literal and no returned value; a test with a secret-shaped input finds it nowhere in the log. | |
+| req-tap-ai-audit-2 | No Content Logged | Proposed | The record contains no query literal, no returned value and no hash of the input; a test with a secret-shaped input finds neither it nor its SHA-256 anywhere in the log. | Changed 2026-12-01: input hash dropped (AI review of f0d544f9). |
 
 ---
 
