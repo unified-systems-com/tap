@@ -441,8 +441,18 @@ So the document prints only the secret's name, and the operator reads the link w
 expires, whichever comes first. The link still expires as it does today. The instance profile gets
 create, put and delete rights on that one secret name and nothing else in Secrets Manager.
 
-This needs one change in core: a declared way to tell the initializer not to issue the link (the box
-sets it, every other host keeps today's behaviour). Today the only suppression is a named instance
+**First admin only.** The document mints the *first* admin, and nothing after. Today `enroll_admin`
+only warns when an active human admin already exists and mints anyway
+(`tap_auth/management/commands/enroll_admin.py:241-263`), which on a laptop is a deliberate
+additional-admin mint by whoever holds `manage.py`. On the box that would let the operator role, an
+infrastructure role, mint application administrators at will. So `TAP-EnrollFirstAdmin` refuses once
+any active human admin exists, before minting anything. Further admins are invited inside TAP by an
+admin. Recovering a box whose every admin is lost is a break-glass act: the break-glass role's logged
+shell session ([`req-tap-ami-access`](#ssm-only-no-ssh)) runs `enroll_admin` itself.
+
+This needs two changes in core: a declared way to tell the initializer not to issue the link (the box
+sets it, every other host keeps today's behaviour), and an `enroll_admin` mode that refuses, rather
+than warns, when an active human admin exists, which the document always uses. Today the only suppression is a named instance
 owner (`_owner_named()`), which is a Codespace's fact and the wrong one to borrow.
 
 The passkey that the first admin enrols is bound to the declared `hostname` as its relying-party ID.
@@ -458,6 +468,7 @@ refuses to change live ([`req-tap-ami-declaration`](#the-box-declaration)).
 | req-tap-ami-first-admin-3 | Not In Command Output | Proposed | After `TAP-EnrollFirstAdmin` runs, `GetCommandInvocation`'s standard output and error contain no part of the link, and no output is written to S3 or CloudWatch Logs whatever the account's Run Command defaults are. | |
 | req-tap-ami-first-admin-5 | Secret Removed | Proposed | Once the invitation is used, or its expiry passes, the `first-admin-link` secret no longer exists. | |
 | req-tap-ami-first-admin-6 | Read By Operator Only | Proposed | A principal other than the operator role is refused `GetSecretValue` on the `first-admin-link` secret. | Policy simulator |
+| req-tap-ami-first-admin-7 | First Admin Only | Proposed | Once an active human admin exists, `TAP-EnrollFirstAdmin` refuses before minting, no `first-admin-link` secret is created, and the refusal names the break-glass recovery path. | |
 | req-tap-ami-first-admin-4 | Hostname Locked | Proposed | `TAP-ApplyDeclaration` refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
 
 ### SSM Only, No SSH
@@ -479,7 +490,7 @@ all through AWS Systems Manager:
   | `TAP-Status` | Declaration validity, running release, container states, `manage.py health --set readiness --json`, last backup and restore test | No |
   | `TAP-Preflight` | The boot record's collector and secret preflight | No |
   | `TAP-SupportBundle` | [`req-tap-ami-support-bundle`](#support-bundles) | Writes to S3 only |
-  | `TAP-EnrollFirstAdmin` | [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log) | Mints one invitation |
+  | `TAP-EnrollFirstAdmin` | [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log) | Mints one invitation, only while no admin exists |
   | `TAP-ApplyDeclaration` | [`req-tap-ami-declaration`](#the-box-declaration) | Yes |
   | `TAP-BackupNow` | [`req-tap-ami-backup`](#two-backup-layers) | Writes a backup |
   | `TAP-Update` | [`req-tap-ami-app-update`](#updating-tap-on-the-box), run by the update automation | Yes |
@@ -523,12 +534,12 @@ RID: `req-tap-ami-iam`
 
 Status: `Proposed`
 
-The template creates four principals, each scoped by the box's tags and its installation's resources:
+The template creates five principals, each scoped by the box's tags and its installation's resources:
 
 | Principal | Holds | Never holds |
 | --- | --- | --- |
 | **Instance profile** | SSM core (`AmazonSSMManagedInstanceCore` or its equivalent); write to its own log groups; read its own declaration parameter; `PutObject` to its own backup and support-bundle prefixes; `kms:GenerateDataKey`/`Decrypt` on the installation's key; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot` or any backup API, IAM, `GetSecretValue` on anything outside its declared secret names |
-| **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents | Interactive access |
+| **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents, put and get on the backup bucket's `journal/` prefix | Interactive access |
 | **Operator role** | `ssm:SendCommand` on the TAP documents that do not update software (every row of the allow-list except `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade`); `ssm:StartAutomationExecution` on the update, replacement and restore-test runbooks, with `iam:PassRole` on the automation role only; read logs, metrics and backup state; read the `first-admin-link` secret | `ssm:SendCommand` on the three update documents, Session Manager, IAM and KMS policy changes |
 | **Break-glass role** | Start a Session Manager shell, which carries `sudo`; assumed only through a separate, logged path the customer controls (for example MFA and a ticket) | Anything else; it is not used for routine operation |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
@@ -760,11 +771,15 @@ Two placements satisfy this, a third was weighed. **Option 1 is ruled (2026-12-0
 
 Open-source nginx needs no commercial edition for this. NGINX Plus is sold as FIPS-compliant only
 because it uses the operating system's OpenSSL in FIPS mode; nginx does no cryptography of its own in
-either edition. Probed 2026-12-02: Wolfi's `nginx-mainline` 1.31.10, built against the shared OpenSSL
-4.0.3 TAP already ships, was run on `tap-web` with `ssl_ciphers ALL`, and a non-FIPS client was refused
+either edition. Probed 2026-12-02: Wolfi's `nginx-mainline` 1.31.10, built against the shared OpenSSL 4.0.3
+libraries `tap-web` already ships, was run on `tap-web` with `ssl_ciphers ALL`. The library and the
+FIPS module are versioned separately: Wolfi's current libssl and libcrypto (4.0.3) load TAP's frozen
+FIPS provider (3.5.9, `fips.so`, see [FIPS On The Box](#fips-on-the-box)), which `openssl list
+-providers` in that image reports as active. In that run a non-FIPS client was refused
 ChaCha20-Poly1305 (TLS 1.2 and 1.3), X25519 and X448, while AES-GCM, P-256 and `X25519MLKEM768`
 were accepted, and both nginx processes mapped `fips.so`. So the edge inherits `tap-web`'s FIPS claim
-word for word, including "not CMVP-validated as shipped" while the pin is on an uncertified version.
+word for word: covered by the pinned provider's certificate (CMVP #5586 at 3.5.9), or "not
+CMVP-validated as shipped" whenever the pin moves to an uncertified version (D17).
 
 The edge image is `tap-edge`, built from the same digest-pinned Wolfi base, the same `ossl-builder`
 stage (`docker/build-openssl-fips.sh`) and the same activation script
@@ -1196,6 +1211,15 @@ under the automation role, never by a person typing commands, and every step is 
 journal on the data volume before and after it runs, the way the initializer records its phases
 ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)).
 
+**The journal outlives a rollback.** A rollback that applied a migration replaces the data volume
+from the pre-update snapshot, which erases every journal entry written after it, including the
+record that the migration ran and that the rollback began. So the automation role also writes each
+entry to the backup bucket's `journal/` prefix, as a conditional create like Layer 2's objects, before
+the step it records runs. A runbook reads the bucket copy first. It records `rollback-started` there
+before replacing the volume and `rollback-complete` after the previous release passes its gate, and
+then rewrites the volume's journal from the bucket copy. A re-run that finds `rollback-started` without
+`rollback-complete` finishes the rollback; it never retries the update.
+
 Updating TAP is replacing its `web` container in place; the host is only where it runs, and is
 patched on its own ([`req-tap-ami-os-update`](#updating-the-host)). Replacing the instance is not an
 update road ([`req-tap-ami-replacement`](#replacing-the-instance)). Ruled 2026-12-01.
@@ -1255,6 +1279,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-ami-app-update-6 | Offline Bundle | Proposed | With `tap_road: bundle`, an update completes in a subnet with no route to any registry. | |
 | req-tap-ami-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
 | req-tap-ami-app-update-8 | Road Required | Proposed | A declaration without `updates.tap_road` is refused, naming the field. | |
+| req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the runbook after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, and the volume's journal afterwards records the failed update and the rollback. | |
 
 ### Updating The Database Container
 ----
@@ -1599,8 +1624,8 @@ An AI agent can configure and operate a box, and it does so as a proposer. Its r
 | Plane | What the agent may do | Who applies |
 | --- | --- | --- |
 | **The declaration** | Draft a new declaration version, or a change to the customer's template parameters in their repository, with the field-level difference | A human, through `TAP-ApplyDeclaration` or a pipeline after review |
-| **Runtime reads** | Assume the agent role ([`req-tap-ami-iam`](#narrow-roles)): read logs, metrics, alarms, backup and restore-test records; run `TAP-Status`, `TAP-Preflight` and `TAP-SupportBundle` | Nothing to apply |
-| **Changes on the box** | Propose an update, an OS upgrade, a restore or a resize, naming the document and its parameters | A human runs the document |
+| **Runtime reads** | Assume the agent role ([`req-tap-ami-iam`](#narrow-roles)): read logs, metrics, alarms, backup and restore-test records; run `TAP-Status` and `TAP-Preflight`, the two documents that change nothing | Nothing to apply |
+| **Changes on the box** | Propose an update, an OS upgrade, a restore, a resize or a support bundle (`TAP-SupportBundle` writes to S3, so it is a change), naming the document and its parameters | A human runs the document |
 | **TAP itself** | None today. When machine actors (`tap#175`) and the MCP server (`tap#162`) exist, read and search as a named actor; draft GRIFT bundles or run configurations for a human to import | A human, through TAP's own surfaces |
 
 **Secrets never pass through the agent.** When a record's `required_secrets` lacks a credential, the
@@ -1617,7 +1642,7 @@ state ([`req-ai-readonly-v0`](spec-ai-integration.md)) and this spec does not ch
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-agent-1 | Proposes Only | Proposed | With only the agent role, every state-changing TAP document and every declaration write is denied. | Policy simulator |
+| req-tap-ami-agent-1 | Proposes Only | Proposed | With only the agent role, every TAP document whose row says it changes state (`TAP-SupportBundle` included) and every declaration write is denied; only `TAP-Status` and `TAP-Preflight` are allowed. | Policy simulator |
 | req-tap-ami-agent-2 | Reads Enough | Proposed | With only the agent role, an agent can determine the box's release, health, last backup, last restore test and any alarm in ALARM. | |
 | req-tap-ami-agent-3 | Skill Exists | Proposed | An operate-the-box skill ships with the template and drives `TAP-Status`, `TAP-Preflight` and a proposed declaration change end to end against a CI box. | |
 
