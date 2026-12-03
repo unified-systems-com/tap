@@ -656,6 +656,37 @@ def _secrets_root() -> Path | None:
     return resolve()
 
 
+def _install_offline_first(slug: str, args: list[str], cred: GitCredential | None) -> subprocess.CompletedProcess[str]:
+    """Run one install from uv's cache alone, and only if that fails, from the network.
+
+    The boot sync is exact, so every restart reinstalls the plugins it pruned (see
+    :func:`_check_install_reconciliation`). The boot that first installed each one left its
+    source and build backend in uv's cache, so the offline attempt needs no name resolution
+    at all, and a restart survives a network that cannot serve uv's parallel lookups
+    (Issue# 1543 - tap). A cold cache fails the offline attempt fast, and the install then
+    runs online exactly as before. A wheelhouse install is already offline (``--no-index``).
+    """
+    if "--no-index" in args:
+        return _run_install(args, cred)
+    offline = _run_install([*args[:3], "--offline", *args[3:]], cred)
+    if offline.returncode == 0:
+        logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", slug)
+        return offline
+    logger.info("[5f0a] pre-boot install: '%s' is not in the local cache; installing online", slug)
+    return _run_install(args, cred)
+
+
+def _dns_hint(stderr: str) -> str:
+    """A sentence naming DNS when a uv failure was name resolution, else ""."""
+    if "dns error" not in stderr and "failed to lookup address information" not in stderr:
+        return ""
+    return (
+        " — name resolution failed. A slow resolver (often a VPN's) can answer single lookups and "
+        "still fail uv's parallel ones. Boot once with the VPN off, or pin pypi.org, "
+        "files.pythonhosted.org and github.com with --add-host (Issue# 1543 - tap)."
+    )
+
+
 def _run_install(args: list[str], cred: GitCredential | None) -> subprocess.CompletedProcess[str]:
     """Run one ``uv pip install``, feeding git credentials via ``GIT_ASKPASS`` when present.
 
@@ -773,7 +804,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/798219a3b898 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/da2271257ee5 (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -818,10 +849,10 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             _verify_wheelhouse_digest(entry)
         args = _uv_install_args(entry)
         logger.info("[a83c] pre-boot install: '%s' via %s", slug, " ".join(args))
-        result = _run_install(args, cred)
+        result = _install_offline_first(slug, args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
-            raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode})")
+            raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
         logger.info("[c5d5] pre-boot install: '%s' installed", slug)
 
 

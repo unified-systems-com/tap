@@ -725,3 +725,86 @@ class TestWheelhouseDigestPin:
             },
         }
         preboot._verify_wheelhouse_digest(entry)  # no raise
+
+
+# ---------------------------------------------------------------------------
+# Offline-first installs, and a DNS failure that says so (Issue# 1543 - tap)
+# ---------------------------------------------------------------------------
+
+
+class _Result:
+    def __init__(self, returncode: int, stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+def _editable_entry() -> dict[str, object]:
+    return {"slug": "a", "enabled": True, "source": {"type": "editable", "path": "_dev-plugins/a"}}
+
+
+def _record_installs(monkeypatch: pytest.MonkeyPatch, results: list[_Result]) -> list[list[str]]:
+    monkeypatch.setattr(preboot, "_secrets_root", lambda: Path("/nonexistent"))
+    monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+    ran: list[list[str]] = []
+
+    def _install(args: list[str], cred: object) -> _Result:
+        ran.append(args)
+        return results[len(ran) - 1]
+
+    monkeypatch.setattr(preboot, "_run_install", _install)
+    return ran
+
+
+def test_a_restart_installs_from_the_cache_without_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache satisfies the install, so the online form never runs."""
+    ran = _record_installs(monkeypatch, [_Result(0)])
+
+    preboot._install_plugins([_editable_entry()], "someprofile")
+
+    assert len(ran) == 1
+    assert ran[0][:4] == ["uv", "pip", "install", "--offline"]
+
+
+def test_a_cold_cache_falls_back_to_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = _record_installs(monkeypatch, [_Result(1, "not in the cache"), _Result(0)])
+
+    preboot._install_plugins([_editable_entry()], "someprofile")
+
+    assert len(ran) == 2
+    assert "--offline" in ran[0] and "--offline" not in ran[1]
+    assert ran[1] == [a for a in ran[0] if a != "--offline"]
+
+
+def test_a_wheelhouse_install_runs_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wheelhouse install is already offline (--no-index); it gets no second attempt."""
+    ran: list[list[str]] = []
+
+    def _install(args: list[str], cred: object) -> _Result:
+        ran.append(args)
+        return _Result(0)
+
+    monkeypatch.setattr(preboot, "_run_install", _install)
+
+    preboot._install_offline_first("a", ["uv", "pip", "install", "--no-index", "x==1"], None)
+
+    assert ran == [["uv", "pip", "install", "--no-index", "x==1"]]
+
+
+def test_a_dns_failure_names_name_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    dns = "cause: Failed to fetch: https://pypi.org/simple/hatchling/\n  cause: dns error"
+    _record_installs(monkeypatch, [_Result(1, "offline miss"), _Result(1, dns)])
+
+    with pytest.raises(preboot.PrebootError) as excinfo:
+        preboot._install_plugins([_editable_entry()], "someprofile")
+
+    message = str(excinfo.value)
+    assert "name resolution failed" in message and "--add-host" in message
+
+
+def test_any_other_failure_carries_no_dns_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _record_installs(monkeypatch, [_Result(1, "offline miss"), _Result(1, "No solution found")])
+
+    with pytest.raises(preboot.PrebootError) as excinfo:
+        preboot._install_plugins([_editable_entry()], "someprofile")
+
+    assert "name resolution" not in str(excinfo.value)

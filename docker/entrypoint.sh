@@ -54,6 +54,13 @@ export UV_CACHE_DIR="${UV_CACHE_DIR:-${HOME:-/root}/.cache/uv}"
 # forever. The new image prepares this path already, so this is a no-op there.
 mkdir -p "${UV_CACHE_DIR}" 2>/dev/null || true
 
+# uv's parallelism, passed through from .env.local for a host whose resolver cannot keep up
+# (Issue# 1543 - tap). Compose hands an unset one over as "", which is not "unset" to uv, so an
+# empty value is dropped and uv's own default stands; TAP sets no value of its own.
+for _tap_uv_knob in UV_CONCURRENT_DOWNLOADS UV_CONCURRENT_BUILDS; do
+  [[ -n "${!_tap_uv_knob:-}" ]] || unset "${_tap_uv_knob}"
+done
+
 # Built-for-another-image check (tap#933). The uv cache and the /app/.venv volume both outlive
 # the image: a compose project keeps them across `pull`, and they hold packages compiled
 # AGAINST THAT IMAGE'S system OpenSSL (cryptography, psycopg[c]). `uv sync` sees cryptography
@@ -281,7 +288,21 @@ fi  # not a product image
 # get installed.
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     echo "==> Syncing Python dependencies (uv sync --all-packages)..."
-    uv sync --all-packages
+    # A failure that was name resolution says so (Issue# 1543 - tap): a slow resolver, often a
+    # VPN's, answers single lookups and fails uv's parallel ones, so the bare uv error reads as a
+    # packaging fault and a one-lookup network check passes.
+    _tap_sync_err="$(mktemp)"
+    if uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
+    cat "${_tap_sync_err}" >&2
+    if [[ "${_tap_sync_rc}" -ne 0 ]]; then
+        if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then
+            emit_abort uv-sync "name resolution failed; a slow resolver (often a VPN's) can answer single lookups and still fail uv's parallel ones — boot once with the VPN off, or pin pypi.org, files.pythonhosted.org and github.com with --add-host (Issue# 1543 - tap)"
+        else
+            emit_abort uv-sync "uv sync --all-packages failed (see above)"
+        fi
+        exit 1
+    fi
+    rm -f "${_tap_sync_err}"
 fi
 
 # ---------------------------------------------------------------------------
