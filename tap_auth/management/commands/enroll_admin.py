@@ -18,7 +18,7 @@ it is never accepted or echoed as an argv value (process listings are world-visi
 What happens when a live admin already exists is a declared choice, never a default
 (req-tap-auth-passkey-genesis-5): ``--if-admin-exists refuse`` mints nothing and points at
 break-glass recovery (the first-admin-only mode a deployment's operator role uses,
-req-tap-ami-first-admin-7); ``--if-admin-exists add`` is a deliberate additional-admin mint by
+req-tap-aws-first-admin-7); ``--if-admin-exists add`` is a deliberate additional-admin mint by
 whoever holds ``manage.py``.
 
 Example (fresh instance):

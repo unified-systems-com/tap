@@ -705,7 +705,7 @@ The RID keeps its historical name. This type was `google_oidc` until tap#1513: t
 
 #### Implementation
 
-- Google Workspace was the first IdP because a deploying organization most often runs it and `example.com` is Google-managed. Okta is the second (the AWS deployment, `spec-tap-deploy-ami.md`); it needs no code, only a provider entry.
+- Google Workspace was the first IdP because a deploying organization most often runs it and `example.com` is Google-managed. Okta is the second (the AWS deployment, `spec-tap-deploy-aws.md`); it needs no code, only a provider entry.
 - `example.com` and the deploying organization's domain are represented as separate `openid_connect` providers.
 - `server_url`, the OIDC issuer, is **required**; there is no default IdP. Google declares `https://accounts.google.com`; Okta declares `https://<org>.okta.com` or a custom authorization server under it. Only that issuer's users can obtain a token for the app, so the issuer is the tenant boundary.
 - `domain_source` is **required**: which assertion the domain checked against `allowed_domains` is read from. `hd` reads the returned Google Workspace hosted-domain claim (below); `email` reads the domain of the provider-asserted verified email, for IdPs that send no `hd` (Okta, Entra ID, Keycloak, Cognito). An undeclared or unknown value fails validation and denies every login.

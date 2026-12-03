@@ -21,7 +21,7 @@ contract and is out of scope here except where the two share it.
 
 The plan changed on 2026-12-03 from a baked Marketplace AMI with a CloudFormation template to this
 one (rulings recorded in PR# 1500 - tap). Requirements that only the AMI plan needed are kept with the
-status `Retired` and a note, so their history stays readable; the file name and the `req-tap-ami-*`
+status `Retired` and a note, so their history stays readable; the file name and the `req-tap-aws-*`
 identifiers are unchanged ([open decision D18](#open-decisions)).
 
 This spec exists because TAP has a lifecycle but no deployment. [`spec-tap-baked-instance.md`](spec-tap-baked-instance.md)
@@ -105,55 +105,55 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-tap-ami-shape | [One Box, One Installation](#one-box-one-installation) | Proposed | Stock Amazon Linux (AL2027, AL2023 in the matrix) + container engine + host tools + TAP images by digest; data on its own EBS volume |
-| req-tap-ami-provision | [Provisioned By Terraform](#provisioned-by-terraform) | Proposed | One Terraform module creates every AWS object; it never writes a secret value; user-data is a minimal bootstrap |
-| req-tap-ami-host-config | [Configured On The Host By Ansible](#configured-on-the-host-by-ansible) | Proposed | First boot runs the playbook locally at a pinned commit; every later change is the pipeline pushing it over the declared channel |
-| req-tap-ami-pipeline | [Driven By A Pipeline](#driven-by-a-pipeline) | Proposed | One CLI wrapped by GitHub Actions (first) and Jenkins; OIDC roles only; plan and apply gated; drift detected; sandbox end-to-end per release |
-| req-tap-ami-repos | [Three Repositories](#three-repositories) | Proposed | Deploy code, environment, boot record: separate lifecycles; a record change reaches a box only through a reviewed bump |
-| req-tap-ami-registry | [Images From A Declared Registry](#images-from-a-declared-registry) | Proposed | `image_registry` is required (GHCR or the customer's); images by digest; credentials by role or by Secrets Manager name |
-| req-tap-ami-image-only | [The Image Is The Only TAP Artifact](#the-image-is-the-only-tap-artifact) | Proposed | No host install of TAP; base images by digest; plugins come from the customer's record at boot |
-| req-tap-ami-boot-record | [Booting A Customer Record](#booting-a-customer-record) | Proposed | A required `boot_record` variable: a git commit and sha256, a private repo's token named beside it; fetched, verified, bind-mounted; not hermetic |
-| req-tap-ami-secrets | [Secrets From Secrets Manager, In Memory Only](#secrets-from-secrets-manager-in-memory-only) | Proposed | The record's `secrets` section points at Secrets Manager; values live only in TAP's memory; a scoped container-credentials endpoint |
-| req-tap-ami-runtime | [The Production Runtime](#the-production-runtime) | Proposed | A production definition of the reference compose under one systemd unit; digest-only, no build, no dev volumes, durable Postgres |
-| req-tap-ami-declaration | [The Box Declaration](#the-box-declaration) | Proposed | The environment repository's variables, rendered to one JSON document, JSON-Schema-validated, every choice explicit; the box refuses to serve without it |
-| req-tap-ami-data-volume | [The Data Volume](#the-data-volume) | Proposed | Fixed layout on a separate encrypted EBS volume; refuse to start on the root volume |
-| req-tap-ami-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity minted by the initializer |
-| req-tap-ami-first-admin | [The First Admin Comes From The Identity Provider](#the-first-admin-comes-from-the-identity-provider) | Proposed | `TAP_FIRST_ADMIN_LINK=none`; the first admin comes from the IdP; break-glass is `enroll_admin` in a native Session Manager shell |
-| req-tap-ami-idp | [Identity Provider At First Boot](#identity-provider-at-first-boot) | Proposed | The record's `auth` section declares an `openid_connect` provider; the box boots ready to sign in through it; proved on Okta first |
-| req-tap-ami-access | [Declared Access Channels](#declared-access-channels) | Proposed | `access.channels` from `ssm`, `ssh`, `teleport`, no default; all are SSH with short-lived keys; nothing on 22 from outside unless `ssh` is declared |
-| req-tap-ami-iam | [Narrow Roles](#narrow-roles) | Proposed | Instance profile, pipeline plan and apply roles, break-glass, app secrets, restore-test and agent roles, each scoped by tag |
-| req-tap-ami-imds | [IMDSv2 Only, Hop Limit Declared](#imdsv2-only-hop-limit-declared) | Proposed | `http_tokens = required`; whether containers may reach IMDS is a declared choice |
-| req-tap-ami-kms | [Encryption Keys Are Declared](#encryption-keys-are-declared) | Proposed | `kms: aws-managed | customer` declared, no default; AWS-managed keys acceptable for the first pass |
-| req-tap-ami-network | [Ingress And Egress](#ingress-and-egress) | Proposed | 443 in from the ALB's security group only; 443 out to any destination; per-plugin egress and strict egress deferred (Issue# 1528 - tap) |
-| req-tap-ami-tls | [TLS Modes](#tls-modes) | Proposed | An internal ALB with an ACM certificate (recommended), or ACME HTTP-01, ACME DNS-01 (Route 53), customer-supplied, ACM exportable, Private CA, or the customer's terminator; one declared |
-| req-tap-ami-tls-edge | [The TLS Edge (`tap-nginx`)](#the-tls-edge-tap-nginx) | Proposed | `tap-nginx`, a buffering terminator in front of gunicorn, inside the crypto-BOM; FIPS cipher policy |
-| req-tap-ami-tls-renewal | [Renewal Is Watched](#renewal-is-watched) | Backlog | Deferred 2026-12-03 to Issue# 1522 - tap |
-| req-tap-ami-logs | [Structured Logs Leave The Box](#structured-logs-leave-the-box) | Backlog | Deferred 2026-12-03 to Issue# 1521 - tap |
-| req-tap-ami-siem | [SIEM Ingestion](#siem-ingestion) | Backlog | Deferred 2026-12-03 to Issue# 1523 - tap |
-| req-tap-ami-health-metrics | [Health, Metrics And Alarms](#health-metrics-and-alarms) | Backlog | Deferred 2026-12-03 to Issue# 1524 - tap |
-| req-tap-ami-backup | [A Local Dump And Locked Snapshots](#a-local-dump-and-locked-snapshots) | Proposed | A nightly `pg_dump` on the data volume, inside AWS Backup snapshots under Vault Lock; no S3 bucket |
-| req-tap-ami-backup-retention | [Retention And Copies](#retention-and-copies) | Proposed | Declared retention, cross-region and cross-account snapshot copies, Vault Lock mode |
-| req-tap-ami-restore-test | [Restores Are Tested On A Schedule](#restores-are-tested-on-a-schedule) | Backlog | Deferred 2026-12-03 to Issue# 1525 - tap |
-| req-tap-ami-release | [One Release, One Manifest](#one-release-one-manifest) | Proposed | Core and plugins version independently; a signed release manifest names every digest and pinned host component |
-| req-tap-ami-app-update | [Updating TAP On The Box](#updating-tap-on-the-box) | Proposed | Replace the app containers in place from the pipeline: verify, dump, snapshot, initializer and migrations, health gate, rollback |
-| req-tap-ami-db-update | [Updating The Database Container](#updating-the-database-container) | Proposed | Replace the `db` container on its own, inside one Postgres major and the running release's supported range |
-| req-tap-ami-os-update | [Updating The Host](#updating-the-host) | Proposed | Locked Amazon Linux release versions, patches by the playbook in a declared window, kernel reboots, engine updates |
-| req-tap-ami-replacement | [Replacing The Instance](#replacing-the-instance) | Backlog | Deferred 2026-12-03 to Issue# 1526 - tap |
-| req-tap-ami-pg-major | [Postgres Major Upgrades](#postgres-major-upgrades) | Proposed | Detected and refused in place; dump and restore by a deliberate act |
-| req-tap-ami-fips | [FIPS On The Box](#fips-on-the-box) | Proposed | Host FIPS mode set by the playbook; TAP's own provider in the containers; a stated boundary per hop |
-| req-tap-ami-postgres | [Postgres In The Shipped Container](#postgres-in-the-shipped-container) | Proposed | The shipped `tap-db` container as shipped; no box-specific tuning |
-| req-tap-ami-sizing | [Sizing And Vertical Scaling](#sizing-and-vertical-scaling) | Proposed | Measured presets; resize by stop, change type, start |
-| req-tap-ami-failure-model | [The Single-Host Failure Model](#the-single-host-failure-model) | Proposed | Named failures, stated RPO and RTO, automatic recovery where AWS offers it |
-| req-tap-ami-support-bundle | [Support Bundles](#support-bundles) | Retired | Retired 2026-12-03: moved to the backlog (Issue# 1510 - tap) |
-| req-tap-ami-agent | [Agent Operation](#agent-operation) | Retired | Retired 2026-12-03: not built in this deployment; operator access is the declared channels |
-| req-tap-ami-marketplace | [Marketplace Listing](#marketplace-listing) | Retired | Retired 2026-12-03: no AMI in this plan; a listing, if it returns, wraps the same bootstrap |
-| req-tap-ami-boundary | [Authorization Boundary Documentation](#authorization-boundary-documentation) | Backlog | Deferred 2026-12-03 to Issue# 1527 - tap |
-| req-tap-ami-cost | [Cost Is Stated](#cost-is-stated) | Proposed | A per-preset cost model from the AWS price list, kept with each release |
-| req-tap-ami-contract | [The Deployment Contract](#the-deployment-contract) | Proposed | The interface this box and the later HA tier both implement |
+| req-tap-aws-shape | [One Box, One Installation](#one-box-one-installation) | Proposed | Stock Amazon Linux (AL2027, AL2023 in the matrix) + container engine + host tools + TAP images by digest; data on its own EBS volume |
+| req-tap-aws-provision | [Provisioned By Terraform](#provisioned-by-terraform) | Proposed | One Terraform module creates every AWS object; it never writes a secret value; user-data is a minimal bootstrap |
+| req-tap-aws-host-config | [Configured On The Host By Ansible](#configured-on-the-host-by-ansible) | Proposed | First boot runs the playbook locally at a pinned commit; every later change is the pipeline pushing it over the declared channel |
+| req-tap-aws-pipeline | [Driven By A Pipeline](#driven-by-a-pipeline) | Proposed | One CLI wrapped by GitHub Actions (first) and Jenkins; OIDC roles only; plan and apply gated; drift detected; sandbox end-to-end per release |
+| req-tap-aws-repos | [Three Repositories](#three-repositories) | Proposed | Deploy code, environment, boot record: separate lifecycles; a record change reaches a box only through a reviewed bump |
+| req-tap-aws-registry | [Images From A Declared Registry](#images-from-a-declared-registry) | Proposed | `image_registry` is required (GHCR or the customer's); images by digest; credentials by role or by Secrets Manager name |
+| req-tap-aws-image-only | [The Image Is The Only TAP Artifact](#the-image-is-the-only-tap-artifact) | Proposed | No host install of TAP; base images by digest; plugins come from the customer's record at boot |
+| req-tap-aws-boot-record | [Booting A Customer Record](#booting-a-customer-record) | Proposed | A required `boot_record` variable: a git commit and sha256, a private repo's token named beside it; fetched, verified, bind-mounted; not hermetic |
+| req-tap-aws-secrets | [Secrets From Secrets Manager, In Memory Only](#secrets-from-secrets-manager-in-memory-only) | Proposed | The record's `secrets` section points at Secrets Manager; values live only in TAP's memory; a scoped container-credentials endpoint |
+| req-tap-aws-runtime | [The Production Runtime](#the-production-runtime) | Proposed | A production definition of the reference compose under one systemd unit; digest-only, no build, no dev volumes, durable Postgres |
+| req-tap-aws-declaration | [The Box Declaration](#the-box-declaration) | Proposed | The environment repository's variables, rendered to one JSON document, JSON-Schema-validated, every choice explicit; the box refuses to serve without it |
+| req-tap-aws-data-volume | [The Data Volume](#the-data-volume) | Proposed | Fixed layout on a separate encrypted EBS volume; refuse to start on the root volume |
+| req-tap-aws-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity minted by the initializer |
+| req-tap-aws-first-admin | [The First Admin Comes From The Identity Provider](#the-first-admin-comes-from-the-identity-provider) | Proposed | `TAP_FIRST_ADMIN_LINK=none`; the first admin comes from the IdP; break-glass is `enroll_admin` in a native Session Manager shell |
+| req-tap-aws-idp | [Identity Provider At First Boot](#identity-provider-at-first-boot) | Proposed | The record's `auth` section declares an `openid_connect` provider; the box boots ready to sign in through it; proved on Okta first |
+| req-tap-aws-access | [Declared Access Channels](#declared-access-channels) | Proposed | `access.channels` from `ssm`, `ssh`, `teleport`, no default; all are SSH with short-lived keys; nothing on 22 from outside unless `ssh` is declared |
+| req-tap-aws-iam | [Narrow Roles](#narrow-roles) | Proposed | Instance profile, pipeline plan and apply roles, break-glass, app secrets, restore-test and agent roles, each scoped by tag |
+| req-tap-aws-imds | [IMDSv2 Only, Hop Limit Declared](#imdsv2-only-hop-limit-declared) | Proposed | `http_tokens = required`; whether containers may reach IMDS is a declared choice |
+| req-tap-aws-kms | [Encryption Keys Are Declared](#encryption-keys-are-declared) | Proposed | `kms: aws-managed | customer` declared, no default; AWS-managed keys acceptable for the first pass |
+| req-tap-aws-network | [Ingress And Egress](#ingress-and-egress) | Proposed | 443 in from the ALB's security group only; 443 out to any destination; per-plugin egress and strict egress deferred (Issue# 1528 - tap) |
+| req-tap-aws-tls | [TLS Modes](#tls-modes) | Proposed | An internal ALB with an ACM certificate (recommended), or ACME HTTP-01, ACME DNS-01 (Route 53), customer-supplied, ACM exportable, Private CA, or the customer's terminator; one declared |
+| req-tap-aws-tls-edge | [The TLS Edge (`tap-nginx`)](#the-tls-edge-tap-nginx) | Proposed | `tap-nginx`, a buffering terminator in front of gunicorn, inside the crypto-BOM; FIPS cipher policy |
+| req-tap-aws-tls-renewal | [Renewal Is Watched](#renewal-is-watched) | Backlog | Deferred 2026-12-03 to Issue# 1522 - tap |
+| req-tap-aws-logs | [Structured Logs Leave The Box](#structured-logs-leave-the-box) | Backlog | Deferred 2026-12-03 to Issue# 1521 - tap |
+| req-tap-aws-siem | [SIEM Ingestion](#siem-ingestion) | Backlog | Deferred 2026-12-03 to Issue# 1523 - tap |
+| req-tap-aws-health-metrics | [Health, Metrics And Alarms](#health-metrics-and-alarms) | Backlog | Deferred 2026-12-03 to Issue# 1524 - tap |
+| req-tap-aws-backup | [A Local Dump And Locked Snapshots](#a-local-dump-and-locked-snapshots) | Proposed | A nightly `pg_dump` on the data volume, inside AWS Backup snapshots under Vault Lock; no S3 bucket |
+| req-tap-aws-backup-retention | [Retention And Copies](#retention-and-copies) | Proposed | Declared retention, cross-region and cross-account snapshot copies, Vault Lock mode |
+| req-tap-aws-restore-test | [Restores Are Tested On A Schedule](#restores-are-tested-on-a-schedule) | Backlog | Deferred 2026-12-03 to Issue# 1525 - tap |
+| req-tap-aws-release | [One Release, One Manifest](#one-release-one-manifest) | Proposed | Core and plugins version independently; a signed release manifest names every digest and pinned host component |
+| req-tap-aws-app-update | [Updating TAP On The Box](#updating-tap-on-the-box) | Proposed | Replace the app containers in place from the pipeline: verify, dump, snapshot, initializer and migrations, health gate, rollback |
+| req-tap-aws-db-update | [Updating The Database Container](#updating-the-database-container) | Proposed | Replace the `db` container on its own, inside one Postgres major and the running release's supported range |
+| req-tap-aws-os-update | [Updating The Host](#updating-the-host) | Proposed | Locked Amazon Linux release versions, patches by the playbook in a declared window, kernel reboots, engine updates |
+| req-tap-aws-replacement | [Replacing The Instance](#replacing-the-instance) | Backlog | Deferred 2026-12-03 to Issue# 1526 - tap |
+| req-tap-aws-pg-major | [Postgres Major Upgrades](#postgres-major-upgrades) | Proposed | Detected and refused in place; dump and restore by a deliberate act |
+| req-tap-aws-fips | [FIPS On The Box](#fips-on-the-box) | Proposed | Host FIPS mode set by the playbook; TAP's own provider in the containers; a stated boundary per hop |
+| req-tap-aws-postgres | [Postgres In The Shipped Container](#postgres-in-the-shipped-container) | Proposed | The shipped `tap-db` container as shipped; no box-specific tuning |
+| req-tap-aws-sizing | [Sizing And Vertical Scaling](#sizing-and-vertical-scaling) | Proposed | Measured presets; resize by stop, change type, start |
+| req-tap-aws-failure-model | [The Single-Host Failure Model](#the-single-host-failure-model) | Proposed | Named failures, stated RPO and RTO, automatic recovery where AWS offers it |
+| req-tap-aws-support-bundle | [Support Bundles](#support-bundles) | Retired | Retired 2026-12-03: moved to the backlog (Issue# 1510 - tap) |
+| req-tap-aws-agent | [Agent Operation](#agent-operation) | Retired | Retired 2026-12-03: not built in this deployment; operator access is the declared channels |
+| req-tap-aws-marketplace | [Marketplace Listing](#marketplace-listing) | Retired | Retired 2026-12-03: no AMI in this plan; a listing, if it returns, wraps the same bootstrap |
+| req-tap-aws-boundary | [Authorization Boundary Documentation](#authorization-boundary-documentation) | Backlog | Deferred 2026-12-03 to Issue# 1527 - tap |
+| req-tap-aws-cost | [Cost Is Stated](#cost-is-stated) | Proposed | A per-preset cost model from the AWS price list, kept with each release |
+| req-tap-aws-contract | [The Deployment Contract](#the-deployment-contract) | Proposed | The interface this box and the later HA tier both implement |
 
 ### One Box, One Installation
 ----
-RID: `req-tap-ami-shape`
+RID: `req-tap-aws-shape`
 
 Status: `Proposed`
 
@@ -164,9 +164,9 @@ The instance carries:
   the end-to-end matrix until AL2027 is generally available with validated FIPS modules (ruled
   2026-12-03). The image is the one AWS publishes through its SSM public parameter for that release,
   resolved to an image id at plan time and recorded in the plan, at a recorded release version
-  ([`req-tap-ami-os-update`](#updating-the-host)).
+  ([`req-tap-aws-os-update`](#updating-the-host)).
 - **A container engine** (`docker` and `containerd` from the distribution's repositories) and the
-  Docker Compose plugin, installed by the playbook ([`req-tap-ami-runtime`](#the-production-runtime)).
+  Docker Compose plugin, installed by the playbook ([`req-tap-aws-runtime`](#the-production-runtime)).
 - **Packages the stock image may leave out and the box needs**, installed by the playbook:
   `amazon-ssm-agent` where the `ssm` channel is declared, the EC2 Instance Connect package for its
   short-lived keys, `screen` (Session Manager logging on Linux), and the CloudWatch agent. Which of
@@ -175,16 +175,16 @@ The instance carries:
   the scripts behind the allow-listed operations, all installed by the playbook from the pinned deploy
   release and listed in that release's host SBOM.
 - **The release's images**, pulled by digest from the declared registry
-  ([`req-tap-ami-registry`](#images-from-a-declared-registry)).
+  ([`req-tap-aws-registry`](#images-from-a-declared-registry)).
 
 At launch the instance gets a **root volume**, which holds the OS, the engine and its image store and
 nothing else of value, and a **data volume**, a separate encrypted EBS volume that holds the whole
-installation ([`req-tap-ami-data-volume`](#the-data-volume)). One box serves one installation. TAP
+installation ([`req-tap-aws-data-volume`](#the-data-volume)). One box serves one installation. TAP
 stays single-tenant (AGENTS.md, "Do not introduce multi-tenancy").
 
 The deploy unit around the instance is the Terraform module of
-[`req-tap-ami-provision`](#provisioned-by-terraform), and what runs on the instance is the playbook of
-[`req-tap-ami-host-config`](#configured-on-the-host-by-ansible). There is no AMI build, no Packer and
+[`req-tap-aws-provision`](#provisioned-by-terraform), and what runs on the instance is the playbook of
+[`req-tap-aws-host-config`](#configured-on-the-host-by-ansible). There is no AMI build, no Packer and
 no CloudFormation template (ruled 2026-12-03). A Marketplace listing, if it returns, would wrap the
 same bootstrap ([Future](#future)).
 
@@ -192,37 +192,37 @@ same bootstrap ([Future](#future)).
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-shape-1 | Nothing Of Value On Root | Proposed | Terminating the instance and deleting its root volume loses no installation state: a new instance from the same stock image, configured by the same playbook and given the data volume, serves the same grid id with the same users. | The test that defines "the data volume is the installation" |
-| req-tap-ami-shape-2 | Template Launches Clean | Retired | Retired 2026-12-03 with the CloudFormation template; `req-tap-ami-provision-1` replaces it. | |
-| req-tap-ami-shape-3 | AMI SBOM | Retired | Retired 2026-12-03 with the AMI; `req-tap-ami-shape-5` replaces it. | |
-| req-tap-ami-shape-4 | Undeclared Waits | Proposed | A box whose declaration is missing or invalid starts no TAP container, listens on no TCP port, and reports `undeclared` through its health metric and through `TAP-Status`. | |
-| req-tap-ami-shape-5 | Host SBOM | Proposed | Every deploy release ships an SBOM covering the host packages the playbook installs (with the OS release versions it was tested on), the Compose plugin, `aws-secrets-source`, the host tools and the image digests it pulls. | |
-| req-tap-ami-shape-6 | Both Releases Tested | Proposed | Each deploy release passes the sandbox end-to-end on AL2027 and on AL2023, and `os` without a value is refused. | Until AL2023 leaves the matrix by ruling |
+| req-tap-aws-shape-1 | Nothing Of Value On Root | Proposed | Terminating the instance and deleting its root volume loses no installation state: a new instance from the same stock image, configured by the same playbook and given the data volume, serves the same grid id with the same users. | The test that defines "the data volume is the installation" |
+| req-tap-aws-shape-2 | Template Launches Clean | Retired | Retired 2026-12-03 with the CloudFormation template; `req-tap-aws-provision-1` replaces it. | |
+| req-tap-aws-shape-3 | AMI SBOM | Retired | Retired 2026-12-03 with the AMI; `req-tap-aws-shape-5` replaces it. | |
+| req-tap-aws-shape-4 | Undeclared Waits | Proposed | A box whose declaration is missing or invalid starts no TAP container, listens on no TCP port, and reports `undeclared` through its health metric and through `TAP-Status`. | |
+| req-tap-aws-shape-5 | Host SBOM | Proposed | Every deploy release ships an SBOM covering the host packages the playbook installs (with the OS release versions it was tested on), the Compose plugin, `aws-secrets-source`, the host tools and the image digests it pulls. | |
+| req-tap-aws-shape-6 | Both Releases Tested | Proposed | Each deploy release passes the sandbox end-to-end on AL2027 and on AL2023, and `os` without a value is refused. | Until AL2023 leaves the matrix by ruling |
 
 ### Provisioned By Terraform
 ----
-RID: `req-tap-ami-provision`
+RID: `req-tap-aws-provision`
 
 Status: `Proposed`
 
-One Terraform module, in the deploy repository ([`req-tap-ami-repos`](#three-repositories)), creates
+One Terraform module, in the deploy repository ([`req-tap-aws-repos`](#three-repositories)), creates
 every AWS object a box needs and nothing on the instance:
 
 - the instance (with `http_tokens = required` and the declared hop limit,
-  [`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared)), its root volume and the data volume, both
+  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume and the data volume, both
   encrypted with the declared key, and a minimal user-data bootstrap;
 - the internal ALB, its listener and target group, the ACM certificate request, and the hostname's
-  record in a Route 53 private hosted zone ([`req-tap-ami-tls`](#tls-modes));
-- the security groups ([`req-tap-ami-network`](#ingress-and-egress));
+  record in a Route 53 private hosted zone ([`req-tap-aws-tls`](#tls-modes));
+- the security groups ([`req-tap-aws-network`](#ingress-and-egress));
 - the instance profile and the app secrets role (the restore-test profile arrives with restore testing, Issue# 1525 - tap)
-  ([`req-tap-ami-iam`](#narrow-roles)); the pipeline's OIDC roles live in the environment's account
+  ([`req-tap-aws-iam`](#narrow-roles)); the pipeline's OIDC roles live in the environment's account
   set-up, not in the module, because they must exist before the first apply;
 - the installation's KMS key, or a reference to the customer's;
 - **empty** Secrets Manager entries under the declared prefix for the secrets the box itself owns
   (the first-admin link's slot), with their resource policies;
-- the CloudWatch log groups, metric filters and alarms ([`req-tap-ami-health-metrics`](#health-metrics-and-alarms) (deferred, Issue# 1524 - tap));
+- the CloudWatch log groups, metric filters and alarms ([`req-tap-aws-health-metrics`](#health-metrics-and-alarms) (deferred, Issue# 1524 - tap));
 - the AWS Backup vault (with Vault Lock), plan and selection, and the account-level block on public
-  EBS snapshot sharing ([`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots)).
+  EBS snapshot sharing ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)).
 
 **Terraform never writes a secret value (ruled 2026-12-03).** A value set with `secret_string` sits in
 plaintext in the state file. So the module creates entries without values; an operator puts each value
@@ -238,7 +238,7 @@ This spec requires only that state be shared, locked, and free of secret values.
 
 **User-data is a bootstrap, not a configuration.** It installs a pinned `ansible-core` into a virtual
 environment, checked against its hashes, and runs the playbook once at a pinned commit of the deploy
-repository ([`req-tap-ami-host-config`](#configured-on-the-host-by-ansible)). It carries no secret and
+repository ([`req-tap-aws-host-config`](#configured-on-the-host-by-ansible)). It carries no secret and
 no choice beyond that commit and the declaration it hands the playbook. Anyone with
 `ec2:DescribeInstanceAttribute`, and any process on the host that can reach IMDS, can read user-data,
 so nothing in it may be secret.
@@ -249,22 +249,22 @@ is set, before any play runs. That would bypass the ordered update every play pe
 resource carries `lifecycle { ignore_changes = [user_data] }` and never sets
 `user_data_replace_on_change`: user-data is read once, at launch, to bootstrap. Every later change (a new
 deploy commit, a new declaration, a new record) reaches the host only through a pushed play
-([`req-tap-ami-host-config`](#configured-on-the-host-by-ansible)). A deliberate replacement is the
-replacement run ([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)), never a side effect of an edited
+([`req-tap-aws-host-config`](#configured-on-the-host-by-ansible)). A deliberate replacement is the
+replacement run ([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)), never a side effect of an edited
 bootstrap.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-provision-1 | Applies Clean | Proposed | One pipeline run of `apply` from an empty account set-up reaches a signed-in first admin in each declared partition, on AL2027 and AL2023, with no manual step other than putting secret values into their entries. | The sandbox end-to-end; X1 is its first run |
-| req-tap-ami-provision-2 | No Value In State | Proposed | With every secret entry filled, a scan of the Terraform plan, the state and the rendered user-data finds no secret value, and the pipeline's check fails a plan seeded with one. | |
-| req-tap-ami-provision-3 | No Backend In The Module | Proposed | The module declares no `backend` block; an environment configuration that declares none, or one without locking, is refused by the CLI before `init`. | |
-| req-tap-ami-provision-4 | User-Data Change Is Inert | Proposed | Changing the deploy commit or the declaration that user-data embeds yields a plan with no stop, start or replacement of the instance, and the change reaches the host only through the next pushed play. | Plan inspected in the sandbox end-to-end |
+| req-tap-aws-provision-1 | Applies Clean | Proposed | One pipeline run of `apply` from an empty account set-up reaches a signed-in first admin in each declared partition, on AL2027 and AL2023, with no manual step other than putting secret values into their entries. | The sandbox end-to-end; X1 is its first run |
+| req-tap-aws-provision-2 | No Value In State | Proposed | With every secret entry filled, a scan of the Terraform plan, the state and the rendered user-data finds no secret value, and the pipeline's check fails a plan seeded with one. | |
+| req-tap-aws-provision-3 | No Backend In The Module | Proposed | The module declares no `backend` block; an environment configuration that declares none, or one without locking, is refused by the CLI before `init`. | |
+| req-tap-aws-provision-4 | User-Data Change Is Inert | Proposed | Changing the deploy commit or the declaration that user-data embeds yields a plan with no stop, start or replacement of the instance, and the change reaches the host only through the next pushed play. | Plan inspected in the sandbox end-to-end |
 
 ### Configured On The Host By Ansible
 ----
-RID: `req-tap-ami-host-config`
+RID: `req-tap-aws-host-config`
 
 Status: `Proposed`
 
@@ -275,9 +275,9 @@ playbook in the deploy repository, run two ways (ruled 2026-12-03):
 - **First boot, locally.** User-data runs `ansible-pull` against the pinned commit, before any access
   channel exists. The playbook validates the declaration, prepares the data volume, installs the
   engine, Compose, `aws-secrets-source` and the host tools, pulls the images, fetches and verifies the
-  boot record, and starts the stack ([`req-tap-ami-first-boot`](#first-boot-mints-everything)).
+  boot record, and starts the stack ([`req-tap-aws-first-boot`](#first-boot-mints-everything)).
 - **Every later change, pushed by the pipeline.** The CLI runs `ansible-playbook` from the pipeline's
-  runner over the declared channel ([`req-tap-ami-access`](#declared-access-channels)): the same
+  runner over the declared channel ([`req-tap-aws-access`](#declared-access-channels)): the same
   playbook, at a new pinned commit, with the play for the operation asked for. Ansible is idempotent,
   so a re-run converges the box to what the environment repository says rather than drifting it.
 
@@ -288,7 +288,7 @@ the data volume is itself a task, so a lock on the data volume could be taken on
 one run and on the mounted volume by another, and the two would not exclude each other. The installation
 lock TAP's initializer takes in the database is separate and keeps its own purpose. A
 pushed play that finds first boot still running waits for it; it never runs beside it. This is the host
-half of the pipeline's one-operation rule ([`req-tap-ami-pipeline`](#driven-by-a-pipeline)): Ansible does
+half of the pipeline's one-operation rule ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)): Ansible does
 no coordination between concurrent invocations of its own.
 
 **Convergence is proved by running, not by simulating.** Check mode is a
@@ -301,7 +301,7 @@ count being zero.
 **Interrupted runs.** An update can be cut off by the runner dying, the connection dropping or the host
 rebooting. Ansible's `rescue` and `always` blocks do not run for an unreachable host, so recovery cannot
 live in them: it lives in the update journal on the data volume
-([`req-tap-ami-app-update`](#updating-tap-on-the-box)), which the next play reads first and either
+([`req-tap-aws-app-update`](#updating-tap-on-the-box)), which the next play reads first and either
 completes or rolls back from.
 
 The OS-specific steps (installing the engine and the Compose binary, the release-version lock, the FIPS
@@ -309,24 +309,24 @@ kernel flag, the agents) sit in one role, so moving between AL2023 and AL2027 ch
 nothing else.
 
 Updates are in place: TAP, the database container and host packages change on the running instance
-through their plays ([`req-tap-ami-app-update`](#updating-tap-on-the-box),
-[`req-tap-ami-db-update`](#updating-the-database-container), [`req-tap-ami-os-update`](#updating-the-host)).
+through their plays ([`req-tap-aws-app-update`](#updating-tap-on-the-box),
+[`req-tap-aws-db-update`](#updating-the-database-container), [`req-tap-aws-os-update`](#updating-the-host)).
 Replacing the instance is kept for a dead host, a move between Amazon Linux major releases, and
-recovery ([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)).
+recovery ([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-host-config-1 | Pinned Bootstrap | Proposed | User-data names one deploy-repository commit and installs `ansible-core` by version and hash; a branch or tag in its place is refused. | |
-| req-tap-ami-host-config-2 | Converges | Proposed | A second real run of the playbook at the same commit reports no change, and the grid id, schema version, container start times and queue job activity are the same before and after it. | Not check mode: a real execution |
-| req-tap-ami-host-config-3 | One OS Role | Proposed | Every task that differs between AL2023 and AL2027 lives in the OS role, and the rest of the playbook runs unchanged on both. | A test over the playbook |
-| req-tap-ami-host-config-4 | One Play On The Host | Proposed | A play pushed while first-boot `ansible-pull` (or another play) holds the execution lock waits for it and does not run any task until the lock is released; the lock file is on the root filesystem, outside every mount the play manages, and is held from before the first task (data-volume preparation included) to the end of the operation. | |
-| req-tap-ami-host-config-5 | Interrupted Run Recovers | Proposed | Killing the runner, dropping the connection, and rebooting the host, each at the named boundaries of an update (after the dump, after the image pull, mid-migration, after the health gate), leaves a box the next play completes or rolls back to a healthy release, with the journal recording which. | `rescue`/`always` alone do not satisfy this |
+| req-tap-aws-host-config-1 | Pinned Bootstrap | Proposed | User-data names one deploy-repository commit and installs `ansible-core` by version and hash; a branch or tag in its place is refused. | |
+| req-tap-aws-host-config-2 | Converges | Proposed | A second real run of the playbook at the same commit reports no change, and the grid id, schema version, container start times and queue job activity are the same before and after it. | Not check mode: a real execution |
+| req-tap-aws-host-config-3 | One OS Role | Proposed | Every task that differs between AL2023 and AL2027 lives in the OS role, and the rest of the playbook runs unchanged on both. | A test over the playbook |
+| req-tap-aws-host-config-4 | One Play On The Host | Proposed | A play pushed while first-boot `ansible-pull` (or another play) holds the execution lock waits for it and does not run any task until the lock is released; the lock file is on the root filesystem, outside every mount the play manages, and is held from before the first task (data-volume preparation included) to the end of the operation. | |
+| req-tap-aws-host-config-5 | Interrupted Run Recovers | Proposed | Killing the runner, dropping the connection, and rebooting the host, each at the named boundaries of an update (after the dump, after the image pull, mid-migration, after the health gate), leaves a box the next play completes or rolls back to a healthy release, with the journal recording which. | `rescue`/`always` alone do not satisfy this |
 
 ### Driven By A Pipeline
 ----
-RID: `req-tap-ami-pipeline`
+RID: `req-tap-aws-pipeline`
 
 Status: `Proposed`
 
@@ -351,7 +351,7 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   lock file (`.terraform.lock.hcl`) and calls the deploy module pinned to a release. A policy check in
   the environment repository's CI fails the pull request before the plan if the configuration uses an
   `external` data source or a `local-exec` provisioner. The plan role can read what `terraform plan`
-  reads: the state (which holds no secret value, [`req-tap-ami-provision`](#provisioned-by-terraform)),
+  reads: the state (which holds no secret value, [`req-tap-aws-provision`](#provisioned-by-terraform)),
   and describe and list access to the deployment's resources; it cannot call `GetSecretValue`, write
   state, or change anything.
 - **One mutating operation per installation.** Terraform's state lock is released before the plays run,
@@ -365,7 +365,7 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   references and target installation still match what was approved, and the installation's current
   release is the one the approval assumed) and refuses if any has gone stale, rather than applying an
   obsolete operation. The host's execution lock
-  ([`req-tap-ami-host-config`](#configured-on-the-host-by-ansible)) is the second line.
+  ([`req-tap-aws-host-config`](#configured-on-the-host-by-ansible)) is the second line.
 - **The pipeline is a privileged host administrator.** Once the apply role holds a session on the box,
   it can do anything there: Ansible needs root and runs arbitrary modules, so no per-command allowlist
   on the host constrains it, and this spec does not claim one. What protects that authority is around
@@ -373,7 +373,7 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   required reviewers, approval bound to every input (below), keys valid for 60 seconds, and one
   operation at a time. A deployment that needs finer limits on what automation may do on the host uses
   the `teleport` channel and Teleport's role-based access control
-  ([`req-tap-ami-access`](#declared-access-channels)).
+  ([`req-tap-aws-access`](#declared-access-channels)).
 - **Approval binds every input.** What the reviewer approves is not only a Terraform plan. The approval
   record names the environment commit, the deploy-code commit, the digest of the rendered Ansible inputs
   (the declaration and play variables), the boot record's digest, the image references and the target
@@ -387,24 +387,24 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   update, destroy. It runs on AL2027 and AL2023.
 
 Secret values never pass through the pipeline: it creates empty entries, an operator fills them, and
-TAP reads them into memory ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+TAP reads them into memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-pipeline-1 | Thin Wrappers | Proposed | The GitHub Actions workflow and the Jenkinsfile each invoke only CLI subcommands; a test fails a wrapper step that runs `terraform`, `ansible-playbook` or `aws` directly. | |
-| req-tap-ami-pipeline-2 | No Stored Key | Proposed | The reference pipeline holds no AWS access key, and its roles trust only the declared OIDC subject. | |
-| req-tap-ami-pipeline-3 | Reviewed Plan Applied | Proposed | `apply` refuses a plan file other than the one the approved review produced, and any run refuses when its environment commit, deploy commit, rendered-inputs digest, record digest, image references or target installation differ from the approval record. | |
-| req-tap-ami-pipeline-4 | Drift Fails Loud | Proposed | A manual change to a security group, or to a file the playbook owns, makes the next scheduled drift run fail, naming it. | |
-| req-tap-ami-pipeline-6 | One Operation Queues | Proposed | Three state-changing runs started against one installation run one after another: each waits for the one before it, none is cancelled, and a queued run whose approved preconditions no longer match when it starts refuses, naming what changed. | `queue: max` |
-| req-tap-ami-pipeline-7 | Pull-Request Plans Bounded | Proposed | A pull request from a fork gets no credentialed plan; a configuration using an `external` data source or a `local-exec` provisioner fails the policy check before the plan; and the plan role is refused `GetSecretValue`, state writes and every mutating call. | |
-| req-tap-ami-pipeline-8 | Privilege Stated | Proposed | The spec and the deploy repository's README state that the apply role is a privileged host administrator once it holds a session, and the role's trust policy accepts only the protected environment's OIDC subject. | |
-| req-tap-ami-pipeline-5 | Sandbox End To End | Proposed | Each deploy release tag runs the sandbox end-to-end on AL2027 and AL2023, and a release is not published without both passing. | X2 is the first run of the update half |
+| req-tap-aws-pipeline-1 | Thin Wrappers | Proposed | The GitHub Actions workflow and the Jenkinsfile each invoke only CLI subcommands; a test fails a wrapper step that runs `terraform`, `ansible-playbook` or `aws` directly. | |
+| req-tap-aws-pipeline-2 | No Stored Key | Proposed | The reference pipeline holds no AWS access key, and its roles trust only the declared OIDC subject. | |
+| req-tap-aws-pipeline-3 | Reviewed Plan Applied | Proposed | `apply` refuses a plan file other than the one the approved review produced, and any run refuses when its environment commit, deploy commit, rendered-inputs digest, record digest, image references or target installation differ from the approval record. | |
+| req-tap-aws-pipeline-4 | Drift Fails Loud | Proposed | A manual change to a security group, or to a file the playbook owns, makes the next scheduled drift run fail, naming it. | |
+| req-tap-aws-pipeline-6 | One Operation Queues | Proposed | Three state-changing runs started against one installation run one after another: each waits for the one before it, none is cancelled, and a queued run whose approved preconditions no longer match when it starts refuses, naming what changed. | `queue: max` |
+| req-tap-aws-pipeline-7 | Pull-Request Plans Bounded | Proposed | A pull request from a fork gets no credentialed plan; a configuration using an `external` data source or a `local-exec` provisioner fails the policy check before the plan; and the plan role is refused `GetSecretValue`, state writes and every mutating call. | |
+| req-tap-aws-pipeline-8 | Privilege Stated | Proposed | The spec and the deploy repository's README state that the apply role is a privileged host administrator once it holds a session, and the role's trust policy accepts only the protected environment's OIDC subject. | |
+| req-tap-aws-pipeline-5 | Sandbox End To End | Proposed | Each deploy release tag runs the sandbox end-to-end on AL2027 and AL2023, and a release is not published without both passing. | X2 is the first run of the update half |
 
 ### Three Repositories
 ----
-RID: `req-tap-ami-repos`
+RID: `req-tap-aws-repos`
 
 Status: `Proposed`
 
@@ -425,12 +425,12 @@ repository's history is the deployment's history.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-repos-1 | Bump Opens A Pull Request | Proposed | Tagging a release in the boot-record repository opens a pull request in the environment repository changing only `boot_record`'s commit and digest, and its plan shows that change alone. | |
-| req-tap-ami-repos-2 | Nothing Follows A Branch | Proposed | Every pin in the environment repository (deploy release, boot record, images) is a commit, a digest or a release version; a branch or tag in any of them is refused by the CLI. | |
+| req-tap-aws-repos-1 | Bump Opens A Pull Request | Proposed | Tagging a release in the boot-record repository opens a pull request in the environment repository changing only `boot_record`'s commit and digest, and its plan shows that change alone. | |
+| req-tap-aws-repos-2 | Nothing Follows A Branch | Proposed | Every pin in the environment repository (deploy release, boot record, images) is a commit, a digest or a release version; a branch or tag in any of them is refused by the CLI. | |
 
 ### Images From A Declared Registry
 ----
-RID: `req-tap-ami-registry`
+RID: `req-tap-aws-registry`
 
 Status: `Proposed`
 
@@ -444,31 +444,31 @@ cannot reach a public registry uses the customer's mirror; there is no image-bun
 
 The registry must keep every digest that a running release, or a recovery point's recorded release,
 names, because replacement and restore tests pull them again
-([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap), [`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)).
+([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap), [`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)).
 The usage instructions state that as the customer's obligation for a private registry.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-registry-1 | Registry Required | Proposed | A declaration without `image_registry` is refused, naming the field. | |
-| req-tap-ami-registry-2 | Same Digests Anywhere | Proposed | A release pulled from GHCR and from a mirror runs the same digests, and a digest that differs from the release manifest's is refused after the pull. | |
-| req-tap-ami-registry-3 | No Credential On Disk | Proposed | With a private non-ECR registry, no file on the host holds the registry credential after a pull. | |
+| req-tap-aws-registry-1 | Registry Required | Proposed | A declaration without `image_registry` is refused, naming the field. | |
+| req-tap-aws-registry-2 | Same Digests Anywhere | Proposed | A release pulled from GHCR and from a mirror runs the same digests, and a digest that differs from the release manifest's is refused after the pull. | |
+| req-tap-aws-registry-3 | No Credential On Disk | Proposed | With a private non-ECR registry, no file on the host holds the registry credential after a pull. | |
 
 ### The Image Is The Only TAP Artifact
 ----
-RID: `req-tap-ami-image-only`
+RID: `req-tap-aws-image-only`
 
 Status: `Proposed`
 
 TAP code runs on the box only inside containers: the release's app image (`tap-web` by digest, with
 unmodified), `tap-db`,
-`tap-nginx` ([`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx)), and the plugins the customer's boot
+`tap-nginx` ([`req-tap-aws-tls-edge`](#the-tls-edge-tap-nginx)), and the plugins the customer's boot
 record installs into the app container at boot
-([`req-tap-ami-boot-record`](#booting-a-customer-record)). The playbook never runs `pip`, `uv` or a
+([`req-tap-aws-boot-record`](#booting-a-customer-record)). The playbook never runs `pip`, `uv` or a
 plugin install of TAP on the host, and the host has no Python environment holding TAP. Its only host
 Python is Ansible's own and the pinned `aws-secrets-source` path the app container mounts
-([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 
 **The box is not hermetic (ruled 2026-12-02).** A customer arrives with their own boot record, which
 they may write with an assistant's help, and the box boots it, pulling its plugins from the internet
@@ -497,12 +497,12 @@ measurement, not assumed.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-image-only-1 | No Host TAP | Proposed | The host's file system contains no TAP or plugin Python distribution outside the container engine's image store and the app container's writable package path. | A scan of a configured box |
-| req-tap-ami-image-only-2 | Digest Or Refuse | Proposed | The runtime refuses to start a TAP container referenced by tag only; every image reference on the box is `name@sha256:…`. | |
+| req-tap-aws-image-only-1 | No Host TAP | Proposed | The host's file system contains no TAP or plugin Python distribution outside the container engine's image store and the app container's writable package path. | A scan of a configured box |
+| req-tap-aws-image-only-2 | Digest Or Refuse | Proposed | The runtime refuses to start a TAP container referenced by tag only; every image reference on the box is `name@sha256:…`. | |
 
 ### Booting A Customer Record
 ----
-RID: `req-tap-ami-boot-record`
+RID: `req-tap-aws-boot-record`
 
 Status: `Proposed`
 
@@ -510,7 +510,7 @@ The box boots one boot record ([`spec-tap-boot-v0.md`](spec-tap-boot-v0.md)) tha
 provides: plugins, auth, population and the secrets it needs, in TAP's own validated format. For the
 first pass the customer writes a full record. Layered overlays on a product record are deferred.
 
-The record lives in its own git repository ([`req-tap-ami-repos`](#three-repositories)), and the
+The record lives in its own git repository ([`req-tap-aws-repos`](#three-repositories)), and the
 deployment names it in a required `boot_record` variable with no default (ruled 2026-12-03): the
 repository URL, the record's path, a 40-hex commit and the record's sha256. A branch or tag is refused,
 because it can move while the variable stays the same. For a private repository, `boot_record.credential`
@@ -526,10 +526,10 @@ The fetch is the built stage-0 fetcher (`tap/boot_pointer.py`), run inside the a
 the host. Today stage-0 reads a credential only from a `*.secret.json` file (`_resolve_token`), which
 would put the token on disk. The box needs one core change: stage-0 accepts a pointer envelope and
 resolves it in memory through `aws-secrets-source` under the scoped container identity
-([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), the same mechanism every other
+([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), the same mechanism every other
 secret uses, one step earlier (Issue# 1512 - tap). So `aws-secrets-source` is installed and the scoped
 container-credentials service is running **before** the fetch, not after it
-([`req-tap-ami-first-boot`](#first-boot-mints-everything), steps 3 and 4).
+([`req-tap-aws-first-boot`](#first-boot-mints-everything), steps 3 and 4).
 
 The playbook runs the fetch before the stack starts. It compares the record's canonical sha256
 (`tap/boot_records.py`) with the declared one and refuses on a mismatch, keeps the verified copy at
@@ -542,10 +542,10 @@ verifies and re-boots TAP on it, never picked up at start and never by replacing
 it remains the road for hosts without this machinery.
 
 Pre-boot installs the record's plugins at their pinned commits into the app container's one writable
-venv path ([`req-tap-ami-runtime`](#the-production-runtime)), resolving any private-repo credential
-from the record's `secrets` section first ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+venv path ([`req-tap-aws-runtime`](#the-production-runtime)), resolving any private-repo credential
+from the record's `secrets` section first ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 The record's plugin sources (the git hosts and the package index) are egress the box needs
-([`req-tap-ami-network`](#ingress-and-egress)).
+([`req-tap-aws-network`](#ingress-and-egress)).
 
 **What the commit pin does not cover.** Pre-boot runs `uv pip install git+<url>@<commit>`
 (`tap/preboot.py`, `_uv_install_args`), so each plugin's own code is fixed by its commit, and core's
@@ -576,19 +576,19 @@ anything else in the record is published with it.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-boot-record-1 | Digest Or Refuse | Proposed | A fetched record whose sha256 differs from the declaration's is refused before any container starts, naming both digests. | |
-| req-tap-ami-boot-record-2 | Re-Checked At Every Start | Proposed | Altering the kept copy on the data volume makes the next start refuse, naming the mismatch. | |
-| req-tap-ami-boot-record-3 | Changed Only By An Update Run | Proposed | Merging a new `boot_record` into the environment repository and rebooting the box, without an update run, leaves the box on the old record; the update run then boots the new one. | Same rule as `req-tap-ami-declaration-6` |
-| req-tap-ami-boot-record-4 | Pinned Plugins Boot | Proposed | A record whose install entries pin commits boots with exactly those commits installed, and the crypto-BOM gate passes before TAP serves. | |
-| req-tap-ami-boot-record-6 | Closure Recorded | Proposed | Each boot's run record lists every installed distribution with its version, and `TAP-Status` reports a closure that changed since the previous boot. | The integrity limit of index-resolved dependencies, made visible |
-| req-tap-ami-boot-record-5 | Recognizable Values Refused | Proposed | A record containing a value the credential-pattern scanner flags is refused before any container starts. | A backstop; the scanner cannot prove a record holds no secret |
-| req-tap-ami-boot-record-7 | Private Records From S3 | Retired | Retired 2026-12-03: S3 is not a boot-record source; `-8` replaces it. | |
-| req-tap-ami-boot-record-8 | Private Repository Token Beside The Pointer | Proposed | A record in a private repository boots with `boot_record.credential` naming a Secrets Manager token, and after the fetch no file on the host or in any container holds the token. | Needs stage-0 to resolve a sourced envelope |
-| req-tap-ami-boot-record-9 | Moving References Refused | Proposed | A `boot_record` naming a branch or tag instead of a 40-hex commit, or without a sha256, is refused by the CLI before `plan`. | |
+| req-tap-aws-boot-record-1 | Digest Or Refuse | Proposed | A fetched record whose sha256 differs from the declaration's is refused before any container starts, naming both digests. | |
+| req-tap-aws-boot-record-2 | Re-Checked At Every Start | Proposed | Altering the kept copy on the data volume makes the next start refuse, naming the mismatch. | |
+| req-tap-aws-boot-record-3 | Changed Only By An Update Run | Proposed | Merging a new `boot_record` into the environment repository and rebooting the box, without an update run, leaves the box on the old record; the update run then boots the new one. | Same rule as `req-tap-aws-declaration-6` |
+| req-tap-aws-boot-record-4 | Pinned Plugins Boot | Proposed | A record whose install entries pin commits boots with exactly those commits installed, and the crypto-BOM gate passes before TAP serves. | |
+| req-tap-aws-boot-record-6 | Closure Recorded | Proposed | Each boot's run record lists every installed distribution with its version, and `TAP-Status` reports a closure that changed since the previous boot. | The integrity limit of index-resolved dependencies, made visible |
+| req-tap-aws-boot-record-5 | Recognizable Values Refused | Proposed | A record containing a value the credential-pattern scanner flags is refused before any container starts. | A backstop; the scanner cannot prove a record holds no secret |
+| req-tap-aws-boot-record-7 | Private Records From S3 | Retired | Retired 2026-12-03: S3 is not a boot-record source; `-8` replaces it. | |
+| req-tap-aws-boot-record-8 | Private Repository Token Beside The Pointer | Proposed | A record in a private repository boots with `boot_record.credential` naming a Secrets Manager token, and after the fetch no file on the host or in any container holds the token. | Needs stage-0 to resolve a sourced envelope |
+| req-tap-aws-boot-record-9 | Moving References Refused | Proposed | A `boot_record` naming a branch or tag instead of a 40-hex commit, or without a sha256, is refused by the CLI before `plan`. | |
 
 ### Secrets From Secrets Manager, In Memory Only
 ----
-RID: `req-tap-ami-secrets`
+RID: `req-tap-aws-secrets`
 
 Status: `Proposed`
 
@@ -616,15 +616,15 @@ before boot, at the version the deploy release pins and checked against its hash
 container's writable package path. It does not come through the record's plugin list, which installs
 only after the record is fetched. It is never added to `tap-web`, and there is no AWS-only image, so
 core ships no cloud SDK. Unlike the record's plugin dependencies, which resolve from the index without
-hashes ([`req-tap-ami-boot-record`](#booting-a-customer-record)), this package is hash-locked, because
+hashes ([`req-tap-aws-boot-record`](#booting-a-customer-record)), this package is hash-locked, because
 it handles credentials.
 
 **The container gets a scoped identity, not the instance's.** A host service serves the app containers
 short-lived credentials through the SDKs' standard container-credential provider
 (`AWS_CONTAINER_CREDENTIALS_FULL_URI` and an authorization token), the mechanism ECS task roles and EKS
-Pod Identity use. The credentials are for the app secrets role ([`req-tap-ami-iam`](#narrow-roles)),
+Pod Identity use. The credentials are for the app secrets role ([`req-tap-aws-iam`](#narrow-roles)),
 which may only call `secretsmanager:GetSecretValue` on the declared prefix. `imds.containers` stays
-`denied` ([`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared)), so no container holds the instance
+`denied` ([`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), so no container holds the instance
 role, and a compromised plugin can read only what TAP itself could, never write a backup or read the
 declaration.
 
@@ -632,7 +632,7 @@ declaration.
 every process in `web` can also reach the instance role through IMDS, so a compromised plugin is no
 longer limited to `GetSecretValue` on the prefix. A box declared `allowed` still resolves secrets in
 memory, but `TAP-Status` reports that the scoped-identity boundary is not in force, and the usage
-instructions say so. `req-tap-ami-secrets-3` is tested under `denied`; under `allowed` its test asserts
+instructions say so. `req-tap-aws-secrets-3` is tested under `denied`; under `allowed` its test asserts
 the warning instead.
 
 The declaration's `secrets.prefix` names the Secrets Manager prefix (for example `tap/acme/`). A record
@@ -643,16 +643,16 @@ next restart, with no record change; pointing an entry at a different secret is 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-secrets-1 | No Value On Any Filesystem | Proposed | With a known secret value stored in Secrets Manager and in use, a scan of the root volume, the data volume and every container's filesystem finds no copy of it. | Swap off, as EC2 instances ship |
-| req-tap-ami-secrets-2 | Prefix Enforced | Proposed | A record whose `secret_id` lies outside the declared prefix is refused before any container starts; the app secrets role is denied `GetSecretValue` outside it. | Policy simulator |
-| req-tap-ami-secrets-3 | Scoped Role Only | Proposed | Under `imds.containers: denied`, the only AWS identity available inside `web` is the app secrets role, which can call nothing but `GetSecretValue` on the prefix, and an IMDS token request fails; under `allowed`, `TAP-Status` reports that the boundary is not in force. | |
-| req-tap-ami-secrets-4 | Rotation At Restart | Proposed | After a secret's value changes in Secrets Manager, the next restart uses the new value with no record change. | |
-| req-tap-ami-secrets-5 | Every Consumer In Memory | Proposed | Each secret consumer resolves a sourced value through the seam; a pointer envelope with empty `data` works for collectors, emitters, auth providers and install credentials. | The consumer audit |
-| req-tap-ami-secrets-6 | Provider Installed Pinned, Never Baked | Proposed | No image the box runs contains `aws-secrets-source`; the writable package path holds exactly the version the deploy release pins, and an install whose hash differs is refused. | |
+| req-tap-aws-secrets-1 | No Value On Any Filesystem | Proposed | With a known secret value stored in Secrets Manager and in use, a scan of the root volume, the data volume and every container's filesystem finds no copy of it. | Swap off, as EC2 instances ship |
+| req-tap-aws-secrets-2 | Prefix Enforced | Proposed | A record whose `secret_id` lies outside the declared prefix is refused before any container starts; the app secrets role is denied `GetSecretValue` outside it. | Policy simulator |
+| req-tap-aws-secrets-3 | Scoped Role Only | Proposed | Under `imds.containers: denied`, the only AWS identity available inside `web` is the app secrets role, which can call nothing but `GetSecretValue` on the prefix, and an IMDS token request fails; under `allowed`, `TAP-Status` reports that the boundary is not in force. | |
+| req-tap-aws-secrets-4 | Rotation At Restart | Proposed | After a secret's value changes in Secrets Manager, the next restart uses the new value with no record change. | |
+| req-tap-aws-secrets-5 | Every Consumer In Memory | Proposed | Each secret consumer resolves a sourced value through the seam; a pointer envelope with empty `data` works for collectors, emitters, auth providers and install credentials. | The consumer audit |
+| req-tap-aws-secrets-6 | Provider Installed Pinned, Never Baked | Proposed | No image the box runs contains `aws-secrets-source`; the writable package path holds exactly the version the deploy release pins, and an install whose hash differs is refused. | |
 
 ### The Production Runtime
 ----
-RID: `req-tap-ami-runtime`
+RID: `req-tap-aws-runtime`
 
 Status: `Proposed`
 
@@ -670,15 +670,15 @@ named ways and no others:
 
 | Reference compose (as built) | Box runtime (new) |
 | --- | --- |
-| `POSTGRES_PASSWORD: bootstrap-replaced-at-first-start`, a constant in a public file | A random bootstrap password generated on the box at first boot ([`req-tap-ami-first-boot`](#first-boot-mints-everything)) |
+| `POSTGRES_PASSWORD: bootstrap-replaced-at-first-start`, a constant in a public file | A random bootstrap password generated on the box at first boot ([`req-tap-aws-first-boot`](#first-boot-mints-everything)) |
 | `TAP_SERVE_PROFILE: development` | `production` ([`req-tap-serving-delta`](spec-tap-serving.md#the-devprod-delta-is-enumerated)) |
 | `/app/logs` on a 64 MB tmpfs | `/app/logs` on the data volume, because file logs and boot run records belong in a backup ([`req-tap-backup-logs`](spec-tap-backup.md#file-logs)) |
 | Port published on loopback for a laptop | gunicorn reachable only from the TLS edge; Postgres published nowhere |
-| Named volumes in the engine's store | Bind mounts into the data volume's fixed layout ([`req-tap-ami-data-volume`](#the-data-volume)) |
+| Named volumes in the engine's store | Bind mounts into the data volume's fixed layout ([`req-tap-aws-data-volume`](#the-data-volume)) |
 | No restart policy | Restart on failure for every service, and the whole stack under one systemd unit ordered after the data volume's mount and the engine |
-| Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`): `/run/tap-gunicorn` stays a tmpfs as it is today, and one venv path holds the plugins the record installs at boot ([`req-tap-ami-boot-record`](#booting-a-customer-record)) |
-| No logging section | The declared log driver ([`req-tap-ami-logs`](#structured-logs-leave-the-box) (deferred, Issue# 1521 - tap)) |
-| `max_connections=150`, `max_locks_per_transaction=512` as literals | The shipped `tap-db` configuration, unchanged; no lock-table override after `tap#1348` ([`req-tap-ami-postgres`](#postgres-in-the-shipped-container)) |
+| Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`): `/run/tap-gunicorn` stays a tmpfs as it is today, and one venv path holds the plugins the record installs at boot ([`req-tap-aws-boot-record`](#booting-a-customer-record)) |
+| No logging section | The declared log driver ([`req-tap-aws-logs`](#structured-logs-leave-the-box) (deferred, Issue# 1521 - tap)) |
+| `max_connections=150`, `max_locks_per_transaction=512` as literals | The shipped `tap-db` configuration, unchanged; no lock-table override after `tap#1348` ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) |
 
 **The app containers.** The containers that run TAP's code against the database are the **app
 containers**. Today there is one, `web`, which runs gunicorn and the Steady Queue supervisor side by
@@ -709,7 +709,7 @@ host, and only the trigger for the last one differs:
    nothing as running until it is confirmed.
 
 **Restore-test mode runs no queue process at all**, not even the preflight lane
-([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): a self-test executes restored
+([`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): a self-test executes restored
 plugin code and authenticates as the real installation, which that mode exists to prevent. Boot
 runs there with its collector preflight declared off and no `fire-collector` step.
 
@@ -720,9 +720,9 @@ its own result (`req-tap-cares-collector-self-test-16`). As built, the entrypoin
 gunicorn and before boot (`docker/entrypoint.sh:492-494`), so that boot's collector preflight has a
 worker (`docker/entrypoint.sh:455-464`). The stages need a core change: the stage lever, the
 `preflight` queue, and a stage-3 trigger the host can fire into a running container. It is a
-contract row ([`req-tap-ami-contract`](#the-deployment-contract)), not a check for this deployment. The
+contract row ([`req-tap-aws-contract`](#the-deployment-contract)), not a check for this deployment. The
 `preflight` worker is one more queue process, so the derived connection budget
-([`req-tap-ami-postgres`](#postgres-in-the-shipped-container)) counts it. After `tap#632`, stage 3 is starting the
+([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) counts it. After `tap#632`, stage 3 is starting the
 worker and scheduler containers, which the host does only after the gate.
 
 The systemd unit is the only way the stack starts. It starts on boot, stops `web` before `db` on
@@ -733,7 +733,7 @@ when the declaration is missing or invalid.
 The definition is a Compose file run by the Docker Compose plugin, under one systemd unit that runs
 `docker compose up` and `docker compose down` (ruled 2026-12-01). Compose is the same shape as the
 reference compose, and it updates one service while the other keeps running (`docker compose up -d
---no-deps db` leaves `web` alone), which [`req-tap-ami-db-update`](#updating-the-database-container)
+--no-deps db` leaves `web` alone), which [`req-tap-aws-db-update`](#updating-the-database-container)
 relies on.
 
 Compose is not packaged in the AL2023 repositories (see Development), so the playbook installs one
@@ -747,18 +747,18 @@ the crypto inventory records it as out of boundary for that reason.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-runtime-1 | No Development Shape | Proposed | The box's runtime definition has no build step, no volume at `/app/.venv`, no bind mount of source, and no `fsync`, `synchronous_commit` or `full_page_writes` override. | Enforced by a test over the shipped runtime files |
-| req-tap-ami-runtime-2 | Production Profile | Proposed | `web` runs with `TAP_SERVE_PROFILE=production` and `DEBUG=false`. | |
-| req-tap-ami-runtime-3 | Survives Reboot | Proposed | After a reboot, the stack is serving again with no operator action and the same grid id. | |
-| req-tap-ami-runtime-4 | Clean Stop | Proposed | A host shutdown stops `web` before `db`, and Postgres logs a clean shutdown. | |
-| req-tap-ami-runtime-5 | Database Unpublished | Proposed | No port of `db` is reachable from outside the engine's network namespace. | |
-| req-tap-ami-runtime-6 | Compose Pinned And Offline | Proposed | The box carries one Compose plugin version, checked against its published checksum at install and listed in the host SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
-| req-tap-ami-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no play stops or starts an app container by service name or leaves one running while another is stopped, except that the queue-running containers start at stage 3 of the staged queue start. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
-| req-tap-ami-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires after boot with no host action. | Seed a pending job before start |
+| req-tap-aws-runtime-1 | No Development Shape | Proposed | The box's runtime definition has no build step, no volume at `/app/.venv`, no bind mount of source, and no `fsync`, `synchronous_commit` or `full_page_writes` override. | Enforced by a test over the shipped runtime files |
+| req-tap-aws-runtime-2 | Production Profile | Proposed | `web` runs with `TAP_SERVE_PROFILE=production` and `DEBUG=false`. | |
+| req-tap-aws-runtime-3 | Survives Reboot | Proposed | After a reboot, the stack is serving again with no operator action and the same grid id. | |
+| req-tap-aws-runtime-4 | Clean Stop | Proposed | A host shutdown stops `web` before `db`, and Postgres logs a clean shutdown. | |
+| req-tap-aws-runtime-5 | Database Unpublished | Proposed | No port of `db` is reachable from outside the engine's network namespace. | |
+| req-tap-aws-runtime-6 | Compose Pinned And Offline | Proposed | The box carries one Compose plugin version, checked against its published checksum at install and listed in the host SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
+| req-tap-aws-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no play stops or starts an app container by service name or leaves one running while another is stopped, except that the queue-running containers start at stage 3 of the staged queue start. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
+| req-tap-aws-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires after boot with no host action. | Seed a pending job before start |
 
 ### The Box Declaration
 ----
-RID: `req-tap-ami-declaration`
+RID: `req-tap-aws-declaration`
 
 Status: `Proposed`
 
@@ -773,26 +773,26 @@ applied** declaration: a copy that it keeps on the data volume, written only by 
 pipeline run that applies a change. At every start the box runs that copy and never reaches back to
 git, so a reboot cannot apply a change that skipped review and validation (a changed `hostname`, say,
 which would orphan every passkey). A box with no applied copy is **undeclared**: it starts no TAP
-container and waits ([`req-tap-ami-shape-4`](#one-box-one-installation)).
+container and waits ([`req-tap-aws-shape-4`](#one-box-one-installation)).
 
 The declaration holds choices, never secret values. It names where each secret lives. Its schema
 requires every field in the first table, and none has a default:
 
 | Field | What it decides | Requirement |
 | --- | --- | --- |
-| `release` | The release manifest digest the box runs | [`req-tap-ami-release`](#one-release-one-manifest) |
-| `os` | The Amazon Linux release (AL2027 or AL2023) and its locked release version | [`req-tap-ami-shape`](#one-box-one-installation) |
-| `image_registry` | Where images are pulled from, and the Secrets Manager name of its credential if it needs one | [`req-tap-ami-registry`](#images-from-a-declared-registry) |
-| `boot_record` | The boot record's repository, path, commit and sha256, and its token's Secrets Manager name if private | [`req-tap-ami-boot-record`](#booting-a-customer-record) |
-| `secrets` | The Secrets Manager prefix every `secret_id` must sit under | [`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only) |
-| `access` | The access channels and each one's settings | [`req-tap-ami-access`](#declared-access-channels) |
-| `hostname` | The hostname users reach, which also fixes the passkey relying-party ID | [`req-tap-ami-tls`](#tls-modes) |
-| `tls` | The TLS mode and its parameters | [`req-tap-ami-tls`](#tls-modes) |
-| `backup` | Dump cadence and local retention; snapshot cadence, retention, copies and Vault Lock mode | [`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots) |
-| `kms` | `aws-managed` or `customer` (and the key's ARN when the customer supplies one); no default | [`req-tap-ami-kms`](#encryption-keys-are-declared) |
-| `imds` | Whether containers may reach the instance metadata service | [`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared) |
-| `fips` | Whether the host runs in FIPS mode | [`req-tap-ami-fips`](#fips-on-the-box) |
-| `updates` | The host patch window, the reboot policy and live patching | [`req-tap-ami-os-update`](#updating-the-host) |
+| `release` | The release manifest digest the box runs | [`req-tap-aws-release`](#one-release-one-manifest) |
+| `os` | The Amazon Linux release (AL2027 or AL2023) and its locked release version | [`req-tap-aws-shape`](#one-box-one-installation) |
+| `image_registry` | Where images are pulled from, and the Secrets Manager name of its credential if it needs one | [`req-tap-aws-registry`](#images-from-a-declared-registry) |
+| `boot_record` | The boot record's repository, path, commit and sha256, and its token's Secrets Manager name if private | [`req-tap-aws-boot-record`](#booting-a-customer-record) |
+| `secrets` | The Secrets Manager prefix every `secret_id` must sit under | [`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only) |
+| `access` | The access channels and each one's settings | [`req-tap-aws-access`](#declared-access-channels) |
+| `hostname` | The hostname users reach, which also fixes the passkey relying-party ID | [`req-tap-aws-tls`](#tls-modes) |
+| `tls` | The TLS mode and its parameters | [`req-tap-aws-tls`](#tls-modes) |
+| `backup` | Dump cadence and local retention; snapshot cadence, retention, copies and Vault Lock mode | [`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots) |
+| `kms` | `aws-managed` or `customer` (and the key's ARN when the customer supplies one); no default | [`req-tap-aws-kms`](#encryption-keys-are-declared) |
+| `imds` | Whether containers may reach the instance metadata service | [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared) |
+| `fips` | Whether the host runs in FIPS mode | [`req-tap-aws-fips`](#fips-on-the-box) |
+| `updates` | The host patch window, the reboot policy and live patching | [`req-tap-aws-os-update`](#updating-the-host) |
 
 Fields that belong to deferred requirements are **not accepted** in the first pass: the schema refuses
 them, naming the issue, rather than requiring them. They arrive with their feature:
@@ -804,7 +804,7 @@ them, naming the issue, rather than requiring them. They arrive with their featu
 | `egress` | Per-plugin declared egress and strict mode (Issue# 1528 - tap); until then egress is fixed at outbound TCP 443 |
 
 The first admin is not a declaration field: it comes from the boot record's `auth` section
-([`req-tap-ami-idp`](#identity-provider-at-first-boot)).
+([`req-tap-aws-idp`](#identity-provider-at-first-boot)).
 
 TAP's boot record (`boot/*.boot.json`, [`req-boot-profile`](spec-tap-boot-v0.md)) stays the one place
 TAP's instance configuration lives. The declaration is about the box around TAP: it names the record
@@ -820,34 +820,34 @@ fields it can apply live, and records it as applied.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-declaration-1 | Schema Shipped | Proposed | The declaration's JSON Schema is in the deploy repository, and the module's variables map onto it field by field. | |
-| req-tap-ami-declaration-2 | Missing Field Stops The Box | Proposed | Removing any required field makes the CLI refuse before `plan`, and a box handed such a document refuses before any container starts, naming the field. | One case per field |
-| req-tap-ami-declaration-3 | No Secret Values | Proposed | Validation rejects a declaration containing a value the credential-pattern scanner flags. | The scanner `req-tap-backup-secrets-6` uses |
-| req-tap-ami-declaration-4 | Fallback Is Loud | Retired | Retired 2026-12-03: the box never reads a parameter at start, so there is nothing to fall back from. | |
-| req-tap-ami-declaration-5 | Difference Before Apply | Proposed | The plan for a declaration change prints the field-level difference, and which fields need a restart, before anything changes. | |
-| req-tap-ami-declaration-7 | Deferred Fields Refused | Proposed | A declaration carrying `logs`, `restore_test` or `egress` is refused before `plan`, naming the issue the field arrives with. | |
-| req-tap-ami-declaration-6 | Pending Not Adopted | Proposed | A change merged to the environment repository, followed by a reboot with no pipeline run, leaves the box running the last applied declaration. | |
+| req-tap-aws-declaration-1 | Schema Shipped | Proposed | The declaration's JSON Schema is in the deploy repository, and the module's variables map onto it field by field. | |
+| req-tap-aws-declaration-2 | Missing Field Stops The Box | Proposed | Removing any required field makes the CLI refuse before `plan`, and a box handed such a document refuses before any container starts, naming the field. | One case per field |
+| req-tap-aws-declaration-3 | No Secret Values | Proposed | Validation rejects a declaration containing a value the credential-pattern scanner flags. | The scanner `req-tap-backup-secrets-6` uses |
+| req-tap-aws-declaration-4 | Fallback Is Loud | Retired | Retired 2026-12-03: the box never reads a parameter at start, so there is nothing to fall back from. | |
+| req-tap-aws-declaration-5 | Difference Before Apply | Proposed | The plan for a declaration change prints the field-level difference, and which fields need a restart, before anything changes. | |
+| req-tap-aws-declaration-7 | Deferred Fields Refused | Proposed | A declaration carrying `logs`, `restore_test` or `egress` is refused before `plan`, naming the issue the field arrives with. | |
+| req-tap-aws-declaration-6 | Pending Not Adopted | Proposed | A change merged to the environment repository, followed by a reboot with no pipeline run, leaves the box running the last applied declaration. | |
 
 ### The Data Volume
 ----
-RID: `req-tap-ami-data-volume`
+RID: `req-tap-aws-data-volume`
 
 Status: `Proposed`
 
 The data volume is a separate EBS volume, encrypted with the installation's KMS key
-([`req-tap-ami-kms`](#encryption-keys-are-declared)), mounted by filesystem label at
+([`req-tap-aws-kms`](#encryption-keys-are-declared)), mounted by filesystem label at
 `/var/lib/tap`. Its layout is fixed:
 
 | Path | Holds | Mounted as |
 | --- | --- | --- |
 | `postgres/` | The Postgres data directory | `tap-db` `PGDATA` |
 | `installation/` | The initializer's state store: identity, progress, minted secrets | `TAP_INSTALLATION_DIR` ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)) |
-| (none) | Secret envelopes are not kept here: pointer envelopes are regenerated at every start into `/run/tap-secrets`, and values never leave TAP's memory ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)) | `TAP_SECRETS_ROOT` (`/run/tap-secrets`, `tap/settings.py:330`) |
+| (none) | Secret envelopes are not kept here: pointer envelopes are regenerated at every start into `/run/tap-secrets`, and values never leave TAP's memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)) | `TAP_SECRETS_ROOT` (`/run/tap-secrets`, `tap/settings.py:330`) |
 | `files/` | The file store | `TAP_FILES_ROOT` ([`spec-tap-file-store.md`](spec-tap-file-store.md)) |
 | `plugin-data/` | Plugin data directories | `TAP_PLUGIN_DATA_ROOT` |
 | `logs/` | File logs and boot run records | `/app/logs` |
 | `tls/` | Certificates, keys and ACME account state | the TLS edge |
-| `box/backups/` | The nightly dumps and their `.digest` files, kept to the declared count ([`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots)) | host tools only; no container mounts it |
+| `box/backups/` | The nightly dumps and their `.digest` files, kept to the declared count ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) | host tools only; no container mounts it |
 | `staging/` | Scratch space for host tools | host tools only |
 | `box/` | The declaration copy, the verified boot record (`box/boot/`), the dumps (`box/backups/`), the running release, the update journal | host tools; `box/boot/<id>.boot.json` bind-mounted read-only into the app containers |
 
@@ -863,13 +863,13 @@ also refuses when the volume's grid id differs from one the declaration names is
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-data-volume-1 | Not On Root | Proposed | With the data volume detached, the stack does not start, and the box logs that `/var/lib/tap` is not a separate mount. | |
-| req-tap-ami-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store. | |
-| req-tap-ami-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume encrypted with the installation's KMS key and refuses a customer-supplied unencrypted volume. | |
+| req-tap-aws-data-volume-1 | Not On Root | Proposed | With the data volume detached, the stack does not start, and the box logs that `/var/lib/tap` is not a separate mount. | |
+| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store. | |
+| req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume encrypted with the installation's KMS key and refuses a customer-supplied unencrypted volume. | |
 
 ### First Boot Mints Everything
 ----
-RID: `req-tap-ami-first-boot`
+RID: `req-tap-aws-first-boot`
 
 Status: `Proposed`
 
@@ -880,7 +880,7 @@ TAP's rule ([`req-tap-bake-installation-identity`](spec-tap-baked-instance.md#id
 nothing installation-specific is baked), applied to every input of this deployment.
 
 First boot is the user-data bootstrap running the playbook locally
-([`req-tap-ami-host-config`](#configured-on-the-host-by-ansible)), in this order, each step recorded in
+([`req-tap-aws-host-config`](#configured-on-the-host-by-ansible)), in this order, each step recorded in
 the update journal on the data volume:
 
 1. **Validate the declaration.** Undeclared or invalid: stop here.
@@ -890,23 +890,23 @@ the update journal on the data volume:
    agents for the declared channels, each pinned by the deploy release; and pull the release's images
    by digest from the declared registry.
 4. **Start the scoped container-credentials service**
-   ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), so a private record's token
+   ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), so a private record's token
    can be resolved in memory by the fetch that follows.
 5. **Fetch and verify the boot record**, keep it in `box/boot/`, and write the pointer envelopes its
-   `secrets` section names ([`req-tap-ami-boot-record`](#booting-a-customer-record)).
+   `secrets` section names ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
 6. **Generate the bootstrap database password** from the kernel's CSPRNG into a root-only file on the
    data volume. The reference compose's constant `bootstrap-replaced-at-first-start` never appears on
    the box. The initializer re-keys the database away from it on its first run, as it does today
    (`req-tap-bake-installation-identity-1`), and the file is then emptied.
-7. **Obtain the TLS certificate** for the declared mode ([`req-tap-ami-tls`](#tls-modes)). The box
+7. **Obtain the TLS certificate** for the declared mode ([`req-tap-aws-tls`](#tls-modes)). The box
    does not serve TAP over plain HTTP while it waits.
 8. **Start the stack**, with `TAP_FIRST_ADMIN_LINK=none` (`req-tap-bake-initializer-10`). Pre-boot installs the record's plugins, then the `web` container's start runs the initializer
    (`python -m tap.initialize run`, `docker/entrypoint.sh`), which activates the installation: a new
    grid id, `SECRET_KEY` and role passwords, each minted from `secrets` and written to
    `installation/` (`tap/initialize.py`). Boot then runs under the installation lock.
 9. **Issue no first-admin link.** With an identity provider declared, the first admin signs in through
-   it ([`req-tap-ami-idp`](#identity-provider-at-first-boot)); without one, the link is minted on request,
-   as [`req-tap-ami-first-admin`](#the-first-admin-comes-from-the-identity-provider).
+   it ([`req-tap-aws-idp`](#identity-provider-at-first-boot)); without one, the link is minted on request,
+   as [`req-tap-aws-first-admin`](#the-first-admin-comes-from-the-identity-provider).
 
 The instance id is never the trigger for minting. A replacement instance given the same data volume
 finds an activated installation and mints nothing
@@ -916,17 +916,17 @@ finds an activated installation and mints nothing
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-first-boot-1 | No Credential In What Builds The Box | Proposed | The credential-pattern scanner and a search for private keys, `authorized_keys` content and password hashes over the rendered user-data, the Terraform plan and state, the deploy and environment repositories and the pipeline run's logs find nothing. | Run in the sandbox end-to-end; the scanner is a backstop, not a proof |
-| req-tap-ami-first-boot-2 | Two Boxes Share Nothing | Proposed | Two boxes applied from one deploy release have different bootstrap passwords, `SECRET_KEY`s, role passwords and grid ids. | Extends `req-tap-bake-installation-identity-2` to this deployment |
-| req-tap-ami-first-boot-3 | Bootstrap Retired | Proposed | After first boot completes, the bootstrap password no longer authenticates to Postgres and its file is empty. | |
-| req-tap-ami-first-boot-4 | Replacement Mints Nothing | Proposed | A new instance attached to an activated data volume starts with the existing grid id and secrets, and its initializer reports `skipped` or `finish`, never `activated`. | |
-| req-tap-ami-first-boot-5 | Never Formats Data | Proposed | First boot refuses a data volume that has a filesystem without the TAP layout, and does not format it. | |
-| req-tap-ami-first-boot-6 | Credentials Before Fetch | Proposed | On a box whose record lives in a private repository, the journal shows the container-credentials service started before the record fetch, and the fetch succeeds with no token written to disk. | |
-| req-tap-ami-first-boot-7 | Does Useful Work And Survives A Reboot | Proposed | After first boot, a collector that needs no customer credentials collects a small source, the result shows on a page, the host is rebooted, and afterwards the grid id and the collected result are unchanged. | Part of X1 (ruled 2026-12-03) |
+| req-tap-aws-first-boot-1 | No Credential In What Builds The Box | Proposed | The credential-pattern scanner and a search for private keys, `authorized_keys` content and password hashes over the rendered user-data, the Terraform plan and state, the deploy and environment repositories and the pipeline run's logs find nothing. | Run in the sandbox end-to-end; the scanner is a backstop, not a proof |
+| req-tap-aws-first-boot-2 | Two Boxes Share Nothing | Proposed | Two boxes applied from one deploy release have different bootstrap passwords, `SECRET_KEY`s, role passwords and grid ids. | Extends `req-tap-bake-installation-identity-2` to this deployment |
+| req-tap-aws-first-boot-3 | Bootstrap Retired | Proposed | After first boot completes, the bootstrap password no longer authenticates to Postgres and its file is empty. | |
+| req-tap-aws-first-boot-4 | Replacement Mints Nothing | Proposed | A new instance attached to an activated data volume starts with the existing grid id and secrets, and its initializer reports `skipped` or `finish`, never `activated`. | |
+| req-tap-aws-first-boot-5 | Never Formats Data | Proposed | First boot refuses a data volume that has a filesystem without the TAP layout, and does not format it. | |
+| req-tap-aws-first-boot-6 | Credentials Before Fetch | Proposed | On a box whose record lives in a private repository, the journal shows the container-credentials service started before the record fetch, and the fetch succeeds with no token written to disk. | |
+| req-tap-aws-first-boot-7 | Does Useful Work And Survives A Reboot | Proposed | After first boot, a collector that needs no customer credentials collects a small source, the result shows on a page, the host is rebooted, and afterwards the grid id and the collected result are unchanged. | Part of X1 (ruled 2026-12-03) |
 
 ### The First Admin Comes From The Identity Provider
 ----
-RID: `req-tap-ami-first-admin`
+RID: `req-tap-aws-first-admin`
 
 Status: `Proposed`
 
@@ -936,13 +936,13 @@ other people read, so the link, a bearer credential for the first admin, must no
 
 On the box the initializer issues **no** link: the box declares `TAP_FIRST_ADMIN_LINK=none`
 (`req-tap-bake-initializer-10`). The first admin comes from the identity provider
-instead ([`req-tap-ami-idp`](#identity-provider-at-first-boot)): the record's `initial_admins`, or a
+instead ([`req-tap-aws-idp`](#identity-provider-at-first-boot)): the record's `initial_admins`, or a
 `group_roles` mapping to `tap_admin`, makes the right person an admin on their first sign-in, and a group
 mapping counts as a declared admin path for TAP's last-admin rule (Issue# 1514 - tap). There is no
 first-admin secret, no enrolment play and no Secrets Manager grant for one (ruled 2026-12-03).
 
 **Break-glass.** When the identity provider is broken or misconfigured, an operator opens a native Session
-Manager shell (the break-glass path, [`req-tap-ami-access`](#declared-access-channels)), runs
+Manager shell (the break-glass path, [`req-tap-aws-access`](#declared-access-channels)), runs
 `manage.py enroll_admin --if-admin-exists add --print-token` inside `web`, redeems the link immediately,
 then confirms it is spent (a second use is refused). The link is single-use and short-lived. It does appear in that session's recorded transcript, which is
 accepted: by the time anyone could read the transcript, the link is used or expired. Further admins are
@@ -951,24 +951,24 @@ invited inside TAP by an admin.
 A passkey enrolled on the box, through break-glass or later by an admin, is bound to the declared
 `hostname` as its relying-party ID, and the IdP's redirect URI is registered for it too. Changing the hostname later orphans every passkey, so the
 declaration's `hostname` is a field the box refuses to change once a passkey exists
-([`req-tap-ami-declaration`](#the-box-declaration)).
+([`req-tap-aws-declaration`](#the-box-declaration)).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-first-admin-1 | Not In The Log | Proposed | After first boot, no enrolment token appears in the container log or the journal. | Search for the token's shape |
-| req-tap-ami-first-admin-2 | Minted On Request | Retired | Retired 2026-12-03: the first admin comes from the IdP; `TAP-EnrollFirstAdmin` is removed. | |
-| req-tap-ami-first-admin-3 | Not In The Pipeline's Output | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`. | |
-| req-tap-ami-first-admin-5 | Secret Removed | Retired | Retired 2026-12-03: there is no `first-admin-link` secret. | |
-| req-tap-ami-first-admin-6 | Read By Operator Only | Retired | Retired 2026-12-03: there is no `first-admin-link` secret. | |
-| req-tap-ami-first-admin-7 | First Admin Only | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`; break-glass uses `--if-admin-exists add` deliberately. | |
-| req-tap-ami-first-admin-8 | Break-Glass Works | Proposed | With the IdP made unreachable, an operator in a native Session Manager shell mints a link with `enroll_admin --if-admin-exists add --print-token`, enrols a passkey on the declared hostname, and lands as an admin; a second use of the same link is refused. | |
-| req-tap-ami-first-admin-4 | Hostname Locked | Proposed | An apply refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
+| req-tap-aws-first-admin-1 | Not In The Log | Proposed | After first boot, no enrolment token appears in the container log or the journal. | Search for the token's shape |
+| req-tap-aws-first-admin-2 | Minted On Request | Retired | Retired 2026-12-03: the first admin comes from the IdP; `TAP-EnrollFirstAdmin` is removed. | |
+| req-tap-aws-first-admin-3 | Not In The Pipeline's Output | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`. | |
+| req-tap-aws-first-admin-5 | Secret Removed | Retired | Retired 2026-12-03: there is no `first-admin-link` secret. | |
+| req-tap-aws-first-admin-6 | Read By Operator Only | Retired | Retired 2026-12-03: there is no `first-admin-link` secret. | |
+| req-tap-aws-first-admin-7 | First Admin Only | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`; break-glass uses `--if-admin-exists add` deliberately. | |
+| req-tap-aws-first-admin-8 | Break-Glass Works | Proposed | With the IdP made unreachable, an operator in a native Session Manager shell mints a link with `enroll_admin --if-admin-exists add --print-token`, enrols a passkey on the declared hostname, and lands as an admin; a second use of the same link is refused. | |
+| req-tap-aws-first-admin-4 | Hostname Locked | Proposed | An apply refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
 
 ### Identity Provider At First Boot
 ----
-RID: `req-tap-ami-idp`
+RID: `req-tap-aws-idp`
 
 Status: `Proposed`
 
@@ -984,13 +984,13 @@ stock OpenID Connect app, configured, not TAP code (Issue# 1513 - tap). Its entr
 - `required_groups` (a login needs at least one) and `group_roles` (IdP group to human-assignable TAP
   roles, re-evaluated at every login, so a group removal removes the role at the next sign-in);
 - `initial_admins`, add-only, as the first-admin path
-  ([`req-tap-ami-first-admin`](#the-first-admin-comes-from-the-identity-provider)).
+  ([`req-tap-aws-first-admin`](#the-first-admin-comes-from-the-identity-provider)).
 
 The client credential is a Secrets Manager pointer in the record's `secrets` section
-([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), filled by the operator. The
+([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), filled by the operator. The
 Terraform module outputs the exact redirect URI to register at the IdP, derived from the declared
 `hostname`, and the box reaches the IdP over the first pass's outbound 443
-([`req-tap-ami-network`](#ingress-and-egress)). The provider's boot self-test runs with
+([`req-tap-aws-network`](#ingress-and-egress)). The provider's boot self-test runs with
 `critical_for_boot`, so a misconfigured IdP stops boot rather than the first login.
 
 **Okta first.** X1 is proved against an Okta Workforce Identity org (ruled 2026-12-03): the customer's
@@ -1003,14 +1003,14 @@ create and destroy, is added for ongoing CI only after Okta is demonstrated.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-idp-1 | Signs In Through The IdP | Proposed | On a fresh box whose record declares the provider, a user in `initial_admins` (or a mapped admin group) signs in through the IdP and lands as an admin, with no step after boot. | Okta first |
-| req-tap-ami-idp-2 | Redirect URI Printed | Proposed | The module's output names the redirect URI, and it is the one allauth expects for the declared hostname and provider id. | |
-| req-tap-ami-idp-3 | Bad IdP Stops Boot | Proposed | A record whose `server_url` does not answer discovery, or whose client credential is missing, stops boot with the provider named. | |
-| req-tap-ami-idp-4 | Group Removal Takes Effect | Proposed | Removing the test user from the mapped admin group in the IdP removes the admin role at that user's next sign-in. | |
+| req-tap-aws-idp-1 | Signs In Through The IdP | Proposed | On a fresh box whose record declares the provider, a user in `initial_admins` (or a mapped admin group) signs in through the IdP and lands as an admin, with no step after boot. | Okta first |
+| req-tap-aws-idp-2 | Redirect URI Printed | Proposed | The module's output names the redirect URI, and it is the one allauth expects for the declared hostname and provider id. | |
+| req-tap-aws-idp-3 | Bad IdP Stops Boot | Proposed | A record whose `server_url` does not answer discovery, or whose client credential is missing, stops boot with the provider named. | |
+| req-tap-aws-idp-4 | Group Removal Takes Effect | Proposed | Removing the test user from the mapped admin group in the IdP removes the admin role at that user's next sign-in. | |
 
 ### Declared Access Channels
 ----
-RID: `req-tap-ami-access`
+RID: `req-tap-aws-access`
 
 Status: `Proposed`
 
@@ -1031,19 +1031,19 @@ from Teleport's own documentation and proved in the field later (ruled 2026-12-0
 
 **What runs over a channel.** The pipeline runs only the deploy repository's allow-listed operations,
 each a play in the playbook behind one CLI subcommand
-([`req-tap-ami-pipeline`](#driven-by-a-pipeline)). The set is:
+([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). The set is:
 
 | Operation | CLI | Does | Changes state |
 | --- | --- | --- | --- |
 | `TAP-Status` | `deploy status` | Declaration validity, running release, container states, `manage.py health --set readiness --json`, last backup | No |
 | `TAP-Preflight` | `deploy preflight` | The boot record's collector and secret preflight | No |
-| `TAP-Apply` | `deploy apply` | Apply a reviewed declaration change ([`req-tap-ami-declaration`](#the-box-declaration)) | Yes |
-| `TAP-BackupNow` | `deploy backup` | [`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots) | Writes a dump and starts a snapshot |
-| `TAP-Update` | `deploy update-tap` | [`req-tap-ami-app-update`](#updating-tap-on-the-box) | Yes |
-| `TAP-UpdateDatabase` | `deploy update-db` | [`req-tap-ami-db-update`](#updating-the-database-container) | Yes |
-| `TAP-UpdateHost` | `deploy update-host` | [`req-tap-ami-os-update`](#updating-the-host): patches in the window, or a move to a newer release version the release index lists | Yes |
-| `TAP-GrowVolume` | `deploy grow-volume` | [`req-tap-ami-sizing`](#sizing-and-vertical-scaling): grow the data volume's filesystem after an EBS resize | Yes |
-| `TAP-InstallCertificate` | `deploy install-certificate` | [`req-tap-ami-tls`](#tls-modes) | Yes |
+| `TAP-Apply` | `deploy apply` | Apply a reviewed declaration change ([`req-tap-aws-declaration`](#the-box-declaration)) | Yes |
+| `TAP-BackupNow` | `deploy backup` | [`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots) | Writes a dump and starts a snapshot |
+| `TAP-Update` | `deploy update-tap` | [`req-tap-aws-app-update`](#updating-tap-on-the-box) | Yes |
+| `TAP-UpdateDatabase` | `deploy update-db` | [`req-tap-aws-db-update`](#updating-the-database-container) | Yes |
+| `TAP-UpdateHost` | `deploy update-host` | [`req-tap-aws-os-update`](#updating-the-host): patches in the window, or a move to a newer release version the release index lists | Yes |
+| `TAP-GrowVolume` | `deploy grow-volume` | [`req-tap-aws-sizing`](#sizing-and-vertical-scaling): grow the data volume's filesystem after an EBS resize | Yes |
+| `TAP-InstallCertificate` | `deploy install-certificate` | [`req-tap-aws-tls`](#tls-modes) | Yes |
 | `TAP-Restart` | `deploy restart` | Restart the stack through its systemd unit | Yes |
 
 Each operation's parameters are typed and pattern-checked by the CLI before a play runs; none accepts
@@ -1054,7 +1054,7 @@ issue. State-changing operations run only behind the pipeline's approval gate.
 
 This table bounds what the pipeline *asks* the box to do. It does not bound what the apply role *can* do
 once it holds a session: that role is a privileged host administrator, and its protections are the ones
-[`req-tap-ami-pipeline`](#driven-by-a-pipeline) names, around the session rather than inside it.
+[`req-tap-aws-pipeline`](#driven-by-a-pipeline) names, around the session rather than inside it.
 
 **What is recorded, honestly (ruled 2026-12-03).** Session Manager cannot transcribe an
 SSH session tunnelled through it: it carries encrypted bytes. So the `ssm` channel's guarantee for
@@ -1075,17 +1075,17 @@ road: a passkey enrolled through it is bound to `localhost`, not to the declared
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-access-1 | Nothing On 22 Unless Declared | Proposed | On a box without `ssh` declared, a port scan from outside the instance finds nothing on TCP 22, and sshd (where the `ssm` channel runs it) listens on loopback only. | |
-| req-tap-ami-access-2 | Shell Only For Pipeline And Break-Glass | Proposed | Only the pipeline's apply role and the break-glass role may start a session or push a key to the box; every other role the module or account set-up creates is denied `ssm:StartSession` and `ec2-instance-connect:SendSSHPublicKey` on it. | IAM policy simulator |
-| req-tap-ami-access-3 | Typed Parameters | Proposed | Every operation's parameters carry a pattern or an allowed list; a parameter containing a shell metacharacter is rejected by the CLI before any play runs. | |
-| req-tap-ami-access-4 | Sessions Logged | Proposed | A native Session Manager break-glass shell's transcript (`ssm`) or a recording (`teleport`) lands in the declared destination; an SSH-over-SSM automation session's start, end and principal are recorded and its play output is in the run log; an `ssh` login's authentication record reaches the shipped logs. | No transcript is claimed for SSH over SSM |
-| req-tap-ami-access-5 | Table Is The CLI | Proposed | The CLI's state-changing subcommands are exactly the operations in this table. | A test compares the CLI with the table |
-| req-tap-ami-access-6 | Channel Declared | Proposed | A declaration without `access.channels`, with an unknown channel, or with a channel missing its settings is refused, naming what is missing. | |
-| req-tap-ami-access-7 | No Standing Key | Proposed | On an `ssm` or `teleport` box, no `authorized_keys` entry persists after a pipeline run, and a key pushed through Instance Connect stops working after its validity. | |
+| req-tap-aws-access-1 | Nothing On 22 Unless Declared | Proposed | On a box without `ssh` declared, a port scan from outside the instance finds nothing on TCP 22, and sshd (where the `ssm` channel runs it) listens on loopback only. | |
+| req-tap-aws-access-2 | Shell Only For Pipeline And Break-Glass | Proposed | Only the pipeline's apply role and the break-glass role may start a session or push a key to the box; every other role the module or account set-up creates is denied `ssm:StartSession` and `ec2-instance-connect:SendSSHPublicKey` on it. | IAM policy simulator |
+| req-tap-aws-access-3 | Typed Parameters | Proposed | Every operation's parameters carry a pattern or an allowed list; a parameter containing a shell metacharacter is rejected by the CLI before any play runs. | |
+| req-tap-aws-access-4 | Sessions Logged | Proposed | A native Session Manager break-glass shell's transcript (`ssm`) or a recording (`teleport`) lands in the declared destination; an SSH-over-SSM automation session's start, end and principal are recorded and its play output is in the run log; an `ssh` login's authentication record reaches the shipped logs. | No transcript is claimed for SSH over SSM |
+| req-tap-aws-access-5 | Table Is The CLI | Proposed | The CLI's state-changing subcommands are exactly the operations in this table. | A test compares the CLI with the table |
+| req-tap-aws-access-6 | Channel Declared | Proposed | A declaration without `access.channels`, with an unknown channel, or with a channel missing its settings is refused, naming what is missing. | |
+| req-tap-aws-access-7 | No Standing Key | Proposed | On an `ssm` or `teleport` box, no `authorized_keys` entry persists after a pipeline run, and a key pushed through Instance Connect stops working after its validity. | |
 
 ### Narrow Roles
 ----
-RID: `req-tap-ami-iam`
+RID: `req-tap-aws-iam`
 
 Status: `Proposed`
 
@@ -1096,16 +1096,16 @@ tags and its installation's resources:
 | --- | --- | --- |
 | **Instance profile** | SSM core where the `ssm` channel is declared; write to its own log groups; `kms:GenerateDataKey`/`Decrypt` on the declared key where `kms: customer`; ECR pull on the release's repositories when `image_registry` is ECR, or `GetSecretValue` on the one registry-credential name otherwise; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record | `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` or any backup API, IAM, `GetSecretValue` on anything else |
 | **Pipeline plan role** | Read everything the module manages, for `plan` and `drift`; trusted only by the declared OIDC subject | Any write |
-| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-ami-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; `ssm:StartSession` with `AWS-StartSSHSession` and `ec2-instance-connect:SendSSHPublicKey` on instances tagged with this installation; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
+| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; `ssm:StartSession` with `AWS-StartSSHSession` and `ec2-instance-connect:SendSSHPublicKey` on instances tagged with this installation; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
 | **Break-glass role** | Start a session to the box over a declared channel, which carries `sudo`; assumed only through a separate, logged path the customer controls | Anything else; it is not used for routine operation |
-| **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write |
-| **Restore-test profile** | The scratch box's instance profile ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
+| **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write |
+| **Restore-test profile** | The scratch box's instance profile ([`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
 
 Snapshot rights sit with AWS Backup's own service role, not the instance, so a compromised `web`
 container (which reaches no instance credentials under `imds.containers: denied`, and only when
-[`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared) is declared `allowed`)
+[`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared) is declared `allowed`)
 cannot delete or replace the installation's backups, and Vault Lock stops the pipeline's roles deleting
-them too ([`req-tap-ami-backup-retention`](#retention-and-copies)).
+them too ([`req-tap-aws-backup-retention`](#retention-and-copies)).
 
 Nothing in this deployment asks for an AWS access key, and no TAP plugin on the box is configured with
 a long-lived key when a role would do. A plugin that calls AWS keeps its credential in its own secret,
@@ -1115,17 +1115,17 @@ per the standing rule, and obtains AWS credentials by role.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-iam-1 | Instance Cannot Delete Backups | Proposed | The instance profile is denied `ec2:DeleteSnapshot`, `ec2:CreateSnapshot` and `backup:*`. | Policy simulator |
-| req-tap-ami-iam-2 | Agent Reads No Secret | Retired | Retired 2026-12-03 with agent operation (`req-tap-ami-agent`); there is no agent role. | |
-| req-tap-ami-iam-3 | Tag Scoped | Proposed | The pipeline apply role cannot start a session to, push a key to, or attach a volume on an instance not tagged with its installation. | |
-| req-tap-ami-iam-4 | Shell Only By Break-Glass | Retired | Retired 2026-12-03: the pipeline's apply role now holds a session by design; `req-tap-ami-access-2` states the rule. | |
-| req-tap-ami-iam-5 | Updates Only Through Runbooks | Retired | Retired 2026-12-03 with SSM Automation; updates run only behind the pipeline's gate (`req-tap-ami-pipeline-3`). | |
-| req-tap-ami-iam-6 | Instance Cannot Write The Journal | Retired | Retired 2026-12-03 with the backup bucket; the journal's off-volume copy is on the root volume and in the pipeline run (`req-tap-ami-app-update`). | |
-| req-tap-ami-iam-7 | Pipeline Roles Federated | Proposed | The plan and apply roles trust only the declared OIDC subject, and the apply role only from the protected environment; the plan role is denied every write. | Policy simulator |
+| req-tap-aws-iam-1 | Instance Cannot Delete Backups | Proposed | The instance profile is denied `ec2:DeleteSnapshot`, `ec2:CreateSnapshot` and `backup:*`. | Policy simulator |
+| req-tap-aws-iam-2 | Agent Reads No Secret | Retired | Retired 2026-12-03 with agent operation (`req-tap-aws-agent`); there is no agent role. | |
+| req-tap-aws-iam-3 | Tag Scoped | Proposed | The pipeline apply role cannot start a session to, push a key to, or attach a volume on an instance not tagged with its installation. | |
+| req-tap-aws-iam-4 | Shell Only By Break-Glass | Retired | Retired 2026-12-03: the pipeline's apply role now holds a session by design; `req-tap-aws-access-2` states the rule. | |
+| req-tap-aws-iam-5 | Updates Only Through Runbooks | Retired | Retired 2026-12-03 with SSM Automation; updates run only behind the pipeline's gate (`req-tap-aws-pipeline-3`). | |
+| req-tap-aws-iam-6 | Instance Cannot Write The Journal | Retired | Retired 2026-12-03 with the backup bucket; the journal's off-volume copy is on the root volume and in the pipeline run (`req-tap-aws-app-update`). | |
+| req-tap-aws-iam-7 | Pipeline Roles Federated | Proposed | The plan and apply roles trust only the declared OIDC subject, and the apply role only from the protected environment; the plan role is denied every write. | Policy simulator |
 
 ### IMDSv2 Only, Hop Limit Declared
 ----
-RID: `req-tap-ami-imds`
+RID: `req-tap-aws-imds`
 
 Status: `Proposed`
 
@@ -1139,7 +1139,7 @@ the instance's hop limit from it:
 - `denied`: hop limit 1. Only host processes (the SSM or Teleport agent, the CloudWatch agent, the
   container engine's `awslogs` driver, the host tools) hold the instance's credentials. TAP inside `web` reads its
   secrets with the scoped app secrets role from the container-credentials service
-  ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), and a plugin that needs other
+  ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), and a plugin that needs other
   AWS credentials cannot get them from the instance.
 - `allowed`: hop limit 2. Processes in `web` act as the instance profile. Only an AWS collector
   plugin that needs ambient instance identity to assume its own role needs this. `aws-secrets-source`
@@ -1160,14 +1160,14 @@ container on host networking, and the declaration check refuses the combination,
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-imds-1 | Tokens Required | Proposed | An IMDSv1 request from the host or from `web` gets no credentials. | |
-| req-tap-ami-imds-2 | Denied Means Denied | Proposed | With `imds.containers: denied`, a token request from inside `web` fails. | |
-| req-tap-ami-imds-3 | Matches The Declaration | Proposed | `TAP-Status` reports the instance's actual hop limit and fails when it differs from the declaration. | |
-| req-tap-ami-imds-4 | Denied Refuses Host Networking | Proposed | A box declared `imds.containers: denied` whose runtime definition puts any container on host networking refuses to start, naming the container; on a running box, a token request from every container fails. | |
+| req-tap-aws-imds-1 | Tokens Required | Proposed | An IMDSv1 request from the host or from `web` gets no credentials. | |
+| req-tap-aws-imds-2 | Denied Means Denied | Proposed | With `imds.containers: denied`, a token request from inside `web` fails. | |
+| req-tap-aws-imds-3 | Matches The Declaration | Proposed | `TAP-Status` reports the instance's actual hop limit and fails when it differs from the declaration. | |
+| req-tap-aws-imds-4 | Denied Refuses Host Networking | Proposed | A box declared `imds.containers: denied` whose runtime definition puts any container on host networking refuses to start, naming the container; on a running box, a token request from every container fails. | |
 
 ### Encryption Keys Are Declared
 ----
-RID: `req-tap-ami-kms`
+RID: `req-tap-aws-kms`
 
 Status: `Proposed`
 
@@ -1178,7 +1178,7 @@ AWS Backup vault, the session logs and the box's own Secrets Manager entries.
 - `aws-managed`: each service's AWS-managed key (`aws/ebs`, `aws/secretsmanager`, AWS Backup's
   default vault key, and so on). Acceptable, and recommended for the first pass: nothing to create,
   rotate or write a policy for. Its limit is that EBS snapshots under an AWS-managed key cannot be
-  shared or copied to another account ([`req-tap-ami-backup-retention`](#retention-and-copies)).
+  shared or copied to another account ([`req-tap-aws-backup-retention`](#retention-and-copies)).
 - `customer`: one customer-managed key per installation, created by the module or named by ARN,
   with the narrow key policy below. Cross-account snapshot copies need it.
 
@@ -1193,21 +1193,21 @@ root volume at launch with the declared key.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-kms-1 | Everything Keyed | Proposed | After apply, every EBS volume, snapshot, secret and vault the module made reports the declared key: an AWS-managed key for `aws-managed`, the installation's key for `customer`; a declaration without `kms` is refused. | AWS Config rule or a CI check |
-| req-tap-ami-kms-3 | Unsharable Key Refused Early | Proposed | A declaration with `kms: aws-managed` and a cross-account snapshot copy is refused by the CLI before `plan`, and the refusal names `kms: customer` as the remedy. | |
-| req-tap-ami-kms-2 | Key Policy Narrow | Proposed | With `kms: customer`, the key policy lets the instance profile use the key only through EBS, SSM and Secrets Manager, by `kms:ViaService`. | |
+| req-tap-aws-kms-1 | Everything Keyed | Proposed | After apply, every EBS volume, snapshot, secret and vault the module made reports the declared key: an AWS-managed key for `aws-managed`, the installation's key for `customer`; a declaration without `kms` is refused. | AWS Config rule or a CI check |
+| req-tap-aws-kms-3 | Unsharable Key Refused Early | Proposed | A declaration with `kms: aws-managed` and a cross-account snapshot copy is refused by the CLI before `plan`, and the refusal names `kms: customer` as the remedy. | |
+| req-tap-aws-kms-2 | Key Policy Narrow | Proposed | With `kms: customer`, the key policy lets the instance profile use the key only through EBS, SSM and Secrets Manager, by `kms:ViaService`. | |
 
 ### Ingress And Egress
 ----
-RID: `req-tap-ami-network`
+RID: `req-tap-aws-network`
 
 Status: `Proposed`
 
 **Ingress.** The module creates the box's own security group. It allows TCP 443 only, and only from
-the ALB's security group ([`req-tap-ami-tls-8`](#tls-modes)) in the first pass's `terraform-alb`
+the ALB's security group ([`req-tap-aws-tls-8`](#tls-modes)) in the first pass's `terraform-alb`
 mode. A later TLS mode that has users reach the box directly opens 443 to declared CIDRs or prefix
 lists instead, and TCP 22 is opened only from the `ssh` channel's declared source CIDRs when that
-channel is declared ([`req-tap-ami-access`](#declared-access-channels)). Nothing else. The box sits in
+channel is declared ([`req-tap-aws-access`](#declared-access-channels)). Nothing else. The box sits in
 a private subnet with no public address.
 
 **Egress.** Outbound is TCP 443 only, to any destination: git, the image registries, the identity
@@ -1223,22 +1223,22 @@ strict-egress mode (VPC endpoints only, no NAT) are deferred to Issue# 1528 - ta
 (Backlog, tap#859). The box's own outbound needs, which any egress rule must allow, are: the SSM,
 EC2 messages, SSM messages and EC2 Instance Connect endpoints (for the `ssm` channel), STS, KMS and
 Secrets Manager, the Amazon Linux package repositories, the declared image registry, the deploy
-repository's git host, the identity provider ([`req-tap-ami-idp`](#identity-provider-at-first-boot)),
+repository's git host, the identity provider ([`req-tap-aws-idp`](#identity-provider-at-first-boot)),
 and the boot record's sources: its git host and the git hosts and package index its plugins install
-from ([`req-tap-ami-boot-record`](#booting-a-customer-record)).
+from ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-network-1 | One Port In | Proposed | A port scan from outside the box's security group finds nothing open, and from the ALB's security group finds only 443; 22 opens only with the `ssh` channel declared, from its declared sources. | |
-| req-tap-ami-network-4 | Outbound 443 Only | Proposed | The box's security group allows outbound TCP 443 only, and a connection from the box to another port (for example outbound 22 or 25) fails, while HTTPS to the image registry and the identity provider succeeds. | |
-| req-tap-ami-network-2 | Egress Disclosed | Backlog | Deferred 2026-12-03 with per-plugin declared egress; see Issue# 1528 - tap. | |
-| req-tap-ami-network-3 | Strict Works | Backlog | Deferred 2026-12-03 with the strict-egress mode; see Issue# 1528 - tap. | |
+| req-tap-aws-network-1 | One Port In | Proposed | A port scan from outside the box's security group finds nothing open, and from the ALB's security group finds only 443; 22 opens only with the `ssh` channel declared, from its declared sources. | |
+| req-tap-aws-network-4 | Outbound 443 Only | Proposed | The box's security group allows outbound TCP 443 only, and a connection from the box to another port (for example outbound 22 or 25) fails, while HTTPS to the image registry and the identity provider succeeds. | |
+| req-tap-aws-network-2 | Egress Disclosed | Backlog | Deferred 2026-12-03 with per-plugin declared egress; see Issue# 1528 - tap. | |
+| req-tap-aws-network-3 | Strict Works | Backlog | Deferred 2026-12-03 with the strict-egress mode; see Issue# 1528 - tap. | |
 
 ### TLS Modes
 ----
-RID: `req-tap-ami-tls`
+RID: `req-tap-aws-tls`
 
 Status: `Proposed`
 
@@ -1296,14 +1296,14 @@ is declared, `tls.backend`, with no default:
 - `plaintext-in-vpc`: the hop is plain HTTP. It is accepted only when ingress is limited to the
   terminator's security group (not an address range), and the usage instructions and the boundary
   package state that the hop's confidentiality and integrity rest on the VPC
-  ([`req-tap-ami-boundary`](#authorization-boundary-documentation) (deferred, Issue# 1527 - tap)).
+  ([`req-tap-aws-boundary`](#authorization-boundary-documentation) (deferred, Issue# 1527 - tap)).
 
 **The ALB's health check.** An ALB target health check needs an unauthenticated path that returns
 200. `tap-nginx` answers a fixed path itself, from its own configuration, and never forwards it to
 TAP, so TAP gains no unauthenticated route ([`req-tap-health-exposure`](spec-tap-health-v0.md#tiered-exposure-and-projections)).
 It says only that `tap-nginx` is up. TAP's own health is read with `manage.py health` over the declared
 channel by the pipeline and the X1 check, and later by the host probes
-([`req-tap-ami-health-metrics`](#health-metrics-and-alarms) (deferred, Issue# 1524 - tap)). With one target,
+([`req-tap-aws-health-metrics`](#health-metrics-and-alarms) (deferred, Issue# 1524 - tap)). With one target,
 an ALB whose target is unhealthy fails open and routes to it anyway, so nothing more is needed. `/healthz`
 stays parked for the single box (ruled 2026-12-03); whether it returns is decided with the RDS / multi-box
 option (Issue# 1516 - tap), and then only as the scorecard projection, reachable only from the ALB's
@@ -1312,12 +1312,12 @@ security group.
 **No public DNS.** A box with no public name uses `terraform-alb` with a public name in a private
 zone or a Private CA certificate, `private-ca`, `customer-supplied`, or
 `acme-dns-01-route53` with a public zone that holds only the TXT record. A box reachable only through
-port forwarding is a diagnostic road, not a TLS mode ([`req-tap-ami-access`](#declared-access-channels)).
+port forwarding is a diagnostic road, not a TLS mode ([`req-tap-aws-access`](#declared-access-channels)).
 
 **ACME is an outbound dependency.** The ACME modes need the CA's directory reachable, which strict
 egress must then allow by name. Let's Encrypt's certificate lifetimes are shrinking (the default
 profile moves to 64 days on 2027-02-10 and 45 days on 2028-02-16), so renewal must be automatic and
-watched ([`req-tap-ami-tls-renewal`](#renewal-is-watched) (deferred, Issue# 1522 - tap)), never a calendar task. The ACME client is a
+watched ([`req-tap-aws-tls-renewal`](#renewal-is-watched) (deferred, Issue# 1522 - tap)), never a calendar task. The ACME client is a
 shell client inside the edge image (ruled 2026-12-02, D2). It uses the image's own `openssl` for every
 key, signature and TLS connection, so it adds no crypto provider. The specific client is named in the
 build PR, and as a new dependency it needs approval by name there.
@@ -1326,20 +1326,20 @@ build PR, and as a new dependency it needs approval by name there.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-tls-1 | Mode Required | Proposed | A declaration without `tls.mode`, or with a mode whose parameters are incomplete, is refused, naming what is missing. | |
-| req-tap-ami-tls-2 | No Plain HTTP Service | Proposed | TAP is not reachable over plain HTTP, except on the backend port of an `external-terminator` box declared `plaintext-in-vpc`; port 80, when open, answers only ACME challenges and redirects. | |
-| req-tap-ami-tls-7 | Backend Hop Declared | Proposed | An `external-terminator` declaration without `tls.terminator` or `tls.backend` is refused; with `plaintext-in-vpc`, the backend port's ingress names only the terminator's security group, and an address-range rule is refused. | |
-| req-tap-ami-tls-8 | Self-Issued Only Behind The ALB | Proposed | `tls.backend: tls-self-issued` is refused unless `tls.terminator` is `terraform-alb`; with it, the box's 443 accepts connections only from the ALB's security group, and the backend certificate changes at every `tap-nginx` start. | |
-| req-tap-ami-tls-9 | Health Path Stays In nginx | Proposed | The ALB's health-check path is answered by `tap-nginx` with 200 while it runs, reaches no TAP process, and returns nothing about TAP. | Keeps `req-tap-health-exposure-4` intact |
-| req-tap-ami-tls-10 | Terraform ALB End To End | Proposed | A box applied by the module with `terraform-alb` serves the declared hostname through the internal ALB with its ACM certificate, and a passkey enrols on it: with a public ACM certificate, a stock browser trusts it with no root installed; with a Private CA certificate, a browser with that CA's root installed trusts it. | One case per certificate source; the public case is the X1 target of the build |
-| req-tap-ami-tls-3 | Each Mode End To End | Proposed | For each mode, a box launched in CI serves a certificate for the declared hostname that a stock client trusts (the private CA's root installed for `private-ca`). | One case per mode; `acme-*` against a staging CA |
-| req-tap-ami-tls-4 | Export Passphrase Ephemeral | Proposed | In the ACM modes, the export passphrase is generated per export and is not present on disk or in any log after the key is installed. | |
-| req-tap-ami-tls-5 | Key Not Readable By TAP | Proposed | The TLS private key is readable by the terminator only; the `web` container has no mount that contains it. | |
-| req-tap-ami-tls-6 | Trusted Proxy Derived | Proposed | `TAP_SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`, `ALLOWED_HOSTS` and `TAP_PASSKEY_ORIGIN` are derived from the declaration's `hostname` and mode, and gunicorn trusts forwarded headers only from the terminator. | The one-source-of-truth fix tap#503 asks for |
+| req-tap-aws-tls-1 | Mode Required | Proposed | A declaration without `tls.mode`, or with a mode whose parameters are incomplete, is refused, naming what is missing. | |
+| req-tap-aws-tls-2 | No Plain HTTP Service | Proposed | TAP is not reachable over plain HTTP, except on the backend port of an `external-terminator` box declared `plaintext-in-vpc`; port 80, when open, answers only ACME challenges and redirects. | |
+| req-tap-aws-tls-7 | Backend Hop Declared | Proposed | An `external-terminator` declaration without `tls.terminator` or `tls.backend` is refused; with `plaintext-in-vpc`, the backend port's ingress names only the terminator's security group, and an address-range rule is refused. | |
+| req-tap-aws-tls-8 | Self-Issued Only Behind The ALB | Proposed | `tls.backend: tls-self-issued` is refused unless `tls.terminator` is `terraform-alb`; with it, the box's 443 accepts connections only from the ALB's security group, and the backend certificate changes at every `tap-nginx` start. | |
+| req-tap-aws-tls-9 | Health Path Stays In nginx | Proposed | The ALB's health-check path is answered by `tap-nginx` with 200 while it runs, reaches no TAP process, and returns nothing about TAP. | Keeps `req-tap-health-exposure-4` intact |
+| req-tap-aws-tls-10 | Terraform ALB End To End | Proposed | A box applied by the module with `terraform-alb` serves the declared hostname through the internal ALB with its ACM certificate, and a passkey enrols on it: with a public ACM certificate, a stock browser trusts it with no root installed; with a Private CA certificate, a browser with that CA's root installed trusts it. | One case per certificate source; the public case is the X1 target of the build |
+| req-tap-aws-tls-3 | Each Mode End To End | Proposed | For each mode, a box launched in CI serves a certificate for the declared hostname that a stock client trusts (the private CA's root installed for `private-ca`). | One case per mode; `acme-*` against a staging CA |
+| req-tap-aws-tls-4 | Export Passphrase Ephemeral | Proposed | In the ACM modes, the export passphrase is generated per export and is not present on disk or in any log after the key is installed. | |
+| req-tap-aws-tls-5 | Key Not Readable By TAP | Proposed | The TLS private key is readable by the terminator only; the `web` container has no mount that contains it. | |
+| req-tap-aws-tls-6 | Trusted Proxy Derived | Proposed | `TAP_SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`, `ALLOWED_HOSTS` and `TAP_PASSKEY_ORIGIN` are derived from the declaration's `hostname` and mode, and gunicorn trusts forwarded headers only from the terminator. | The one-source-of-truth fix tap#503 asks for |
 
 ### The TLS Edge (`tap-nginx`)
 ----
-RID: `req-tap-ami-tls-edge`
+RID: `req-tap-aws-tls-edge`
 
 Status: `Proposed`
 
@@ -1355,7 +1355,7 @@ request's headers before it opens anything to a target; whether it buffers a slo
 documented by AWS. `tap-nginx` buffers the whole request by default. It also serves the maintenance
 page while an update has the app containers stopped (an ALB with no healthy target answers 502), is
 the HTTPS endpoint the ALB re-encrypts to, answers the ALB's health check, and keeps one shape for boxes
-with and without an ALB. `req-tap-ami-tls-edge-3` is run through the ALB with and without `tap-nginx`,
+with and without an ALB. `req-tap-aws-tls-edge-3` is run through the ALB with and without `tap-nginx`,
 and the result recorded in Development, so the slow-body question is settled by measurement.
 
 The edge is a crypto provider, so it falls under the FIPS standing filter: every provider that can
@@ -1400,15 +1400,15 @@ only when `fips` is declared, and the policy printed by `TAP-Status`.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-tls-edge-1 | Gunicorn Not Exposed | Proposed | gunicorn's port is reachable only from the edge. | |
-| req-tap-ami-tls-edge-2 | Provider Accounted | Proposed | The edge's crypto provider appears in the box's crypto inventory with its validation status, and in FIPS mode a non-approved suite offered by a client is refused. | Executes a handshake and observes the refusal, per `spec-fips.md` |
-| req-tap-ami-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second, and one that sends a request body one byte per second, does not hold a gunicorn worker. | Run direct and through the ALB, with and without `tap-nginx`; record all four |
-| req-tap-ami-tls-edge-4 | HSTS And Redirect | Proposed | Responses carry HSTS, and a plain HTTP request is redirected to HTTPS. | |
-| req-tap-ami-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
+| req-tap-aws-tls-edge-1 | Gunicorn Not Exposed | Proposed | gunicorn's port is reachable only from the edge. | |
+| req-tap-aws-tls-edge-2 | Provider Accounted | Proposed | The edge's crypto provider appears in the box's crypto inventory with its validation status, and in FIPS mode a non-approved suite offered by a client is refused. | Executes a handshake and observes the refusal, per `spec-fips.md` |
+| req-tap-aws-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second, and one that sends a request body one byte per second, does not hold a gunicorn worker. | Run direct and through the ALB, with and without `tap-nginx`; record all four |
+| req-tap-aws-tls-edge-4 | HSTS And Redirect | Proposed | Responses carry HSTS, and a plain HTTP request is redirected to HTTPS. | |
+| req-tap-aws-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
 
 ### Renewal Is Watched
 ----
-RID: `req-tap-ami-tls-renewal`
+RID: `req-tap-aws-tls-renewal`
 
 Status: `Backlog`
 
@@ -1418,14 +1418,14 @@ Deferred 2026-12-03 to Issue# 1522 - tap. Certificate expiry becomes a metric wi
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-tls-renewal-1 | Served, Not Stored | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
-| req-tap-ami-tls-renewal-2 | Expiry Alarmed | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
-| req-tap-ami-tls-renewal-3 | Reload Not Restart | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
-| req-tap-ami-tls-renewal-4 | ACM Renewal Applied | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
+| req-tap-aws-tls-renewal-1 | Served, Not Stored | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
+| req-tap-aws-tls-renewal-2 | Expiry Alarmed | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
+| req-tap-aws-tls-renewal-3 | Reload Not Restart | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
+| req-tap-aws-tls-renewal-4 | ACM Renewal Applied | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1522 - tap. | |
 
 ### Structured Logs Leave The Box
 ----
-RID: `req-tap-ami-logs`
+RID: `req-tap-aws-logs`
 
 Status: `Backlog`
 
@@ -1435,15 +1435,15 @@ Deferred 2026-12-03 to Issue# 1521 - tap. TAP's JSON log lines leave the box for
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-logs-1 | JSON On The Box | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
-| req-tap-ami-logs-2 | Same Object, Same Scrub | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
-| req-tap-ami-logs-3 | Declared Lever | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
-| req-tap-ami-logs-4 | Delivered | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
-| req-tap-ami-logs-5 | Never Blocks | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
+| req-tap-aws-logs-1 | JSON On The Box | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
+| req-tap-aws-logs-2 | Same Object, Same Scrub | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
+| req-tap-aws-logs-3 | Declared Lever | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
+| req-tap-aws-logs-4 | Delivered | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
+| req-tap-aws-logs-5 | Never Blocks | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1521 - tap. | |
 
 ### SIEM Ingestion
 ----
-RID: `req-tap-ami-siem`
+RID: `req-tap-aws-siem`
 
 Status: `Backlog`
 
@@ -1453,29 +1453,29 @@ Deferred 2026-12-03 to Issue# 1523 - tap. The box's logs and TAP's reserved secu
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-siem-1 | Signal Metrics | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1523 - tap. | |
-| req-tap-ami-siem-2 | Splunk Route Works | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1523 - tap. | |
+| req-tap-aws-siem-1 | Signal Metrics | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1523 - tap. | |
+| req-tap-aws-siem-2 | Splunk Route Works | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1523 - tap. | |
 
 ### Health, Metrics And Alarms
 ----
-RID: `req-tap-ami-health-metrics`
+RID: `req-tap-aws-health-metrics`
 
 Status: `Backlog`
 
-Deferred 2026-12-03 to Issue# 1524 - tap. Host probes publish the `manage.py health` verdict and host and Postgres metrics to CloudWatch, with a shipped alarm set. In the first pass the image's `HEALTHCHECK` runs the readiness set ([`req-tap-ami-runtime`](#the-production-runtime)) and the pipeline checks health over the declared channel.
+Deferred 2026-12-03 to Issue# 1524 - tap. Host probes publish the `manage.py health` verdict and host and Postgres metrics to CloudWatch, with a shipped alarm set. In the first pass the image's `HEALTHCHECK` runs the readiness set ([`req-tap-aws-runtime`](#the-production-runtime)) and the pipeline checks health over the declared channel.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-health-metrics-1 | Readiness Published | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
-| req-tap-ami-health-metrics-2 | Missing Is Breaching | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
-| req-tap-ami-health-metrics-3 | Auto Recovery | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
-| req-tap-ami-health-metrics-4 | No Unauthenticated Endpoint Added | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
+| req-tap-aws-health-metrics-1 | Readiness Published | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
+| req-tap-aws-health-metrics-2 | Missing Is Breaching | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
+| req-tap-aws-health-metrics-3 | Auto Recovery | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
+| req-tap-aws-health-metrics-4 | No Unauthenticated Endpoint Added | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1524 - tap. | |
 
 ### A Local Dump And Locked Snapshots
 ----
-RID: `req-tap-ami-backup`
+RID: `req-tap-aws-backup`
 
 Status: `Proposed`
 
@@ -1498,7 +1498,7 @@ the data volume on a declared cadence, timed after the dump, into a vault with V
 installation's KMS key. A snapshot is point-in-time for the whole volume, so it carries Postgres's data
 directory, the file store, plugin data, the installation's identity and the latest dump, all at once:
 the live database crash-consistent, and the dump application-consistent. Postgres with `fsync` on (which
-[`req-tap-ami-runtime`](#the-production-runtime) guarantees) recovers from a crash-consistent copy the
+[`req-tap-aws-runtime`](#the-production-runtime) guarantees) recovers from a crash-consistent copy the
 way it recovers from a power cut. AWS Backup offers application-consistent snapshots only for Windows
 VSS; on Linux the dump is what supplies application consistency, which is why the two are scheduled
 together. Snapshots are taken by AWS Backup's own role, which neither the instance nor the pipeline can
@@ -1528,24 +1528,24 @@ them rather than inventing its own.
 timer, so the dump and the snapshot run in one known order. See Conflicts.
 
 **Before every update** both layers run, and the update waits for both
-([`req-tap-ami-app-update`](#updating-tap-on-the-box)).
+([`req-tap-aws-app-update`](#updating-tap-on-the-box)).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-backup-1 | Snapshot Restores | Proposed | A new box given a volume made from a data-volume snapshot taken under write load starts, Postgres recovers, the grid id matches, and every entity-type row total lies between the totals committed just before the snapshot was requested and just after it was created. | Bracketed, since a crash-consistent snapshot is not a transaction boundary |
-| req-tap-ami-backup-2 | Dump Kept With Digest | Proposed | Each scheduled dump lands in `box/backups/` with its `.digest`, `verify --expected-digest` on it passes, and only the declared number are kept. | |
-| req-tap-ami-backup-3 | No Secrets In The Dump | Proposed | A scheduled dump contains no secret value; the backup spec's leak gate runs on it. | `req-tap-backup-secrets-1` |
-| req-tap-ami-backup-4 | Failure Is Loud | Backlog | Deferred 2026-12-03 with health metrics and alarms; see Issue# 1524 - tap. In the first pass, `deploy status` reports the last dump and snapshot and their outcome. | |
-| req-tap-ami-backup-5 | Files Carried | Proposed | A box restored from Layer 2 alone serves every file entity's bytes. | Depends on the backup spec adding the members |
-| req-tap-ami-backup-6 | No Overwrite | Retired | Retired 2026-12-03 with the S3 bucket; `-7` and `-8` replace it. | |
-| req-tap-ami-backup-7 | Dump In Every Snapshot | Proposed | The newest recovery point's volume holds the newest dump that completed before it was taken, and that dump verifies against its `.digest`. | |
-| req-tap-ami-backup-8 | No Public Snapshot, No Container Writer | Proposed | The account's public snapshot sharing is blocked, and no container's mounts include `box/backups/`. | |
+| req-tap-aws-backup-1 | Snapshot Restores | Proposed | A new box given a volume made from a data-volume snapshot taken under write load starts, Postgres recovers, the grid id matches, and every entity-type row total lies between the totals committed just before the snapshot was requested and just after it was created. | Bracketed, since a crash-consistent snapshot is not a transaction boundary |
+| req-tap-aws-backup-2 | Dump Kept With Digest | Proposed | Each scheduled dump lands in `box/backups/` with its `.digest`, `verify --expected-digest` on it passes, and only the declared number are kept. | |
+| req-tap-aws-backup-3 | No Secrets In The Dump | Proposed | A scheduled dump contains no secret value; the backup spec's leak gate runs on it. | `req-tap-backup-secrets-1` |
+| req-tap-aws-backup-4 | Failure Is Loud | Backlog | Deferred 2026-12-03 with health metrics and alarms; see Issue# 1524 - tap. In the first pass, `deploy status` reports the last dump and snapshot and their outcome. | |
+| req-tap-aws-backup-5 | Files Carried | Proposed | A box restored from Layer 2 alone serves every file entity's bytes. | Depends on the backup spec adding the members |
+| req-tap-aws-backup-6 | No Overwrite | Retired | Retired 2026-12-03 with the S3 bucket; `-7` and `-8` replace it. | |
+| req-tap-aws-backup-7 | Dump In Every Snapshot | Proposed | The newest recovery point's volume holds the newest dump that completed before it was taken, and that dump verifies against its `.digest`. | |
+| req-tap-aws-backup-8 | No Public Snapshot, No Container Writer | Proposed | The account's public snapshot sharing is blocked, and no container's mounts include `box/backups/`. | |
 
 ### Retention And Copies
 ----
-RID: `req-tap-ami-backup-retention`
+RID: `req-tap-aws-backup-retention`
 
 Status: `Proposed`
 
@@ -1570,13 +1570,13 @@ is shown as a destructive change in the plan before it applies.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-backup-retention-1 | No Default Retention | Proposed | The module cannot be applied without a dump count and a recovery-point retention. | |
-| req-tap-ami-backup-retention-2 | Copies Land | Proposed | With copies declared, a recovery point appears in the destination region and account within the declared window. | |
-| req-tap-ami-backup-retention-3 | Lock Holds | Proposed | With compliance mode declared, deleting a locked recovery point fails for every role the module and account set-up create. | |
+| req-tap-aws-backup-retention-1 | No Default Retention | Proposed | The module cannot be applied without a dump count and a recovery-point retention. | |
+| req-tap-aws-backup-retention-2 | Copies Land | Proposed | With copies declared, a recovery point appears in the destination region and account within the declared window. | |
+| req-tap-aws-backup-retention-3 | Lock Holds | Proposed | With compliance mode declared, deleting a locked recovery point fails for every role the module and account set-up create. | |
 
 ### Restores Are Tested On A Schedule
 ----
-RID: `req-tap-ami-restore-test`
+RID: `req-tap-aws-restore-test`
 
 Status: `Backlog`
 
@@ -1586,19 +1586,19 @@ Deferred 2026-12-03 to Issue# 1525 - tap. A scheduled pipeline run restores the 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-restore-test-1 | Checks Recorded | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-2 | Catches A Bad Backup | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-6 | Archive Sandboxed | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-3 | Acts On Nothing | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-4 | Cleans Up | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-5 | GovCloud Too | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-7 | Scratch Box Confined | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-9 | Restores Without Origin Services | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
-| req-tap-ami-restore-test-8 | Dump Restored Offline | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-1 | Checks Recorded | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-2 | Catches A Bad Backup | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-6 | Archive Sandboxed | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-3 | Acts On Nothing | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-4 | Cleans Up | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-5 | GovCloud Too | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-7 | Scratch Box Confined | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-9 | Restores Without Origin Services | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
+| req-tap-aws-restore-test-8 | Dump Restored Offline | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1525 - tap. | |
 
 ### One Release, One Manifest
 ----
-RID: `req-tap-ami-release`
+RID: `req-tap-aws-release`
 
 Status: `Proposed`
 
@@ -1608,13 +1608,13 @@ each plugin from its own repository, pinned in the boot record by tag and 40-hex
 artifacts:
 
 - one app image digest per architecture: `tap-web@digest`. Plugins are not in it: they arrive at boot
-  from the customer's record ([`req-tap-ami-boot-record`](#booting-a-customer-record)), and
+  from the customer's record ([`req-tap-aws-boot-record`](#booting-a-customer-record)), and
   `aws-secrets-source` is installed by the playbook at a pinned version
-  ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only));
+  ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only));
 - the `tap-db` digest the release was tested with, and the range of `tap-db` images it supports: one
   Postgres major and an oldest `tap-db` release, because `db` is updated on its own
-  ([`req-tap-ami-db-update`](#updating-the-database-container));
-- the `tap-nginx` image digest ([`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx));
+  ([`req-tap-aws-db-update`](#updating-the-database-container));
+- the `tap-nginx` image digest ([`req-tap-aws-tls-edge`](#the-tls-edge-tap-nginx));
 - the deploy release (a commit of the deploy repository) tested with it, and the host components
   that release pins: the Compose plugin, `aws-secrets-source` and the Amazon Linux release versions.
 
@@ -1632,7 +1632,7 @@ Each product release publishes a **release manifest**, a JSON document with its 
 
 - the product version and the core version;
 - each image digest per architecture;
-- the Postgres major version `tap-db` runs ([`req-tap-ami-pg-major`](#postgres-major-upgrades));
+- the Postgres major version `tap-db` runs ([`req-tap-aws-pg-major`](#postgres-major-upgrades));
 - whether the release carries schema migrations, and the oldest release it may be upgraded from
   (a required stop, so a box cannot skip a release whose migrations a later one assumes);
 - each plugin's declared outbound destinations, once plugins declare them (Issue# 1528 - tap);
@@ -1650,15 +1650,15 @@ that lets a box run it.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-release-1 | Manifest Complete | Proposed | A release manifest lists every image the box runs by digest, and the release build fails if any image the playbook pulls is missing from it. Plugin versions are the boot record's, not the manifest's. | |
-| req-tap-ami-release-2 | Signer Enforced | Proposed | A manifest attested by any workflow other than the named release workflow, or from an unprotected ref, is refused by the box's verification. | |
-| req-tap-ami-release-3 | Required Stops | Proposed | An update from a release older than the target's oldest upgrade-from release is refused before any state changes, naming the stop to take first. | |
-| req-tap-ami-release-4 | One Release Identity | Proposed | The update journal records the release identity (image digests, record digest, deploy commit, environment commit) before and after every play, and a rollback restores all four to their recorded values. | Retitled 2026-12-03: plugins are no longer baked into the image |
-| req-tap-ami-release-5 | Supported Database Range | Proposed | Every release manifest names the Postgres major and the oldest `tap-db` release it supports, and the release build fails if the `tap-db` it was tested with is outside that range. | |
+| req-tap-aws-release-1 | Manifest Complete | Proposed | A release manifest lists every image the box runs by digest, and the release build fails if any image the playbook pulls is missing from it. Plugin versions are the boot record's, not the manifest's. | |
+| req-tap-aws-release-2 | Signer Enforced | Proposed | A manifest attested by any workflow other than the named release workflow, or from an unprotected ref, is refused by the box's verification. | |
+| req-tap-aws-release-3 | Required Stops | Proposed | An update from a release older than the target's oldest upgrade-from release is refused before any state changes, naming the stop to take first. | |
+| req-tap-aws-release-4 | One Release Identity | Proposed | The update journal records the release identity (image digests, record digest, deploy commit, environment commit) before and after every play, and a rollback restores all four to their recorded values. | Retitled 2026-12-03: plugins are no longer baked into the image |
+| req-tap-aws-release-5 | Supported Database Range | Proposed | Every release manifest names the Postgres major and the oldest `tap-db` release it supports, and the release build fails if the `tap-db` it was tested with is outside that range. | |
 
 ### Updating TAP On The Box
 ----
-RID: `req-tap-ami-app-update`
+RID: `req-tap-aws-app-update`
 
 Status: `Proposed`
 
@@ -1681,11 +1681,11 @@ journal shows `rollback-started` without `rollback-complete` finishes the rollba
 update.
 
 Updating TAP is replacing its `web` container in place; the host is only where it runs, and is
-patched on its own ([`req-tap-ami-os-update`](#updating-the-host)). Replacing the instance is not an
-update road ([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)). Ruled 2026-12-01.
+patched on its own ([`req-tap-aws-os-update`](#updating-the-host)). Replacing the instance is not an
+update road ([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)). Ruled 2026-12-01.
 
 New images always come from the declared registry by digest
-([`req-tap-ami-registry`](#images-from-a-declared-registry)); a box that cannot reach a public registry
+([`req-tap-aws-registry`](#images-from-a-declared-registry)); a box that cannot reach a public registry
 uses the customer's mirror. The same holds for `db` updates. The run:
 
 An update is also how a **boot-record bump** reaches the box: a change to the environment repository's
@@ -1703,7 +1703,7 @@ set; the gate and queue release follow unchanged. Until step 5, the box runs the
 3. **Stop the app containers** (`web` today). Downtime starts here and the edge serves a maintenance
    page. `db` stays up. The Steady Queue supervisor runs only in app containers, so from here no
    request and no background job writes.
-4. **Back up**: a Layer 2 dump, then a Layer 1 snapshot ([`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots)),
+4. **Back up**: a Layer 2 dump, then a Layer 1 snapshot ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)),
    waited on until both complete. Because the box takes a whole-volume snapshot here, TAP's own
    pre-migrate dump ([`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)) is turned off
    on the box explicitly, in the runtime definition, with this reason; it is never left to a default.
@@ -1747,24 +1747,24 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-app-update-1 | Verify Before Touch | Proposed | An update to a manifest with a bad attestation changes nothing on the box: same containers, same images, no snapshot. | |
-| req-tap-ami-app-update-2 | Writes Fenced Before Backup | Proposed | The journal shows every app container (today `web`, with the queue supervisor inside it) stopped before either backup began, and both backups complete before any app container starts on the new digest. | |
-| req-tap-ami-app-update-3 | Rollback Without Migration | Proposed | A release whose `web` fails readiness and applied no migration is rolled back to the previous digest automatically. | |
-| req-tap-ami-app-update-4 | Rollback With Migration | Proposed | A release that applied a migration and then fails its gate is rolled back by restoring the step-4 snapshot, and the box serves the previous release with the pre-update entity counts. | |
-| req-tap-ami-app-update-5 | Resumable | Proposed | Killing the run at any step and re-running it resumes from the journal and reaches either the new release or the old one, never a mix. | |
-| req-tap-ami-app-update-6 | Offline Bundle | Retired | Retired 2026-12-03 with the bundle road; a customer registry mirror serves boxes with no public registry (`req-tap-ami-registry`). | |
-| req-tap-ami-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
-| req-tap-ami-app-update-8 | Road Required | Retired | Retired 2026-12-03 with `updates.tap_road`; `req-tap-ami-registry-1` requires the registry instead. | |
-| req-tap-ami-app-update-11 | Queue Up Before Recorded | Proposed | An app update, a database update or a replacement whose scheduler or `default` worker fails to start after stage 3 is never recorded as running and is rolled back; a successful one's journal shows both registered before it was recorded. | Seed a worker that exits at start, once per operation |
-| req-tap-ami-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
-| req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
-| req-tap-ami-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
-| req-tap-ami-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record again with its plugins reinstalled at the exact versions recorded at the last good boot, with the same image digests throughout. | |
-| req-tap-ami-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
+| req-tap-aws-app-update-1 | Verify Before Touch | Proposed | An update to a manifest with a bad attestation changes nothing on the box: same containers, same images, no snapshot. | |
+| req-tap-aws-app-update-2 | Writes Fenced Before Backup | Proposed | The journal shows every app container (today `web`, with the queue supervisor inside it) stopped before either backup began, and both backups complete before any app container starts on the new digest. | |
+| req-tap-aws-app-update-3 | Rollback Without Migration | Proposed | A release whose `web` fails readiness and applied no migration is rolled back to the previous digest automatically. | |
+| req-tap-aws-app-update-4 | Rollback With Migration | Proposed | A release that applied a migration and then fails its gate is rolled back by restoring the step-4 snapshot, and the box serves the previous release with the pre-update entity counts. | |
+| req-tap-aws-app-update-5 | Resumable | Proposed | Killing the run at any step and re-running it resumes from the journal and reaches either the new release or the old one, never a mix. | |
+| req-tap-aws-app-update-6 | Offline Bundle | Retired | Retired 2026-12-03 with the bundle road; a customer registry mirror serves boxes with no public registry (`req-tap-aws-registry`). | |
+| req-tap-aws-app-update-7 | Database Untouched | Proposed | A TAP update leaves `db` running on the same digest throughout, with no Postgres restart in its log. | |
+| req-tap-aws-app-update-8 | Road Required | Retired | Retired 2026-12-03 with `updates.tap_road`; `req-tap-aws-registry-1` requires the registry instead. | |
+| req-tap-aws-app-update-11 | Queue Up Before Recorded | Proposed | An app update, a database update or a replacement whose scheduler or `default` worker fails to start after stage 3 is never recorded as running and is rolled back; a successful one's journal shows both registered before it was recorded. | Seed a worker that exits at start, once per operation |
+| req-tap-aws-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
+| req-tap-aws-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
+| req-tap-aws-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
+| req-tap-aws-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record again with its plugins reinstalled at the exact versions recorded at the last good boot, with the same image digests throughout. | |
+| req-tap-aws-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
 
 ### Updating The Database Container
 ----
-RID: `req-tap-ami-db-update`
+RID: `req-tap-aws-db-update`
 
 Status: `Proposed`
 
@@ -1774,7 +1774,7 @@ Postgres minor release, a base-image fix, or both. The run:
 
 1. **Verify** the `tap-db` manifest's attestation and signer, that its Postgres major equals the data
    directory's `PG_VERSION`, and that the running TAP release lists it inside its supported range.
-   A different major is refused and pointed at [`req-tap-ami-pg-major`](#postgres-major-upgrades); an
+   A different major is refused and pointed at [`req-tap-aws-pg-major`](#postgres-major-upgrades); an
    image outside the range is refused, naming the TAP release that supports it.
 2. **Fetch** by digest from the declared registry and check the digest after pulling.
 3. **Stop the app containers** (the maintenance page serves, and the queue supervisor stops with them).
@@ -1792,15 +1792,15 @@ change the on-disk format, so the data directory serves either image and no rest
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-db-update-1 | Web Digest Unchanged | Proposed | After a database update, `web` runs the digest it ran before. | |
-| req-tap-ami-db-update-2 | Major Refused | Proposed | A `tap-db` image of another Postgres major is refused before `db` stops. | |
-| req-tap-ami-db-update-3 | Range Enforced | Proposed | A `tap-db` image outside the running release's supported range is refused before any state changes. | |
-| req-tap-ami-db-update-4 | Clean Stop | Proposed | Postgres logs a clean shutdown before the new image starts. | |
-| req-tap-ami-db-update-5 | Rollback Without Restore | Proposed | A `tap-db` that fails its gate is restarted on the previous digest, with the pre-update entity counts and no restore. | |
+| req-tap-aws-db-update-1 | Web Digest Unchanged | Proposed | After a database update, `web` runs the digest it ran before. | |
+| req-tap-aws-db-update-2 | Major Refused | Proposed | A `tap-db` image of another Postgres major is refused before `db` stops. | |
+| req-tap-aws-db-update-3 | Range Enforced | Proposed | A `tap-db` image outside the running release's supported range is refused before any state changes. | |
+| req-tap-aws-db-update-4 | Clean Stop | Proposed | Postgres logs a clean shutdown before the new image starts. | |
+| req-tap-aws-db-update-5 | Rollback Without Restore | Proposed | A `tap-db` that fails its gate is restarted on the previous digest, with the pre-update entity counts and no restore. | |
 
 ### Updating The Host
 ----
-RID: `req-tap-ami-os-update`
+RID: `req-tap-aws-os-update`
 
 Status: `Proposed`
 
@@ -1821,7 +1821,7 @@ The box uses that property directly, through the `TAP-UpdateHost` operation (`de
 - **Reboots** are declared, `updates.reboot`: `if-needed` (the play reboots when a kernel or core
   library changed) or `never` (updates wait as installed-pending-reboot and the box reports it until a
   reboot in a later window). The stack comes back on its own
-  ([`req-tap-ami-runtime-3`](#the-production-runtime)). Each reboot is downtime on a single box and the
+  ([`req-tap-aws-runtime-3`](#the-production-runtime)). Each reboot is downtime on a single box and the
   usage instructions say so.
 - **Kernel live patching** is a declared option where the release offers it (AL2023 does, at no charge,
   patching each kernel for three months on a best-effort basis); a reboot onto a newer kernel is still
@@ -1831,7 +1831,7 @@ The box uses that property directly, through the `TAP-UpdateHost` operation (`de
 
 **Between major releases** (AL2023 to AL2027) the host is not upgraded in place: the instance is
 replaced from the new release's stock image, configured by the playbook, keeping the data volume
-([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)). AL2023's standard support ends 2027-06-30 and
+([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)). AL2023's standard support ends 2027-06-30 and
 its maintenance support 2029-06-30; AL2027 is in preview (since 2026-09-03), and this deployment leads
 with it while AL2023 stays in the end-to-end matrix (ruled 2026-12-03).
 
@@ -1839,32 +1839,32 @@ with it while AL2023 stays in the end-to-end matrix (ruled 2026-12-03).
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-os-update-1 | Release Version Recorded | Proposed | `TAP-Status` reports the box's Amazon Linux release and release version and whether the release index lists it as tested. | |
-| req-tap-ami-os-update-2 | Patches In The Window | Proposed | The host-update play installs nothing outside the declared maintenance window. | |
-| req-tap-ami-os-update-3 | Reboot Returns Service | Proposed | After a patch run that reboots, readiness passes again within the declared time, with no operator action. | |
-| req-tap-ami-os-update-4 | Untested Version Refused | Proposed | `TAP-UpdateHost` refuses a release version the release index does not list. | |
+| req-tap-aws-os-update-1 | Release Version Recorded | Proposed | `TAP-Status` reports the box's Amazon Linux release and release version and whether the release index lists it as tested. | |
+| req-tap-aws-os-update-2 | Patches In The Window | Proposed | The host-update play installs nothing outside the declared maintenance window. | |
+| req-tap-aws-os-update-3 | Reboot Returns Service | Proposed | After a patch run that reboots, readiness passes again within the declared time, with no operator action. | |
+| req-tap-aws-os-update-4 | Untested Version Refused | Proposed | `TAP-UpdateHost` refuses a release version the release index does not list. | |
 
 ### Replacing The Instance
 ----
-RID: `req-tap-ami-replacement`
+RID: `req-tap-aws-replacement`
 
 Status: `Backlog`
 
-Deferred 2026-12-03 to Issue# 1526 - tap. A new instance takes over the same data volume and the same running release, for recovery, resizing and OS succession, with Terraform `current` and `previous` slots, attachments as their own resources, restored volumes imported, and a check that the plan after a replace, a failed replace or a rollback proposes no destruction. `req-tap-ami-provision-4` (user-data changes are inert) stays in force in the first pass.
+Deferred 2026-12-03 to Issue# 1526 - tap. A new instance takes over the same data volume and the same running release, for recovery, resizing and OS succession, with Terraform `current` and `previous` slots, attachments as their own resources, restored volumes imported, and a check that the plan after a replace, a failed replace or a rollback proposes no destruction. `req-tap-aws-provision-4` (user-data changes are inert) stays in force in the first pass.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-replacement-1 | Same Installation | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
-| req-tap-ami-replacement-2 | Running Release Kept | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
-| req-tap-ami-replacement-3 | Same Address | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
-| req-tap-ami-replacement-4 | Old Box Kept | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
-| req-tap-ami-replacement-5 | No Destructive Correction | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
+| req-tap-aws-replacement-1 | Same Installation | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
+| req-tap-aws-replacement-2 | Running Release Kept | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
+| req-tap-aws-replacement-3 | Same Address | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
+| req-tap-aws-replacement-4 | Old Box Kept | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
+| req-tap-aws-replacement-5 | No Destructive Correction | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1526 - tap. | |
 
 ### Postgres Major Upgrades
 ----
-RID: `req-tap-ami-pg-major`
+RID: `req-tap-aws-pg-major`
 
 Status: `Proposed`
 
@@ -1885,12 +1885,12 @@ needs a forward-major exception for this act rather than a `--force`. See Confli
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-pg-major-1 | Mismatch Caught Early | Proposed | An update to a release with a different Postgres major version, not declared as a major upgrade, refuses before `db` stops. | |
-| req-tap-ami-pg-major-2 | Upgrade Round Trip | Proposed | A declared major upgrade ends with the same grid id and the same entity-type counts, and the old data directory still present. | |
+| req-tap-aws-pg-major-1 | Mismatch Caught Early | Proposed | An update to a release with a different Postgres major version, not declared as a major upgrade, refuses before `db` stops. | |
+| req-tap-aws-pg-major-2 | Upgrade Round Trip | Proposed | A declared major upgrade ends with the same grid id and the same entity-type counts, and the old data directory still present. | |
 
 ### FIPS On The Box
 ----
-RID: `req-tap-ami-fips`
+RID: `req-tap-aws-fips`
 
 Status: `Proposed`
 
@@ -1919,7 +1919,7 @@ general availability), so until then an AL2027 box's host modules are reported a
 
 | Hop | Crypto | Covered by |
 | --- | --- | --- |
-| Browser to edge | TLS | The edge's module ([`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx), D2) |
+| Browser to edge | TLS | The edge's module ([`req-tap-aws-tls-edge`](#the-tls-edge-tap-nginx), D2) |
 | Browser to ALB (`terraform-alb`) | TLS | AWS-LC under the ALB's FIPS security policy; AWS's module, listed as outside TAP's |
 | ALB to `tap-nginx` (`tls-self-issued`) | TLS | The edge's module |
 | Edge to gunicorn, `web` to `db` | None; plain traffic inside the host's container network | Not crypto; stays inside one instance |
@@ -1939,31 +1939,31 @@ CloudWatch Logs, ACM or Private CA (S3 and AWS Backup have them).
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-fips-1 | Host Mode Checked | Proposed | With `fips: true`, `TAP-Status` fails unless `/proc/sys/crypto/fips_enabled` reads `1`, and reports the host modules' validation status for the box's release. | |
-| req-tap-ami-fips-2 | Containers Unchanged | Proposed | On a FIPS box, `tap.fips` and the crypto-BOM gate run and pass exactly as on any other host. | |
-| req-tap-ami-fips-3 | Inventory Covers The Host | Proposed | The box's crypto inventory lists every host binary that carries its own crypto, with version and stated validation status, and the boundary document prints it. | |
+| req-tap-aws-fips-1 | Host Mode Checked | Proposed | With `fips: true`, `TAP-Status` fails unless `/proc/sys/crypto/fips_enabled` reads `1`, and reports the host modules' validation status for the box's release. | |
+| req-tap-aws-fips-2 | Containers Unchanged | Proposed | On a FIPS box, `tap.fips` and the crypto-BOM gate run and pass exactly as on any other host. | |
+| req-tap-aws-fips-3 | Inventory Covers The Host | Proposed | The box's crypto inventory lists every host binary that carries its own crypto, with version and stated validation status, and the boundary document prints it. | |
 
 ### Postgres In The Shipped Container
 ----
-RID: `req-tap-ami-postgres`
+RID: `req-tap-aws-postgres`
 
 Status: `Proposed`
 
-The box runs Postgres in the shipped `tap-db` container with the configuration that image ships, its data directory on the data volume ([`req-tap-ami-data-volume`](#the-data-volume)). The deployment adds no box-specific tuning: no derived connection budget, no memory settings computed from the instance, no lock-table override, and no `postgres` override field. Changing the database's configuration is a change to the `tap-db` image, released like any other.
+The box runs Postgres in the shipped `tap-db` container with the configuration that image ships, its data directory on the data volume ([`req-tap-aws-data-volume`](#the-data-volume)). The deployment adds no box-specific tuning: no derived connection budget, no memory settings computed from the instance, no lock-table override, and no `postgres` override field. Changing the database's configuration is a change to the `tap-db` image, released like any other.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-postgres-1 | Shipped Container As Shipped | Proposed | The box's `db` service runs the release's `tap-db` image digest with no tuning parameter added by the deployment (only the credentials and data path the runtime always sets), and `SHOW fsync`, `SHOW synchronous_commit` and `SHOW full_page_writes` return `on`. | |
-| req-tap-ami-postgres-2 | Budget Derived | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
-| req-tap-ami-postgres-3 | Follows A Resize | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
-| req-tap-ami-postgres-4 | Lock Pressure Visible | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
-| req-tap-ami-postgres-5 | Override Recorded | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
+| req-tap-aws-postgres-1 | Shipped Container As Shipped | Proposed | The box's `db` service runs the release's `tap-db` image digest with no tuning parameter added by the deployment (only the credentials and data path the runtime always sets), and `SHOW fsync`, `SHOW synchronous_commit` and `SHOW full_page_writes` return `on`. | |
+| req-tap-aws-postgres-2 | Budget Derived | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
+| req-tap-aws-postgres-3 | Follows A Resize | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
+| req-tap-aws-postgres-4 | Lock Pressure Visible | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
+| req-tap-aws-postgres-5 | Override Recorded | Retired | Retired 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning. | |
 
 ### Sizing And Vertical Scaling
 ----
-RID: `req-tap-ami-sizing`
+RID: `req-tap-aws-sizing`
 
 Status: `Proposed`
 
@@ -1988,13 +1988,13 @@ Horizontal scale is the HA tier's (Future).
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-sizing-1 | Presets Measured | Proposed | Each published preset cites a measurement run on the release it ships with. | |
-| req-tap-ami-sizing-2 | Resize Keeps The Installation | Proposed | A stop, type change and start keeps the grid id and passes readiness. | |
-| req-tap-ami-sizing-3 | Grow Online | Proposed | Growing the data volume through its document completes without stopping the stack. | |
+| req-tap-aws-sizing-1 | Presets Measured | Proposed | Each published preset cites a measurement run on the release it ships with. | |
+| req-tap-aws-sizing-2 | Resize Keeps The Installation | Proposed | A stop, type change and start keeps the grid id and passes readiness. | |
+| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume through its document completes without stopping the stack. | |
 
 ### The Single-Host Failure Model
 ----
-RID: `req-tap-ami-failure-model`
+RID: `req-tap-aws-failure-model`
 
 Status: `Proposed`
 
@@ -2006,8 +2006,8 @@ for ones it has:
 | --- | --- | --- |
 | A TAP process dies | Restart policy and the systemd unit | None |
 | The instance is impaired | EC2's automatic recovery or reboot | None |
-| A bad update | Rollback ([`req-tap-ami-app-update`](#updating-tap-on-the-box)) | None if rolled back at once |
-| The data volume is lost or corrupt | A new volume from the latest snapshot, through Terraform, as the update rollback does; the one-time snapshot-restore test ([`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots)) is the proof | Since the last snapshot |
+| A bad update | Rollback ([`req-tap-aws-app-update`](#updating-tap-on-the-box)) | None if rolled back at once |
+| The data volume is lost or corrupt | A new volume from the latest snapshot, through Terraform, as the update rollback does; the one-time snapshot-restore test ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) is the proof | Since the last snapshot |
 
 Future capabilities, not promised by this pass: recovery in another Availability Zone or region and from
 the cross-account copy (with instance replacement, Issue# 1526 - tap); restore times measured on a
@@ -2020,13 +2020,13 @@ until a scheduled restore measures one. The targets George wants to promise are
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-failure-model-1 | Objectives From Evidence | Backlog | Deferred 2026-12-03: RTOs need measured restore times from scheduled restore testing; see Issue# 1525 - tap. | |
-| req-tap-ami-failure-model-2 | Zone Recovery Drilled | Backlog | Deferred 2026-12-03 with instance replacement; see Issue# 1526 - tap. | |
-| req-tap-ami-failure-model-3 | Promises Match The Build | Proposed | The usage instructions list only the first-pass recoveries above as available, name the rest as future, and state no RTO. | |
+| req-tap-aws-failure-model-1 | Objectives From Evidence | Backlog | Deferred 2026-12-03: RTOs need measured restore times from scheduled restore testing; see Issue# 1525 - tap. | |
+| req-tap-aws-failure-model-2 | Zone Recovery Drilled | Backlog | Deferred 2026-12-03 with instance replacement; see Issue# 1526 - tap. | |
+| req-tap-aws-failure-model-3 | Promises Match The Build | Proposed | The usage instructions list only the first-pass recoveries above as available, name the rest as future, and state no RTO. | |
 
 ### Support Bundles
 ----
-RID: `req-tap-ami-support-bundle`
+RID: `req-tap-aws-support-bundle`
 
 Status: `Retired`
 
@@ -2038,28 +2038,28 @@ whatever replaces it uses no bucket.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-support-bundle-1 | Nothing Secret | Retired | Retired 2026-12-03 with the requirement; see Issue# 1510 - tap. | |
-| req-tap-ami-support-bundle-2 | Self-Describing | Retired | Retired 2026-12-03 with the requirement; see Issue# 1510 - tap. | |
+| req-tap-aws-support-bundle-1 | Nothing Secret | Retired | Retired 2026-12-03 with the requirement; see Issue# 1510 - tap. | |
+| req-tap-aws-support-bundle-2 | Self-Describing | Retired | Retired 2026-12-03 with the requirement; see Issue# 1510 - tap. | |
 
 ### Agent Operation
 ----
-RID: `req-tap-ami-agent`
+RID: `req-tap-aws-agent`
 
 Status: `Retired`
 
-Retired 2026-12-03: agent operation is not built into this deployment. Operator access is the declared access channels ([`req-tap-ami-access`](#declared-access-channels)), `ssm` in the first pass; an agent with access does what an operator with access does.
+Retired 2026-12-03: agent operation is not built into this deployment. Operator access is the declared access channels ([`req-tap-aws-access`](#declared-access-channels)), `ssm` in the first pass; an agent with access does what an operator with access does.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-agent-1 | Proposes Only | Retired | Retired 2026-12-03 with the requirement. | |
-| req-tap-ami-agent-2 | Reads Enough | Retired | Retired 2026-12-03 with the requirement. | |
-| req-tap-ami-agent-3 | Skill Exists | Retired | Retired 2026-12-03 with the requirement. | |
+| req-tap-aws-agent-1 | Proposes Only | Retired | Retired 2026-12-03 with the requirement. | |
+| req-tap-aws-agent-2 | Reads Enough | Retired | Retired 2026-12-03 with the requirement. | |
+| req-tap-aws-agent-3 | Skill Exists | Retired | Retired 2026-12-03 with the requirement. | |
 
 ### Marketplace Listing
 ----
-RID: `req-tap-ami-marketplace`
+RID: `req-tap-aws-marketplace`
 
 Status: `Retired`
 
@@ -2072,13 +2072,13 @@ enablement) are re-checked then. The sources consulted for the earlier draft sta
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-marketplace-1 | Pre-Scan Passes | Retired | Retired 2026-12-03 with the requirement. | |
-| req-tap-ami-marketplace-2 | Instructions Complete | Retired | Retired 2026-12-03 with the requirement; the usage instructions this spec asks for are owed regardless. | |
-| req-tap-ami-marketplace-3 | Same Build, Both Partitions | Retired | Retired 2026-12-03 with the requirement; `req-tap-ami-provision-1` covers both partitions. | |
+| req-tap-aws-marketplace-1 | Pre-Scan Passes | Retired | Retired 2026-12-03 with the requirement. | |
+| req-tap-aws-marketplace-2 | Instructions Complete | Retired | Retired 2026-12-03 with the requirement; the usage instructions this spec asks for are owed regardless. | |
+| req-tap-aws-marketplace-3 | Same Build, Both Partitions | Retired | Retired 2026-12-03 with the requirement; `req-tap-aws-provision-1` covers both partitions. | |
 
 ### Authorization Boundary Documentation
 ----
-RID: `req-tap-ami-boundary`
+RID: `req-tap-aws-boundary`
 
 Status: `Backlog`
 
@@ -2088,12 +2088,12 @@ Deferred 2026-12-03 to Issue# 1527 - tap. What a FedRAMP 20x VDR buyer puts in t
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-boundary-1 | Generated, Not Written | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1527 - tap. | |
-| req-tap-ami-boundary-2 | Box Completes It | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1527 - tap. | |
+| req-tap-aws-boundary-1 | Generated, Not Written | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1527 - tap. | |
+| req-tap-aws-boundary-2 | Box Completes It | Backlog | Deferred 2026-12-03 with the requirement; see Issue# 1527 - tap. | |
 
 ### Cost Is Stated
 ----
-RID: `req-tap-ami-cost`
+RID: `req-tap-aws-cost`
 
 Status: `Proposed`
 
@@ -2119,12 +2119,12 @@ The TAP software charge, if any, is [open decision D15](#open-decisions).
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-cost-1 | Priced Per Release | Proposed | Each release's cost table names the Price List data it was computed from and the date. | |
-| req-tap-ami-cost-2 | Log Volume Measured | Proposed | The log ingestion figure per preset comes from a measured run, not an estimate. | |
+| req-tap-aws-cost-1 | Priced Per Release | Proposed | Each release's cost table names the Price List data it was computed from and the date. | |
+| req-tap-aws-cost-2 | Log Volume Measured | Proposed | The log ingestion figure per preset comes from a measured run, not an estimate. | |
 
 ### The Deployment Contract
 ----
-RID: `req-tap-ami-contract`
+RID: `req-tap-aws-contract`
 
 Status: `Proposed`
 
@@ -2153,7 +2153,7 @@ the box that would contradict a row is a change to this requirement.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-contract-1 | No Box-Only Core Change | Proposed | Every core change this spec asks for (the log lever, the first-admin suppression, the derived Postgres settings, the staged queue start) is expressed as a contract row, not as a check for "running on this deployment". | |
+| req-tap-aws-contract-1 | No Box-Only Core Change | Proposed | Every core change this spec asks for (the log lever, the first-admin suppression, the derived Postgres settings, the staged queue start) is expressed as a contract row, not as a check for "running on this deployment". | |
 
 ## Build Order
 
@@ -2316,7 +2316,7 @@ Manager, its logging and SSH through it are still used.
 - gp3 baseline and limits, verified: https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
 
 **Prices.** Only the ACM and Private CA price statements above were read on a pricing page. Every other
-price is to come from the Price List API at release time ([`req-tap-ami-cost`](#cost-is-stated)); no
+price is to come from the Price List API at release time ([`req-tap-aws-cost`](#cost-is-stated)); no
 figure in this spec is a cost estimate.
 
 **Signature verification offline.** `gh attestation verify` accepts `--bundle` and
@@ -2350,7 +2350,7 @@ negligible apart from bridge NAT is treated as a hypothesis to measure (D11), no
 | [`req-tap-health-nongoals`](spec-tap-health-v0.md#v0-non-goals) | Worker liveness, or `req-tap-serving-process-failure`, for "serving but not collecting" | **Dependency.** Deferred there; the box cannot see that failure without it |
 | [`req-tap-plugin-manifest-capability-declaration`](../tap_plugins/specs/spec-tap-plugin-manifest-v0.md#capability-declaration-binaries-and-network) | Plugin network destinations | **Dependency.** Backlog there; critical path for strict egress here |
 | [`req-tap-serving-proxy`](spec-tap-serving.md#deployment-behind-a-proxy) | Trusted-proxy settings derived from one fact | **Dependency.** Proposed there; `tap#503` names the duplicated fact |
-| `rampart-20x-playground-tap` `deploy/compose.yml` | Not a conflict with canon; the box differs from it in the named rows of [`req-tap-ami-runtime`](#the-production-runtime) | **Divergence by design** |
+| `rampart-20x-playground-tap` `deploy/compose.yml` | Not a conflict with canon; the box differs from it in the named rows of [`req-tap-aws-runtime`](#the-production-runtime) | **Divergence by design** |
 
 ## Future
 
@@ -2376,13 +2376,13 @@ checks it inherits, recorded here so they are not rediscovered:
   single hosts.
 
 **Amazon Linux succession.** AL2023's standard support ends 2027-06-30. A box moves between major
-releases by instance replacement ([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)), the one case
+releases by instance replacement ([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)), the one case
 where the host changes under the installation; AL2023 leaves the end-to-end matrix by ruling, once
 AL2027 is generally available with validated FIPS modules.
 
 **A Marketplace listing.** If it returns, it wraps the same bootstrap: an AMI that is the stock image
 plus nothing of TAP's, or a listing of the Terraform module, whichever the listing type allows. The
-retired [`req-tap-ami-marketplace`](#marketplace-listing) records what was checked.
+retired [`req-tap-aws-marketplace`](#marketplace-listing) records what was checked.
 
 **Support bundles.** Backlogged as Issue# 1510 - tap.
 
@@ -2399,7 +2399,7 @@ at all.
 
 | # | Decision | Recommendation | Failure impact |
 | --- | --- | --- | --- |
-| D1 | Retired 2026-12-03 with the AMI: sshd now follows the declared channels (`req-tap-ami-access`) | — | — |
+| D1 | Retired 2026-12-03 with the AMI: sshd now follows the declared channels (`req-tap-aws-access`) | — | — |
 | D2 | Ruled 2026-12-02: TLS terminates in `tap-nginx`, open-source nginx on the pinned Wolfi base with TAP's FIPS provider (verified by probe), with a shell ACME client inside it; the specific client is approved by name in the build PR | Ruled | — |
 | D3 | Whether containers may reach IMDS (hop limit 1 or 2) | Declared per box, no default; the environment's variables ask. Recommend `denied` (the first pass and X1 declare it); the Secrets Manager source works under `denied` through the scoped container-credentials endpoint. Declare `allowed` only for an AWS collector that needs ambient instance identity, and say in the usage instructions that `allowed` gives every process in `web` the instance role | `allowed` by habit hands the instance role to any code in `web`; `denied` breaks only an AWS collector that relies on the instance role, at first preflight |
 | D4 | Ruled 2026-12-01, amended 2026-12-03: TAP updates by replacing containers in place, `web` and `db` separately, from the pipeline; images always come from the declared registry (the `bundle` road is gone); instance replacement is recovery, not an update road | Ruled | — |
@@ -2409,11 +2409,11 @@ at all.
 | D8 | Ruled 2026-12-03: AWS Backup for Layer 1, with Vault Lock; the nightly dump supplies application consistency, so no DLM pre-script | Ruled | — |
 | D9 | Which host updates the window applies, and after what delay | Security and bug-fix updates seven days after release (the AL2023 default baseline's policy, applied by the playbook), and a new tested release version in the release index with every deploy release | Too slow leaves known vulnerabilities open; too fast puts untested OS changes on customers' boxes |
 | D10 | Ruled by structure 2026-12-03: with no AMI, FIPS host mode is first boot's switch with one reboot, tested in the end-to-end matrix with `fips: true` on both releases | Ruled | — |
-| D11 | Bridge networking or host networking for the containers | Bridge, until a measurement on a preset shows the NAT cost matters; host networking requires binding Postgres and gunicorn to loopback explicitly, and is refused under `imds.containers: denied` (`req-tap-ami-imds-4`) | Host networking adopted on an unmeasured claim risks exposing Postgres on the instance address by one wrong bind, and hands the instance role to every container whatever the hop limit |
-| D12 | ~~The Postgres memory formula~~ | Withdrawn 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning ([`req-tap-ami-postgres`](#postgres-in-the-shipped-container)) | |
+| D11 | Bridge networking or host networking for the containers | Bridge, until a measurement on a preset shows the NAT cost matters; host networking requires binding Postgres and gunicorn to loopback explicitly, and is refused under `imds.containers: denied` (`req-tap-aws-imds-4`) | Host networking adopted on an unmeasured claim risks exposing Postgres on the instance address by one wrong bind, and hands the instance role to every container whatever the hop limit |
+| D12 | ~~The Postgres memory formula~~ | Withdrawn 2026-12-03: the box uses the shipped `tap-db` configuration with no box-specific tuning ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) | |
 | D13 | Instance families, architectures and the number of presets | x86_64 first (FIPS and GovCloud coverage are simplest to state there), two presets, each measured; arm64 later | Too many presets multiplies the measurement and test matrix; arm64 first risks a FIPS or GovCloud gap found late |
 | D14 | The RPO and RTO the usage instructions promise | Promise only what restore tests measure, per preset; recommend a Layer 1 cadence that gives an RPO you are willing to state | A promised RTO without a measurement is a claim a buyer's assessor will test |
 | D15 | Pricing: free or BYOL with a support offer, hourly, or a contract | Free or BYOL with a professional-services listing, which needs no metering code; any metering later goes in a plugin, never core | Hourly pricing needs a metering call from the box, which is a transport and has to live outside core |
 | D16 | Whether strict egress is the default the module presents | Deferred 2026-12-03 with strict egress (Issue# 1528 - tap) | |
 | D17 | Whether the box refuses a data volume whose grid id differs from one the declaration names | Yes, once the declaration can carry the grid id; it stops a box attaching another installation's volume by mistake | Without it, a wrong attachment serves someone else's installation under this hostname |
-| D18 | Spec name and home, now that there is no AMI | Keep this file and the `req-tap-ami-*` identifiers for now (renaming churns every reference and traceability fragment); rename to `spec-tap-deploy-aws.md` with `req-tap-aws-*` in one mechanical PR if you want the name to match | Renaming mid-build breaks claims and fragments in flight; keeping it leaves a name that says AMI on a deployment that builds none |
+| D18 | Spec name and home, now that there is no AMI | Keep this file and the `req-tap-aws-*` identifiers for now (renaming churns every reference and traceability fragment); rename to `spec-tap-deploy-aws.md` with `req-tap-aws-*` in one mechanical PR if you want the name to match | Renaming mid-build breaks claims and fragments in flight; keeping it leaves a name that says AMI on a deployment that builds none |
