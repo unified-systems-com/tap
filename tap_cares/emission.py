@@ -413,7 +413,13 @@ class EmissionContext(RunContext):
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        super().__init__(owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress)
+        super().__init__(
+            owner_slug=owner_slug,
+            on_declare=on_declare,
+            on_progress=on_progress,
+            # Progress is masked with the envelope data the seal masks (req-tap-cares-run-progress-1).
+            redact_values=[dict(secret_data or {})],
+        )
         self.job_id = job_id
         self.dry_run = dry_run
         self.deadline_at = deadline_at

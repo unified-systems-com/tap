@@ -598,7 +598,7 @@ What is published. `RunReport` takes an `on_progress` hook beside `on_declare`. 
 | `counts` | The component's own counts so far (`req-tap-cares-run-diagnostics-4`) |
 | `updated_at` | When the snapshot was taken (UTC) |
 
-The snapshot is sanitized as the report is at the seal (`req-tap-cares-run-report-6`). Diagnostics are not published: the sealed report carries them.
+The snapshot is sanitized as the report is at the seal (`req-tap-cares-run-report-6`), with the same extra values: an emission's progress is masked with its envelope data, as its seal is. Diagnostics are not published: the sealed report carries them.
 
 Where it goes. Core wires the hook for every collector run and every emission to `tap_cares.run_progress`, which stores the snapshot in TAP's default cache (Django's DatabaseCache, table `tap_cache`), keyed by run id (Q54b: no migration). It publishes on every call, with no batching interval (Q54c); any rate is chosen only after measuring the largest real run, and is an owner decision.
 
@@ -614,11 +614,11 @@ Plugins change nothing: every collector and emitter already calls `scope_done` a
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-progress-1 | Published As It Happens | Implemented | Each `declare_scopes`, `declare_no_scopes`, `scope_done` and `count` call hands `on_progress` a snapshot with `declared`, `done` by status, `counts` and `updated_at`, sanitized. | |
+| req-tap-cares-run-progress-1 | Published As It Happens | Implemented | Each `declare_scopes`, `declare_no_scopes`, `scope_done` and `count` call hands `on_progress` a snapshot with `declared`, `done` by status, `counts` and `updated_at`, sanitized with the same extra values the seal masks (an emitter's envelope data). Building a snapshot does not rescan reported scopes. | |
 | req-tap-cares-run-progress-2 | Wired For Every Run | Implemented | Collector runs and emissions pass `run_progress.publisher(<run id>)` as the hook, so the snapshot lands in the default cache under the run id. | |
 | req-tap-cares-run-progress-3 | Never Fails A Run | Implemented | A hook that raises, or a cache that refuses a write, read or delete, is logged and never reaches the component or the run's outcome. | |
-| req-tap-cares-run-progress-4 | Never Contradicts The Report | Implemented | A snapshot's `done` and `counts` are always a prefix of what the sealed report holds; a run killed mid-way leaves progress consistent with what it had reported. | |
-| req-tap-cares-run-progress-5 | Cleared At The Close | Implemented | The entry is deleted when the run's conditional close writes, whether by the run or by the mop-up, and is stored with no timeout of its own. | |
+| req-tap-cares-run-progress-4 | Never Contradicts The Report | Implemented | For a run that closes itself with a valid report, including one whose code raised mid-way, every scope the last snapshot built counted as done carries that same status in the sealed report, and that snapshot's `counts` equal the report's component counts. Scopes the run never reported are not in it; the seal gives them `failed`/`scope_unreported`. The stored snapshot can be older than the last one built, because a write may fail (-3). Two endings replace the component's report and so carry none of its progress: a report that fails validation is replaced by core's fallback, holding only what core produced (`invalid_report`, `req-tap-cares-run-report-4`), and a run the mop-up abandons gets the mop-up's report (`scopes_declared: lost`, `req-tap-cares-run-report-5`). The report never reads progress. | Qualified after the tap#1541 review, rounds 2 and 3. |
+| req-tap-cares-run-progress-5 | Cleared At The Close | Implemented | The entry is deleted, best-effort, when the run's conditional close writes, whether by the run or by the mop-up, and is stored with no timeout of its own. Deletion can fail and a worker can publish after a mop-up, so what keeps a stale snapshot off a page is the reader's check that the run is `running` (-6), not the delete. | |
 | req-tap-cares-run-progress-6 | Shown Only While Running | Planned | A reader shows progress only for a run whose row is `running`, and falls back to `running` alone when there is no entry. | The Administrivia run pages; a plugin change. |
 
 ## Deferred Run Work

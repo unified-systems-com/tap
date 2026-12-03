@@ -10,7 +10,7 @@ collector the batches it produced, its completeness surfaces and the account it 
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from tap_cares.exceptions import GriftRejectedError
@@ -38,8 +38,11 @@ class RunContext:
         owner_slug: str = "",
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        redact_values: Iterable[Any] = (),
     ) -> None:
-        self.report = RunReport(owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress)
+        self.report = RunReport(
+            owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress, redact_values=redact_values
+        )
 
 
 class CollectionContext(RunContext):
