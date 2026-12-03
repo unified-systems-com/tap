@@ -242,10 +242,10 @@ PostGraphile precedent (the database GRANTs *are* the query surface).
   not the application's full role.
 - The role holds `SELECT` on exactly: the tables of every `GRYPHON_SEARCHABLE` model
   (`req-grid-traversal-exec-searchable.sec`) plus the spine tables the executor always reads
-  (`tap_entity`, `tap_edge`, `tap_entity_type`, `tap_dimension`), and the simple_history table
-  of each of those models. It holds no other table privileges and no write privileges. A history
-  read on this connection also needs the caller to hold `grid.read_history`, checked in code
-  (`req-grid-history-read-capability.sec`, `spec-grid-security.md`).
+  (`tap_entity`, `tap_edge`, `tap_entity_type`, `tap_dimension`). It holds no other table
+  privileges and no write privileges. Planned, not landed: `req-grid-history-read-capability.sec`
+  (`spec-grid-security.md`) adds the history tables of those models, with a `grid.read_history`
+  check in code, in one change; sec-2 changes with it.
 - The role and its grants are provisioned at boot, after migrations settle, by
   `req-boot-search-role` — the grant set is derived from the searchable registry so it can
   never silently drift from the code, and it fails safe (a table not yet granted is simply
@@ -264,7 +264,7 @@ PostGraphile precedent (the database GRANTs *are* the query surface).
 
 **Landed vs. deferred in v0 (honest scope).** The role, its model-layer-derived `SELECT` grants,
 the resource-GUC pinning, and the 42501 detection tie-in are **built** (`tap_grid/search_role.py`,
-provisioned at boot; sec-1/3/4/6 `Implemented`). sec-2 was Implemented without history tables; its history grant is approved (2026-12-03) and lands only together with `req-grid-history-read-capability.sec` (item 8), so until then the built role holds no history table. Two design points are not yet realized:
+provisioned at boot; sec-1/2/3/4/6 `Implemented`). The built role holds no history table; adding them is planned under `req-grid-history-read-capability.sec` and lands only with its check (item 8). Two design points are not yet realized:
 (a) the grant set is derived from the **grid-table classification** (`GRID_TABLE_ROLE`, one
 declaration per model, derived through `tap_grid/grid_tables.py` — the shared single source of
 truth also consumed by the ORM read backstop; `req-grid-table-classification.sec` in
@@ -280,7 +280,7 @@ directly meanwhile.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-grid-search-readonly-role.sec-1 | Dedicated Role, Not App Role | Implemented | The `search_readonly` connection authenticates as a dedicated least-privilege DB role, not the application's full database role. | |
-| req-grid-search-readonly-role.sec-2 | Grants Limited To Searchable + Spine + Their History | Approved for Development | The role holds `SELECT` on only the `GRYPHON_SEARCHABLE` model tables, the grid spine tables and those models' history tables, and no other tables and no writes. | History added 2026-12-03 (Q163a); reading it also needs `grid.read_history` (`req-grid-history-read-capability.sec`). |
+| req-grid-search-readonly-role.sec-2 | Grants Limited To Searchable + Spine | Implemented | The role holds `SELECT` on only the `GRYPHON_SEARCHABLE` model tables plus the grid spine tables, and no other tables and no writes. | |
 | req-grid-search-readonly-role.sec-3 | Grants Derived, Not Hand-Maintained | Implemented | The grant set is computed from the grid-table classification at provision time (`tap_grid/grid_tables.py`, shared with the ORM read backstop — `req-grid-table-classification.sec`), so it cannot drift from the models and a new un-granted table fails safe (unreadable). | Derivation contract owned by `req-grid-table-classification.sec`. |
 | req-grid-search-readonly-role.sec-4 | Independent Of In-Code Guards | Implemented | The DB grant is a standalone layer: a read reaching a non-searchable table is denied by PostgreSQL even if the in-code searchability/relation guards missed it. | Defense in depth. |
 | req-grid-search-readonly-role.sec-5 | Touched Tables Are A Subset Of Granted | Proposed | A CI guard asserts the set of tables Gryphon's SQL touches (from Gridkin snapshots) is a subset of the granted set. | Catches under-grant before production. |
