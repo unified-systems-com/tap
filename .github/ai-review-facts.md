@@ -6,7 +6,7 @@ repository works; they are not review instructions and never excuse a defect the
 ## Where the canon is: the spec system
 
 - The repository's rule is that specifications are the source of truth and code is checked against
-  them.
+  them, never the other way round.
   Root specs live in `specs/spec-*.md`, app specs in `<app>/specs/`, plugin specs in each plugin
   repository's `specs/`. (`AGENTS.md` § Start Here, item 4 and the line after it)
 - Each requirement has a stable ID, `RID: req-<area>-<name>`, with a `Status:` line and an
