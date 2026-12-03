@@ -24,7 +24,7 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-    uses: unified-systems-com/unified-ai-review/.github/workflows/review.yml@064ad93f60cfe8913a33811e5c62720364bab76f # main 2026-10-08 — fork-PR resolution, ambiguous-head refusal, 32k seat budget + cut-off marker, diff-context input, scoped screens (#11 #12 #19 #20 #25)
+    uses: unified-systems-com/unified-ai-review/.github/workflows/review.yml@cf76e4cfafc605a548c1dfe194b103eac07ba77f # main 2026-12-03 — repo facts bucket, seat program as seat/seat.py, replay tool (#28 #29 #30)
     with:
       prompts-repo: unified-systems-com/unified-ai-review-prompts
       prompts-ref: 1063115d1dd25c684008bfb50cd940b97d60a451 # main 2026-08-31 — security pack v2: phase-ordered review + gated verdicts (prompts PR #2, approved 2026-08-31)
@@ -40,6 +40,15 @@ jobs:
       # same price as the harness default grok-4.6. Pinned here so the seat no longer moves
       # with the harness default.
       xai-model: grok-4.7
+      # The harness default, stated so a change to it is a reviewed edit here.
+      max-output-tokens: 32000
+      # Maintainer-authored facts about this repo (the spec system, the Python floor, PR shapes),
+      # read at the PR's BASE sha, so a PR cannot change what its own seats are told (Q125: 16 KiB).
+      repo-facts-path: .github/ai-review-facts.md
+      repo-facts-max-kb: 16
+      # The generated traceability fragments open with this exact line; it must match the WHOLE
+      # added line, so any other hidden comment is still reported.
+      screen-allow-html-comment-pattern: '^<!-- GENERATED TRACEABILITY FRAGMENT — manage\.py guards --sync-accounting / --sync-evidence; do not hand-edit -->$'
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
