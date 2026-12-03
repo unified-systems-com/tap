@@ -2144,7 +2144,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 | Proxy trust | Derived from the declaration's hostname and terminator | The box's edge | The ALB |
 | Logs | The JSON message object on stdout/stderr | The engine's driver | The task's log configuration |
 | Backups | Layer 1 is the platform's snapshots; Layer 2 is the full-backup archive, kept where the platform's snapshots carry it | AWS Backup snapshots of the data volume, holding the dump | RDS and EFS backups |
-| First admin | From the identity provider; break-glass `enroll_admin`, a single-use, short-lived link that the deployment never writes to its own logs; a shape that cannot avoid recording it names that exception in its column | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell. Exception: the session's recorded transcript shows the link (accepted: redeem it at once and confirm it is spent, see `req-tap-aws-first-admin-8`) | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
+| First admin | From the identity provider; break-glass `enroll_admin`, a single-use, short-lived link that the deployment never writes to its own logs | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell. The one exception, ruled for this shape only (Q65b): the session's recorded transcript shows the link (accepted: redeem it at once and confirm it is spent, see `req-tap-aws-first-admin-8`) | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
 
 This table becomes its own spec when the HA tier starts. Until then it lives here, and a change to
 the box that would contradict a row is a change to this requirement.
