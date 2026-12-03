@@ -80,7 +80,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | Area | As built (cited) | New here |
 | --- | --- | --- |
 | Images | `tap-web` and `tap-db` built on Wolfi, multi-arch, attested and Trivy-scanned on every main push (`.github/workflows/publish-images.yml`, `trivy-nightly.yml`); product images baked `FROM tap-web@digest` (`.github/workflows/bake-product-image.yml`, `req-tap-bake-product-image`) | A release manifest naming every digest of one product release, verified before the box runs it |
-| Lifecycle | One initializer per installation under an advisory lock in the maintenance database, durable progress, minting of `SECRET_KEY`, role passwords and grid id (`tap/initialize.py`, `req-tap-bake-initializer`); a required `TAP_FIRST_ADMIN_LINK` (`print`, `owner` or `none`) is in review (Issue# 1486 - tap) | The box's first start drives it with `none`; the first-admin link goes into Secrets Manager through an allow-listed operation, never the log |
+| Lifecycle | One initializer per installation under an advisory lock in the maintenance database, durable progress, minting of `SECRET_KEY`, role passwords and grid id (`tap/initialize.py`, `req-tap-bake-initializer`); a required `TAP_FIRST_ADMIN_LINK` (`print`, `owner` or `none`) is required (`req-tap-bake-initializer-10`) | The box's first start drives it with `none`; the first-admin link goes into Secrets Manager through an allow-listed operation, never the log |
 | Reference compose | Two containers, `db` and `web`, by digest, an `installation` volume, a bootstrap database password the initializer re-keys (`deploy/compose.yml` in `rampart-20x-playground-tap`) | A production definition: no bootstrap constant, durable tuning, persisted logs, production serve profile, restart policies, a systemd unit |
 | Serving | gunicorn sync workers, WhiteNoise, fail-closed settings, `TAP_SECURE_PROXY_SSL_HEADER` unset by default (`tap/settings.py:209-226`, `req-tap-serving-server`); proxy posture Proposed (`req-tap-serving-proxy`) | A TLS edge on the box and the trusted-proxy settings derived from it |
 | Health | `manage.py health --set readiness` in the image `HEALTHCHECK` every 120 s (`Dockerfile:497`); no unauthenticated HTTP health endpoint (`req-tap-health-exposure`, `/healthz` removed) | Host-side probes that turn the CLI verdict into metrics and alarms |
@@ -896,7 +896,7 @@ the update journal on the data volume:
    (`req-tap-bake-installation-identity-1`), and the file is then emptied.
 7. **Obtain the TLS certificate** for the declared mode ([`req-tap-ami-tls`](#tls-modes)). The box
    does not serve TAP over plain HTTP while it waits.
-8. **Start the stack**, with `TAP_FIRST_ADMIN_LINK=none` (Issue# 1486 - tap). Pre-boot installs the record's plugins, then the `web` container's start runs the initializer
+8. **Start the stack**, with `TAP_FIRST_ADMIN_LINK=none` (`req-tap-bake-initializer-10`). Pre-boot installs the record's plugins, then the `web` container's start runs the initializer
    (`python -m tap.initialize run`, `docker/entrypoint.sh`), which activates the installation: a new
    grid id, `SECRET_KEY` and role passwords, each minted from `secrets` and written to
    `installation/` (`tap/initialize.py`). Boot then runs under the installation lock.
@@ -931,7 +931,7 @@ valid for an hour (`tap/initialize.py`, `[i1a6]`). On a laptop that is fine. On 
 other people read, so the link, a bearer credential for the first admin, must not be printed there.
 
 On the box the initializer issues **no** link: the box declares `TAP_FIRST_ADMIN_LINK=none`
-(Issue# 1486 - tap). The first admin comes from the identity provider
+(`req-tap-bake-initializer-10`). The first admin comes from the identity provider
 instead ([`req-tap-ami-idp`](#identity-provider-at-first-boot)): the record's `initial_admins`, or a
 `group_roles` mapping to `tap_admin`, makes the right person an admin on their first sign-in, and a group
 mapping counts as a declared admin path for TAP's last-admin rule (Issue# 1514 - tap). There is no
@@ -2335,7 +2335,7 @@ negligible apart from bridge NAT is treated as a hypothesis to measure (D11), no
 | [`req-tap-backup-restore`](spec-tap-backup.md#restore) version gate | A forward Postgres major move by dump and restore without `--force` | **Conflict.** The gate refuses any Postgres major mismatch. A `pg_dump` archive loads into a newer major; the gate should allow forward moves of the database member |
 | [`req-tap-backup-tiers`](spec-tap-backup.md#three-tiers-one-name-each) | Layer 1 is the frozen-containers tier, for one box | **Overlap.** The backup spec leaves that tier to a later spec; this spec specifies it for the AMI only |
 | [`spec-tap-logging.md`](spec-tap-logging.md) | A declared lever that makes the `console` handler render JSON | **Extension.** The spec plans JSON as a second formatter on a structured sink; the box needs it on the console stream the engine captures |
-| [`tap/initialize.py`](../tap/initialize.py) and [`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation) | A declared way to issue no first-admin link | **Extension, in review.** `TAP_FIRST_ADMIN_LINK` (`print`, `owner`, `none`), required on every host (Issue# 1486 - tap); the box declares `none` and takes its first admin from the IdP |
+| [`tap/initialize.py`](../tap/initialize.py) and [`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation) | A declared way to issue no first-admin link | **Extension, built.** `TAP_FIRST_ADMIN_LINK` (`print`, `owner`, `none`), required on every host (`req-tap-bake-initializer-10`); the box declares `none` and takes its first admin from the IdP |
 | [`tap/boot_pointer.py`](../tap/boot_pointer.py) and [`req-boot-bootstrap-stage0`](spec-tap-boot-bootstrap.md) | Stage-0 resolving a private repository's token from a pointer envelope, in memory | **Extension.** Today stage-0 reads a credential only from a `*.secret.json` file, which would put the token on disk |
 | [`req-tap-plugin-depres-bootstrap`](spec-tap-plugin-dependency-resolution.md) | `aws-secrets-source` installed pre-boot by the host, pinned and hash-checked | **Consistent.** Its Decision B already allows a pre-boot install instead of a bake |
 | [`docker/entrypoint.sh`](../docker/entrypoint.sh) and the Steady Queue configuration (`tap/serving.py`, `QUEUE_THREADS`) | The queue starting in stages, with a `preflight` queue for self-tests and a stage-3 trigger | **Extension.** Today the whole supervisor starts before boot; the stages keep boot's preflight working and hold real jobs until a host-chosen moment |
