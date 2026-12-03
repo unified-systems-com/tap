@@ -258,3 +258,112 @@ def test_stage0_credential_machinery_is_stdlib_only() -> None:
         "host-runnable modules must import only stdlib (they run under bare python3 "
         f"before the container exists): {non_stdlib}"
     )
+
+
+# --------------------------------------------------------------------------- #
+# tap#1512: a token held in a cloud store, and the standalone record mode
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7", "req-tap-aws-boot-record-8")
+def test_resolve_token_fetches_a_pointer_envelope_in_memory(tmp_path: Path) -> None:
+    import json
+
+    from tap import secret_sources
+
+    class _Fake:
+        name = "fake_source"
+
+        def fetch(self, ref, *, scope, key):
+            return {"token": "ghp_from_store", "host": "github.com"}
+
+    secret_sources._reset_for_testing()
+    secret_sources.register_source(_Fake())
+    try:
+        root = _write_envelope(tmp_path, "boot_repo", data={})
+        path = root / "boot_repo.secret.json"
+        doc = json.loads(path.read_text())
+        doc["metadata"] = {"source": "fake_source", "source_ref": {"secret_id": "tap/acme/boot"}}
+        path.write_text(json.dumps(doc))
+        assert boot_pointer._resolve_token("boot_repo", root) == ("ghp_from_store", "github.com", "x-access-token")
+        assert "ghp_from_store" not in path.read_text(), "the fetched token never reaches the file"
+    finally:
+        secret_sources._reset_for_testing()
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_a_pointer_envelope_of_a_foreign_kind_is_refused_before_any_fetch(tmp_path: Path) -> None:
+    import json
+
+    root = _write_envelope(tmp_path, "notapat", kind="aws_assumed_role", data={})
+    path = root / "notapat.secret.json"
+    doc = json.loads(path.read_text())
+    doc["metadata"] = {"source": "unregistered_source", "source_ref": {}}
+    path.write_text(json.dumps(doc))
+    with pytest.raises(BootPointerError, match="kind"):
+        boot_pointer._resolve_token("notapat", root)
+
+
+def _make_plain_repo(tmp_path: Path, files: dict[str, bytes]) -> tuple[Path, str]:
+    repo = tmp_path / "plain"
+    for rel, body in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(body)
+    _run(["git", "init", "-q", "-b", "main"], repo)
+    _run(["git", "config", "user.email", "t@t"], repo)
+    _run(["git", "config", "user.name", "t"], repo)
+    _run(["git", "config", "uploadpack.allowAnySHA1InWant", "true"], repo)
+    _run(["git", "config", "uploadpack.allowFilter", "true"], repo)
+    _run(["git", "add", "-A"], repo)
+    _run(["git", "commit", "-q", "-m", "seed"], repo)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout
+    return repo, sha.strip()
+
+
+_RECORD = b'{"version": 1, "description": "sandbox"}'
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-8", "req-tap-aws-boot-record-1")
+def test_standalone_fetch_by_path_and_full_commit(tmp_path: Path) -> None:
+    repo, sha = _make_plain_repo(tmp_path, {"records/sandbox.boot.json": _RECORD})
+    out = boot_pointer.standalone_fetch(
+        f"file://{repo}", "records/sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "out"
+    )
+    assert out == tmp_path / "out" / "sandbox.boot.json"
+    assert out.read_bytes() == _RECORD
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-8", "req-tap-aws-boot-record-1")
+def test_standalone_fetch_refuses_a_digest_mismatch_naming_both(tmp_path: Path) -> None:
+    repo, sha = _make_plain_repo(tmp_path, {"sandbox.boot.json": _RECORD})
+    with pytest.raises(BootPointerError) as exc:
+        boot_pointer.standalone_fetch(f"file://{repo}", "sandbox.boot.json", sha, "0" * 64, tmp_path / "out")
+    assert "0" * 64 in str(exc.value) and canonical_digest_bytes(_RECORD) in str(exc.value)
+    assert not (tmp_path / "out" / "sandbox.boot.json").exists()
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-8", "req-tap-aws-boot-record-9")
+@pytest.mark.parametrize(
+    "commit,path,digest",
+    [
+        ("main", "sandbox.boot.json", "a" * 64),
+        ("abc1234", "sandbox.boot.json", "a" * 64),
+        ("a" * 40, "../sandbox.boot.json", "a" * 64),
+        ("a" * 40, "/etc/sandbox.boot.json", "a" * 64),
+        ("a" * 40, "sandbox.json", "a" * 64),
+        ("a" * 40, "sandbox.boot.json", "sha256:" + "a" * 64),
+    ],
+)
+def test_standalone_fetch_refuses_moving_or_malformed_inputs(tmp_path: Path, commit, path, digest) -> None:
+    with pytest.raises(BootPointerError):
+        boot_pointer.standalone_fetch("https://example.invalid/r", path, commit, digest, tmp_path / "out")
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-8")
+def test_the_command_takes_a_pointer_or_the_standalone_flags_not_both(tmp_path: Path, capsys) -> None:
+    repo, sha = _make_plain_repo(tmp_path, {"sandbox.boot.json": _RECORD})
+    flags = ["--repo", f"file://{repo}", "--path", "sandbox.boot.json", "--commit", sha]
+    flags += ["--sha256", canonical_digest_bytes(_RECORD), "--out", str(tmp_path / "out")]
+    assert boot_pointer.main(flags) == 0
+    assert boot_pointer.main(["git+file:///x@v1#r", *flags]) == 1
+    assert "not both" in capsys.readouterr().err

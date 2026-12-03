@@ -16,4 +16,4 @@
 | `req-boot-bootstrap-install-commit-pin` | Partially Implemented | Implemented | `_git_install_ref` | — |
 | `req-boot-bootstrap-pointer-grammar` | Partially Implemented | Implemented | `parse_pointer` | — |
 | `req-boot-bootstrap-record-version` | In Development | Implemented | `<module>` | — |
-| `req-boot-bootstrap-stage0` | Partially Implemented | Verified | `stage0_fetch` | `req-boot-bootstrap-stage0-1` |
+| `req-boot-bootstrap-stage0` | Partially Implemented | Verified | `stage0_fetch` | `req-boot-bootstrap-stage0-1`, `req-boot-bootstrap-stage0-7`, `req-boot-bootstrap-stage0-8` |

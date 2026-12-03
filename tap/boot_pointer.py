@@ -47,6 +47,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from tap.boot_naming import RECORD_SUFFIX
 from tap.boot_records import BootRecordManifestError, canonical_digest_bytes, declared_record_digests
@@ -54,6 +55,12 @@ from tap.git_invocation import DEFAULT_HOST, DEFAULT_USERNAME, GITHUB_PAT_KIND, 
 from tap.secret_naming import SECRET_SUFFIX
 from tap.secrets_root import for_host_tool as host_tool_secrets_root
 from tap.secrets_root import host_default as host_default_secrets_root  # re-exported below
+
+#: The built-in value store: the value is inline in the envelope's ``data``. Mirrors
+#: ``tap.secret_sources.DISK_SOURCE`` without importing it on the disk path.
+DISK_SOURCE = "disk"
+_COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+_SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 __all__ = [
     "BootPointerError",
@@ -172,11 +179,39 @@ def _resolve_token(credential: str | None, secrets_root: Path | None) -> tuple[s
         raise BootPointerError(
             f"credential '{credential}' ({secret_path}) has kind {kind!r}, expected '{GITHUB_PAT_KIND}'"
         )
-    data = envelope.get("data") or {}
+    data = _sourced_data(envelope, credential) or envelope.get("data") or {}
     token = data.get("token")
     if not isinstance(token, str) or not token:
         raise BootPointerError(f"credential '{credential}' ({secret_path}) has no data.token")
     return token, str(data.get("host", DEFAULT_HOST)), str(data.get("username", DEFAULT_USERNAME))
+
+
+def _sourced_data(envelope: dict[str, Any], credential: str) -> dict[str, Any] | None:
+    """The value of a pointer envelope, fetched in memory (req-tap-aws-boot-record-8), or None
+    for an envelope whose value is inline (no ``metadata.source``, or ``disk``).
+
+    Goes through the same secret-source seam every other consumer uses
+    (``tap.secret_sources``), imported lazily so a host run with a disk envelope stays pure
+    stdlib. The fetched value is never written anywhere; the kind check above already ran, so
+    the token still only goes to the host its own envelope names."""
+    metadata = envelope.get("metadata") or {}
+    source = metadata.get("source") if isinstance(metadata, dict) else None
+    if not source or source == DISK_SOURCE:
+        return None
+    from tap.secret_sources import SecretSourceError, resolve_sourced_data  # lazy: provider only where installed
+
+    try:
+        fetched = resolve_sourced_data(
+            str(source),
+            metadata.get("source_ref") or {},
+            scope=str(envelope.get("scope", "")),
+            key=str(envelope.get("key", "")),
+        )
+    except SecretSourceError as exc:
+        raise BootPointerError(
+            f"credential '{credential}': its value could not be fetched from source {source!r} ({type(exc).__name__})"
+        ) from None
+    return dict(fetched)
 
 
 @contextmanager
@@ -209,9 +244,10 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@8a744f141284/e5b498648740 (derivation) — the one stage-0
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@3e3fe68d2568/e5b498648740 (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
-        local-path arm returns the file as-is; every pointer resolution routes through here.
+        local-path arm returns the file as-is; every pointer resolution routes through here (the
+        deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
 
     The git arm does a blobless/no-checkout/depth-1 clone into a throwaway tempdir under
     ``out_dir``, pulls only the one record blob, verifies it against the artifact's declared
@@ -283,6 +319,55 @@ def stage0_fetch(
             return out_path
 
 
+def standalone_fetch(
+    repo_url: str,
+    record_path: str,
+    commit: str,
+    sha256: str,
+    out_dir: Path,
+    *,
+    credential: str | None = None,
+    secrets_root: Path | None = None,
+) -> Path:
+    """Fetch one record from a plain repository by path at a full commit, verified by sha256.
+
+    The deployment-pinned mode (``req-tap-aws-boot-record``): the record lives in its own
+    repository, not inside a plugin artifact, and the deployment declares the commit and the
+    record's canonical sha256 itself. A branch, a tag, a short SHA, a path that leaves the
+    repository, or a digest that is not 64 hex characters is refused before anything is
+    fetched. Same blobless, no-checkout fetch and the same ``GIT_ASKPASS`` token handling as
+    the artifact mode; writes ``<out_dir>/<record file name>``.
+    """
+    if not _COMMIT_RE.match(commit):
+        raise BootPointerError(f"commit {commit!r} is not a full 40-hex commit (branches and tags are refused)")
+    if not _SHA256_RE.match(sha256):
+        raise BootPointerError("sha256 must be 64 lowercase hex characters")
+    rel = Path(record_path)
+    if rel.is_absolute() or ".." in rel.parts or not rel.name.endswith(RECORD_SUFFIX):
+        raise BootPointerError(f"record path {record_path!r} must be a relative path to a *{RECORD_SUFFIX} file")
+    if not (repo_url.startswith("https://") or repo_url.startswith("file://")):
+        raise BootPointerError(f"repository {repo_url!r} must be an https:// URL")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    token = _resolve_token(credential, secrets_root)
+    with _git_askpass(token) as overlay:
+        env = {**os.environ, **overlay}
+        with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
+            clone = Path(tmp) / "repo"
+            _git(["init", "--quiet", str(clone)], env)
+            _git(["-C", str(clone), "fetch", "--quiet", "--depth", "1", "--filter=blob:none", repo_url, commit], env)
+            record_bytes = _git(["-C", str(clone), "show", f"{commit}:{rel.as_posix()}"], env).stdout
+
+    computed = canonical_digest_bytes(record_bytes)
+    if computed != sha256:
+        raise BootPointerError(
+            f"integrity check FAILED for {rel.as_posix()} at {commit}: declared {sha256} != fetched {computed}"
+        )
+    out_path = out_dir / rel.name
+    out_path.write_bytes(record_bytes)
+    return out_path
+
+
 def _verify_integrity(toml_bytes: bytes, record_name: str, record_bytes: bytes, git_ref: GitRef) -> None:
     """Fail closed unless the fetched record matches the artifact's declared ``[[boot.records]]`` sha256."""
     manifest = tomllib.loads(toml_bytes.decode("utf-8"))
@@ -309,19 +394,40 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tap.boot_pointer", description="Resolve a bootstrap pointer (stage-0 fetch)."
     )
-    parser.add_argument("pointer", help="<source-ref>#<record>  (e.g. git+https://…@v0.1.0#soak)")
+    parser.add_argument("pointer", nargs="?", help="<source-ref>#<record>  (e.g. git+https://…@v0.1.0#soak)")
+    standalone = parser.add_argument_group(
+        "standalone record", "fetch a record from a plain repository by path at a full commit (instead of a pointer)"
+    )
+    standalone.add_argument("--repo", help="the record repository's https URL")
+    standalone.add_argument("--path", help="the record's path inside the repository")
+    standalone.add_argument("--commit", help="the full 40-hex commit")
+    standalone.add_argument("--sha256", help="the record's canonical sha256 (64 hex)")
     parser.add_argument("--credential", help="source-secret name (under TAP_SECRETS_ROOT/~/tap-secrets) or a full path")
     parser.add_argument("--secrets-root", help="override the secrets root for a bare --credential name")
     parser.add_argument("--out", required=True, help="directory to write the staged record into")
     args = parser.parse_args(argv)
 
+    pieces = (args.repo, args.path, args.commit, args.sha256)
+    secrets_root = Path(args.secrets_root) if args.secrets_root else None
     try:
-        staged = stage0_fetch(
-            parse_pointer(args.pointer),
-            Path(args.out),
-            credential=args.credential,
-            secrets_root=Path(args.secrets_root) if args.secrets_root else None,
-        )
+        if args.pointer and any(pieces):
+            raise BootPointerError("give either a pointer or --repo/--path/--commit/--sha256, not both")
+        if args.pointer:
+            staged = stage0_fetch(
+                parse_pointer(args.pointer), Path(args.out), credential=args.credential, secrets_root=secrets_root
+            )
+        elif all(pieces):
+            staged = standalone_fetch(
+                args.repo,
+                args.path,
+                args.commit,
+                args.sha256,
+                Path(args.out),
+                credential=args.credential,
+                secrets_root=secrets_root,
+            )
+        else:
+            raise BootPointerError("a pointer, or all of --repo, --path, --commit and --sha256, is required")
     except BootPointerError as exc:
         print(f"boot-pointer: {exc}", file=sys.stderr)
         return 1
