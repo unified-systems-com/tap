@@ -349,6 +349,7 @@ serious OSS project yet *mandates* an AI review pass — TAP doing so is ahead o
 | req-cicd-ai-review-ensemble | [Independent Reviewer Ensemble](#independent-reviewer-ensemble) | Implemented | ≥2 vendors; author-model ≠ reviewer-model — a non-Anthropic reviewer is mandatory while Claude authors; no seat holds `contents: write` |
 | req-cicd-ai-review-least-privilege | [Reviewer Least Privilege](#reviewer-least-privilege) | Proposed | Read + comment only; verify every App grant with `gh api /apps/<slug>` before install; per-reviewer trust-delta named |
 | req-cicd-ai-review-harness-repo | [Harness Repository And License Boundary](#harness-repository-and-license-boundary) | Implemented | Two dedicated org repos — Apache-2.0 machinery, separately-versioned prompts repo with its own license(s) — pulled together at pinned SHAs; consumers call via SHA-pinned shims; third-party methodology only as reviewed vendored snapshots |
+| req-cicd-ai-review-context | [Curated Review Context (Packing And Scoped Retrieval)](#curated-review-context-packing-and-scoped-retrieval) | Proposed | Seats read a curated, pinned, screened context universe — packed changed-file contents (head, untrusted) + associated specs (base, trusted) first; scoped harness-executed `get_file`/`get_spec` tools second; never web access. Narrative layer recorded as a named seam |
 | req-cicd-ai-review-untrusted-content | [PR Content Is Untrusted Input](#pr-content-is-untrusted-input) | Proposed | Injection-aware config; unreviewable binaries/images are findings; per-PR review unit; the security lens sits on the base-branch seat |
 | req-cicd-ai-review-gate | [TAP-Owned Fail-Closed Gate](#tap-owned-fail-closed-gate) | Proposed | Blocking = required check over machine-readable verdicts (the `gate` pattern); never a bot approval |
 | req-cicd-ai-review-graduation | [Advisory Then Blocking](#advisory-then-blocking) | Proposed | Phase 1 advisory; graduate only measured, security-severity findings to blocking |
@@ -675,6 +676,95 @@ non-Apache licenses live.
 | req-cicd-ai-review-harness-repo-5 | The Review System Reviews Itself | Implemented | Both harness repos (machinery and prompts) are ordinary consumers of their own machinery: the standard SHA-pinned shims run the two-seat review on every PR to them. Safe against self-reference because `workflow_run` executes the DEFAULT-branch definition — a PR editing the machinery or a prompt pack is reviewed by the trusted current version, never by itself. | Closes the inversion where the org's highest-value target (the plumbing that reviews everything else) had the thinnest review; prompt diffs are also the natural home of injection attempts against the reviewers, consumed as untrusted data by design. Requires the seat keys as org-scoped secrets (tap + both harness repos). Flipped Implemented 2026-08-31: prompts PR #2 carried the full two-seat self-review (Grok seat delivered 4 real findings against the v2 rewrite, fixed in amendment 774c505; OpenAI seat ABSENT loudly on the spend cap — Seats Fail Loud working). |
 
 ---
+
+### Curated Review Context (Packing And Scoped Retrieval)
+----
+RID: `req-cicd-ai-review-context`
+
+Status: `Proposed`
+
+The seats' recurring blind spot is off-diff context: a finding refuted by code sitting one hunk
+outside the diff view (the tap#117 false-positive pair), a smuggle pattern split across files the
+diff shows only partially, a spec the change silently contradicts. The answer is NOT web access —
+uncontrolled retrieval converts every reviewer into a reader of unscreened attacker-controlled
+content, un-pins the review's inputs (a page can change after the verdict), and makes reviews
+unreplayable. The answer is a **curated context universe**: everything a seat reads is repo
+content at a pinned SHA, screened by the deterministic stage, logged into the run's artifacts.
+Within that universe, two delivery modes, built in phase order:
+
+**Already built — the repo facts bucket (unified-ai-review#15, tap#909, 2026-12-03).** A short
+maintainer-authored file of repository facts (`repo-facts-path`; TAP's is
+`.github/ai-review-facts.md`) is read through the contents API at the PR's BASE SHA and handed to
+the seats as a labelled REPO FACTS bucket between the trusted facts and the untrusted text, capped
+by `repo-facts-max-kb` with a visible marker when cut. It is the first base-ref context the seats
+get, and the precedent Phase 1 extends: same ref discipline, same labelling, same visible budget.
+The same build settled one trusted-facts rule: **commits are identified by SHA and GitHub's own
+signature verdict only.** A commit's author login is mapped from the author email inside the
+commit, which anyone can set to another account's address, so it is not a trusted fact.
+
+**Phase 1 — deterministic context packing (push).** The context job assembles, beyond the diff:
+
+- **Full post-change contents of changed files**, fetched via the GitHub API at the pinned PR
+  head SHA (no checkout, no execution). Attacker-controlled by definition → the **untrusted
+  bucket**, screened by the same deterministic pass as the diff.
+- **Associated specs, from the BASE ref.** The governing requirement sections for what the PR
+  touches, resolved as they exist on the default branch — the one justification surface the PR
+  author cannot edit in the PR being judged. Repo-reviewed content → the **trusted bucket**.
+  If the PR edits a spec, the diff shows the edit and the base-ref section shows what it
+  changed FROM: cover-story mismatch against the spec, not just against the attacker-written
+  PR body.
+- Association is derived by a **context manifest hook**: the machinery stays generic (a mapping
+  from changed files to extra context paths, read from the BASE branch, never the PR — a PR
+  must not curate its own reviewers' context); TAP's manifest implementation derives the
+  mapping from the traceability index (TAP-IMPLEMENTS claims → RID → spec section; changed
+  spec RIDs → claim-carrying code + `covers:` docs; path-convention fallback to the owning
+  app's specs/). Section-level packing (RID heading → next heading, plus Status/Trace lines
+  and the ACID table) is the default grain; whole-file is a per-repo manifest option.
+- A **size budget** filled in Phase-A risk order (reviewer config and plumbing first, docs
+  last), with the packed/not-packed list stated to the seats — what was dropped feeds the
+  could-not-review section, never a silent gap.
+
+**Phase 2 — scoped retrieval tools (pull).** The seats gain function tools executed by the
+harness, never by the model: `get_file(path, ref=head|base)` and `get_spec(rid)`, resolving
+ONLY within the pinned head/base SHAs of the repo under review. `get_spec` reads the BASE SHA only:
+a RID that does not exist there is reported missing, never looked up in the head, so a PR cannot
+supply the requirement it is judged against. No URLs, no other repos, no execution; every tool
+result, from either ref, passes the deterministic screens before the seat sees it; every call and result lands in the run
+artifacts, so the review stays replayable — the property uncontrolled browsing can never have.
+Each phase is judged on the replay harness (unified-ai-review#18) against the recorded baseline
+before it is adopted: fewer could-not-review lines and false positives, no lost true findings.
+The tool loop is bounded by a per-review call cap, sized from replay measurements and set by the
+maintainer rather than picked by the builder; a runaway loop is a red run under Seats Fail Loud.
+Pull completes the fp-check verdict gate: in a Phase 2 run, a successful, screened retrieval can
+settle "the refutation depends on code I cannot see" before the finding posts. Without one, as in
+every review before Phase 2 ships, the visibility rule stands and such a finding stays capped at
+medium. Phase order is deliberate: packing covers the common case with zero loop complexity;
+the could-not-review lines it still produces are the demand signal that scopes the tools.
+
+**Named seam — the narrative layer (not yet; recorded for whoever picks it up).** Above specs
+sits a planned layer of narrative explanations: human- and machine-readable "why" documents,
+linked to specs and requirements and inter-linked with each other — the highest framing of what
+the system is doing and why (structurally: entities and edges — TAP's own data model applied to
+TAP's own reasoning). When narratives exist they enter the packing order FIRST and `get_spec`
+gains a `get_narrative` sibling, because "why does this exist" is precisely the context Phase B
+of the review (what were the old lines protecting against) is starved for. Until then, spec
+sections are the deepest "why" the context system ships.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-cicd-ai-review-context-1 | Pinned Universe Only | Proposed | Every byte a seat reads originates from repo content at a pinned SHA (PR head or base ref) or the GitHub API's server-side facts — never from live retrieval of unpinned or external content. | The anti-web-access invariant; applies to both phases. |
+| req-cicd-ai-review-context-2 | Trust-Split Refs | Proposed | Changed-file contents pack from the PR head into the untrusted bucket; associated specs and the context manifest resolve from the BASE ref into the trusted bucket. | The PR author cannot edit the justification surface or the context curation in the PR being judged. |
+| req-cicd-ai-review-context-3 | Screened On Delivery | Proposed | All head-ref content, packed or tool-fetched, and every tool result from the base ref passes the deterministic screens before a seat sees it. | Same stage-0 pass as the diff; no unscreened channel to model attention. A base-ref `get_file` can reach any path, and "not edited by this PR" does not make a file safe to quote. When the parked injection classifier (`untrusted-content` pre-screen, PIGuard shortlist) is seated, it screens the UNTRUSTED bucket only; base-ref spec sections are repo-reviewed canon and exempt from the classifier (never from the deterministic screens), since our own specs quote injection phrases as documentation (benign-but-triggery text; the classifier's local eval must include our own specs in its benign set). |
+| req-cicd-ai-review-context-4 | Visible Budget | Proposed | Packing states what was included and what was dropped, in risk order; dropped context feeds the could-not-review section. | Silent truncation reads as coverage; the budget must be legible. |
+| req-cicd-ai-review-context-5 | Logged, Bounded Pull | Proposed | Phase-2 tool calls are harness-executed, capped per review, and logged with their results into the run artifacts; a runaway loop is a red run. `get_spec` resolves at the base SHA only and reports a missing RID rather than falling back to the head. | Replayability is the property that distinguishes scoped tools from browsing. |
+| req-cicd-ai-review-context-7 | Repo Facts From The Base Ref | Implemented | A consumer-named repo facts file is read at the PR's base SHA, never the head, delivered as its own labelled bucket, and cut at a stated size with a visible marker; a PR editing it changes what later PRs' seats are told, never its own, and the screens name the file as reviewer configuration. | unified-ai-review#28 (`cf76e4c`); TAP adopts it in tap#909. |
+| req-cicd-ai-review-context-8 | Commit Identity Is Not Author Login | Implemented | Trusted facts identify each commit by SHA and GitHub's signature verdict only; no forgeable commit-author field enters the trusted bucket. | unified-ai-review#28 round 1: author login is derived from the commit's self-declared email. `signature_verified` says a signature checks out, not who signed. |
+| req-cicd-ai-review-context-6 | Generic Machinery, Repo Manifest | Proposed | The machinery ships the packing/tool mechanism; the file→context mapping is a consumer-provided manifest read from the base branch. | Bring-your-own-context, parallel to bring-your-own-prompts; TAP's manifest rides the traceability index. |
+
+---
+
 
 ### PR Content Is Untrusted Input
 ----
