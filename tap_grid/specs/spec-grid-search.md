@@ -161,6 +161,7 @@ This requirement exists so there is exactly one place to add future enforcement 
 | req-grid-search-exec-5 | Canonical Result Envelope | Implemented | Search execution returns the canonical graph-shaped result envelope for every mode. | |
 | req-grid-search-exec-6 | Module Runner Resolved From Definition Key | Implemented | For `search_type="module"`, execution resolves the runner from persisted `definition.runner_key`. | |
 | req-grid-search-exec-7 | Runner Result Structure Validated | Implemented | Service-layer execution validates that module runner output matches one of the canonical result envelopes before returning it. | |
+| req-grid-search-exec-8 | Gryphon Paging Keeps The Page's Edges | Implemented | When a node-rooted Gryphon search is paged, every edge whose two endpoints are both on the page is kept. An endpoint is read from the edge envelope's `data` lane, where the full and extended layers carry it; the lite layer carries no endpoints, so its edges are not kept. | The filter read only top-level endpoints, which no GRIFT edge envelope has, so every edge was dropped (found by the fedramp_20x_ksi panel work, 2026-12-03). |
 
 #### Future
 Add service-layer enforcement for maximum page size once operational experience identifies the right cap.

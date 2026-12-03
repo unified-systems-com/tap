@@ -75,7 +75,6 @@ req-grid-registry-entity
 req-grid-registry-meta
 req-grid-registry-scope
 req-grid-registry-scope-validators
-req-grid-search-exec
 req-grid-search-module
 req-grid-search-readonly-role.sec
 req-grid-search-readonly.sec
