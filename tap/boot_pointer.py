@@ -48,6 +48,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from tap.boot_naming import RECORD_SUFFIX
 from tap.boot_records import BootRecordManifestError, canonical_digest_bytes, declared_record_digests
@@ -179,7 +180,10 @@ def _resolve_token(credential: str | None, secrets_root: Path | None) -> tuple[s
         raise BootPointerError(
             f"credential '{credential}' ({secret_path}) has kind {kind!r}, expected '{GITHUB_PAT_KIND}'"
         )
-    data = _sourced_data(envelope, credential) or envelope.get("data") or {}
+    sourced = _sourced_data(envelope, credential)
+    # Inline data only for an envelope with no source: an empty result from a store must fail
+    # below, never fall back to whatever stale value sits in the file.
+    data = sourced if sourced is not None else (envelope.get("data") or {})
     token = data.get("token")
     if not isinstance(token, str) or not token:
         raise BootPointerError(f"credential '{credential}' ({secret_path}) has no data.token")
@@ -198,20 +202,39 @@ def _sourced_data(envelope: dict[str, Any], credential: str) -> dict[str, Any] |
     source = metadata.get("source") if isinstance(metadata, dict) else None
     if not source or source == DISK_SOURCE:
         return None
-    from tap.secret_sources import SecretSourceError, resolve_sourced_data  # lazy: provider only where installed
-
+    # Every failure here, of any type, is reported by type name only: a provider's error text
+    # can carry request details, and this runs on hosts whose stderr lands in logs.
     try:
+        from tap.secret_sources import resolve_sourced_data  # lazy: provider only where installed
+
         fetched = resolve_sourced_data(
             str(source),
             metadata.get("source_ref") or {},
             scope=str(envelope.get("scope", "")),
             key=str(envelope.get("key", "")),
         )
-    except SecretSourceError as exc:
+        return dict(fetched)
+    except Exception as exc:  # noqa: BLE001 - deliberately broad; see above
         raise BootPointerError(
             f"credential '{credential}': its value could not be fetched from source {source!r} ({type(exc).__name__})"
         ) from None
-    return dict(fetched)
+
+
+def _bind_token_to_host(token: tuple[str, str, str] | None, repo_url: str) -> None:
+    """Refuse to offer a token to any host but the one its own envelope names.
+
+    The kind check stops a credential of another kind being used as a PAT; this stops a PAT
+    for one host reaching another (a repository URL pointing elsewhere would otherwise get it
+    through ``GIT_ASKPASS`` as soon as that server asked). Runs before git starts.
+    """
+    if token is None:
+        return
+    _token, host, _username = token
+    parsed = urlparse(repo_url)
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != host.lower():
+        raise BootPointerError(
+            f"the credential is for {host!r}; it is never offered to {parsed.scheme}://{parsed.hostname or ''}"
+        )
 
 
 @contextmanager
@@ -244,7 +267,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@3e3fe68d2568/e5b498648740 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@72b6c855b534/8819c8a41133 (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
@@ -272,6 +295,7 @@ def stage0_fetch(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     token = _resolve_token(credential, secrets_root)
+    _bind_token_to_host(token, git_ref.url)
     with _git_askpass(token) as overlay:
         env = {**os.environ, **overlay}
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
@@ -345,11 +369,14 @@ def standalone_fetch(
     rel = Path(record_path)
     if rel.is_absolute() or ".." in rel.parts or not rel.name.endswith(RECORD_SUFFIX):
         raise BootPointerError(f"record path {record_path!r} must be a relative path to a *{RECORD_SUFFIX} file")
+    # https:// for real use; file:// only for a local repository and never with a credential
+    # (a local repository needs no token, and the host binding below refuses one).
     if not (repo_url.startswith("https://") or repo_url.startswith("file://")):
-        raise BootPointerError(f"repository {repo_url!r} must be an https:// URL")
+        raise BootPointerError(f"repository {repo_url!r} must be an https:// URL (or file:// for a local one)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     token = _resolve_token(credential, secrets_root)
+    _bind_token_to_host(token, repo_url)
     with _git_askpass(token) as overlay:
         env = {**os.environ, **overlay}
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:

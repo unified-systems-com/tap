@@ -367,3 +367,56 @@ def test_the_command_takes_a_pointer_or_the_standalone_flags_not_both(tmp_path: 
     assert boot_pointer.main(flags) == 0
     assert boot_pointer.main(["git+file:///x@v1#r", *flags]) == 1
     assert "not both" in capsys.readouterr().err
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+@pytest.mark.parametrize("url", ["https://evil.example/r", "http://github.com/r", "file:///srv/r"])
+def test_a_token_is_never_offered_to_another_host(tmp_path: Path, monkeypatch, url: str) -> None:
+    root = _write_envelope(tmp_path, "src")  # a github.com token
+    calls: list[list[str]] = []
+    monkeypatch.setattr(boot_pointer, "_git", lambda args, env: calls.append(args))
+    with pytest.raises(BootPointerError, match="never offered|must be an https"):
+        boot_pointer.standalone_fetch(
+            url, "r.boot.json", "a" * 40, "b" * 64, tmp_path / "out", credential="src", secrets_root=root
+        )
+    assert calls == [], "git never started"
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_the_pointer_mode_binds_the_token_to_its_host_too(tmp_path: Path, monkeypatch) -> None:
+    root = _write_envelope(tmp_path, "src")
+    monkeypatch.setattr(boot_pointer, "_git", lambda args, env: pytest.fail("git must not start"))
+    with pytest.raises(BootPointerError, match="never offered"):
+        boot_pointer.stage0_fetch(
+            parse_pointer("git+https://evil.example/r@v1#rec"), tmp_path / "out", credential="src", secrets_root=root
+        )
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+@pytest.mark.parametrize("fetched", [{}, RuntimeError("signed-request-detail")])
+def test_an_empty_or_failed_store_fetch_never_falls_back_to_inline_data(tmp_path: Path, fetched) -> None:
+    import json
+
+    from tap import secret_sources
+
+    class _Fake:
+        name = "fake_source"
+
+        def fetch(self, ref, *, scope, key):
+            if isinstance(fetched, Exception):
+                raise fetched
+            return fetched
+
+    secret_sources._reset_for_testing()
+    secret_sources.register_source(_Fake())
+    try:
+        root = _write_envelope(tmp_path, "boot_repo", data={"token": "ghp_stale_inline"})
+        path = root / "boot_repo.secret.json"
+        doc = json.loads(path.read_text())
+        doc["metadata"] = {"source": "fake_source", "source_ref": {"secret_id": "tap/acme/boot"}}
+        path.write_text(json.dumps(doc))
+        with pytest.raises(BootPointerError) as exc:
+            boot_pointer._resolve_token("boot_repo", root)
+        assert "ghp_stale_inline" not in str(exc.value) and "signed-request-detail" not in str(exc.value)
+    finally:
+        secret_sources._reset_for_testing()
