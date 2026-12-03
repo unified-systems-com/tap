@@ -20,18 +20,13 @@ class Migration(migrations.Migration):
         ("tap_grid", "0002_identity_lock"),
     ]
 
-    # The version step rewrites two catalog values, and says so for the upgrade harness
+    # The version step rewrites one catalog value, and says so for the upgrade harness
     # (req-boot-upgrade-parity-3). No batch row changes: the step is the identity.
     tap_transforms = (
         Transform(
             table="tap_entity_type",
             columns=("model_version",),
             reason="batch moves to model version 3 with the write_identity column (req-grift-yield rule 1, tap#1173)",
-        ),
-        Transform(
-            table="tap_natural_key_recipe",
-            columns=("synced_at",),
-            reason="applying a version re-runs the type's stored-key catch-up, which restamps its recipe row (tap#1173)",
         ),
     )
 

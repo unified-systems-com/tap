@@ -632,3 +632,42 @@ class TestCatchUpAndDrift:
         NaturalKeyRecipe.objects.filter(entity_type="panel").delete()
         sync_after_migrate(None, plan=[])
         assert Entity.objects.get(pk=panel.entity_id).natural_key == "after-migrate"
+
+
+@pytest.mark.django_db
+class TestAnUnchangedRecipeIsNotRestamped:
+    """A catch-up that finds a recipe as recorded writes nothing to its row. The version adapter
+    re-runs the catch-up in every version migration, and a wall-clock value written there makes two
+    upgrades of one database differ (req-boot-upgrade-parity; PR# 1571 - tap)."""
+
+    @staticmethod
+    def _row() -> tuple[str, Any]:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT fingerprint, synced_at FROM tap_natural_key_recipe WHERE entity_type = 'panel'")
+            row = cursor.fetchone()
+        assert row is not None
+        return row[0], row[1]
+
+    def test_a_second_pass_leaves_the_row_as_it_was(self) -> None:
+        resync_natural_keys("panel")
+        before = self._row()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tap_natural_key_recipe SET synced_at = %s WHERE entity_type = 'panel'",
+                [datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)],
+            )
+        resync_natural_keys("panel")
+        assert self._row() == (before[0], datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC))
+
+    def test_a_changed_recipe_is_recorded_and_stamped(self) -> None:
+        resync_natural_keys("panel")
+        fingerprint, _ = self._row()
+        old = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tap_natural_key_recipe SET fingerprint = 'stale', synced_at = %s WHERE entity_type = 'panel'",
+                [old],
+            )
+        resync_natural_keys("panel")
+        after = self._row()
+        assert after[0] == fingerprint and after[1] > old

@@ -157,11 +157,17 @@ def _rows_sql(connection: Any, model: Any, *, limit: int | None = None) -> str:
 
 
 def _record(connection: Any, entity_type: str, fingerprint: str) -> None:
+    """Record a type's recipe as in step. A recipe already recorded with this fingerprint is left
+    as it is, ``synced_at`` included: the row says when the recipe last changed, and a pass that
+    found it unchanged writes nothing. A migration that re-runs the catch-up for an unchanged
+    recipe (the version adapter does, for every version) therefore leaves no wall-clock value
+    behind, which two upgrades of one database would disagree on (req-boot-upgrade-parity)."""
     with connection.cursor() as cursor:
         cursor.execute(
-            "INSERT INTO tap_natural_key_recipe (entity_type, fingerprint, synced_at) "
+            "INSERT INTO tap_natural_key_recipe AS recipe (entity_type, fingerprint, synced_at) "
             "VALUES (%s, %s, now()) ON CONFLICT (entity_type) "
-            "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, synced_at = EXCLUDED.synced_at",
+            "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, synced_at = EXCLUDED.synced_at "
+            "WHERE recipe.fingerprint IS DISTINCT FROM EXCLUDED.fingerprint",
             [entity_type, fingerprint],
         )
 
