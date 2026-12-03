@@ -156,12 +156,16 @@ class RunReport:
         *,
         owner_slug: str = "",
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._owner_slug = owner_slug
         # Core persists the declaration on the run row when it is made (owner ruling 2026-12-01,
         # Q112a), so the mop-up's report for an abandoned run carries the scopes it can see and
         # late delivery evidence amends the real destination scope (req-tap-cares-run-report-12).
         self._on_declare = on_declare
+        # Progress leaves the worker as it changes (req-tap-cares-run-progress, owner rulings
+        # cares-config Q54): advisory, never the report's source, and never able to fail the run.
+        self._on_progress = on_progress
         self._declared: str = UNDECLARED
         self._scopes: dict[Scope, dict[str, Any]] = {}
         self._order: list[Scope] = []
@@ -194,6 +198,7 @@ class RunReport:
             # any seal: it is sanitized here as the report is at the seal (req-tap-cares-run-report-6).
             # The report keeps the scopes as declared, so reporting on them still matches.
             self._on_declare(sanitize([{"kind": s.kind, "key": s.key} for s in listed]))
+        self._publish_progress()
 
     def declare_no_scopes(self) -> None:
         """Say, on the record, that this run has no scopes (a different fact from saying nothing)."""
@@ -202,6 +207,7 @@ class RunReport:
         self._declared = DECLARED_NONE
         if self._on_declare is not None:
             self._on_declare([])
+        self._publish_progress()
 
     def scope_done(self, scope: Scope, status: str, *, reason: str = "", message: str = "") -> None:
         """Give one declared scope its terminal status; a scope not declared is refused."""
@@ -221,6 +227,7 @@ class RunReport:
         if message:
             entry["message"] = message
         self._scopes[scope] = entry
+        self._publish_progress()
 
     # -- diagnostics -------------------------------------------------------
 
@@ -265,6 +272,7 @@ class RunReport:
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ReportUsageError(f"count {label!r} must be a non-negative integer; got {value!r}")
         self._component_counts[label] = value
+        self._publish_progress()
 
     def extension(self, key: str, *, schema_version: str, data: Mapping[str, Any]) -> None:
         """Add a namespaced extension block; checked against its registered schema at the seal."""
@@ -289,6 +297,52 @@ class RunReport:
     @property
     def declared(self) -> str:
         return self._declared
+
+    # -- progress (req-tap-cares-run-progress) ------------------------------
+
+    def progress(self) -> dict[str, Any]:
+        """How far the run has got, as the report stands now: never the record, only a view of it.
+
+        `declared` is the number of declared scopes, 0 for a run that declared none, and None
+        before any declaration. `done` counts terminal scopes by status. `counts` are the
+        component's own counts so far. Sanitized as the report is at the seal.
+        """
+        from datetime import UTC, datetime
+
+        declared: int | None
+        if self._declared == DECLARED_SCOPES:
+            declared = len(self._order)
+        elif self._declared == DECLARED_NONE:
+            declared = 0
+        else:
+            declared = None
+        done = {status: 0 for status in SCOPE_STATUSES}
+        for entry in self._scopes.values():
+            done[entry["status"]] += 1
+        return cast(
+            "dict[str, Any]",
+            sanitize(
+                {
+                    "declared": declared,
+                    "done": done,
+                    "counts": dict(self._component_counts),
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+            ),
+        )
+
+    def _publish_progress(self) -> None:
+        """Hand the current progress to the hook; nothing it raises reaches the component."""
+        if self._on_progress is None:
+            return
+        try:
+            self._on_progress(self.progress())
+        except Exception as exc:  # noqa: BLE001 — progress is advisory and never fails a run
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "[d61f] run progress hook failed (%s); the run continues", type(exc).__name__
+            )
 
     def declared_scopes(self) -> list[Scope]:
         return list(self._order)

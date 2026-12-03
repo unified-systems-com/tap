@@ -47,7 +47,7 @@ Status messages and richer event records remain backlog (`req-tap-cares-collecto
 | req-tap-cares-collector-job-lifecycle | [CollectionJob Lifecycle Status](#collectionjob-lifecycle-status) | Implemented | Job status is the run convention's four states, `running`, `complete`, `failed`, `abandoned` (`req-tap-cares-run-collection-job`); the Django Tasks states are gone |
 | req-tap-cares-collector-version | [Collector Version On The Run](#collector-version-on-the-run) | Proposed | Each run records the installed build and the collector's own `COLLECTOR_VERSION`, a source hash and optional source versions; each batch it imports, and its lifecycle batch, carries a copy in `metadata.collector` |
 | req-tap-cares-collector-failure-mode | [Collector Failure Mode](#collector-failure-mode) | Proposed | Framework convention for how a collector signals failure; KSI and other collectors follow this protocol rather than re-specifying it; the run report adds a stated conclusion and per-scope status beside the raise (`req-tap-cares-run-conclusion`) |
-| req-tap-cares-collector-job-logs | [Collection Job Status Messages And Logs](#collection-job-status-messages-and-logs) | Backlog | Deferred richer in-process status/log/event stream; the open question is answered: the run report is the record, and any progress stream is advisory (`req-tap-cares-run-backlog`) |
+| req-tap-cares-collector-job-logs | [Collection Job Status Messages And Logs](#collection-job-status-messages-and-logs) | Backlog | Deferred richer in-process status/log/event stream; the open question is answered: the run report is the record, and progress in flight is advisory (`req-tap-cares-run-progress`) |
 | req-tap-cares-collector-strict-isolation | [Strict Collector Isolation](#strict-collector-isolation) | Backlog | Future stronger isolation for untrusted or high-risk collector execution |
 | req-tap-cares-collector-runtime-helpers | [Shared Collector Runtime Helpers](#shared-collector-runtime-helpers) | Backlog | Standard helper modules (git, http, archive, …) collectors can compose from |
 
@@ -1467,7 +1467,7 @@ RID: `req-tap-cares-collector-job-logs`
 
 Status: `Backlog`
 
-> **Answered (owner ruling 2026-11-30, Q101).** The durable record of how a run went is the run report (`req-tap-cares-run-report`). A progress stream, if built, is advisory and never its source (`req-tap-cares-run-backlog`).
+> **Answered (owner ruling 2026-11-30, Q101).** The durable record of how a run went is the run report (`req-tap-cares-run-report`). Progress in flight is advisory and never its source (`req-tap-cares-run-progress`, built 2026-12-03).
 
 Richer in-process job status messages, logs, warnings, and incremental progress events are deferred.
 

@@ -35,6 +35,7 @@ from django.apps import apps
 from django.db import transaction
 from django.tasks import task
 
+from tap_cares import run_progress
 from tap_cares.run_report import abandoned_report
 from tap_cares.runs import (
     FAILURE_ABANDONED,
@@ -189,6 +190,7 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
             )
         if not result.success:
             raise RuntimeError(f"mop-up of {run_id} failed: {[(e.code, e.message) for e in result.errors]}")
+    run_progress.clear(str(run_id))
     logger.error("[7d1c] mop-up: %s %s abandoned (%s): %s", _label(model), run_id, failure_kind, why)
     return True
 

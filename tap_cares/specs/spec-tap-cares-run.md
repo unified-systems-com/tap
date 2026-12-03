@@ -40,7 +40,8 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-diagnostics | [Counts And Diagnostics](#counts-and-diagnostics) | In Development | Authoritative counts by level and message code; diagnostics as the unified message object, kept as a capped sample with a truncation marker; the cap is set from measured runs with the owner's approval |
 | req-tap-cares-run-extensions | [Plugin Report Extensions](#plugin-report-extensions) | In Development | A plugin extends the report with namespaced blocks (`<plugin_slug>.<name>`), each with its own `schema_version` and a registered pinned schema; plugins invent no run status fields of their own |
 | req-tap-cares-run-report-pointers | [What The Report Points To](#what-the-report-points-to) | In Development | The completeness statement stays on the lifecycle batch, produced batches stay `PRODUCED_BATCH` edges, provenance stays on the owner job; the report points at them and copies none |
-| req-tap-cares-run-backlog | [Deferred Run Work](#deferred-run-work) | Backlog | Cooperative stop signal, retention of failed and abandoned runs, a non-authoritative progress stream |
+| req-tap-cares-run-progress | [Progress In Flight](#progress-in-flight) | In Development | Scope completions and counts are published as they happen to TAP's cache, keyed by run id; advisory, never the report's source, never on the run row, and never able to fail a run |
+| req-tap-cares-run-backlog | [Deferred Run Work](#deferred-run-work) | Backlog | Cooperative stop signal, retention of failed and abandoned runs |
 
 ## Plugin-Declared Run Nodes
 ----
@@ -580,6 +581,46 @@ The report copies no fact that already has a home. It points:
 | req-tap-cares-run-report-pointers-1 | Completeness Not Copied | Implemented | No report field holds any of the six completeness attributes; `pointers.completeness` is `recorded` exactly when `completeness_of(lifecycle batch)` returns a statement. | |
 | req-tap-cares-run-report-pointers-2 | Refusal Visible | Implemented | A run whose completeness statement is refused closes with `pointers.completeness = not_recorded` and the refusal's error code, and the refusal still never fails the run. | Keeps the best-effort rule of `req-grid-reconcile-evidence`. |
 
+## Progress In Flight
+
+RID: `req-tap-cares-run-progress`
+
+Status: `In Development`
+
+A run reports through its context while it runs (`req-tap-cares-run-report-2`): it declares its scopes, gives each one a terminal status, and sets counts. The report is written once, at the seal. Until then a page sees `running` and the declared scopes (`req-tap-cares-run-report-5`), and nothing else. This requirement publishes the rest of the run's progress as it happens, so a page can say how far a running run has got. Promoted from `req-tap-cares-run-backlog` by owner rulings 2026-12-02 (cares-config Q54, tap#1504).
+
+What is published. `RunReport` takes an `on_progress` hook beside `on_declare`. On every `declare_scopes`, `declare_no_scopes`, `scope_done` and `count` call it hands the hook one snapshot of the report as it stands:
+
+| Field | Meaning |
+| --- | --- |
+| `declared` | The number of declared scopes; `0` for a run that declared none; `null` before any declaration |
+| `done` | Terminal scopes so far, by status (`complete`, `partial`, `failed`, `not_attempted`) |
+| `counts` | The component's own counts so far (`req-tap-cares-run-diagnostics-4`) |
+| `updated_at` | When the snapshot was taken (UTC) |
+
+The snapshot is sanitized as the report is at the seal (`req-tap-cares-run-report-6`). Diagnostics are not published: the sealed report carries them.
+
+Where it goes. Core wires the hook for every collector run and every emission to `tap_cares.run_progress`, which stores the snapshot in TAP's default cache (Django's DatabaseCache, table `tap_cache`), keyed by run id (Q54b: no migration). It publishes on every call, with no batching interval (Q54c); any rate is chosen only after measuring the largest real run, and is an owner decision.
+
+What it is not.
+
+- **Never the record.** Progress is never the report's source and is never written to the run row: heartbeat-style writes would contend with the close's conditional write (Kubernetes moved node heartbeats off `NodeStatus` updates to separate `Lease` objects for exactly this load, KEP-589). A reader that wants to know how a run went reads the sealed report.
+- **Never a failure.** A hook or cache error is logged and swallowed. It never reaches the component and never changes the run's status, conclusion or report.
+- **No expiry of its own.** The entry is stored without a timeout and cleared when the run closes, by the run or by the mop-up. A reader shows progress only while the run's row is `running`, so an entry that outlives its run is never shown; the cache's own cull removes it.
+
+Plugins change nothing: every collector and emitter already calls `scope_done` and `count` as it works. Progress finer than a scope (for example "page 40 of an unknown number") would need a new report call that plugins adopt, and is out of scope.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-run-progress-1 | Published As It Happens | Implemented | Each `declare_scopes`, `declare_no_scopes`, `scope_done` and `count` call hands `on_progress` a snapshot with `declared`, `done` by status, `counts` and `updated_at`, sanitized. | |
+| req-tap-cares-run-progress-2 | Wired For Every Run | Implemented | Collector runs and emissions pass `run_progress.publisher(<run id>)` as the hook, so the snapshot lands in the default cache under the run id. | |
+| req-tap-cares-run-progress-3 | Never Fails A Run | Implemented | A hook that raises, or a cache that refuses a write, read or delete, is logged and never reaches the component or the run's outcome. | |
+| req-tap-cares-run-progress-4 | Never Contradicts The Report | Implemented | A snapshot's `done` and `counts` are always a prefix of what the sealed report holds; a run killed mid-way leaves progress consistent with what it had reported. | |
+| req-tap-cares-run-progress-5 | Cleared At The Close | Implemented | The entry is deleted when the run's conditional close writes, whether by the run or by the mop-up, and is stored with no timeout of its own. | |
+| req-tap-cares-run-progress-6 | Shown Only While Running | Planned | A reader shows progress only for a run whose row is `running`, and falls back to `running` alone when there is no entry. | The Administrivia run pages; a plugin change. |
+
 ## Deferred Run Work
 ----
 RID: `req-tap-cares-run-backlog`
@@ -589,7 +630,6 @@ Status: `Backlog`
 - **A cooperative stop signal**, so that a running run can be told to close itself on worker shutdown rather than waiting for the mop-up.
 - **Retention** of `failed` and `abandoned` runs and their partial results. Until it is decided, every row is kept.
 - **A compatibility declaration for clean-up across code versions**, and any authorization for a newer build to clean up after an older one. Until then a code change refuses the clean-up (`req-tap-cares-run-abort-cleanup`). Temporal worker versioning is the reference for the larger problem.
-- **A progress stream** for runs in flight (pages fetched, scopes finished so far). If it is built it is advisory only: it is never the source of the report, it is not written to the run row (Kubernetes moved node heartbeats off `NodeStatus` updates to separate `Lease` objects for the write load, KEP-589; `NodeCondition.lastHeartbeatTime` itself remains), and a reader that wants to know how a run went reads the report. This replaces the open question in `req-tap-cares-collector-job-logs`.
 
 `CollectionJob` adopting the convention moved out of this list into its own requirement (`req-tap-cares-run-collection-job`) by owner ruling 2026-11-30 (Q101b).
 

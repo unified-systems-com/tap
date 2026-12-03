@@ -57,6 +57,7 @@ from tap_cares.models import (
     Collector,
 )
 from tap_cares.registry import get_collector
+from tap_cares import run_progress
 from tap_cares.run_context import CollectionContext
 from tap_cares.run_report import (
     RunReport,
@@ -165,6 +166,7 @@ def _close_job(
                 **fields,
             },
         )
+    run_progress.clear(job_entity_id)
     return True
 
 
@@ -909,6 +911,7 @@ def _run_collection_job(
         collector_class=cls,
         registry_key=collector.collector_registry,
         on_declare=_persist_declaration(collection_job_entity_id),
+        on_progress=run_progress.publisher(collection_job_entity_id),
     )
     run_failure: str | None = None
     raised_kind = ""
