@@ -288,18 +288,27 @@ fi  # not a product image
 # get installed.
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     echo "==> Syncing Python dependencies (uv sync --all-packages)..."
-    # A failure that was name resolution says so (Issue# 1543 - tap): a slow resolver, often a
-    # VPN's, answers single lookups and fails uv's parallel ones, so the bare uv error reads as a
-    # packaging fault and a one-lookup network check passes.
+    # Offline first, from the uv cache (the image seed, or what the last good boot left), and online
+    # only if the cache can't satisfy it, so a restart with nothing changed needs no name resolution
+    # (Issue# 1543 - tap). A failure that was name resolution says so: a slow resolver, often a VPN's,
+    # answers single lookups and fails uv's parallel ones, so the bare uv error reads as a packaging
+    # fault and a one-lookup network check passes.
     _tap_sync_err="$(mktemp)"
-    if uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
+    if uv sync --all-packages --offline 2>"${_tap_sync_err}"; then
+        _tap_sync_rc=0
+    else
+        echo "==> uv sync could not complete from the local cache ($(tail -n 1 "${_tap_sync_err}")); syncing online..."
+        if uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
+    fi
     cat "${_tap_sync_err}" >&2
     if [[ "${_tap_sync_rc}" -ne 0 ]]; then
         if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then
-            emit_abort uv-sync "name resolution failed; a slow resolver (often a VPN's) can answer single lookups and still fail uv's parallel ones — boot once with the VPN off, or pin pypi.org, files.pythonhosted.org and github.com with --add-host (Issue# 1543 - tap)"
+            _tap_sync_why="name resolution failed; a slow resolver (often a VPN's) can answer single lookups and still fail uv's parallel ones — boot once with the VPN off, or pin pypi.org, files.pythonhosted.org and github.com with --add-host (Issue# 1543 - tap)"
         else
-            emit_abort uv-sync "uv sync --all-packages failed (see above)"
+            _tap_sync_why="uv sync --all-packages failed (see above)"
         fi
+        rm -f "${_tap_sync_err}"
+        emit_abort uv-sync "${_tap_sync_why}"
         exit 1
     fi
     rm -f "${_tap_sync_err}"

@@ -775,6 +775,18 @@ def test_a_cold_cache_falls_back_to_the_network(monkeypatch: pytest.MonkeyPatch)
     assert ran[1] == [a for a in ran[0] if a != "--offline"]
 
 
+def test_the_offline_error_is_kept_when_falling_back(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed offline attempt is not always a cache miss, so its own error reaches the log."""
+    _record_installs(monkeypatch, [_Result(1, "error: build hook raised ValueError"), _Result(0)])
+
+    with caplog.at_level(logging.INFO, logger="tap.preboot"):
+        preboot._install_plugins([_editable_entry()], "someprofile")
+
+    assert "build hook raised ValueError" in caplog.text and "installing online" in caplog.text
+
+
 def test_a_wheelhouse_install_runs_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """A wheelhouse install is already offline (--no-index); it gets no second attempt."""
     ran: list[list[str]] = []

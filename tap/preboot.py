@@ -664,7 +664,8 @@ def _install_offline_first(slug: str, args: list[str], cred: GitCredential | Non
     source and build backend in uv's cache, so the offline attempt needs no name resolution
     at all, and a restart survives a network that cannot serve uv's parallel lookups
     (Issue# 1543 - tap). A cold cache fails the offline attempt fast, and the install then
-    runs online exactly as before. A wheelhouse install is already offline (``--no-index``).
+    runs online exactly as before; the offline error is logged, since a failing build hook looks the
+    same to this code as a cache miss. A wheelhouse install is already offline (``--no-index``).
     """
     if "--no-index" in args:
         return _run_install(args, cred)
@@ -672,7 +673,14 @@ def _install_offline_first(slug: str, args: list[str], cred: GitCredential | Non
     if offline.returncode == 0:
         logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", _one_log_line(slug))
         return offline
-    logger.info("[5f0a] pre-boot install: '%s' is not in the local cache; installing online", _one_log_line(slug))
+    # Not every offline failure is a cache miss (a build hook can fail too), so the first error is
+    # kept in the log rather than reported as one.
+    lines = offline.stderr.strip().splitlines()
+    logger.info(
+        "[5f0a] pre-boot install: '%s' did not complete offline (%s); installing online",
+        _one_log_line(slug),
+        _one_log_line(lines[-1] if lines else f"exit {offline.returncode}"),
+    )
     return _run_install(args, cred)
 
 
