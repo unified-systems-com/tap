@@ -934,7 +934,7 @@ Every batch a collector submits MUST carry a meaningful, collector-set `name` an
 def submit_grift(self, document) -> GriftImportResult:
     result = grift_import(document, ...)
     self._produced_batches.extend(
-        (b.batch_entity_id, "imported") for b in result.imported_batches
+        (b.batch_entity_id, "imported") for b in result.imported_batches if b.landed
     )
     self._produced_batches.extend(
         (b.batch_entity_id, "skipped") for b in result.skipped_batches
@@ -948,10 +948,16 @@ def submit_grift(self, document) -> GriftImportResult:
 
 GRIFT validates and applies each batch **atomically**: one hard error
 anywhere in a batch (a duplicate `entity_id`, a schema violation) rejects
-the *entire* batch — nothing in it lands. A rejected batch appears in
-**neither** `result.imported_batches` **nor** `result.skipped_batches`;
-it exists only as entries in `result.errors`
-(`result.counts.batches_imported == 0`). Because the accumulator above
+the *entire* batch — nothing in it lands. A batch rejected before it runs
+appears in **neither** `result.imported_batches` **nor**
+`result.skipped_batches`; it exists only as entries in `result.errors`
+(`result.counts.batches_imported == 0`). A batch rejected *while it runs*
+(a write that fails and rolls back, or a `--sweep-strict` abort) keeps an
+entry in `result.imported_batches` for reporting, with `landed` false.
+Only a batch that landed is claimed as `imported`: nothing of a rolled-back
+batch exists to link to (`req-tap-cares-collector-grift-import-13`; a
+tenable run on 2026-12-03 recorded both `GRIFT_BATCH_REJECTED` and a
+`PRODUCED_BATCH_LINK_FAILED` claiming its rolled-back batch as imported). Because the accumulator above
 only mirrors imported/skipped, a rejected batch is otherwise *invisible*
 to the collector: zero produced batches, zero collector errors, a run
 that reports success — silent total data loss. This was a real defect
@@ -1034,6 +1040,7 @@ Future strict isolation may replace the in-process call with a TAP API result-su
 | req-tap-cares-collector-grift-import-9 | Abort On Rejection By Default | In Development | `submit_grift(..., on_rejection="abort")` is the default: a non-empty `result.errors` ⇒ `record_error("GRIFT_BATCH_REJECTED", …)` + `raise GriftRejectedError`. The defining collector operation is safe by default; no per-collector guard required. | Supersedes the interim AGENTS rule + the aws_core per-collector guard. |
 | req-tap-cares-collector-grift-import-10 | Explicit Partial-Success Opt-Out | In Development | `on_rejection="return"` returns the `GriftImportResult` unraised for multi-batch collectors that own `result.errors` and want partial-success. The unsafe path is opt-in, never the default. | GRIFT rejects per batch, so multi-batch docs can partially succeed. |
 | req-tap-cares-collector-grift-import-11 | Uniform Base-Owned Error Contract | In Development | The structured error (code `GRIFT_BATCH_REJECTED`, `message_data` shape, base-class log-site token) and `GriftRejectedError` live on `CollectorBase`, identical for every collector. The task body's existing failure-mode handling turns the raise into the standard `FAILED` patch. | One source of truth vs. N drifting copies. |
+| req-tap-cares-collector-grift-import-13 | Only Landed Batches Are Claimed | Implemented | `submit_grift` claims `imported` only for a batch whose `landed` is true (`GriftImportedBatch.landed`, the same test the import's own `batches_imported` count uses). A batch the import executed and rolled back is never claimed, so the close never tries to link it and the report never calls it imported. Its skip events, which rolled back with it, are not reported either. | tenable job 28, 2026-12-03. |
 | req-tap-cares-collector-grift-import-12 | Eyes-Open Existing-Collector Rollout | In Development | When the `abort` default lands, every existing collector (notably KSI, `req-tap-cares-collector-packaging`) is run once; any newly-red run was already silently rejecting and is reconciled deliberately, not treated as a regression. | Surfacing latent silent data loss is the goal. |
 
 ## CollectionJob Model

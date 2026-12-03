@@ -147,12 +147,17 @@ class CollectionContext(RunContext):
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
             )
 
-        self.produced_batches.extend((str(b.batch_entity_id), "imported") for b in result.imported_batches)
+        # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an
+        # entry in `imported_batches` for reporting, but nothing of it exists to link to
+        # (req-tap-cares-collector-grift-import-5; tenable job 28, 2026-12-03).
+        self.produced_batches.extend(
+            (str(b.batch_entity_id), "imported") for b in result.imported_batches if b.landed
+        )
         self.produced_batches.extend((str(b.batch_entity_id), "skipped") for b in result.skipped_batches)
 
         # Edges a permissive import declined to write: each is a `skip` BatchEvent of its batch, and the
         # report names them by event id (req-grid-import-grift-edge-endpoints-8).
-        skips = [skip for b in result.imported_batches for skip in b.skips]
+        skips = [skip for b in result.imported_batches if b.landed for skip in b.skips]
         if skips:
             self.report.core(
                 "warn",

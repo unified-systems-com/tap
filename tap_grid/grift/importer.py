@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/6b384edfbc2d (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/cbfd2e58f38f (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -153,7 +153,12 @@ class GriftUpsertedEntity:
 
 @dataclass
 class GriftImportedBatch:
-    """Per-batch summary for a successfully imported batch."""
+    """Per-batch summary for every batch the import executed, whether or not it landed.
+
+    A batch that failed during execution (rolled back) or aborted under --sweep-strict keeps its
+    entry here for reporting; `landed` says which batches actually committed. Count and claim only
+    the ones that landed (req-grid-import-grift-landed).
+    """
 
     batch_entity_id: str
     path: str
@@ -193,6 +198,11 @@ class GriftImportedBatch:
     # batch that failed: its events rolled back with it.
     authority: list[dict[str, Any]] = None  # type: ignore[assignment]
     edges_proposed: int = 0
+
+    @property
+    def landed(self) -> bool:
+        """Whether this batch committed: it executed with no error and was not a sweep-strict abort."""
+        return not self.sweep_strict_aborted and self.errors_count == 0
 
     def __post_init__(self):
         if self.resolved_refs is None:
@@ -5814,7 +5824,7 @@ def _grift_import_parsed(
     # Batches that executed successfully. A force re-import that aborted via
     # --sweep-strict is counted as a failure (nothing landed) but still has
     # an entry in imported_batches for reporting.
-    successfully_imported = [b for b in imported_batches if not b.sweep_strict_aborted and b.errors_count == 0]
+    successfully_imported = [b for b in imported_batches if b.landed]
 
     counts = GriftCounts(
         batches_imported=len(successfully_imported),
