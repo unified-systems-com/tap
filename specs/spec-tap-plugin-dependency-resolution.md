@@ -34,7 +34,7 @@ The throughline is TAP's standing discipline: lean on the ecosystem tool (uv) fo
 | req-tap-plugin-depres-bootemit | [Boot Record Emits uv Config](#boot-record-emits-uv-config) | Proposed | Boot record carries index list + routing + credential bindings; narrows to policy + order |
 | req-tap-plugin-depres-lock | [uv.lock As BOM](#uvlock-as-bom) | Proposed | The resolved lockfile is the pinned, integrity-verified known-good-set |
 | req-tap-plugin-depres-keyring | [Keyring-Subprocess Materialization](#keyring-subprocess-materialization) | Proposed | `--keyring-provider subprocess` → a first-party `runtime_secrets`-backed keyring backend in core |
-| req-tap-plugin-depres-sources | [Pluggable Secret Sources](#pluggable-secret-sources) | Proposed | `tap.secret_sources` entry-point registry; disk in core, cloud via a slim `aws_secrets_source` distro (Decision A). **Being implemented now**, CI-driven (`req-dev-validation-product-line-lanes`) |
+| req-tap-plugin-depres-sources | [Pluggable Secret Sources](#pluggable-secret-sources) | Partially Implemented | `tap.secret_sources` entry-point registry; disk in core, cloud via a slim `aws_secrets_source` distro (Decision A). **Being implemented now**, CI-driven (`req-dev-validation-product-line-lanes`) **Built (2026-12-02 sync):** the seam (`tap/secret_sources.py`, allow-list, in-memory resolution via `tap/runtime_secrets.py`) and the `aws_secrets_manager` provider (`tap-build-dependencies/aws_secrets_source`). |
 | req-tap-plugin-depres-bootstrap | [Two-Phase Bootstrap Ordering](#two-phase-bootstrap-ordering) | Proposed | Source-provider distros are bootstrap-tier; ambient cloud IAM for the store. First slice **preinstalls** the provider (Decision B); general two-phase engine deferred |
 | req-tap-plugin-depres-trust | [Trust Boundary & Gated Registration](#trust-boundary--gated-registration) | Proposed | keyring backend core-only; source registration allow-listed (`{aws_secrets_source}`); a secret resolves only via its named source |
 | req-tap-plugin-depres-registry-flaws | [Scoped-Registry FLAW Integration](#scoped-registry-flaw-integration) | Open | Collisions / blocked overwrites in the routing + source registries emit FLAW-tagged, severity-appropriate signals — **deferred to a separate design discussion** |
@@ -191,7 +191,7 @@ uv (0.11) integrates with credentials only via `--keyring-provider subprocess`, 
 ----
 RID: `req-tap-plugin-depres-sources`
 
-Status: `Proposed`
+Status: `Partially Implemented`
 
 `runtime_secrets` is disk-only today. This requirement adds a **source-provider seam** so a secret's config names its *source*, and the resolver dispatches to a registered provider — **disk in core, cloud stores contributed by plugins**. Providers are discovered via a new `tap.secret_sources` entry-point group, read from distribution metadata the same **settings-free at preboot** way `discover_entry_points()` reads `tap.plugins` — so a source is available at install/resolve time, before the Django app registry boots.
 
@@ -229,13 +229,13 @@ Settled while pulling this seam forward to serve the AWS CodeBuild CI lanes (`sp
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-plugin-depres-sources-1 | Source seam | Proposed | A secret declares its source via `metadata.source`; `runtime_secrets` dispatches to a registered provider (absent ⇒ disk). | Disk is the built-in; manifest stays disk-resident. |
-| req-tap-plugin-depres-sources-2 | Entry-point discovery | Proposed | Sources are discovered from `tap.secret_sources` distribution metadata, settings-free at preboot. | Mirrors `discover_entry_points()`. |
+| req-tap-plugin-depres-sources-1 | Source seam | Implemented | A secret declares its source via `metadata.source`; `runtime_secrets` dispatches to a registered provider (absent ⇒ disk). | Disk is the built-in; manifest stays disk-resident. |
+| req-tap-plugin-depres-sources-2 | Entry-point discovery | Implemented | Sources are discovered from `tap.secret_sources` distribution metadata, settings-free at preboot. | Mirrors `discover_entry_points()`. |
 | req-tap-plugin-depres-sources-3 | Cloud sources are plugin-contributed | Proposed | A slim, dedicated `aws_secrets_source` distribution ships the AWS Secrets Manager source (boto3); core carries no cloud SDK. | **Decision A** — not `aws_core`; bootstrap-tier, source-only (no `tap.plugins`). |
-| req-tap-plugin-depres-sources-4 | Missing source fails loud | Proposed | A secret naming an unregistered source raises, never silently degrades. | |
+| req-tap-plugin-depres-sources-4 | Missing source fails loud | Implemented | A secret naming an unregistered source raises, never silently degrades. | |
 | req-tap-plugin-depres-sources-5 | Seam is general | Proposed | The source seam serves all `runtime_secrets` consumers, not just keyring; `~/tap-secrets` becomes the disk source; the manifest stays TAP-owned while only the value moves; migration is per-secret. | Deliberately general by design. |
 | req-tap-plugin-depres-sources-6 | Read-only in v0 | Proposed | `runtime_secrets` resolves values from a source; it does not create or rotate them. A write path is out of scope for v0. | Rotation stays in the store / IaC. |
-| req-tap-plugin-depres-sources-7 | Routing in envelope metadata | Proposed | Routing is `metadata.source` + `metadata.source_ref`; `data` stays required (inline for disk, `{}` + provider-returned for a source). | No change to required fields or the guards. |
+| req-tap-plugin-depres-sources-7 | Routing in envelope metadata | Implemented | Routing is `metadata.source` + `metadata.source_ref`; `data` stays required (inline for disk, `{}` + provider-returned for a source). | No change to required fields or the guards. |
 
 ### Two-Phase Bootstrap Ordering
 ----

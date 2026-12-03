@@ -91,6 +91,7 @@ def _ptr(repo: Path, record: str | None) -> boot_pointer.Pointer:
     return parse_pointer(f"git+file://{repo}@v0.1.0{frag}")
 
 
+@pytest.mark.spec("req-boot-bootstrap-stage0-1")
 def test_stage0_fetches_named_record(tmp_path: Path) -> None:
     play = b'{"version": 1, "flavor": "playground"}'
     soak = b'{"version": 1, "flavor": "soak"}'
@@ -118,6 +119,7 @@ def test_stage0_no_default_fails_closed(tmp_path: Path) -> None:
     assert "no default record" in str(exc.value)
 
 
+@pytest.mark.spec("req-boot-bootstrap-stage0-1")
 def test_stage0_integrity_mismatch_fails_closed(tmp_path: Path) -> None:
     """If the artifact's declared sha256 disagrees with the record content, fail closed."""
     repo = _make_git_artifact(tmp_path, "foo", {"soak": b'{"a":1}'})

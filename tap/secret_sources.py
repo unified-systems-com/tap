@@ -149,6 +149,10 @@ def resolve_sourced_data(source_name: str, ref: Mapping[str, Any], *, scope: str
     ``metadata.source_ref``. A provider ``fetch`` failure is re-raised as
     ``SecretSourceError`` with the secret's ``scope``/``key`` for diagnostics (the value
     itself is never included).
+
+    TAP-IMPLEMENTS: req-tap-plugin-depres-sources@7b613bc969f5/1d84bfc3f964 (derivation) — the one
+        dispatch from an envelope's `metadata.source` to a registered provider; the value is
+        returned in memory only and never written or logged.
     """
     _discover()
     provider = _REGISTRY.get(source_name)

@@ -149,12 +149,12 @@ them rather than invent.
 | req-boot-bootstrap-command | [Single-Command Boot](#single-command-boot) | Proposed | `tap boot --from <pointer>` fetches + stages + boots; `--from` subsumes `--boot-file` (local path, or remote `pkg@ver#record`) |
 | req-boot-bootstrap-records-in-package | [Records Ride The Artifact](#records-ride-the-artifact) | Proposed | Boot records live at `tap_plugin/<slug>/boot/<name>.boot.json` as package data; shippable records in-package, harness profiles stay repo-local; supersedes the location of `req-tap-plugin-arch-layout-6` |
 | req-boot-bootstrap-samsite-rehome | [Samsite Profile Re-Home](#samsite-profile-re-home) | Implemented | **Executed 2026-08-09 (unified session).** The record ships in `tap-plugin-samsite` (`tap_plugin/samsite/boot/samsite.boot.json`, enumerated with its sha256; doc-rot description rewritten; `required_secrets` rides the record; gate coverage re-homed into the plugin's shipped suite), the core copy is deleted, spawn examples and docs point at the pointer, and the CodeBuild samsite lane stage-0 pointer-fetches the record |
-| req-boot-bootstrap-pointer-grammar | [Pointer Grammar](#pointer-grammar) | Proposed | `<source-ref>#<record>[@<digest>]` (Nix-flake fragment + OCI reference); three orthogonal axes — carrier version (`@ver`/`@+ver`), record selector (`#record`), record digest (`@algo:hex`, a fail-closed guard); simple cells built, ranges + digest reserved |
+| req-boot-bootstrap-pointer-grammar | [Pointer Grammar](#pointer-grammar) | Partially Implemented | `<source-ref>#<record>[@<digest>]` (Nix-flake fragment + OCI reference); three orthogonal axes — carrier version (`@ver`/`@+ver`), record selector (`#record`), record digest (`@algo:hex`, a fail-closed guard); simple cells built, ranges + digest reserved **Built (2026-12-02 sync):** `tap/boot_pointer.py` `parse_pointer` parses the grammar; the simple cells resolve; the pointer-side digest guard and ranges are parsed but refused as reserved. |
 | req-boot-bootstrap-default-record | [Default Record Is Explicit](#default-record-is-explicit) | Proposed | No `#` → `boot/default.boot.json` if present, else loud error naming available records; never "first"/"latest" |
 | req-boot-bootstrap-ci-record | [The CI Record](#the-ci-record) | In Development | **`ci` is the second reserved record name.** A plugin's test stack is a record it SHIPS (`boot/ci.boot.json`, hashed + wheel-borne), not a repo-root file outside the integrity guard; contractually closed over `depends_on` + self, offline, credential-free; the consumer flips self to editable |
 | req-boot-bootstrap-record-version | [Record Integrity + Version](#record-integrity--version) | Proposed | **Near-term build.** Record carries **no version of its own** (version = the plugin's, single-sourced — dissolves the stamp-circularity); integrity = a content `sha256` in the **referrer** (`tap-plugin.toml`), never in the record; non-circular guard; install entries pin *or* float; `targets_major` compat + monotonic counter explicitly reserved/rejected |
 | req-boot-bootstrap-install-commit-pin | [Commit-Pinned Install Entries](#commit-pinned-install-entries) | Partially Implemented | Git install entries pin `rev` (tag) + `commit` (40-hex); pre-boot **installs the commit**, so a re-pointed tag (the tj-actions attack shape) cannot change what boots, and reports tag drift / an unpinned entry as security Flaws without blocking boot (tap#512, epic tap#493). An in-package record's **self** entry is exempt from carrying `commit` (never from its shape): a record in tag vX cannot contain the commit vX will name (Q62, tap#199). Remaining: adopt tooling writes the pair (tap#513), plugin in-package records (per-repo sub-issues), `commit` required (tap#514) |
-| req-boot-bootstrap-stage0 | [Stage-0 Fetch Without Import](#stage-0-fetch-without-import) | Proposed | Extract only `boot/<record>.boot.json` from the artifact without installing/importing the package; the record self-references its own plugin (app-of-apps) |
+| req-boot-bootstrap-stage0 | [Stage-0 Fetch Without Import](#stage-0-fetch-without-import) | Partially Implemented | Extract only `boot/<record>.boot.json` from the artifact without installing/importing the package; the record self-references its own plugin (app-of-apps) **Built (2026-12-02 sync):** the git arm (`stage0_fetch`: blobless depth-1 clone, record-only, manifest-sha256 check) and the local-path arm, run on the host by `spawn-session --from`; index and wheelhouse arms reserved; not yet run inside pre-boot. |
 | req-boot-bootstrap-discovery | [Record Discovery](#record-discovery) | Proposed | `tap-plugin.toml` enumerates records (name + description + content `sha256`; no per-record version); `tap boot --list <pointer>` and spawn tab-completion read it; a CI guard reconciles the toml against `boot/*.boot.json` |
 | req-boot-bootstrap-signing | [Supply-Chain Integrity Ladder](#supply-chain-integrity-ladder) | Proposed | **Backlog, surfaced sooner-than-usual.** Hash (near-term) → Sigstore keyless attestation → TUF channel security; verify primitives are a `tap/`-level helper (`sigstore` uv-installed), NOT the `sigstore_core` plugin; trigger = first non-George user |
 
@@ -291,7 +291,7 @@ The motivating example finally executes its own spec: `boot/samsite.boot.json` m
 ----
 RID: `req-boot-bootstrap-pointer-grammar`
 
-Status: `Proposed`
+Status: `Partially Implemented`
 
 A single-line pointer names package + version + record.
 
@@ -631,7 +631,7 @@ never matched, so every boot re-resolved the tag (tap#493).
 ----
 RID: `req-boot-bootstrap-stage0`
 
-Status: `Proposed`
+Status: `Partially Implemented`
 
 Stage-0 extracts only the boot record from the artifact, without installing or importing the
 package.
@@ -682,7 +682,7 @@ and it governs exactly one thing — *validation depth* — not the credential m
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-boot-bootstrap-stage0-1 | Extract Not Install | Proposed | Stage-0 reads `boot/<record>.boot.json` out of the artifact without installing/importing the package. | |
+| req-boot-bootstrap-stage0-1 | Extract Not Install | Implemented | Stage-0 reads `boot/<record>.boot.json` out of the artifact without installing/importing the package. | |
 | req-boot-bootstrap-stage0-2 | Settings-Free + Abort-Safe | Proposed | Stage-0 stays Django-free and runs before `migrate`; a bad pointer aborts with the DB untouched. | Extends `req-boot-preboot-4` |
 | req-boot-bootstrap-stage0-3 | Self-Reference | Proposed | The staged record names its own plugin in `install`, so the bootstrap plugin is properly installed in the normal stage (app-of-apps). | The self entry names the record's own release tag in `rev` and is exempt from `commit` (`req-boot-bootstrap-install-commit-pin`, Q62). |
 | req-boot-bootstrap-stage0-4 | Shared Credential Mechanism | Implemented | The `GIT_ASKPASS` handoff and git runner come from the stdlib-only `tap/git_invocation.py` leaf, shared with the install system — never a second copy. The leaf's stdlib-only property is asserted by test (host tools run under bare `python3`). | Closes code-clone sweep S1. |
