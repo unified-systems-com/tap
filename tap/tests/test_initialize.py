@@ -14,6 +14,7 @@ import shlex
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -526,23 +527,36 @@ def test_an_undeclared_link_mode_stops_run_before_anything_is_minted(
     assert store.read() is None, "no identity minted"
 
 
-@pytest.mark.spec("req-tap-bake-initializer-10")
-@pytest.mark.parametrize("settled", ["owner", "none"])
-def test_switching_to_print_after_the_first_admin_is_settled_issues_no_link(
-    settled: str, store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", settled)
-    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
-    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
-    calls: list[str] = []
+def _recorder(calls: list[str]) -> Callable[[list[str]], int]:
+    """A runner that records each manage.py subcommand and succeeds."""
 
     def runner(argv: list[str]) -> int:
         calls.append(argv[2])
         return 0
 
-    initialize.finish(store, initialize.Target(URL), runner=runner)
+    return runner
+
+
+def _settle_under(
+    mode: str, store: initialize.StateStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    """Activate and finish once under `mode` with a named owner; return the runner's call log."""
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", mode)
+    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    calls: list[str] = []
+    initialize.finish(store, initialize.Target(URL), runner=_recorder(calls))
+    return calls
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+@pytest.mark.parametrize("settled", ["owner", "none"])
+def test_switching_to_print_after_the_first_admin_is_settled_issues_no_link(
+    settled: str, store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _settle_under(settled, store, tmp_path, monkeypatch)
     monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "print")
-    initialize.finish(store, initialize.Target(URL), runner=runner)
+    initialize.finish(store, initialize.Target(URL), runner=_recorder(calls))
     assert calls == ["boot", "boot"], "a later print declaration never mints on restart"
     identity = store.read()
     assert identity is not None and identity["first_login"] == settled
@@ -552,16 +566,7 @@ def test_switching_to_print_after_the_first_admin_is_settled_issues_no_link(
 def test_owner_is_revalidated_on_every_start(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "owner")
-    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
-    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
-    calls: list[str] = []
-
-    def runner(argv: list[str]) -> int:
-        calls.append(argv[2])
-        return 0
-
-    initialize.finish(store, initialize.Target(URL), runner=runner)
+    _settle_under("owner", store, tmp_path, monkeypatch)
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", "")
     with pytest.raises(initialize.InitializeError, match="names nobody"):
-        initialize.finish(store, initialize.Target(URL), runner=runner)
+        initialize.finish(store, initialize.Target(URL), runner=lambda argv: 0)
