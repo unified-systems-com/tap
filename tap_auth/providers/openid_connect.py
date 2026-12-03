@@ -25,6 +25,12 @@ Config fields (under the provider entry's type-specific ``config``):
                                      Keycloak, Cognito, which send no ``hd``).
     allowed_emails        list[str]  OPTIONAL — narrow to specific verified emails
                                      within allowed_domains (e.g. a single operator).
+    groups_claim          str        REQUIRED with either group setting — the NAME of
+                                     the token claim carrying IdP group membership
+                                     (Okta: ``groups``). Never assumed.
+    required_groups       list[str]  OPTIONAL — admit only members of at least one.
+    group_roles           dict       OPTIONAL — IdP group -> TAP roles, reconciled on
+                                     every login by the adapter (req-tap-auth-idp-groups).
 
 PKCE is always on (allauth's ``oauth_pkce_enabled`` app setting).
 """
@@ -37,7 +43,7 @@ from typing import Any
 import requests
 from django.conf import settings
 
-from tap_auth.errors import AccountNotAllowlisted, DomainNotAllowed, EmailNotVerified
+from tap_auth.errors import AccountNotAllowlisted, DomainNotAllowed, EmailNotVerified, GroupNotAllowed
 from tap_auth.providers.base import (
     AccessDecision,
     ProfileSnapshot,
@@ -73,7 +79,7 @@ def _truthy(value: Any) -> bool:
 class OpenIdConnectProvider:
     """openid_connect provider implementation (see module docstring).
 
-    TAP-IMPLEMENTS: req-tap-auth-google-oidc@7849dec98e39/da6b4f84d00d (enforcement) — the declared issuer,
+    TAP-IMPLEMENTS: req-tap-auth-google-oidc@7849dec98e39/81aa09e4d7a1 (enforcement) — the declared issuer,
         declared domain source and PKCE on allauth's stock openid_connect app.
     """
 
@@ -96,6 +102,36 @@ class OpenIdConnectProvider:
     def _allowed_domains(self, config: ProviderConfig) -> Sequence[str]:
         raw = config.config.get("allowed_domains") or []
         return [str(d).strip().lower() for d in raw if str(d).strip()]
+
+    def groups(self, config: ProviderConfig, claims: Mapping[str, Any]) -> set[str]:
+        """The IdP groups the token asserts, read from the DECLARED ``groups_claim``.
+
+        No declared claim name, or no such claim in the token, means no groups. A claim
+        that is a single string counts as one group; anything that is not a string or a
+        list of strings contributes nothing (fail closed, never guess)."""
+        name = str(config.config.get("groups_claim") or "").strip()
+        if not name:
+            return set()
+        value = claims.get(name)
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list):
+            return set()
+        return {str(g).strip() for g in value if isinstance(g, str) and str(g).strip()}
+
+    def mapped_roles(self, config: ProviderConfig, claims: Mapping[str, Any]) -> set[str] | None:
+        """The TAP roles ``group_roles`` maps this token's groups to, or None when the
+        provider declares no mapping (nothing to reconcile). Role filtering to the
+        human-assignable set happens in the adapter, at the grant."""
+        mapping = config.config.get("group_roles")
+        if not isinstance(mapping, Mapping) or not mapping:
+            return None
+        member_of = self.groups(config, claims)
+        roles: set[str] = set()
+        for group, granted in mapping.items():
+            if str(group) in member_of and isinstance(granted, list):
+                roles.update(str(r) for r in granted)
+        return roles
 
     def callback_url(self, config: ProviderConfig) -> str | None:
         """Derive the OIDC callback URL from TAP_BASE_URL (req-tap-auth-providers-7).
@@ -176,6 +212,27 @@ class OpenIdConnectProvider:
         else:
             results.append(_result("domain_source", SelfTestStatus.PASS, off, f"domain read from {source}"))
 
+        has_group_settings = bool(config.config.get("required_groups") or config.config.get("group_roles"))
+        if has_group_settings and not str(config.config.get("groups_claim") or "").strip():
+            results.append(
+                _result(
+                    "groups_claim",
+                    SelfTestStatus.FAIL,
+                    off,
+                    "required_groups / group_roles need groups_claim: the name of the token claim "
+                    "carrying group membership (Okta: 'groups'). It is never assumed.",
+                )
+            )
+        elif has_group_settings:
+            results.append(
+                _result(
+                    "groups_claim",
+                    SelfTestStatus.PASS,
+                    off,
+                    f"groups read from claim {config.config['groups_claim']!r}",
+                )
+            )
+
         if self.callback_url(config) is None:
             results.append(
                 _result(
@@ -206,6 +263,9 @@ class OpenIdConnectProvider:
           3. allowed_emails: when configured, the verified email must be on the
              list. Narrows WITHIN allowed_domains, never widens; enforced on every
              login (email is mutable, so this is not a one-time provisioning gate).
+          4. required_groups (req-tap-auth-idp-groups): when configured, the token's
+             declared ``groups_claim`` must name at least one; an absent claim is no
+             groups and denies. Enforced on every login.
         """
         email = str(claims.get("email") or "").strip().lower()
         verified = _truthy(claims.get("email_verified"))
@@ -272,12 +332,35 @@ class OpenIdConnectProvider:
                 matched_rule="allowed_emails",
             )
 
+        required_groups = {str(g).strip() for g in (config.config.get("required_groups") or []) if str(g).strip()}
+        if required_groups:
+            member_of = self.groups(config, claims)
+            if not member_of & required_groups:
+                return AccessDecision(
+                    allowed=False,
+                    reason=GroupNotAllowed.reason,
+                    user_message=(
+                        "You authenticated correctly, but your identity provider does not list you in a "
+                        "group permitted on this deployment. Ask your administrator to add you."
+                    ),
+                    log_detail=(
+                        f"claim {config.config.get('groups_claim')!r} carried {len(member_of)} group(s), "
+                        f"none of {len(required_groups)} required"
+                    ),
+                    hd=hd_norm,
+                    matched_domain=matched,
+                    verified_email=email,
+                    matched_rule="required_groups",
+                )
+
         return AccessDecision(
             allowed=True,
             hd=hd_norm,
             matched_domain=matched,
             verified_email=email,
-            matched_rule="allowed_emails" if allowed_emails else "allowed_domains",
+            matched_rule="required_groups"
+            if required_groups
+            else ("allowed_emails" if allowed_emails else "allowed_domains"),
         )
 
     def profile_snapshot(self, config: ProviderConfig, claims: Mapping[str, Any]) -> ProfileSnapshot:

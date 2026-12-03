@@ -68,6 +68,29 @@
             "type": "string",
             "enum": ["hd", "email"]
           },
+          "groups_claim": {
+            "description": "openid_connect: the NAME of the token claim that carries the user's IdP group memberships (req-tap-auth-idp-groups). Declared, never assumed: Okta sends 'groups' when the app is configured to; Auth0, Entra ID and others use other names. Required whenever required_groups or group_roles is set. A token without the claim has no groups.",
+            "type": "string",
+            "minLength": 1
+          },
+          "required_groups": {
+            "description": "openid_connect: a login is admitted only if the groups claim contains at least one of these IdP group names (req-tap-auth-idp-groups). Enforced on every login, after the verified-email and domain checks. Absent: no group gate.",
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "group_roles": {
+            "description": "openid_connect: IdP group name -> the TAP roles members of that group hold (req-tap-auth-idp-groups). Reconciled on EVERY login: a mapped role the token indicates is added; a role this mapping granted earlier and the token no longer indicates is removed. Roles from initial_admins / initial_grants / an administrator are never removed by it. Human-assignable roles only (the same enum as initial_grants).",
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"enum": ["tap_admin", "tap_viewer"]}
+            }
+          },
           "server_url": {
             "description": "openid_connect: the OIDC issuer base URL, required — there is no default IdP (Google: https://accounts.google.com; Okta: https://<org>.okta.com or https://<org>.okta.com/oauth2/<server>). The issuer is the tenant boundary. NOT available for github_oauth — allauth's GitHub adapter reads its GITHUB_URL at class-definition time, so a GitHub Enterprise Server base URL is process-global and cannot be expressed per provider entry.",
             "type": "string",
@@ -98,6 +121,7 @@
             "if": {"properties": {"type": {"const": "openid_connect"}}, "required": ["type"]},
             "then": {
               "required": ["allowed_domains", "server_url", "domain_source"],
+              "dependentRequired": {"required_groups": ["groups_claim"], "group_roles": ["groups_claim"]},
               "properties": {
                 "allowed_domains": {"minItems": 1},
                 "allowed_user_ids": false,
@@ -117,6 +141,9 @@
                 "allowed_domains": false,
                 "allowed_emails": false,
                 "domain_source": false,
+                "groups_claim": false,
+                "required_groups": false,
+                "group_roles": false,
                 "server_url": false
               }
             }
