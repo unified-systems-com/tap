@@ -566,9 +566,11 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
     except OSError, tomllib.TOMLDecodeError:
         requires = None
     if not isinstance(requires, list) or not requires:
+        # NOSONAR (S5145) — `_one_log_line` replaces every control character in the slug.
         logger.info(
-            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): no build-system requires", slug
-        )
+            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): no build-system requires",
+            _one_log_line(slug),
+        )  # NOSONAR (S5145)
         return []
     installed = {
         canonicalize_name(d.metadata["Name"]): d.version
@@ -590,11 +592,12 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
         if req.extras or version is None or not req.specifier.contains(version, prereleases=True):
             unmet.append(raw)
     if unmet:
+        # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
         logger.info(
             "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): the venv does not satisfy %s",
-            slug,
+            _one_log_line(slug),
             _one_log_line(", ".join(unmet)),
-        )
+        )  # NOSONAR (S5145)
         return []
     return ["--no-build-isolation"]
 
@@ -849,7 +852,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/9a278750435d (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/09ba94d5e194 (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -902,11 +905,12 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             # boot, a new dependency) takes the second, online attempt, whose error is the one
             # reported. The cost: offline, a dependency range resolves to the newest version the
             # cache holds rather than the newest published, until the cache next misses.
+            # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
             logger.info(
                 "[bfb6] pre-boot install: '%s' is not all in the uv cache; installing with the network: %s",
-                slug,
+                _one_log_line(slug),
                 _one_log_line(result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""),
-            )
+            )  # NOSONAR (S5145)
             result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
