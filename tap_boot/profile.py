@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/ac8d14bbce3b (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/2357e0cfec0a (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/ac8d14bbce3b (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/2357e0cfec0a (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -56,14 +56,16 @@ logger = logging.getLogger(__name__)
 # The secrets section's value stores (req-tap-aws-secrets). `disk`: inline data under
 # TAP_SECRETS_ROOT. `aws_secrets_manager`: a generated pointer envelope; the value is fetched
 # into memory through the `aws-secrets-source` provider, whose registered name this is.
-SECRET_SOURCE_DISK = "disk"
-SECRET_SOURCE_AWS = "aws_secrets_manager"
+VALUE_STORE_DISK = "disk"
+VALUE_STORE_AWS = "aws_secrets_manager"
 
 # The scopes of the two consumers outside population (req-tap-aws-secrets): an auth
 # provider's client credentials (tap_auth.providers.secrets, scope "auth") and a private
 # plugin repository's install credential (tap.plugin_source_auth.SOURCE_SECRET_SCOPE).
-AUTH_SECRET_SCOPE = "auth"
-INSTALL_SECRET_SCOPE = "tap_plugins.source"
+AUTH_CONSUMER_SCOPE = "auth"
+# The record key of the section, used in messages (req-tap-aws-secrets).
+SECTION_NAME = "secrets"
+INSTALL_CONSUMER_SCOPE = "tap_plugins.source"
 
 # Profile-level default when the population section omits `on_failure`. Abort is
 # the safe default: a half-populated standup should fail loud, not look healthy.
@@ -100,7 +102,7 @@ class RequiredSecret:
     note: str
     # Where the value lives (req-tap-aws-secrets): "disk" or "aws_secrets_manager". A legacy
     # `required_secrets` entry without it reads as "disk" (with a warning, for one release).
-    source: str = SECRET_SOURCE_DISK
+    source: str = VALUE_STORE_DISK
     # aws_secrets_manager only: the Secrets Manager secret NAME, never an ARN.
     secret_id: str | None = None
 
@@ -328,9 +330,10 @@ def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecr
     unsourced = [str(i + 1) for i, e in enumerate(raw) if "source" not in e]
     if unsourced:
         logger.warning(
-            "[b5e2] boot record %r: secrets entr(y/ies) #%s declare no 'source'; read as 'disk' for one release "
+            "[b5e2] boot record %r: %s entr(y/ies) #%s declare no 'source'; read as 'disk' for one release "
             "(req-tap-aws-secrets). Declare it.",
             profile_id,
+            SECTION_NAME,
             ", #".join(unsourced),
         )
     entries = []
@@ -341,7 +344,7 @@ def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecr
                 key=e["key"],
                 kind=e["kind"],
                 note=e["note"],
-                source=e.get("source", SECRET_SOURCE_DISK),
+                source=e.get("source", VALUE_STORE_DISK),
                 secret_id=e.get("secret_id"),
             )
         )
@@ -361,14 +364,14 @@ def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str
             continue
         key = provider.get("secret") or provider.get("id")
         if key:
-            yield f"{AUTH_SECRET_SCOPE}:{key}", f"auth provider '{provider.get('id')}'"
+            yield f"{AUTH_CONSUMER_SCOPE}:{key}", f"auth provider '{provider.get('id')}'"
     for plugin in (data.get("install") or {}).get("plugins") or []:
         if not isinstance(plugin, dict) or not step_enabled(plugin):
             continue
         source = plugin.get("source") or {}
         credential = source.get("credential") if isinstance(source, dict) else None
         if credential:
-            yield f"{INSTALL_SECRET_SCOPE}:{credential}", f"install source of '{plugin.get('slug')}'"
+            yield f"{INSTALL_CONSUMER_SCOPE}:{credential}", f"install source of '{plugin.get('slug')}'"
 
 
 def _validate_secret_coherence(profile: BootProfile, *, extra_consumers: tuple[tuple[str, str], ...] = ()) -> None:
@@ -435,10 +438,11 @@ def _validate_secret_coherence(profile: BootProfile, *, extra_consumers: tuple[t
         # A count, not the names: run the provision-secrets skill or read the auth and install
         # sections to see which consumer lacks an entry.
         logger.warning(
-            "[b5e3] boot record %r: %d auth provider or install source credential(s) are not declared in the "
-            "secrets section (req-tap-aws-secrets). Add the entries; this becomes an error next release.",
+            "[b5e3] boot record %r: %d auth provider or install source consumer(s) have no entry in the %s "
+            "section (req-tap-aws-secrets). Add the entries; this becomes an error next release.",
             profile.profile_id,
             undeclared,
+            SECTION_NAME,
         )
 
     stale = sorted(declared - referenced)

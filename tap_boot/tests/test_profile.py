@@ -354,7 +354,7 @@ def test_auth_and_install_credentials_count_as_consumers(boot_dir, caplog):
 def test_an_undeclared_auth_secret_warns_for_one_release(boot_dir, caplog):
     _write(boot_dir, "p", {"version": 1, "auth": {"description": "test", "providers": [_OKTA]}})
     load_profile("p")
-    assert "[b5e3]" in caplog.text and "1 auth provider or install source" in caplog.text
+    assert "[b5e3]" in caplog.text and "1 auth provider or install source consumer" in caplog.text
 
 
 @pytest.mark.spec("req-boot-required-secrets-8")
