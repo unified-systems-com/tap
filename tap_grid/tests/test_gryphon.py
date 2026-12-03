@@ -4777,7 +4777,8 @@ class TestGryphonNodeOnlyAggregates(_MinMaxFixture):
             ),
             ("MATCH (a:grid_fixtures__node) RETURN COUNT(b) AS n", "Unknown variable 'b'"),
             ("MATCH (a:grid_fixtures__node) RETURN MAX(b.data.severity_score) AS n", "Unknown variable 'b'"),
-            ("MATCH (a:grid_fixtures__node) RETURN a, COUNT(a) AS n", "bare 'a' cannot be a group key"),
+            # Refused at parse since returns-7 (tap#1562); nodeonly-agg-7's executor message is the backstop.
+            ("MATCH (a:grid_fixtures__node) RETURN a, COUNT(a) AS n", "whole variable 'a'.*cannot be a group key"),
             (
                 "MATCH (a:grid_fixtures__node) RETURN a.data.tags AS t, COUNT(a.data.tags.x) AS n",
                 "COUNT argument must be",
@@ -5124,6 +5125,126 @@ class TestGryphonDuplicateReturnKeys(_MinMaxFixture):
         result = execute_search(search, inputs={})
         assert [n["name"] for n in result["nodes"]] == ["a1"]
         assert result["rows"] == []
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestGryphonMixedReturn(_MinMaxFixture):
+    """req-grid-traversal-lang-returns-7: a RETURN mixing a bare variable with a field path or an
+    aggregate is refused at parse, on every dispatch shape, naming the variable and the remedy
+    (owner ruling Q12a, 2026-12-03, unified-systems-com/tap#1562).
+
+    Before the ruling the node-only type scan skipped the bare item and answered the other columns
+    alone, and a multi-MATCH union of type scans emitted one empty row per entity of the bare clause:
+    both silent drops (GRY-ARCH-3). Every other shape refused with an internal message naming no
+    remedy. A RETURN of bare variables only (duplicates included) and a RETURN of field paths and
+    aggregates only are unchanged.
+    """
+
+    CHAIN_E = "MATCH (f:grid_fixtures__leaf)-[e:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) "
+    OPTIONAL = "MATCH (f:grid_fixtures__leaf) OPTIONAL MATCH (f)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) "
+    # (shape id, query, the bare variable the refusal must name)
+    SHAPES = [
+        # the silent drops: node-only type scan without an aggregate or ORDER BY, and the union
+        ("type-scan-bare-last", "MATCH (a:grid_fixtures__node) RETURN a.name AS n, a", "a"),
+        ("type-scan-bare-first", "MATCH (a:grid_fixtures__node) RETURN a, a.name AS n", "a"),
+        ("type-scan-limit", "MATCH (a:grid_fixtures__node) RETURN a.name AS n, a LIMIT 2", "a"),
+        ("type-scan-where", 'MATCH (a:grid_fixtures__node) WHERE a.name = "a1" RETURN a.name AS n, a', "a"),
+        ("type-scan-aliased-bare", "MATCH (a:grid_fixtures__node) RETURN a AS whole, a.name AS n", "a"),
+        ("union", "MATCH (f:grid_fixtures__leaf) MATCH (a:grid_fixtures__node) RETURN f.name AS fn, a", "a"),
+        # the shapes that refused already, with a message naming no remedy
+        ("type-scan-order-by", "MATCH (a:grid_fixtures__node) RETURN a.name AS n, a ORDER BY n", "a"),
+        ("type-scan-aggregate", "MATCH (a:grid_fixtures__node) RETURN a, COUNT(a) AS c", "a"),
+        ("labelless-scan", "MATCH (a) RETURN a.name AS n, a", "a"),
+        ("edge-chain", _MinMaxFixture.ONE_HOP + "RETURN f.name AS n, a", "a"),
+        ("edge-chain-bare-edge", CHAIN_E + "RETURN e, a.name AS n", "e"),
+        ("edge-chain-limit", _MinMaxFixture.ONE_HOP + "RETURN f.name AS n, a LIMIT 2", "a"),
+        ("edge-chain-aggregate", _MinMaxFixture.ONE_HOP + "RETURN f, COUNT(a) AS c", "f"),
+        ("multi-hop", _MinMaxFixture.TWO_HOP + "RETURN v.name AS n, a", "a"),
+        ("multi-hop-aggregate", _MinMaxFixture.TWO_HOP + "RETURN v, COUNT(a) AS c", "v"),
+        ("optional-match-aggregate", OPTIONAL + "RETURN f, COUNT(a) AS c", "f"),
+        ("optional-match-mixed", OPTIONAL + "RETURN f.name AS n, f, COUNT(a) AS c", "f"),
+        ("path-variable", "MATCH p = (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a) RETURN p, a.name", "p"),
+    ]
+    IDS = [s[0] for s in SHAPES]
+
+    def _run_capturing(self, query: str) -> tuple[Any, list[str]]:
+        """Run through `execute_search`; return (result or the raised exception, SQL issued on the read alias)."""
+        from django.db import connections
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.gryphon.executor import READONLY_DB_ALIAS
+
+        with CaptureQueriesContext(connections[READONLY_DB_ALIAS]) as captured:
+            try:
+                outcome: Any = execute_search(
+                    Search(search_type="gryphon", root="node", name="mixed", definition={"query": query}), inputs={}
+                )
+            except SearchExecutionError as exc:
+                outcome = exc
+        return outcome, [q["sql"] for q in captured.captured_queries]
+
+    @pytest.mark.spec("req-grid-traversal-lang-returns-7")
+    @pytest.mark.parametrize(("shape", "query", "var"), SHAPES, ids=IDS)
+    def test_mixed_return_is_refused_at_parse(self, shape: str, query: str, var: str) -> None:
+        with pytest.raises(GryphonParseError, match=rf"RETURN mixes the whole variable '{var}' with field paths"):
+            parse_gryphon(query)
+
+    @pytest.mark.spec("req-grid-traversal-lang-returns-7")
+    @pytest.mark.parametrize(("shape", "query", "var"), SHAPES, ids=IDS)
+    def test_mixed_return_is_refused_before_any_sql(self, shape: str, query: str, var: str) -> None:
+        """Every execute entry point refuses with the named remedy, and no query reaches the read alias."""
+        from tap_grid.gryphon.executor import explain_gryphon_raw
+
+        self._build()
+        outcome, sql = self._run_capturing(query)
+        assert isinstance(outcome, SearchExecutionError), f"{shape}: accepted, answered {outcome!r}"
+        message = str(outcome)
+        assert f"RETURN mixes the whole variable '{var}'" in message
+        assert f"`{var}.entity_id AS {var}_id`" in message and f"`RETURN {var}`" in message
+        assert sql == [], f"{shape}: the refusal must fire before any SQL runs; issued {sql}"
+        with pytest.raises(SearchExecutionError, match=r"RETURN mixes the whole variable"):
+            explain_gryphon_raw(query, {})
+
+    def test_refusal_names_every_bare_variable(self) -> None:
+        with pytest.raises(
+            GryphonParseError, match=r"the whole variables 'f', 'a' with field paths.*`f.entity_id AS f_id`"
+        ):
+            parse_gryphon(self.ONE_HOP + "RETURN f, a, f.name AS n")
+
+    @pytest.mark.spec("req-grid-traversal-lang-returns-7")
+    def test_capture_is_not_vacuous(self) -> None:
+        """The no-SQL assertion above means something: an accepted query on the same alias does issue SQL."""
+        self._build()
+        outcome, sql = self._run_capturing("MATCH (a:grid_fixtures__node) RETURN a.name AS n")
+        assert not isinstance(outcome, Exception) and len(outcome["rows"]) == 6
+        assert sql, "the capture saw no SQL for an accepted query, so an empty capture proves nothing"
+
+    @pytest.mark.spec("req-grid-traversal-lang-returns-7")
+    def test_all_bare_return_is_unchanged(self) -> None:
+        """Positive control: bare variables only, duplicates included (owner ruling Q10a), is a graph."""
+        self._build()
+        for query, names in (
+            ("MATCH (a:grid_fixtures__node) RETURN a", {"a1", "a2", "a3", "a4", "a5", "a6"}),
+            ('MATCH (a:grid_fixtures__node) WHERE a.name = "a1" RETURN a, a', {"a1"}),
+            ("MATCH (f:grid_fixtures__leaf) MATCH (a:grid_fixtures__node) RETURN f, a", None),
+            (self.ONE_HOP + 'WHERE a.name = "a1" RETURN f, a', {"f1", "a1"}),
+        ):
+            outcome, _ = self._run_capturing(query)
+            assert not isinstance(outcome, Exception), f"{query}: {outcome}"
+            assert outcome["rows"] == []
+            got = {n["name"] for n in outcome["nodes"]}
+            assert got == (names if names is not None else {"f1", "f2", "f3", "f4", "a1", "a2", "a3", "a4", "a5", "a6"})
+
+    @pytest.mark.spec("req-grid-traversal-lang-returns-7")
+    def test_all_projection_return_is_unchanged(self) -> None:
+        """Positive control: field paths and aggregates only answer rows, as before."""
+        self._build()
+        assert self._rows('MATCH (a:grid_fixtures__node) WHERE a.name = "a1" RETURN a.name AS n') == [{"n": "a1"}]
+        rows = self._rows(self.ONE_HOP + 'WHERE a.name = "a1" RETURN f.name AS fn, a.name AS an')
+        assert rows == [{"fn": "f1", "an": "a1"}]
+        rows = self._rows(self.ONE_HOP + "RETURN f.name AS n, COUNT(a) AS c ORDER BY n")
+        assert rows == [{"n": "f1", "c": 2}, {"n": "f2", "c": 1}, {"n": "f3", "c": 2}, {"n": "f4", "c": 1}]
+        assert self._rows("MATCH (a:grid_fixtures__node) RETURN COUNT(a) AS c") == [{"c": 6}]
 
 
 @pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])

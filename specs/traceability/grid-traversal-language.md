@@ -24,7 +24,7 @@
 | `req-grid-traversal-lang-params` | Implemented | Implemented | `GryphonAST.required_params` | — |
 | `req-grid-traversal-lang-patterns` | Implemented | Implemented | `_execute_type_scan` | — |
 | `req-grid-traversal-lang-regex` | Implemented | Implemented | `_comparison_to_q` | — |
-| `req-grid-traversal-lang-returns` | Implemented | Implemented | `_is_graph_envelope_return` | — |
+| `req-grid-traversal-lang-returns` | Implemented | Verified | `_is_graph_envelope_return`, `_validate_return_kind` | `req-grid-traversal-lang-returns-7` |
 | `req-grid-traversal-lang-shape` | Implemented | Verified | `_repeated_variable_equality_filters` | `req-grid-traversal-lang-shape-6` |
 | `req-grid-traversal-lang-storage` | Implemented | Tested | — | `req-grid-traversal-lang-storage-3` |
 | `req-grid-traversal-lang-string-match` | Implemented | Implemented | `_comparison_to_q` | — |

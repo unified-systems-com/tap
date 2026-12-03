@@ -91,7 +91,7 @@ The first version is intentionally read-only. It does not include write clauses 
 ```text
 MATCH p = (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
 WHERE port.name = $port_name
-RETURN p, host.entity_id, host.name
+RETURN p, host
 ```
 
 ```text
@@ -1359,7 +1359,7 @@ row projection rather than a graph envelope.
 All matched node and edge variables are included. This is the standard result for graph panels,
 neighborhood lookups, and any consumer that drives Cytoscape or a graph visualization.
 
-**Explicit RETURN:** Signals row projection mode. `RETURN` may reference:
+**Explicit RETURN:** `RETURN` may reference:
 
 - node variables
 - edge variables
@@ -1367,12 +1367,18 @@ neighborhood lookups, and any consumer that drives Cytoscape or a graph visualiz
 - field projections: `host.name`, `host.entity_id`
 - aliased return expressions: `host.name AS accepted_name`
 
+A RETURN is one of two kinds, decided by its items. **Bare variables only** (`RETURN host`,
+`RETURN p, host`) asks for a graph envelope of the named variables. **Field projections and
+aggregates only** asks for row projection. A RETURN that mixes the two kinds is refused (returns-7):
+a whole variable has no defined place in a row. To get both, project the variable's id as a column
+(`host.entity_id AS host_id`) or run the bare-variable RETURN as a separate query.
+
 ```text
 RETURN host
 ```
 
 ```text
-RETURN p, host.entity_id, host.name
+RETURN host.entity_id AS host_id, host.name
 ```
 
 ```text
@@ -1388,11 +1394,12 @@ wire format.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-grid-traversal-lang-returns-1 | Omitted Return Is Graph Envelope | Implemented | When `RETURN` is omitted, TAP returns a graph envelope of all matched nodes and edges. | |
-| req-grid-traversal-lang-returns-2 | Explicit Return Signals Row Projection | Implemented | Including `RETURN` signals that the caller wants projected row results rather than a full graph envelope. | |
+| req-grid-traversal-lang-returns-2 | Explicit Return Signals Row Projection | Implemented | A `RETURN` whose items are field projections or aggregates signals that the caller wants projected row results rather than a full graph envelope. A `RETURN` of bare variables only is a graph envelope restricted to the named variables (`req-grid-gryphon-multihop-envelope`); a `RETURN` mixing the two kinds is refused (returns-7). | HISTORY (2026-12-03, owner ruling Q12a, tap#1562): until then this row said any explicit `RETURN` signals row projection, which disagreed with the implemented bare-variable graph envelope and left a mixed RETURN undefined. |
 | req-grid-traversal-lang-returns-3 | Supports Variable Returns | Implemented | `RETURN` may include node, edge, and path variables. | |
 | req-grid-traversal-lang-returns-4 | Supports Field Projection | Implemented | `RETURN` may include specific fields from bound variables. | |
 | req-grid-traversal-lang-returns-5 | Supports Named Return Aliases | Implemented | `RETURN` may rename returned values using `AS`. | |
 | req-grid-traversal-lang-returns-6 | Packaging Remains Tap-Controlled | Implemented | Traversal text does not redefine TAP's canonical execution packaging contract. | |
+| req-grid-traversal-lang-returns-7 | Mixed Return Refused | Implemented | A `RETURN` naming at least one bare variable and at least one field projection or aggregate is refused at parse (`GryphonParseError`, surfaced as `SearchExecutionError`) before any SQL runs, on every dispatch shape (type-scan, labelless scan, multi-`MATCH` union, edge chain, multi-hop, `OPTIONAL MATCH`, aggregates). The message names the variable and the remedy: project its id as a column (`<var>.entity_id AS <var>_id`) or run `RETURN <var>` as a separate query. An aggregate over a bare variable (`COUNT(a)`) is an aggregate, not a bare item. A `RETURN` of bare variables only, duplicates included (`RETURN a, a`), is unchanged. | HISTORY (2026-12-03, owner ruling Q12a, tap#1562): until then the node-only type scan skipped the bare item and answered the other columns alone, and a multi-`MATCH` union of type scans emitted one empty row per entity of the bare clause (silent drops, `GRY-ARCH-3`); every other shape refused with an internal message naming no remedy. Returning both rows and the referenced entities (`req-grid-gryphon-rows-4`) is Future. The parser (`_validate_return_kind`) is the single structural home. Pinned by `TestGryphonMixedReturn` in `tap_grid/tests/test_gryphon.py`. |
 
 #### Future
 Aggregation and ordering within `RETURN` should be considered only after base traversal

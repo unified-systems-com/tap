@@ -2561,7 +2561,7 @@ def _node_edge_name_clash(var: str) -> SearchExecutionError:
 def _repeated_variable_equality_filters(pattern: PathPattern, hop_paths: list[dict[str, str]]) -> dict[str, Any]:
     """Unify a variable that occurs at more than one position in ONE pattern.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@1ea7ff0cf469/75ae565cf150 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@6766a81e8151/75ae565cf150 (derivation) —
         `req-grid-traversal-lang-shape-9`: in-pattern variable reuse is a join, and this
         is the join — the one place the equality between two positions is emitted.
 
@@ -3145,7 +3145,7 @@ def _is_typescan_envelope_query(ast: GryphonAST) -> bool:
 def _is_graph_envelope_return(return_clause: ReturnClause) -> bool:
     """True when the RETURN clause requests a graph envelope rather than row projection.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@37d212f27bc0/8aab3409a23d (derivation) — the
+    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@f0a6acc3a2ec/8aab3409a23d (derivation) — the
         envelope-vs-rows default-packaging decision for RETURN is made here.
 
     Graph envelope is requested when:
@@ -3161,6 +3161,8 @@ def _is_graph_envelope_return(return_clause: ReturnClause) -> bool:
 
        An omitted RETURN (or one naming only bare variables) yields a graph
        envelope; a RETURN of field paths or aggregates yields a row projection.
+       A RETURN mixing the two kinds is refused at parse, naming the variable and
+       the remedy (req-grid-traversal-lang-returns-7).
 
        Example::
 
@@ -4334,7 +4336,7 @@ def _compute_rows(
     TAP-IMPLEMENTS: req-grid-gryphon-count@3d4f1458fd64/317d524cd381 (derivation) — COUNT
         aggregation and its implicit GROUP BY key set compute here.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-rows@db21f00fe1de/317d524cd381 (derivation) — the envelope's
+    TAP-IMPLEMENTS: req-grid-gryphon-rows@77a1996c4241/317d524cd381 (derivation) — the envelope's
         rows field is populated here.
 
     All RETURN columns are first annotated as F-aliases on the queryset, then
