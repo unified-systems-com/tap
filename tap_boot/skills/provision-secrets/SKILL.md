@@ -11,7 +11,7 @@ argument-hint: [boot-profile]  (default: the session's TAP_BOOT_PROFILE from .en
 
 A profile declares what it needs in **two** machine-readable places, and this skill is the named consumer of both:
 
-1. **`required_secrets`** (`req-boot-required-secrets`, `spec-tap-boot-v0.md`) — what POPULATION needs: the secrets `fire-collector` steps resolve at run time.
+1. **`secrets`** (formerly `required_secrets`, still read for one release; `req-boot-required-secrets`, `spec-tap-boot-v0.md`) — every secret the composition needs: what `fire-collector` steps and configurations resolve, auth providers' client credentials (scope `auth`), and install credentials (scope `tap_plugins.source`). Each entry names its `source`: `disk`, or `aws_secrets_manager` with a `secret_id` (the value then lives in Secrets Manager and only a generated pointer sits on disk, `python -m tap.secret_pointers`).
 2. **`install.plugins[].source.credential`** (`req-tap-plugin-arch-source-secret-5/-6`) — what INSTALL needs: the PAT that pulls a private plugin repo. Naming the key IS the declaration that it is required. These are *not* `required_secrets` entries and never appear in that table, so a profile can declare zero required secrets and still be unbootable without a credential — that asymmetry is why this step reads both.
 
 Both are machine-enforced, and the enforcement tells you which KIND of gap you have. For population secrets the boot preflight runs two lanes (`req-boot-obs-preflight-6`): **offline** (envelope present, kind matches — a *provisioning* gap: mint it) and **live** (the collector's self-test — a *liveness* gap: rotate it). Install credentials have only the offline lane (`req-tap-plugin-arch-source-secret-7`) — an install either finds a usable envelope or it does not, and the pull itself is the liveness proof. Your job is to walk the operator across whichever gap the evidence shows, without ever seeing a secret value.
@@ -36,7 +36,7 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
 
 Read the profile — `boot/<profile>.boot.json` (repo-local) or the staged record — and present **two** tables. No container, no network needed (`req-boot-required-secrets-6`).
 
-**Population secrets.** For each `required_secrets` entry: its `scope:key`, `kind`, the least-privilege `note`, and which enabled steps consume it (`secrets` refs).
+**Population secrets.** For each `secrets` entry: its `scope:key`, `kind`, the least-privilege `note`, and which enabled steps consume it (`secrets` refs).
 
 **Install credentials.** For each ENABLED git install entry carrying a `credential`: the key, the slugs that share it, and the repo URLs they pull. The machine answer — presence, both lookup rules, kind, token — is one command, offline, host-runnable, no venv (`req-tap-plugin-arch-source-secret-7`):
 
@@ -54,7 +54,7 @@ GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote <url> <rev>
 
 If that resolves, the fix is to **drop the `credential` key from the record** (in the plugin repo that ships it, then re-release) — not to provision. Say this plainly and stop; do not mint.
 
-A profile with no `required_secrets`, no fire-collector steps, and no declared install credential needs nothing — say so and stop. Auth-section secrets (e.g. an OIDC client secret) are outside these declarations by design; auth's own boot validation covers them.
+A profile with no `secrets` entries, no fire-collector steps, and no declared install credential needs nothing — say so and stop. Auth providers' client credentials are declared in `secrets` too (scope `auth`); auth's own boot validation still checks they are alive.
 
 ## Step 1 — Establish current state (evidence, not guesswork)
 
@@ -77,6 +77,8 @@ Classify each requirement: **present + alive** (done), **missing/kind-mismatched
 Walk the operator through minting **conversationally** (which console, which scopes to tick, what expiry), reading from those sources — the human does the clicking; remind them about expiry ("set one you'll outlive, or calendar the rotation — an expired token aborts the next boot at preflight").
 
 ## Step 3 — Place the envelope
+
+**Branch on the entry's `source` first.** For `aws_secrets_manager`, write nothing to disk. The operator stores the value in Secrets Manager under the entry's `secret_id` (inside the deployment's prefix) with the same JSON shape the kind's `data` takes, and the host generates the pointer at each start (`python -m tap.secret_pointers`). Never create a disk envelope for such an entry, not even a placeholder: the pointer writer refuses to run while a hand-made envelope with the same identity exists. A legacy `required_secrets` entry with no `source` is `disk`. The rest of this step is for `disk` entries.
 
 Write the skeleton at `$TAP_SECRETS_ROOT/<scope>/<key>.secret.json` (create the scope dir if needed) with `scope`/`key`/`kind` exactly as declared, a human `description`, and placeholder `data` matching the kind's schema. For an **install credential** the identity is fixed by the install system, not the plugin: `scope` is `tap_plugins.source` (the install system owns it — a plugin must never resolve the credential that installs its siblings), `key` is the record's `credential` value, `kind` is `github_pat`, `data` is `{"token": ...}` (plus optional `host`/`username` for GHE) — and the **filename must be `<key>.secret.json`**, which the host-side resolver matches on. Then:
 

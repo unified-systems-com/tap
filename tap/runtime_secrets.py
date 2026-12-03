@@ -259,7 +259,7 @@ def find_secret_file(root: Path, scope: str, key: str, *, max_bytes: int = DEFAU
     )
 
 
-def _apply_source(envelope: SecretEnvelope) -> SecretEnvelope:
+def apply_source(envelope: SecretEnvelope) -> SecretEnvelope:
     """Resolve the envelope's VALUE through its named source, or return it unchanged.
 
     The manifest is always disk-resident; only the value may live elsewhere. A manifest
@@ -289,13 +289,13 @@ def resolve_secret_envelope(
     """Discover, load, and source-resolve the envelope for ``scope``/``key`` under ``root``.
 
     This is the **source-aware** resolve entry point: after reading the disk manifest it
-    dispatches through :func:`_apply_source`, so a secret routed to an external store
+    dispatches through :func:`apply_source`, so a secret routed to an external store
     (``metadata.source``) returns its fetched value transparently. Callers that want the
     raw on-disk manifest without source resolution use :func:`load_secret_envelope`.
     """
     path = find_secret_file(root, scope, key, max_bytes=default_max_bytes)
     envelope = load_secret_envelope(path, default_max_bytes=default_max_bytes)
-    return _apply_source(envelope)
+    return apply_source(envelope)
 
 
 # --------------------------------------------------------------------------- #
@@ -377,6 +377,7 @@ __all__ = [
     "load_secret_envelope",
     "find_secret_file",
     "resolve_secret_envelope",
+    "apply_source",
     "SecretLeak",
     "scan_paths_for_secret_leaks",
 ]

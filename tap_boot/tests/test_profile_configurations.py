@@ -92,7 +92,7 @@ class TestProfileParsing:
     @pytest.mark.spec("req-boot-required-secrets-3")
     def test_an_entry_secret_must_be_declared(self):
         raw = {"entity_id": str(uuid.uuid7()), "emitter": CONF, "name": "n", "settings": {}, "enabled": True}
-        with pytest.raises(BootProfileError, match="required_secrets declares no such entry"):
+        with pytest.raises(BootProfileError, match="the secrets section declares no such entry"):
             _parse("p", self._data(raw | {"secret": "regscale:api"}))
 
     @pytest.mark.spec("req-boot-required-secrets-4")
