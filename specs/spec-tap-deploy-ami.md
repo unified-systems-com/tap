@@ -247,6 +247,23 @@ from the record's `secrets` section first ([`req-tap-ami-secrets`](#secrets-from
 The record's plugin sources (the git hosts and the package index) are egress the box needs
 ([`req-tap-ami-network`](#ingress-egress-and-strict-egress)).
 
+**What the commit pin does not cover.** Pre-boot runs `uv pip install git+<url>@<commit>`
+(`tap/preboot.py`, `_uv_install_args`), so each plugin's own code is fixed by its commit, and core's
+dependencies are fixed by the image's `uv.lock`. A plugin's **additional** transitive dependencies are
+resolved from the package index at boot against the version ranges in its `pyproject.toml`, without hashes.
+Plugin repos deliberately carry no lockfile: a plugin's `[tool.uv.sources]` would let its author override
+the operator's pins (`tap/dependency_snapshot.py`, tap#664). So a republished or compromised transitive
+package can change what boots on this road. Three things bound it:
+
+- each boot records the installed closure, every distribution with its version, in the boot run record
+  (`tap/dependency_snapshot.py` walks it), and `TAP-Status` reports when the closure differs from the
+  previous boot's;
+- the crypto-BOM gate refuses an unaccounted crypto provider in whatever was installed, but it is not a
+  package-integrity check and the spec does not treat it as one;
+- a record that needs integrity-locked dependencies uses `wheelhouse` sources (`--no-index` from a
+  directory of pre-built, digest-checked wheels, `req-tap-plugin-arch-sources-6`) or the baked product
+  image road, whose install manifest pins every wheel digest (`req-tap-bake-product-image-2`).
+
 A record may be public. It holds no secret value: its `secrets` section carries pointers only, and the
 credential-pattern scanner runs over the record before the stack starts.
 
@@ -258,6 +275,7 @@ credential-pattern scanner runs over the record before the stack starts.
 | req-tap-ami-boot-record-2 | Re-Checked At Every Start | Proposed | Altering the kept copy on the data volume makes the next start refuse, naming the mismatch. | |
 | req-tap-ami-boot-record-3 | Changed Only By Apply | Proposed | Pointing the declaration parameter at a new record, then rebooting, leaves the box on the old record and reporting the new one as pending until `TAP-ApplyDeclaration` runs. | Same rule as `req-tap-ami-declaration-6` |
 | req-tap-ami-boot-record-4 | Pinned Plugins Boot | Proposed | A record whose install entries pin commits boots with exactly those commits installed, and the crypto-BOM gate passes before TAP serves. | |
+| req-tap-ami-boot-record-6 | Closure Recorded | Proposed | Each boot's run record lists every installed distribution with its version, and `TAP-Status` reports a closure that changed since the previous boot. | The integrity limit of index-resolved dependencies, made visible |
 | req-tap-ami-boot-record-5 | No Value In The Record | Proposed | A record containing a value the credential-pattern scanner flags is refused before any container starts. | |
 
 ### Secrets From Secrets Manager, In Memory Only
