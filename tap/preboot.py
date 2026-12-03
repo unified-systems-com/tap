@@ -548,7 +548,12 @@ _VERIFIED_BACKEND = "hatchling.build"
 
 # What uv prints when --offline is the only reason an install failed: a registry package or a git
 # commit it has not cached. Any other failure (a build error, a bad requirement) is not retried.
-_CACHE_MISS = re.compile(r"network (?:connectivity )?(?:was|is) disabled|not found in the cache")
+# Anchored to uv's own diagnostic lines (`error:`, `cause:`, `hint:`), so build output that
+# happens to contain the words cannot trigger the online retry.
+_CACHE_MISS = re.compile(
+    r"^\s*(?:error|cause|hint): .*(?:network (?:connectivity )?(?:was|is) disabled|not found in the cache)",
+    re.MULTILINE,
+)
 
 
 def _offline(args: list[str]) -> list[str]:
@@ -600,6 +605,8 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
         return _isolated("no usable [project] name")
     if backend != _VERIFIED_BACKEND:
         return _isolated("its build backend is not hatchling.build")
+    if _declares_hatch_build_extras(pyproject):
+        return _isolated("it declares hatch build hooks or target dependencies")
     if not isinstance(requires, list) or not requires:
         return _isolated("no build-system requires")
     installed = {
@@ -624,6 +631,24 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
     if unmet:
         return _isolated("the venv does not satisfy " + ", ".join(unmet))
     return ["--no-build-isolation-package", name]
+
+
+def _declares_hatch_build_extras(pyproject: dict[str, Any]) -> bool:
+    """True when ``[tool.hatch.build]`` declares hooks or target dependencies anywhere.
+
+    Either can make hatchling ask for build requirements beyond ``[build-system] requires``
+    at build time, which the venv check cannot see; such a plugin keeps an isolated build.
+    """
+    tool = pyproject.get("tool")
+    hatch = tool.get("hatch") if isinstance(tool, dict) else None
+    build = hatch.get("build") if isinstance(hatch, dict) else None
+    if not isinstance(build, dict):
+        return False
+    sections = [build]
+    targets = build.get("targets")
+    if isinstance(targets, dict):
+        sections += [t for t in targets.values() if isinstance(t, dict)]
+    return any(section.get("hooks") or section.get("dependencies") for section in sections)
 
 
 def _wheelhouse_dist_name(find_links: Path, slug: str, version: str) -> str:
@@ -932,11 +957,10 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             # dependency) takes the second, online attempt, whose error is then the one reported;
             # any other offline failure is reported as it stands. The cost: offline, a dependency range resolves to the newest version the
             # cache holds rather than the newest published, until the cache next misses.
-            # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
+            # NOSONAR (S5145) — `_one_log_line` replaces every control character in the slug.
             logger.info(
-                "[bfb6] pre-boot install: '%s' is not all in the uv cache; installing with the network: %s",
+                "[bfb6] pre-boot install: '%s' is not all in the uv cache; installing with the network",
                 _one_log_line(slug),
-                _one_log_line(result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""),
             )  # NOSONAR (S5145)
             result = _run_install(args, cred)
         if result.returncode != 0:

@@ -307,8 +307,8 @@ fi  # not a product image
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     echo "==> Syncing Python dependencies (uv sync --all-packages)..."
     # Exact on purpose: every installed distribution not in uv.lock (a plugin the profile no longer
-    # declares, a removed plugin's dependencies, a hand install) is uninstalled here, before the
-    # first venv Python starts below, so the .pth startup hooks it installed never run. That covers
+    # declares, a removed plugin's dependencies, a hand install) is uninstalled here, ahead of the
+    # FIPS self-check and pre-boot below, so the .pth startup hooks it installed do not run there. That covers
     # the files a distribution's install record lists; a file dropped into site-packages outside
     # any distribution is not uv's to remove, and the venv is reset whenever the image changes.
     # One gap remains: when uv's cached interpreter info is cold, uv itself starts the venv Python
