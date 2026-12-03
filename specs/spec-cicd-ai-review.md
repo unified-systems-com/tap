@@ -726,16 +726,19 @@ commit, which anyone can set to another account's address, so it is not a truste
 
 **Phase 2 — scoped retrieval tools (pull).** The seats gain function tools executed by the
 harness, never by the model: `get_file(path, ref=head|base)` and `get_spec(rid)`, resolving
-ONLY within the pinned head/base SHAs of the repo under review. No URLs, no other repos, no
-execution; head-ref content is screened on fetch; every call and result lands in the run
+ONLY within the pinned head/base SHAs of the repo under review. `get_spec` reads the BASE SHA only:
+a RID that does not exist there is reported missing, never looked up in the head, so a PR cannot
+supply the requirement it is judged against. No URLs, no other repos, no execution; every tool
+result, from either ref, passes the deterministic screens before the seat sees it; every call and result lands in the run
 artifacts, so the review stays replayable — the property uncontrolled browsing can never have.
 Each phase is judged on the replay harness (unified-ai-review#18) against the recorded baseline
 before it is adopted: fewer could-not-review lines and false positives, no lost true findings.
 The tool loop is bounded by a per-review call cap, sized from replay measurements and set by the
 maintainer rather than picked by the builder; a runaway loop is a red run under Seats Fail Loud.
-Pull completes the fp-check verdict gate: "the refutation depends on code I cannot see" stops
-being a hedge capped at medium and becomes a tool call that settles the finding before it
-posts. Phase order is deliberate: packing covers the common case with zero loop complexity;
+Pull completes the fp-check verdict gate: in a Phase 2 run, a successful, screened retrieval can
+settle "the refutation depends on code I cannot see" before the finding posts. Without one, as in
+every review before Phase 2 ships, the visibility rule stands and such a finding stays capped at
+medium. Phase order is deliberate: packing covers the common case with zero loop complexity;
 the could-not-review lines it still produces are the demand signal that scopes the tools.
 
 **Named seam — the narrative layer (not yet; recorded for whoever picks it up).** Above specs
@@ -753,9 +756,9 @@ sections are the deepest "why" the context system ships.
 | --- | --- | :---: | --- | --- |
 | req-cicd-ai-review-context-1 | Pinned Universe Only | Proposed | Every byte a seat reads originates from repo content at a pinned SHA (PR head or base ref) or the GitHub API's server-side facts — never from live retrieval of unpinned or external content. | The anti-web-access invariant; applies to both phases. |
 | req-cicd-ai-review-context-2 | Trust-Split Refs | Proposed | Changed-file contents pack from the PR head into the untrusted bucket; associated specs and the context manifest resolve from the BASE ref into the trusted bucket. | The PR author cannot edit the justification surface or the context curation in the PR being judged. |
-| req-cicd-ai-review-context-3 | Screened On Delivery | Proposed | All head-ref content — packed or tool-fetched — passes the deterministic screens before a seat sees it. | Same stage-0 pass as the diff; no unscreened channel to model attention. When the parked injection classifier (`untrusted-content` pre-screen, PIGuard shortlist) is seated, it screens the UNTRUSTED bucket only — base-ref trusted content is repo-reviewed canon and exempt, since our own specs quote injection phrases as documentation (benign-but-triggery text; the classifier's local eval must include our own specs in its benign set). |
+| req-cicd-ai-review-context-3 | Screened On Delivery | Proposed | All head-ref content, packed or tool-fetched, and every tool result from the base ref passes the deterministic screens before a seat sees it. | Same stage-0 pass as the diff; no unscreened channel to model attention. A base-ref `get_file` can reach any path, and "not edited by this PR" does not make a file safe to quote. When the parked injection classifier (`untrusted-content` pre-screen, PIGuard shortlist) is seated, it screens the UNTRUSTED bucket only; base-ref spec sections are repo-reviewed canon and exempt from the classifier (never from the deterministic screens), since our own specs quote injection phrases as documentation (benign-but-triggery text; the classifier's local eval must include our own specs in its benign set). |
 | req-cicd-ai-review-context-4 | Visible Budget | Proposed | Packing states what was included and what was dropped, in risk order; dropped context feeds the could-not-review section. | Silent truncation reads as coverage; the budget must be legible. |
-| req-cicd-ai-review-context-5 | Logged, Bounded Pull | Proposed | Phase-2 tool calls are harness-executed, capped per review, and logged with their results into the run artifacts; a runaway loop is a red run. | Replayability is the property that distinguishes scoped tools from browsing. |
+| req-cicd-ai-review-context-5 | Logged, Bounded Pull | Proposed | Phase-2 tool calls are harness-executed, capped per review, and logged with their results into the run artifacts; a runaway loop is a red run. `get_spec` resolves at the base SHA only and reports a missing RID rather than falling back to the head. | Replayability is the property that distinguishes scoped tools from browsing. |
 | req-cicd-ai-review-context-7 | Repo Facts From The Base Ref | Implemented | A consumer-named repo facts file is read at the PR's base SHA, never the head, delivered as its own labelled bucket, and cut at a stated size with a visible marker; a PR editing it changes what later PRs' seats are told, never its own, and the screens name the file as reviewer configuration. | unified-ai-review#28 (`cf76e4c`); TAP adopts it in tap#909. |
 | req-cicd-ai-review-context-8 | Commit Identity Is Not Author Login | Implemented | Trusted facts identify each commit by SHA and GitHub's signature verdict only; no forgeable commit-author field enters the trusted bucket. | unified-ai-review#28 round 1: author login is derived from the commit's self-declared email. `signature_verified` says a signature checks out, not who signed. |
 | req-cicd-ai-review-context-6 | Generic Machinery, Repo Manifest | Proposed | The machinery ships the packing/tool mechanism; the file→context mapping is a consumer-provided manifest read from the base branch. | Bring-your-own-context, parallel to bring-your-own-prompts; TAP's manifest rides the traceability index. |
