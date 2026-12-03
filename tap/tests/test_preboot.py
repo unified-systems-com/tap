@@ -12,6 +12,7 @@ req-boot-variable-resolution, req-boot-snapshot).
 
 from __future__ import annotations
 
+import importlib.metadata
 import logging
 import subprocess
 from pathlib import Path
@@ -725,3 +726,90 @@ class TestWheelhouseDigestPin:
             },
         }
         preboot._verify_wheelhouse_digest(entry)  # no raise
+
+
+# ---------------------------------------------------------------------------
+# A restart keeps its plugins; pre-boot removes undeclared ones (Issue# 1551 - tap), and a
+# DNS failure says so (Issue# 1543 - tap)
+# ---------------------------------------------------------------------------
+
+
+class _Result:
+    def __init__(self, returncode: int, stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+class _EntryPoint:
+    def __init__(self, name: str) -> None:
+        self.group = preboot.TAP_PLUGINS_ENTRY_POINT_GROUP
+        self.name = name
+
+
+class _Dist:
+    def __init__(self, dist_name: str, slug: str | None) -> None:
+        self.metadata = {"Name": dist_name}
+        self.entry_points = [_EntryPoint(slug)] if slug else []
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, dists: list[_Dist], results: list[_Result]) -> list[list[str]]:
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda path=None: iter(dists))
+    monkeypatch.setattr(preboot, "_venv_site_packages", lambda: [])
+    ran: list[list[str]] = []
+
+    def _run(args: list[str], cred: object) -> _Result:
+        ran.append(args)
+        return results[len(ran) - 1]
+
+    monkeypatch.setattr(preboot, "_run_install", _run)
+    return ran
+
+
+def test_an_undeclared_plugin_is_uninstalled_and_reported(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ran = _installed(
+        monkeypatch,
+        [_Dist("a-tap", "a"), _Dist("b-tap", "b"), _Dist("requests", None)],
+        [_Result(0)],
+    )
+
+    with caplog.at_level(logging.WARNING, logger="tap.preboot"):
+        preboot._remove_undeclared_plugins([{"slug": "a", "enabled": True, "source": {"type": "editable"}}])
+
+    assert ran == [["uv", "pip", "uninstall", "--python", str(preboot._VENV_DIR), "b-tap"]]
+    assert "undeclared_plugin_removed" in caplog.text and "b-tap" in caplog.text
+
+
+def test_a_declared_plugin_is_left_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The restart no-op: everything installed is declared, so nothing is touched."""
+    ran = _installed(monkeypatch, [_Dist("a-tap", "a")], [])
+
+    preboot._remove_undeclared_plugins([{"slug": "a", "enabled": True, "source": {"type": "editable"}}])
+
+    assert ran == []
+
+
+def test_a_plugin_that_will_not_uninstall_is_left_for_the_guard(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No flaw claims a removal that didn't happen; the reconciliation guard then stops the boot."""
+    _installed(monkeypatch, [_Dist("b-tap", "b")], [_Result(1, "permission denied")])
+
+    with caplog.at_level(logging.INFO, logger="tap.preboot"):
+        preboot._remove_undeclared_plugins([])
+
+    assert "did not uninstall" in caplog.text and "undeclared_plugin_removed" not in caplog.text
+    with pytest.raises(preboot.PrebootError, match="install reconciliation"):
+        preboot._reconciliation_guard([], {"b": "tap_plugin.b.apps.BConfig"})
+
+
+def test_a_dns_failure_names_name_resolution_and_gvproxy() -> None:
+    message = preboot._dns_hint("cause: Failed to fetch: https://pypi.org/simple/hatchling/\n  cause: dns error")
+
+    assert "name resolution failed" in message and "gvproxy" in message
+    assert "UV_CONCURRENT_DOWNLOADS" in message and "local network policy" in message
+
+
+def test_any_other_failure_carries_no_dns_hint() -> None:
+    assert preboot._dns_hint("No solution found when resolving") == ""

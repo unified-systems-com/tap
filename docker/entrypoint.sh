@@ -54,6 +54,13 @@ export UV_CACHE_DIR="${UV_CACHE_DIR:-${HOME:-/root}/.cache/uv}"
 # forever. The new image prepares this path already, so this is a no-op there.
 mkdir -p "${UV_CACHE_DIR}" 2>/dev/null || true
 
+# uv's parallelism, passed through from .env.local for a host whose resolver cannot keep up
+# (Issue# 1543 - tap). Compose hands an unset one over as "", which is not "unset" to uv, so an
+# empty value is dropped and uv's own default stands; TAP sets no value of its own.
+for _tap_uv_knob in UV_CONCURRENT_DOWNLOADS UV_CONCURRENT_BUILDS; do
+  [[ -n "${!_tap_uv_knob:-}" ]] || unset "${_tap_uv_knob}"
+done
+
 # Built-for-another-image check (tap#933). The uv cache and the /app/.venv volume both outlive
 # the image: a compose project keeps them across `pull`, and they hold packages compiled
 # AGAINST THAT IMAGE'S system OpenSSL (cryptography, psycopg[c]). `uv sync` sees cryptography
@@ -95,6 +102,16 @@ tap_clear_if_other_image() {
     # Contents only: both are volume mount points and cannot be removed themselves.
     if [[ -d "$cache" ]]; then find "$cache" -mindepth 1 -delete; fi
     if [[ -d "$venv" ]]; then find "$venv" -mindepth 1 -delete; fi
+    # A clear that left files behind must stop the boot (Issue# 1544 - tap). A non-empty cache
+    # skips the image seed, so every later boot would quietly fetch from the network instead. Seen
+    # with files carrying an older container's SELinux label that this one may not delete.
+    local left=""
+    [[ -d "$cache" && -n "$(ls -A "$cache" 2>/dev/null)" ]] && left="uv cache (${cache})"
+    [[ -d "$venv" && -n "$(ls -A "$venv" 2>/dev/null)" ]] && left="${left:+${left} and }venv (${venv})"
+    if [[ -n "$left" ]]; then
+      emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
+      return 1
+    fi
   fi
   printf '%s\n' "$image_id"
 }
@@ -280,8 +297,27 @@ fi  # not a product image
 # the runtime env. Without this flag, members' deps stay in uv.lock but never
 # get installed.
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
-    echo "==> Syncing Python dependencies (uv sync --all-packages)..."
-    uv sync --all-packages
+    echo "==> Syncing Python dependencies (uv sync --all-packages --inexact)..."
+    # --inexact: plugins are installed by pre-boot from the boot profile, never from uv.lock, so an
+    # exact sync deleted them on every boot and every restart reinstalled them (Issue# 1551 - tap).
+    # Pre-boot now removes the plugins the profile no longer declares itself. The cost: a core
+    # package dropped from uv.lock stays in the venv until the image changes, when the venv is reset.
+    # A failure that was name resolution says so (Issue# 1543 - tap), since the bare uv error reads as
+    # a packaging fault and a one-lookup network check passes.
+    _tap_sync_err="$(mktemp)"
+    if uv sync --all-packages --inexact 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
+    cat "${_tap_sync_err}" >&2
+    if [[ "${_tap_sync_rc}" -ne 0 ]]; then
+        if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then
+            _tap_sync_why="name resolution failed; a slow resolver (often a VPN's) can answer single lookups and still fail uv's parallel ones — on macOS Podman, check the machine's gvproxy: v0.9.0 has a DNS regression fixed in v0.9.1 (restarting the machine while on the VPN works around it); lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and UV_CONCURRENT_BUILDS) in .env.local; booting once off the VPN or pinning hosts with --add-host also works, as a temporary workaround where your local network policy allows it (Issue# 1543 - tap)"
+        else
+            _tap_sync_why="uv sync --all-packages failed (see above)"
+        fi
+        rm -f "${_tap_sync_err}"
+        emit_abort uv-sync "${_tap_sync_why}"
+        exit 1
+    fi
+    rm -f "${_tap_sync_err}"
 fi
 
 # ---------------------------------------------------------------------------
