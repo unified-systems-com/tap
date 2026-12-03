@@ -82,3 +82,25 @@ def test_a_scope_or_key_that_is_not_a_plain_name_is_refused(tmp_path, field, val
     entry[field] = value
     with pytest.raises(SecretPointerError, match="plain name"):
         pointer_envelopes(_record(entry), prefix=PREFIX)
+
+
+@pytest.mark.spec("req-boot-required-secrets-9")
+@pytest.mark.parametrize("where", ["github_core", "elsewhere"])
+def test_a_hand_made_envelope_with_the_same_identity_blocks_the_write(tmp_path, where):
+    hand = tmp_path / where / "collector.secret.json"
+    hand.parent.mkdir(parents=True)
+    original = {"scope": "github_core", "key": "collector", "kind": "github_pat", "data": {"token": "on-disk"}}
+    hand.write_text(json.dumps(original))
+    with pytest.raises(SecretPointerError, match="hand-made envelope"):
+        write_pointer_envelopes(pointer_envelopes(_record(_aws()), prefix=PREFIX), tmp_path)
+    assert json.loads(hand.read_text()) == original, "the provisioned credential is untouched"
+    assert sorted(p.name for p in tmp_path.rglob("*.secret.json")) == ["collector.secret.json"]
+
+
+def test_a_preexisting_staging_name_cannot_loosen_the_mode(tmp_path):
+    (tmp_path / "github_core").mkdir()
+    stale = tmp_path / "github_core" / "collector.secret.json.tmp"
+    stale.write_text("{}")
+    stale.chmod(0o666)
+    [path] = write_pointer_envelopes(pointer_envelopes(_record(_aws()), prefix=PREFIX), tmp_path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

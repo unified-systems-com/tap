@@ -91,7 +91,9 @@ def resolve_oauth_client_secret(key: str, *, scope: str = "auth") -> dict[str, s
             raise ProviderError(f"secret {scope}:{key}: {safe_exception_text(exc)}") from None
     errors = sorted(_oauth_client_validator().iter_errors(doc), key=lambda e: list(e.path))
     if errors:
-        detail = "; ".join(f"{list(e.path) or '<root>'}: {e.message}" for e in errors)
+        # Path and failed rule only: a jsonschema message can quote the rejected value, and `data`
+        # may hold a value just fetched from a store.
+        detail = "; ".join(f"{list(e.path) or '<root>'}: failed '{e.validator}'" for e in errors)
         raise ProviderError(f"secret {scope}:{key} ({path.name}) failed oauth client schema: {detail}")
     data = doc["data"]
     return {"client_id": str(data["client_id"]), "client_secret": str(data["client_secret"])}

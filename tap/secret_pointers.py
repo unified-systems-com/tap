@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -102,12 +103,30 @@ def _generated(path: Path) -> bool:
     )
 
 
+def _hand_made_identities(root: Path) -> set[tuple[str, str]]:
+    """The ``(scope, key)`` of every envelope under ``root`` that this module did not generate."""
+    found: set[tuple[str, str]] = set()
+    for path in root.rglob(f"*{SECRET_SUFFIX}"):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            continue
+        if isinstance(doc, dict) and not _generated(path):
+            found.add((str(doc.get("scope")), str(doc.get("key"))))
+    return found
+
+
 def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -> list[Path]:
     """Write ``envelopes`` under ``out`` as ``<scope>/<key>.secret.json`` (mode 0600), and remove
-    pointers an earlier run generated that are no longer wanted. Returns the written paths."""
+    pointers an earlier run generated that are no longer wanted. Returns the written paths.
+
+    Refuses, before writing anything, when a hand-made envelope with the same identity exists
+    anywhere under ``out``: overwriting it would destroy a provisioned credential, and leaving
+    it would let it shadow the pointer (the lookup takes the first match). Migrating an entry
+    from ``disk`` means removing its old envelope first."""
     out.mkdir(parents=True, exist_ok=True)
     root = out.resolve()
-    wanted: list[Path] = []
+    planned: list[tuple[Path, Mapping[str, Any]]] = []
     for env in envelopes:
         scope, key = str(env["scope"]), str(env["key"])
         if not (_SCOPE.match(scope) and _KEY.match(key)):
@@ -115,13 +134,29 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
         path = (root / scope / f"{key}{SECRET_SUFFIX}").resolve()
         if not path.is_relative_to(root):
             raise SecretPointerError("a pointer would land outside the secrets root")
+        planned.append((path, env))
+    clashes = sorted(
+        f"{s}:{k}" for s, k in _hand_made_identities(root) & {(str(e["scope"]), str(e["key"])) for _, e in planned}
+    )
+    if clashes:
+        raise SecretPointerError(
+            f"{len(clashes)} pointer(s) would replace or be shadowed by a hand-made envelope; remove the "
+            "old envelope(s) before switching those entries to aws_secrets_manager"
+        )
+    wanted: list[Path] = []
+    for path, env in planned:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(env, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-        os.replace(tmp, path)
+        # A unique, exclusively created staging file: always 0600, and never an existing file
+        # or a symlink someone else placed.
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(env, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         wanted.append(path)
     keep = set(wanted)
     for path in root.rglob(f"*{SECRET_SUFFIX}"):

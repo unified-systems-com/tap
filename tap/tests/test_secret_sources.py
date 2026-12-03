@@ -273,3 +273,24 @@ def test_auth_client_credentials_resolve_from_a_pointer_envelope(tmp_path, setti
         metadata={"source": "fake_source", "source_ref": {"secret_id": "tap/acme/okta"}},
     )
     assert resolve_oauth_client_secret("okta") == {"client_id": "okta-client", "client_secret": "s3cr3t"}
+
+
+@pytest.mark.spec("req-boot-required-secrets-10")
+def test_an_auth_schema_error_never_quotes_a_fetched_value(tmp_path, settings):
+    from tap_auth.providers.base import ProviderError
+    from tap_auth.providers.secrets import resolve_oauth_client_secret
+
+    settings.TAP_SECRETS_ROOT = str(tmp_path)
+    register_source(_FakeSource(data={"client_id": "okta-client", "client_secret": ["SENTINEL-VALUE"]}))
+    _write_secret(
+        tmp_path,
+        scope="auth",
+        key="okta",
+        kind="oidc_client",
+        data={},
+        metadata={"source": "fake_source", "source_ref": {"secret_id": "tap/acme/okta"}},
+    )
+    with pytest.raises(ProviderError) as exc:
+        resolve_oauth_client_secret("okta")
+    assert "SENTINEL-VALUE" not in str(exc.value)
+    assert "client_secret" in str(exc.value)

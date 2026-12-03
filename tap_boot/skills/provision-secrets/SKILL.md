@@ -78,6 +78,8 @@ Walk the operator through minting **conversationally** (which console, which sco
 
 ## Step 3 — Place the envelope
 
+**Branch on the entry's `source` first.** For `aws_secrets_manager`, write nothing to disk. The operator stores the value in Secrets Manager under the entry's `secret_id` (inside the deployment's prefix) with the same JSON shape the kind's `data` takes, and the host generates the pointer at each start (`python -m tap.secret_pointers`). Never create a disk envelope for such an entry, not even a placeholder: the pointer writer refuses to run while a hand-made envelope with the same identity exists. A legacy `required_secrets` entry with no `source` is `disk`. The rest of this step is for `disk` entries.
+
 Write the skeleton at `$TAP_SECRETS_ROOT/<scope>/<key>.secret.json` (create the scope dir if needed) with `scope`/`key`/`kind` exactly as declared, a human `description`, and placeholder `data` matching the kind's schema. For an **install credential** the identity is fixed by the install system, not the plugin: `scope` is `tap_plugins.source` (the install system owns it — a plugin must never resolve the credential that installs its siblings), `key` is the record's `credential` value, `kind` is `github_pat`, `data` is `{"token": ...}` (plus optional `host`/`username` for GHE) — and the **filename must be `<key>.secret.json`**, which the host-side resolver matches on. Then:
 
 - Operator fills the value(s) in their editor. `chmod 600` the file.
