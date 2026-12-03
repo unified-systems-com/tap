@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/50595d956649 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/ac8d14bbce3b (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@954d8b564163/50595d956649 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@954d8b564163/ac8d14bbce3b (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -319,21 +319,22 @@ def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecr
     release, the deprecated ``required_secrets`` (the schema refuses both at once)."""
     if "required_secrets" in data:
         logger.warning(
-            "[b5e1] boot record '%s': 'required_secrets' is deprecated; rename it to 'secrets' and give "
+            "[b5e1] boot record %r: 'required_secrets' is deprecated; rename it to 'secrets' and give "
             "each entry a 'source' (req-tap-aws-secrets). It stops being accepted next release.",
             profile_id,
         )
     raw = data.get("secrets", data.get("required_secrets", []))
+    # Positions, not names: the warning carries nothing read from the entries themselves.
+    unsourced = [str(i + 1) for i, e in enumerate(raw) if "source" not in e]
+    if unsourced:
+        logger.warning(
+            "[b5e2] boot record %r: secrets entr(y/ies) #%s declare no 'source'; read as 'disk' for one release "
+            "(req-tap-aws-secrets). Declare it.",
+            profile_id,
+            ", #".join(unsourced),
+        )
     entries = []
     for e in raw:
-        if "source" not in e:
-            logger.warning(
-                "[b5e2] boot record '%s': secret %s:%s declares no 'source'; read as 'disk' for one release "
-                "(req-tap-aws-secrets). Declare it.",
-                profile_id,
-                e["scope"],
-                e["key"],
-            )
         entries.append(
             RequiredSecret(
                 scope=e["scope"],
@@ -425,16 +426,20 @@ def _validate_secret_coherence(profile: BootProfile, *, extra_consumers: tuple[t
                     "Add the entry (scope/key/kind + least-privilege note)."
                 )
 
-    for ref, label in extra_consumers:
+    undeclared = 0
+    for ref, _label in extra_consumers:
         referenced.add(ref)
         if ref not in declared:
-            logger.warning(
-                "[b5e3] boot record '%s': %s uses secret '%s', which the secrets section does not declare "
-                "(req-tap-aws-secrets). Add the entry; this becomes an error next release.",
-                profile.profile_id,
-                label,
-                ref,
-            )
+            undeclared += 1
+    if undeclared:
+        # A count, not the names: run the provision-secrets skill or read the auth and install
+        # sections to see which consumer lacks an entry.
+        logger.warning(
+            "[b5e3] boot record %r: %d auth provider or install source credential(s) are not declared in the "
+            "secrets section (req-tap-aws-secrets). Add the entries; this becomes an error next release.",
+            profile.profile_id,
+            undeclared,
+        )
 
     stale = sorted(declared - referenced)
     if stale:

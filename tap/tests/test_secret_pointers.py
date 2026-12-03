@@ -73,3 +73,12 @@ def test_the_command_refuses_without_writing(tmp_path, capsys):
     assert main(["--record", str(record), "--out", str(out), "--prefix", PREFIX]) == 1
     assert "outside the prefix" in capsys.readouterr().err
     assert not list(out.rglob("*.secret.json")) if out.exists() else True
+
+
+@pytest.mark.spec("req-boot-required-secrets-9")
+@pytest.mark.parametrize("field,value", [("scope", "../etc"), ("key", "../../passwd"), ("key", "a/b")])
+def test_a_scope_or_key_that_is_not_a_plain_name_is_refused(tmp_path, field, value):
+    entry = _aws()
+    entry[field] = value
+    with pytest.raises(SecretPointerError, match="plain name"):
+        pointer_envelopes(_record(entry), prefix=PREFIX)

@@ -34,8 +34,11 @@ from tap.secret_naming import SECRET_SUFFIX
 
 AWS_SOURCE = "aws_secrets_manager"
 GENERATED_BY = "tap.secret_pointers"
-# The same shape the boot schema enforces on `secret_id`: a Secrets Manager NAME, never an ARN.
+# The same shapes the boot schema enforces: `secret_id` is a Secrets Manager NAME, never an ARN;
+# scope and key become a directory and a file name, so they must be plain path segments.
 _SECRET_ID = re.compile(r"^(?!arn:)[A-Za-z0-9/_+=.@-]{1,512}$")
+_SCOPE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
+_KEY = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 class SecretPointerError(Exception):
@@ -61,7 +64,10 @@ def pointer_envelopes(record: Mapping[str, Any], *, prefix: str) -> list[dict[st
     for entry in _entries(record):
         if entry.get("source") != AWS_SOURCE:
             continue
-        ref = f"{entry.get('scope')}:{entry.get('key')}"
+        scope, key = entry.get("scope"), entry.get("key")
+        if not (isinstance(scope, str) and _SCOPE.match(scope) and isinstance(key, str) and _KEY.match(key)):
+            raise SecretPointerError("a secrets entry has a scope or key that is not a plain name")
+        ref = f"{scope}:{key}"
         secret_id = entry.get("secret_id")
         if not isinstance(secret_id, str) or not _SECRET_ID.match(secret_id):
             raise SecretPointerError(f"secret {ref}: secret_id must be a Secrets Manager name, not an ARN")
@@ -100,9 +106,15 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
     """Write ``envelopes`` under ``out`` as ``<scope>/<key>.secret.json`` (mode 0600), and remove
     pointers an earlier run generated that are no longer wanted. Returns the written paths."""
     out.mkdir(parents=True, exist_ok=True)
+    root = out.resolve()
     wanted: list[Path] = []
     for env in envelopes:
-        path = out / str(env["scope"]) / f"{env['key']}{SECRET_SUFFIX}"
+        scope, key = str(env["scope"]), str(env["key"])
+        if not (_SCOPE.match(scope) and _KEY.match(key)):
+            raise SecretPointerError("a pointer's scope or key is not a plain name")
+        path = (root / scope / f"{key}{SECRET_SUFFIX}").resolve()
+        if not path.is_relative_to(root):
+            raise SecretPointerError("a pointer would land outside the secrets root")
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -111,8 +123,8 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
             fh.write("\n")
         os.replace(tmp, path)
         wanted.append(path)
-    keep = {p.resolve() for p in wanted}
-    for path in out.rglob(f"*{SECRET_SUFFIX}"):
+    keep = set(wanted)
+    for path in root.rglob(f"*{SECRET_SUFFIX}"):
         if path.resolve() not in keep and _generated(path):
             path.unlink()
     return wanted
