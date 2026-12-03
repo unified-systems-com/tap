@@ -597,7 +597,7 @@ def _match_variables(ast: GryphonAST) -> set[str]:
 def _validate_return_kind(ret: ReturnClause) -> None:
     """Refuse a RETURN that mixes bare variables with field paths or aggregates.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@f0a6acc3a2ec/58df84ad22a6 (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@69b6e2e9edfc/58df84ad22a6 (enforcement) —
         the mixed-RETURN refusal (returns-7) has its one structural home here, above every dispatch shape.
 
     A result is either a graph envelope (every item a bare variable) or rows (field paths

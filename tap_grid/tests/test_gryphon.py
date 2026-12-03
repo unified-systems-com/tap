@@ -698,7 +698,7 @@ class TestGryphonReturnProjectionBoundaryEveryShape:
             "f",
         ),
     ]
-    # A leading bracket step (`x["name"]`) was skipped silently by the plain type-scan loop (PR 1574 review).
+    # A leading bracket step (`x["name"]`) was skipped silently by the plain type-scan loop (req-grid-traversal-exec-row-materialization-16).
     REFUSED_PATHS = ['{x}.data.tags["k"]', '{x}.dimensions["zone"]', "{x}.dimensions.zone", '{x}["name"]']
 
     def _build(self) -> None:
@@ -5345,7 +5345,7 @@ class TestGryphonUnionRowProjection(_MinMaxFixture):
         ],
     )
     def test_union_order_by_and_limit_lead_with_the_remedy(self, tail: str) -> None:
-        """A union's ORDER BY / LIMIT refusal opens with its one remedy, in every RETURN form (PR 1574 review)."""
+        """A union's ORDER BY / LIMIT refusal opens with its one remedy, in every RETURN form (req-grid-traversal-lang-shape-12)."""
         self._build()
         outcome, sql = self._run_capturing(self.LEAF_NODE + tail)
         assert isinstance(outcome, SearchExecutionError), outcome

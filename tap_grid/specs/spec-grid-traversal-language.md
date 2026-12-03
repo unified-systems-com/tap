@@ -89,9 +89,9 @@ The first version is intentionally read-only. It does not include write clauses 
 `MERGE`, `SET`, or `DELETE`. These are rejected at parse time rather than at runtime.
 
 ```text
-MATCH p = (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
+MATCH (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
 WHERE port.name = $port_name
-RETURN p, host
+RETURN port, iface, host
 ```
 
 ```text
@@ -1331,9 +1331,9 @@ are provided by the search service or another TAP-controlled caller and validate
 input schema when one is declared on the Search object.
 
 ```text
-MATCH p = (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
+MATCH (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
 WHERE port.name = $port_name
-RETURN p, host
+RETURN port, iface, host
 ```
 
 #### Acceptance Criteria
@@ -1356,8 +1356,9 @@ RID: `req-grid-traversal-lang-returns`
 Status: `Implemented`
 
 gryphon supports projection of matched bindings. The default result packaging is a graph envelope
-of matched nodes and edges. Including an explicit `RETURN` clause signals that the caller wants
-row projection rather than a graph envelope.
+of matched nodes and edges. An explicit `RETURN` of field projections or aggregates signals that
+the caller wants row projection; an explicit `RETURN` of bare variables still asks for a graph
+envelope, of the named variables only (returns-2).
 
 #### Implementation
 
@@ -1369,12 +1370,13 @@ neighborhood lookups, and any consumer that drives Cytoscape or a graph visualiz
 
 - node variables
 - edge variables
-- path variables
+- path variables (they parse, but a path binding `p = (...)` is refused before dispatch until path
+  variables are supported)
 - field projections: `host.name`, `host.entity_id`
 - aliased return expressions: `host.name AS accepted_name`
 
 A RETURN is one of two kinds, decided by its items. **Bare variables only** (`RETURN host`,
-`RETURN p, host`) asks for a graph envelope of the named variables. **Field projections and
+`RETURN port, host`) asks for a graph envelope of the named variables. **Field projections and
 aggregates only** asks for row projection. A RETURN that mixes the two kinds is refused (returns-7):
 a whole variable has no defined place in a row. To get both, project the variable's id as a column
 (`host.entity_id AS host_id`) or run the bare-variable RETURN as a separate query.

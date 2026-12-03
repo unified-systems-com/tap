@@ -538,7 +538,7 @@ class TestTemporalOffsetRefusals(_TemporalFixture):
     def test_refused_return_path_runs_no_lookup_read(self, path: str) -> None:
         """A refused RETURN path is refused before the LOOKUP is resolved: no query reaches the read alias.
 
-        PR 1574 review: the projection gate ran in the row tails, after `_prepare_temporal` had read the
+        The projection gate ran in the row tails, after `_prepare_temporal` had read the
         LOOKUP row, so the refusal came after one SELECT.
         """
         from django.db import connections

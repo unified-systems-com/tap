@@ -591,7 +591,7 @@ def _reject_unbound_return_variables(ast: GryphonAST) -> None:
 def _reject_row_projection_over_union(ast: GryphonAST) -> None:
     """Refuse a row projection (field paths or aggregates) over more than one mandatory MATCH clause.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@2bfa78eecad0/1932b75973de (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@9d9a1daca047/1932b75973de (enforcement) —
         shape-12 (a union is graph-only) has its one structural home here, above every dispatch path.
 
     Several MATCH clauses are a union of independent scans (req-grid-traversal-lang-shape-5),
@@ -621,7 +621,7 @@ def _reject_non_projectable_return_paths(ast: GryphonAST) -> None:
 
     `_reject_non_projectable_return_path` is the one boundary every row tail applies, but the tails run
     after `_prepare_temporal`, which resolves each LOOKUP with a read: a single-hop query with a LOOKUP
-    temporal filter and a refused RETURN path read the database before refusing (PR 1574 review). This
+    temporal filter and a refused RETURN path read the database before refusing. This
     pre-dispatch pass refuses first on every shape. A graph-envelope RETURN has no projections and is
     not checked; a row projection holds no bare item (refused at parse, returns-7), so every
     `ReturnItem` here carries steps. Aggregate arguments are not projections and are not gated.
@@ -1236,7 +1236,7 @@ def _execute_type_scan(
         # The shared v1 RETURN-projection gate (leading dot-step, display lane,
         # bracket keys, spine walks), the same call every row tail makes. A
         # leading bracket step (`a["name"]`) used to be skipped here, dropping the
-        # column silently (PR 1574 review); the gate refuses it.
+        # column silently; the gate refuses it.
         _reject_non_projectable_return_path(item.path)
         internal = f"_ts_col_{idx}"
         annotations[internal] = F(_typescan_orm_path(item.path, qs.model))
@@ -2629,7 +2629,7 @@ def _node_edge_name_clash(var: str) -> SearchExecutionError:
 def _repeated_variable_equality_filters(pattern: PathPattern, hop_paths: list[dict[str, str]]) -> dict[str, Any]:
     """Unify a variable that occurs at more than one position in ONE pattern.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@2bfa78eecad0/75ae565cf150 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@9d9a1daca047/75ae565cf150 (derivation) —
         `req-grid-traversal-lang-shape-9`: in-pattern variable reuse is a join, and this
         is the join — the one place the equality between two positions is emitted.
 
@@ -3213,7 +3213,7 @@ def _is_typescan_envelope_query(ast: GryphonAST) -> bool:
 def _is_graph_envelope_return(return_clause: ReturnClause) -> bool:
     """True when the RETURN clause requests a graph envelope rather than row projection.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@f0a6acc3a2ec/8aab3409a23d (derivation) — the
+    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@69b6e2e9edfc/8aab3409a23d (derivation) — the
         envelope-vs-rows default-packaging decision for RETURN is made here.
 
     Graph envelope is requested when:
