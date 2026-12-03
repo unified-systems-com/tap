@@ -72,7 +72,7 @@ def resolve_write_identity(actor: Any) -> dict[str, str]:
     Returns:
         The identity to record on the batch.
 
-    TAP-IMPLEMENTS: req-grift-yield@398e14832dc3/6370ce2e92b2 (derivation) — the one place a write's
+    TAP-IMPLEMENTS: req-grift-yield@0a487a8ec853/6370ce2e92b2 (derivation) — the one place a write's
         source is decided, from the write boundary and never from the document.
     """
     run = _COLLECTOR_RUN.get()
