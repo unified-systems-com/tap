@@ -1,6 +1,6 @@
 <!-- GENERATED TRACEABILITY FRAGMENT — manage.py guards --sync-accounting / --sync-evidence; do not hand-edit -->
 
-# `specs/spec-tap-deploy-ami.md`
+# `specs/spec-tap-deploy-aws.md`
 
 | Bucket | Count |
 | --- | ---: |

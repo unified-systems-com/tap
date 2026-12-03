@@ -354,7 +354,7 @@ def run(
 ) -> str:
     """Classify the stores, activate if needed, and write the hand-off; return the road taken.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@8acccf134cb1/958bc309c6c7 (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@d580a352bb2a/958bc309c6c7 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
     TAP-IMPLEMENTS: req-tap-bake-activate@757ddecd2b5e/958bc309c6c7 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
@@ -440,7 +440,7 @@ def _owner_named() -> bool:
 #: nobody, and `none` issues nothing: the deployment supplies the first admin itself. On the AWS box that
 #: is the identity provider (`initial_admins`, or a `group_roles` mapping to `tap_admin`), with break-glass
 #: `manage.py enroll_admin --if-admin-exists add --print-token` in a native Session Manager shell
-#: (req-tap-ami-first-admin).
+#: (req-tap-aws-first-admin).
 FIRST_ADMIN_LINK_CHOICES = ("print", "owner", "none")
 
 
@@ -496,7 +496,7 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
         if link_mode == "none":
             # The deployment supplies the first admin itself (on the AWS box, the identity provider; break-glass
             # is `enroll_admin --if-admin-exists add --print-token`), so a link on stdout would be a bearer
-            # credential copied into every log destination (req-tap-ami-first-admin).
+            # credential copied into every log destination (req-tap-aws-first-admin).
             if identity.get("first_login") != "none":
                 store.write({**identity, "first_login": "none"})
                 logger.info(
