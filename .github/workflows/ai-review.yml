@@ -24,17 +24,22 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-    uses: unified-systems-com/unified-ai-review/.github/workflows/review.yml@8d7946c4c85a2814eccf0712e8f142f0f1ee3b22 # main 2026-08-23 — context full-PR-detail + open-state filter + quota fail-fast + self-shims
+    uses: unified-systems-com/unified-ai-review/.github/workflows/review.yml@064ad93f60cfe8913a33811e5c62720364bab76f # main 2026-10-08 — fork-PR resolution, ambiguous-head refusal, 32k seat budget + cut-off marker, diff-context input, scoped screens (#11 #12 #19 #20 #25)
     with:
       prompts-repo: unified-systems-com/unified-ai-review-prompts
       prompts-ref: 1063115d1dd25c684008bfb50cd940b97d60a451 # main 2026-08-31 — security pack v2: phase-ordered review + gated verdicts (prompts PR #2, approved 2026-08-31)
       prompt-pack: security
-      # gpt-5.6-sol: current flagship (verified against developers.openai.com/api/docs/models
-      # 2026-08-23), 1.05M-token context — big-diff headroom without a TPM workaround — on
-      # the chat/completions endpoint the seat calls. Pinned EXPLICITLY, not via the
-      # `gpt-5.6` alias: the prior id (gpt-5.5-long-context) was a fabricated name that
-      # 400'd on every run, and alias routing can shift under a pin.
-      openai-model: gpt-5.6-sol
+      # gpt-6.2-sol (Q124a, 2026-12-02): OpenAI's current Sol model, verified on
+      # developers.openai.com/api/docs/models/gpt-6.2-sol — exact id `gpt-6.2-sol`, Responses
+      # endpoint supported (the seat calls api.openai.com/v1/responses), 1.05M context, 128K
+      # max output, $2/$10 per 1M against gpt-5.6-sol's $5/$30. Pinned EXPLICITLY, never via an
+      # alias: an earlier id (gpt-5.5-long-context) was a fabricated name that 400'd on every
+      # run, and alias routing can shift under a pin.
+      openai-model: gpt-6.2-sol
+      # grok-4.7 (Q124b): xAI's current model, exact id on docs.grok.com/developers/models/grok-4.7,
+      # same price as the harness default grok-4.6. Pinned here so the seat no longer moves
+      # with the harness default.
+      xai-model: grok-4.7
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
