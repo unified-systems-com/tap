@@ -78,12 +78,13 @@
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": {"type": "string", "minLength": 1}
+            "items": {"type": "string", "pattern": "\\S"}
           },
           "group_roles": {
             "description": "openid_connect: IdP group name -> the TAP roles members of that group hold (req-tap-auth-idp-groups). Reconciled on EVERY login: a mapped role the token indicates is added; a role this mapping granted earlier and the token no longer indicates is removed. Roles from initial_admins / initial_grants / an administrator are never removed by it. Human-assignable roles only (the same enum as initial_grants).",
             "type": "object",
             "minProperties": 1,
+            "propertyNames": {"pattern": "\\S"},
             "additionalProperties": {
               "type": "array",
               "minItems": 1,
@@ -94,7 +95,8 @@
           "server_url": {
             "description": "openid_connect: the OIDC issuer base URL, required — there is no default IdP (Google: https://accounts.google.com; Okta: https://<org>.okta.com or https://<org>.okta.com/oauth2/<server>). The issuer is the tenant boundary. NOT available for github_oauth — allauth's GitHub adapter reads its GITHUB_URL at class-definition time, so a GitHub Enterprise Server base URL is process-global and cannot be expressed per provider entry.",
             "type": "string",
-            "format": "uri"
+            "format": "uri",
+            "pattern": "^https://[^\\s/?#]+"
           },
           "allowed_user_ids": {
             "description": "github_oauth: GitHub NUMERIC user ids permitted to log in. The rename-proof form and the one to prefer when the account is known: a user id is immutable and never reissued, so an allowlist written this way cannot be defeated by a handle change.",

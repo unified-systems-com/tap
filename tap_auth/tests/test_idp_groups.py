@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest import mock
 
 import pytest
+import requests
 from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.contrib.auth import get_user_model
@@ -12,9 +14,16 @@ from django.contrib.auth.models import Group
 from django.test import RequestFactory
 
 from tap_auth.adapter import TapSocialAccountAdapter
-from tap_auth.boot import AuthBootError, _declares_admin_path, _validate_group_roles, validate_auth_section
+from tap_auth.boot import (
+    AuthBootError,
+    _declares_admin_path,
+    _sweep_stale_idp_grants,
+    _validate_group_roles,
+    validate_auth_section,
+)
 from tap_auth.models import IdpGroupGrant
 from tap_auth.providers import ProviderConfig, SelfTestStatus, get_provider
+from tap_auth.providers.openid_connect import OpenIdConnectProvider
 
 PROVIDER_ID = "acme-okta"
 
@@ -43,8 +52,8 @@ def _claims(groups: list[str] | None = None, **over: Any) -> dict[str, Any]:
     return c
 
 
-def _sociallogin(claims: dict[str, Any], user: Any = None) -> SocialLogin:
-    account = SocialAccount(provider=PROVIDER_ID, uid=claims["sub"], extra_data=claims)
+def _sociallogin(claims: dict[str, Any], user: Any = None, provider_id: str = PROVIDER_ID) -> SocialLogin:
+    account = SocialAccount(provider=provider_id, uid=claims["sub"], extra_data=claims)
     sl = SocialLogin(account=account)
     sl.user = user if user is not None else get_user_model()(username="pending", email=claims.get("email", ""))
     sl.state = {}
@@ -105,6 +114,15 @@ class TestGroupGate:
         d = _decide(_provider(required_groups=["tap-users"]), _claims(groups=["tap-users"], email="x@evil.com"))
         assert d.allowed is False and d.reason == "domain_not_allowed"
 
+    @pytest.mark.spec("req-tap-auth-idp-groups-1")
+    def test_a_gate_of_only_blank_names_is_refused_and_denies(self) -> None:
+        raw = _provider(required_groups=["  "])
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(raw))
+        # Past the schema: a declared gate that names no real group denies, never disappears.
+        d = _decide(raw, _claims(groups=["tap-users"]))
+        assert d.allowed is False and d.reason == "group_not_allowed"
+
     @pytest.mark.django_db
     @pytest.mark.spec("req-tap-auth-idp-groups-1")
     def test_adapter_denies_a_non_member_with_a_specific_reason(self, settings: Any) -> None:
@@ -163,6 +181,111 @@ class TestGroupRoles:
         user.groups.add(Group.objects.get(name="tap_viewer"))  # granted by hand
         TapSocialAccountAdapter().pre_social_login(_request(), _sociallogin(_claims(groups=["other"]), user))
         assert _roles(user) == {"tap_viewer"}
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-4")
+    def test_removing_group_roles_revokes_what_it_granted(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        assert _roles(user) == {"tap_admin"}
+        raw = _provider()
+        raw.pop("group_roles")
+        settings.TAP_AUTH_PROVIDERS = [raw]
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        assert _roles(user) == set() and not IdpGroupGrant.objects.exists()
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-4")
+    def test_an_initial_admin_added_after_the_mapping_keeps_the_role(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        assert IdpGroupGrant.objects.filter(user=user).exists()
+        settings.TAP_AUTH_INITIAL_GRANTS = {"pat@acme.com": ["tap_admin"]}  # declared later
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user))
+        assert _roles(user) == {"tap_admin"}
+        assert not IdpGroupGrant.objects.filter(user=user).exists(), "the declaration holds it now"
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-7")
+    def test_a_returning_user_refused_by_the_gate_loses_mapped_roles(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider(required_groups=["tap-users"])]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        user.groups.add(Group.objects.get(name="tap_viewer"))  # granted by hand: untouched
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-users", "tap-admins"]), user))
+        assert _roles(user) == {"tap_admin", "tap_viewer"}
+        # Okta drops the user from tap-users (and so the gate) but the token still says tap-admins.
+        with pytest.raises(ImmediateHttpResponse) as exc:
+            adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        assert exc.value.response.status_code == 403
+        assert _roles(user) == {"tap_viewer"} and not IdpGroupGrant.objects.exists()
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-7")
+    def test_a_provider_removed_from_the_record_takes_its_grants(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        settings.TAP_AUTH_PROVIDERS = []
+        with pytest.raises(ImmediateHttpResponse):
+            adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        assert _roles(user) == set()
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-8")
+    def test_a_role_restored_by_hand_survives_the_mapping(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        admin = Group.objects.get(name="tap_admin")
+        user.groups.remove(admin)  # an administrator removes it ...
+        assert not IdpGroupGrant.objects.exists(), "provenance goes with the membership"
+        user.groups.add(admin)  # ... and later restores it by hand
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user))
+        assert _roles(user) == {"tap_admin"}
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-8")
+    def test_a_membership_two_providers_map_stays_until_neither_does(self, settings: Any, role_groups: None) -> None:
+        other = "acme-okta-2"
+        settings.TAP_AUTH_PROVIDERS = [_provider(), _provider(id=other)]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user, provider_id=other))
+        assert IdpGroupGrant.objects.filter(user=user, group__name="tap_admin").count() == 2
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user))
+        assert _roles(user) == {"tap_admin"}, "the other provider still maps it"
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user, provider_id=other))
+        assert _roles(user) == set()
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-7")
+    def test_boot_sweeps_the_grants_of_a_removed_provider(self, settings: Any, role_groups: None) -> None:
+        other = "acme-okta-2"
+        settings.TAP_AUTH_PROVIDERS = [_provider(), _provider(id=other)]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user, provider_id=other))
+        # The record drops the second provider; no callback for it can ever arrive again.
+        _sweep_stale_idp_grants(_section(_provider()), echo=lambda _m: None)
+        assert set(IdpGroupGrant.objects.values_list("provider_id", flat=True)) == {PROVIDER_ID}
+        # The surviving provider stops indicating the role: nothing else pins it now.
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user))
+        assert _roles(user) == set()
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-7")
+    def test_boot_sweep_keeps_a_declared_role_and_drops_an_unmapped_one(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        TapSocialAccountAdapter().pre_social_login(
+            _request(), _sociallogin(_claims(groups=["tap-admins", "tap-viewers"]), user)
+        )
+        section = _section(_provider(group_roles={"tap-others": ["tap_viewer"]}))  # tap_admin left the mapping
+        section["initial_admins"] = ["pat@acme.com"]  # ... but configuration declares it
+        _sweep_stale_idp_grants(section, echo=lambda _m: None)
+        assert _roles(user) == {"tap_admin", "tap_viewer"}
+        assert list(IdpGroupGrant.objects.values_list("group__name", flat=True)) == ["tap_viewer"]
 
     def test_a_provider_without_group_roles_reconciles_nothing(self, settings: Any, role_groups: None) -> None:
         raw = _provider()
@@ -235,3 +358,42 @@ class TestDeclaration:
     def test_a_mapping_to_tap_admin_is_a_declared_admin_path(self) -> None:
         assert _declares_admin_path(_section(_provider())) is True
         assert _declares_admin_path(_section(_provider(group_roles={"tap-viewers": ["tap_viewer"]}))) is False
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-6")
+    def test_a_non_provisioning_mapping_is_not_a_first_admin_path(self) -> None:
+        assert _declares_admin_path(_section(_provider(auto_provision=False))) is False
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_the_issuer_must_be_https(self) -> None:
+        raw = _provider(server_url="http://acme.okta.com")
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(raw))
+        results = get_provider("openid_connect").validate_config(ProviderConfig.from_dict(raw))
+        assert {r.check: r for r in results}["server_url"].status is SelfTestStatus.FAIL
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_discovery_reporting_another_issuer_fails(self) -> None:
+        cfg = ProviderConfig.from_dict(_provider())
+        doc = {
+            "issuer": "https://evil.okta.com",
+            "authorization_endpoint": "x",
+            "token_endpoint": "x",
+            "jwks_uri": "x",
+        }
+        resp = mock.Mock(status_code=200, json=mock.Mock(return_value=doc))
+        with mock.patch.object(requests, "get", return_value=resp):
+            result = OpenIdConnectProvider()._discovery_check(cfg, live=True)
+        assert result.status is SelfTestStatus.FAIL
+        assert result.message.endswith(
+            "reports issuer 'https://evil.okta.com', not the declared 'https://acme.okta.com'"
+        )
+        doc["issuer"] = "https://acme.okta.com/"  # a trailing slash is a different issuer identifier
+        with mock.patch.object(requests, "get", return_value=resp):
+            assert OpenIdConnectProvider()._discovery_check(cfg, live=True).status is SelfTestStatus.FAIL
+        doc["issuer"] = "https://acme.okta.com"
+        with mock.patch.object(requests, "get", return_value=resp):
+            assert OpenIdConnectProvider()._discovery_check(cfg, live=True).status is SelfTestStatus.PASS
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_an_authorization_server_issuer_with_a_path_validates(self) -> None:
+        validate_auth_section(_section(_provider(server_url="https://acme.okta.com/oauth2/default")))
