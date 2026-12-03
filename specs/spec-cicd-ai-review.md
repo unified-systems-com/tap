@@ -70,12 +70,44 @@ described here.
 
 ## Prior Art (the standing ledger — `req-cicd-ai-review-prior-art`)
 
-Last swept: **2026-08-20** (fork-coverage sweep — Cursor/Grok/DiffLens/Copilot-fork verification,
+Last swept: **2026-12-02** (harness-market sweep, below); before that **2026-08-20** (fork-coverage sweep — Cursor/Grok/DiffLens/Copilot-fork verification,
 which re-architected the Codex seat; built on the 2026-08-13 permission sweep, the 2026-08-12
 model-stack/pricing/CVE sweep and the 2026-08-11 three-agent sweep). Update
 triggers: any reviewer vendor incident; a new first-party review product; a major eval/benchmark
 result on malicious-change detection; SLSA/OpenSSF movement on AI review as a control; **any change
 to a seated App's permission set**.
+
+**The harness-market sweep (2026-12-02) — no product replaces the TAP-owned harness yet.** The
+question was whether the market now sells what the harness hand-rolls: pay for inference, keep the
+guarantees (no write path for any model, fork PRs covered, PR content only ever data in the
+privileged stage). Findings, each re-findable by the named source:
+
+- **GitHub Agentic Workflows (`github/gh-aw`, MIT) is the reopen candidate.** It is built on the
+  same separation the harness uses — a read-only agent job, the model token held by an API proxy
+  rather than the agent (stronger than our seats, which hold their keys), outbound network denied by
+  default by its firewall, and every write going through "safe outputs" in a separate job. Parked,
+  not adopted: it calls itself a technical preview; it blocks fork PRs by default and a fork run
+  still needs credentials (its fork-support reference); its engines are Copilot, Claude, Codex and a
+  few others, with no Bedrock and no direct xAI; its optional threat-detection job warns by default
+  and runs on the same engine; and releases >=0.83.3 <0.85.4 were retired over a security flaw.
+  Reopen when it leaves preview with a supported fork-PR path and a non-Anthropic engine outside
+  the OpenAI family.
+- **Copilot code review** (changelogs 2025-12-17, 2026-10-08, 2026-11-06; docs "About Copilot code
+  review"): Balanced effort now runs three reviewer models and a combining model; organizations can
+  bill reviews of unlicensed *members'* PRs to the org. Outside contributors' fork PRs are **not
+  stated** as covered in any of those sources, so the 2026-08-20 fork-gap finding stands unrefuted.
+  It reads custom instructions from the PR's **head** branch, so a PR can steer its own review —
+  which keeps it a third eye, never a seat that counts toward the gate. Observed the same day:
+  Copilot reviewed six maintainer PRs (tap#1451–#1461) and none after 2026-12-02 02:34Z.
+- **Open-source harnesses do not clear the bar.** `opencode-review` skips fork PRs and has the model
+  read PR-head code in the job that holds the key. PR-Agent carries the Kudelski vulnerability
+  record, and its LiteLLM dependency shipped a compromised release (LiteLLM incident report,
+  2026-10-21).
+- **What the field does that the harness does not yet:** a re-check of each finding before it is
+  posted (Cloudflare's coordinator, Copilot's combining model, Trail of Bits `fp-check`) —
+  unified-ai-review#26; repository and spec context for the seats — unified-ai-review#15 and
+  tap#161; a replay baseline to measure changes — unified-ai-review#17/#18. New models (Amazon Ergo,
+  Kimi K3.1 Pro on Bedrock) are backlogged as replay-scored shadow seats, unified-ai-review#27.
 
 **The permission sweep (2026-08-13) — the finding that decided the roster.** Every candidate's
 GitHub App was queried directly against the registry rather than read from vendor marketing:
