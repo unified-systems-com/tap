@@ -410,6 +410,29 @@ class _EchoingSelfTest(NotConfigurable, CollectorBase):
         raise AssertionError("not reached")
 
 
+class _NotReadyEchoingEverywhere(NotConfigurable, CollectorBase):
+    """A self-test that RETURNS not-ready with the credential in every free-text field (Issue# 1466 - tap)."""
+
+    @classmethod
+    def self_test(cls, config: Any) -> CollectorSelfTestResult:
+        return CollectorSelfTestResult.from_checks(
+            [
+                check_fail(
+                    "AUTH_PROBE_FAILED",
+                    f"GET https://api.example/v1?api_key={_LEAKED} was refused",
+                    readiness_status=CollectorReadinessStatus.MISCONFIGURED,
+                    context={"request": f"Authorization: Bearer {_LEAKED}", "attempts": 2},
+                )
+            ],
+            summary=f"probe refused for token {_LEAKED}",
+            context={"probe": {"echo": [_LEAKED]}},
+        )
+
+    def run(self, ctx: Any) -> None:  # pragma: no cover - phase 1 stops the run
+        ctx.report.declare_no_scopes()
+        raise AssertionError("not reached")
+
+
 @pytest.mark.django_db(transaction=True)
 class TestCredentialEchoedInAnError:
     """C1 and C2 of the 2026-11-28 secret review: the text reached the job, the log and the queue."""
@@ -459,6 +482,21 @@ class TestCredentialEchoedInAnError:
         job, (worker, failed) = self._run_on_a_worker(col)
         self._assert_nowhere(job, worker, failed)
         assert job.self_test["checks"][0]["code"] == "SELF_TEST_EXCEPTION"
+
+    def test_a_not_ready_self_test_result(self, isolate_collector_registry):
+        """A self-test that returns, not raises, is masked before the job, the error and the queue
+        row read it (Issue# 1466 - tap)."""
+        col = _register_and_fetch("echo-st-ret", _NotReadyEchoingEverywhere, scope="tap_cares.tests.fakes")
+        job, (worker, failed) = self._run_on_a_worker(col)
+        self._assert_nowhere(job, worker, failed)
+        assert _LEAKED not in job.failure
+        from tap_cares.exceptions import CollectorNotReadyError
+
+        assert [type(e) for e in worker.errors] == [CollectorNotReadyError]
+        check = job.self_test["checks"][0]
+        assert check["code"] == "AUTH_PROBE_FAILED" and "REDACTED" in check["message"]
+        assert check["context"]["attempts"] == 2  # masking touches strings only
+        assert "probe refused for token" in job.self_test["summary"]
 
 
 class _NotReadyEchoingSummary(NotConfigurable, CollectorBase):

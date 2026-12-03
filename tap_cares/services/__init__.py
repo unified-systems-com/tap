@@ -15,6 +15,7 @@ Spec: req-tap-cares-collector-run-collection (spec-tap-cares-collector.md).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 import uuid
@@ -23,7 +24,7 @@ from typing import Any, cast
 
 from django.db import transaction
 
-from tap.secret_masker import safe_exception_text
+from tap.secret_masker import mask, safe_exception_text
 from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.collectors.config import CollectorConfig
@@ -39,7 +40,7 @@ from tap_cares.models import (
     Collector,
 )
 from tap_cares.registry import get_collector
-from tap_cares.run_report import core_report
+from tap_cares.run_report import core_report, sanitize
 from tap_cares.runs import TERMINAL_RUN_STATUSES, ClosedBy, RunConclusion, RunStatus
 from tap_cares.tasks import run_collector
 from tap_grid.batch import close_batch, create_batch, fail_batch
@@ -124,6 +125,23 @@ _RUNNER_UNAVAILABLE_SUMMARY = (
 )
 
 
+def _masked_self_test(result: CollectorSelfTestResult) -> CollectorSelfTestResult:
+    """`result` with its summary, every check message and every context string masked.
+
+    The result classes are frozen, so this rebuilds them. Contexts go through the run report's
+    `sanitize` (req-tap-cares-run-report-6): every string at any depth, mapping keys included, and
+    everything under a sensitive key name. Codes, statuses and doc references are the collector's
+    identifiers, not free text, and pass through.
+    """
+    checks = tuple(
+        dataclasses.replace(check, message=mask(check.message), context=sanitize(dict(check.context)))
+        for check in result.checks
+    )
+    return dataclasses.replace(
+        result, summary=mask(result.summary), checks=checks, context=sanitize(dict(result.context))
+    )
+
+
 @requires_capability("cares.self_test_collectors")
 def self_test_collector(
     collector: Collector,
@@ -195,6 +213,11 @@ def self_test_collector(
     # result carrying one authoritative instant
     # (req-tap-cares-collector-self-test-11, stamping).
     result = result.with_collector_registry(collector.collector_registry).with_checked_at(now)
+
+    # The result's text is the collector's own, so it is masked here, once, before any caller stores,
+    # logs or raises it: the job's `self_test`, its `failure`, the not-ready error and the queue's
+    # failed-execution row all read this copy (Issue# 1466 - tap). Masking never shortens the text.
+    result = _masked_self_test(result)
 
     # One redaction-safe site-ID summary per invocation
     # (req-tap-cares-collector-self-test-8): INFO when runnable, WARNING
