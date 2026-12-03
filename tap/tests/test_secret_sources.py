@@ -131,7 +131,7 @@ def test_discover_skips_non_allowlisted_distribution(monkeypatch):
     good = _FakeSource("aws_secrets_manager")
     eps = [
         _fake_ep("evil", "evil-plugin", _must_not_load),
-        _fake_ep("aws_secrets_manager", "aws-secrets-source", lambda: (lambda: good)),
+        _fake_ep("aws_secrets_manager", "aws-secrets-source", lambda: lambda: good),
     ]
     monkeypatch.setattr(
         importlib.metadata,
@@ -232,3 +232,65 @@ def test_malformed_source_ref_rejected_at_parse(tmp_path):
     )
     with pytest.raises(RuntimeSecretError, match="metadata.source_ref must be a JSON object"):
         resolve_secret_envelope(tmp_path, "tap_plugins.source", "ghp")
+
+
+# --------------------------------------------------------------------------- #
+# Consumer audit (req-tap-aws-secrets-5): every consumer resolves a pointer envelope
+# (empty `data`, `metadata.source`) in memory instead of reading `data` from the file.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.spec("req-boot-required-secrets-10", "req-tap-aws-secrets-5")
+def test_cares_startup_loader_resolves_a_pointer_envelope(tmp_path):
+    from tap_cares.secrets.loader import _load_secret_file
+
+    register_source(_FakeSource(data={"token": "from-store"}))
+    path = _write_secret(
+        tmp_path,
+        scope="github_core",
+        key="collector",
+        kind="github_pat",
+        data={},
+        metadata={"source": "fake_source", "source_ref": {"secret_id": "tap/acme/github"}},
+    )
+    secret = _load_secret_file(path)
+    assert dict(secret.data) == {"token": "from-store"}
+    assert json.loads(path.read_text())["data"] == {}, "the value never reaches the file"
+
+
+@pytest.mark.spec("req-boot-required-secrets-10", "req-tap-aws-secrets-5")
+def test_auth_client_credentials_resolve_from_a_pointer_envelope(tmp_path, settings):
+    from tap_auth.providers.secrets import resolve_oauth_client_secret
+
+    settings.TAP_SECRETS_ROOT = str(tmp_path)
+    register_source(_FakeSource(data={"client_id": "okta-client", "client_secret": "s3cr3t"}))
+    _write_secret(
+        tmp_path,
+        scope="auth",
+        key="okta",
+        kind="oidc_client",
+        data={},
+        metadata={"source": "fake_source", "source_ref": {"secret_id": "tap/acme/okta"}},
+    )
+    assert resolve_oauth_client_secret("okta") == {"client_id": "okta-client", "client_secret": "s3cr3t"}
+
+
+@pytest.mark.spec("req-boot-required-secrets-10")
+def test_an_auth_schema_error_never_quotes_a_fetched_value(tmp_path, settings):
+    from tap_auth.providers.base import ProviderError
+    from tap_auth.providers.secrets import resolve_oauth_client_secret
+
+    settings.TAP_SECRETS_ROOT = str(tmp_path)
+    register_source(_FakeSource(data={"client_id": "okta-client", "client_secret": ["SENTINEL-VALUE"]}))
+    _write_secret(
+        tmp_path,
+        scope="auth",
+        key="okta",
+        kind="oidc_client",
+        data={},
+        metadata={"source": "fake_source", "source_ref": {"secret_id": "tap/acme/okta"}},
+    )
+    with pytest.raises(ProviderError) as exc:
+        resolve_oauth_client_secret("okta")
+    assert "SENTINEL-VALUE" not in str(exc.value)
+    assert "client_secret" in str(exc.value)

@@ -1,9 +1,9 @@
 """Startup-time `*.secret.json` loader.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/fbaeacdbcb78 (derivation) —
+TAP-IMPLEMENTS: req-tap-cares-secrets-resilient-load@0adb8f2ca4d7/5725b2678a0d (derivation) —
     the accumulate-failures, never-crash startup load lives here.
 
-TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/fbaeacdbcb78 (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-secrets-rotation@8f6c5665bf93/5725b2678a0d (derivation) — the
     read-once-per-process-at-startup contract is this loader's behavior; restart to rotate.
 
 req-tap-cares-secrets-files, req-tap-cares-secrets-shape
@@ -58,7 +58,7 @@ from typing import Any
 
 from tap.jsonfiles import JsonFileError, discover_json_files, load_json_file
 from tap.registry import ScopedRegistry
-from tap.runtime_secrets import SECRET_SUFFIX, RuntimeSecretError, load_secret_envelope
+from tap.runtime_secrets import SECRET_SUFFIX, RuntimeSecretError, apply_source, load_secret_envelope
 from tap.secret_naming import DEV_PASSKEY_RECORD_RELPATH
 from tap_cares.exceptions import (
     InvalidSecretRegistryKeyError,
@@ -218,7 +218,9 @@ def _load_secret_file(path: Path) -> Secret:
     the result in a registry-ready `Secret`.
     """
     try:
-        envelope = load_secret_envelope(path)
+        # Source-aware (req-tap-aws-secrets-5): a pointer envelope (`metadata.source`, empty
+        # `data`) has its value fetched in memory here, never read from the file.
+        envelope = apply_source(load_secret_envelope(path))
     except RuntimeSecretError as exc:
         from tap.secret_masker import mask
 
@@ -297,7 +299,7 @@ def _check_basename_matches_key(path: Path, key: str) -> None:
     basename_key = name[: -len(SECRET_SUFFIX)]
     if basename_key != key:
         raise SecretLoadError(
-            f"Secret file {path} basename key {basename_key!r} does not match " f"JSON 'key' field {key!r}."
+            f"Secret file {path} basename key {basename_key!r} does not match JSON 'key' field {key!r}."
         )
 
 

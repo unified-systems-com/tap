@@ -8,6 +8,13 @@
   "required": [
     "version"
   ],
+  "not": {
+    "description": "Declare secrets in 'secrets' or the deprecated 'required_secrets', never both.",
+    "required": [
+      "secrets",
+      "required_secrets"
+    ]
+  },
   "properties": {
     "version": {
       "description": "Profile schema version. 1 for the v0 ordered-steps shape.",
@@ -178,8 +185,96 @@
         }
       }
     },
+    "secrets": {
+      "description": "The record's secrets section (req-boot-required-secrets, req-tap-aws-secrets): every secret its composition needs, as pointers. Consumers are enabled population steps' and configurations' secret refs, auth providers that take client credentials (scope 'auth', key = the provider's 'secret' or id) and install sources' 'credential' keys (scope 'tap_plugins.source'). Two fail-loud coherence rules at load: every enabled step or configuration ref resolves here, and every entry has a consumer; a missing auth or install entry warns for one release, then fails. Never values; never minting prose. One composition's config-as-code, not a TAP-kept inventory (req-tap-cares-secrets-conditional-validation).",
+      "type": "array",
+      "items": {
+        "description": "One secret the record's composition needs, identified exactly as its envelope (<scope>/<key>.secret.json with the declared kind), plus where its value lives. A pointer, never a value: the schema has no value field, so a record can be public.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "key",
+          "kind",
+          "note",
+          "source"
+        ],
+        "properties": {
+          "scope": {
+            "description": "The consuming scope: a plugin's slug (req-tap-cares-secrets-consumer-scoping), 'auth' for an auth provider's client credentials, or 'tap_plugins.source' for a private plugin repository's install credential.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+          },
+          "key": {
+            "description": "Envelope key within the scope (the file basename: <key>.secret.json). An auth provider's key is its 'secret' override or its id, so hyphens are allowed.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$"
+          },
+          "kind": {
+            "description": "Expected secret kind (the envelope's 'kind' field, e.g. 'github_pat', 'aws_assumed_role'); the offline preflight fails a present-but-wrong-kind envelope loud (req-boot-required-secrets-5). Kind data schemas are consumer-owned (req-tap-cares-secrets-consumer-kinds).",
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "description": "One-line least-privilege statement of what the credential should be able to do (e.g. 'Fine-grained PAT, read-only, scoped to the collected repos'). Guidance for the operator/provisioning skill — never a value, never step-by-step minting prose.",
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "description": "Where the value lives (req-tap-aws-secrets): 'disk' (an envelope with inline data under TAP_SECRETS_ROOT) or 'aws_secrets_manager' (a pointer envelope is generated with empty data, and TAP fetches the value into memory through the aws-secrets-source provider). Required; a legacy required_secrets entry without it is read as 'disk' with a warning for one release.",
+            "enum": [
+              "disk",
+              "aws_secrets_manager"
+            ]
+          },
+          "secret_id": {
+            "description": "aws_secrets_manager only: the Secrets Manager secret NAME (never an ARN), so the record names no account or region. Must sit under the deployment's declared prefix, which the host enforces before the stack starts (req-tap-aws-secrets-2).",
+            "type": "string",
+            "pattern": "^(?!arn:)[A-Za-z0-9/_+=.@-]{1,512}$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "aws_secrets_manager"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "required": [
+                "secret_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "disk"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "secret_id"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
     "required_secrets": {
-      "description": "Declared secret requirements for this profile's composition (req-boot-required-secrets): every secret its enabled population steps resolve at run time, so 'what must be provisioned before this profile can stand up' is answerable by reading the profile offline, from a bare clone. References only — envelope identity plus a least-privilege note; never values, never minting prose (the how-to lives with the kind's consumer-owned schema and the provisioning skill). Kept honest against the steps' secrets refs by two fail-loud coherence rules at profile load: every enabled step's ref must resolve here, and every entry must be referenced by at least one enabled step (req-boot-required-secrets-3/-4). This is one composition's config-as-code, not a TAP-kept secret inventory (doctrine: req-tap-cares-secrets-conditional-validation).",
+      "description": "DEPRECATED alias of 'secrets' for one release (a warning at load); entries may omit 'source' and are read as 'disk'. Declared secret requirements for this profile's composition (req-boot-required-secrets): every secret its enabled population steps resolve at run time, so 'what must be provisioned before this profile can stand up' is answerable by reading the profile offline, from a bare clone. References only — envelope identity plus a least-privilege note; never values, never minting prose (the how-to lives with the kind's consumer-owned schema and the provisioning skill). Kept honest against the steps' secrets refs by two fail-loud coherence rules at profile load: every enabled step's ref must resolve here, and every entry must be referenced by at least one enabled step (req-boot-required-secrets-3/-4). This is one composition's config-as-code, not a TAP-kept secret inventory (doctrine: req-tap-cares-secrets-conditional-validation).",
       "type": "array",
       "items": {
         "description": "One required secret, identified exactly as its envelope under TAP_SECRETS_ROOT: <scope>/<key>.secret.json with the declared kind.",
@@ -195,12 +290,12 @@
           "scope": {
             "description": "The consuming plugin's slug — scope names the consumer, not the credential provider (req-tap-cares-secrets-consumer-scoping).",
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]*$"
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
           },
           "key": {
             "description": "Envelope key within the scope (the file basename: <key>.secret.json).",
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]*$"
+            "pattern": "^[a-z][a-z0-9_-]*$"
           },
           "kind": {
             "description": "Expected secret kind (the envelope's 'kind' field, e.g. 'github_pat', 'aws_assumed_role'); the offline preflight fails a present-but-wrong-kind envelope loud (req-boot-required-secrets-5). Kind data schemas are consumer-owned (req-tap-cares-secrets-consumer-kinds).",
@@ -211,8 +306,58 @@
             "description": "One-line least-privilege statement of what the credential should be able to do (e.g. 'Fine-grained PAT, read-only, scoped to the collected repos'). Guidance for the operator/provisioning skill — never a value, never step-by-step minting prose.",
             "type": "string",
             "minLength": 1
+          },
+          "source": {
+            "description": "Where the value lives (req-tap-aws-secrets): 'disk' (an envelope with inline data under TAP_SECRETS_ROOT) or 'aws_secrets_manager' (a pointer envelope is generated with empty data, and TAP fetches the value into memory through the aws-secrets-source provider). Required; a legacy required_secrets entry without it is read as 'disk' with a warning for one release.",
+            "enum": [
+              "disk",
+              "aws_secrets_manager"
+            ]
+          },
+          "secret_id": {
+            "description": "aws_secrets_manager only: the Secrets Manager secret NAME (never an ARN), so the record names no account or region. Must sit under the deployment's declared prefix, which the host enforces before the stack starts (req-tap-aws-secrets-2).",
+            "type": "string",
+            "pattern": "^(?!arn:)[A-Za-z0-9/_+=.@-]{1,512}$"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "aws_secrets_manager"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "required": [
+                "secret_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "disk"
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "secret_id"
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     "population": {
