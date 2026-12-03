@@ -596,7 +596,7 @@ def _match_variables(ast: GryphonAST) -> set[str]:
 def _validate_return_keys(ret: ReturnClause) -> None:
     """Refuse a row projection whose RETURN items resolve to the same output key.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@cdd0dbb15501/63197dc0200e (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@634a49eedbe9/63197dc0200e (enforcement) —
         the duplicate-output-key refusal (row-materialization-15) has its one structural home here.
 
     A row is a dict keyed by output key, so two items sharing one would collapse to

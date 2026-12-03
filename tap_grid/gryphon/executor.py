@@ -3578,7 +3578,8 @@ def _rows_from_values(
 
     Projected (group) column values are stringified when they are UUIDs
     (``hasattr(val, "hex")``); aggregate values pass through unchanged. Row-dict
-    key order follows the RETURN projection order. Output keys are unique by the
+    key order is the RETURN order within each kind: every group key, then every
+    aggregate. Output keys are unique by the
     time a plan reaches here: the parser refuses a RETURN whose items share one
     (`req-grid-traversal-exec-row-materialization-15`), so no assignment below
     overwrites another column.
@@ -4071,7 +4072,7 @@ def _json_null_collapsed(annotations: dict[str, Any], group_internals: list[str]
 def materialize_rows(plan: MaterializationPlan) -> list[dict[str, Any]]:
     """The shared Layer-B row backend: a resolved plan -> the ``rows`` list.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@cdd0dbb15501/7c14471245c6 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@634a49eedbe9/7c14471245c6 (derivation) —
         the requirement exists to forbid per-dispatch row tails; this function is the one
         backend every shape reaches, so a fifth row tail is a defect by construction.
 

@@ -5006,6 +5006,11 @@ class TestGryphonDuplicateReturnKeys(_MinMaxFixture):
             self.ONE_HOP + 'WHERE a.name = "a1" RETURN f.name AS finding, a.name, COUNT(a) AS alerts ORDER BY finding'
         )
         assert rows == [{"finding": "f1", "name": "a1", "alerts": 1}]
+        assert list(rows[0]) == ["finding", "name", "alerts"]
+        # Key order is RETURN order within each kind: group keys, then aggregates
+        # (req-grid-traversal-exec-row-materialization-15).
+        rows = self._rows(self.ONE_HOP + 'WHERE a.name = "a1" RETURN COUNT(a) AS alerts, f.name AS finding')
+        assert list(rows[0]) == ["finding", "alerts"]
 
     def test_bare_variable_envelope_is_not_a_row_projection(self) -> None:
         """A RETURN of bare variables is a graph envelope: it has no row keys, so naming a variable
