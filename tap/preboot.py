@@ -57,6 +57,7 @@ from tap.plugin_identity import (
 from tap.plugin_identity import TAP_PLUGINS_ENTRY_POINT_GROUP as TAP_PLUGINS_ENTRY_POINT_GROUP
 from tap.plugin_identity import dist_name_for_slug as dist_name_for_slug
 from tap.plugin_source_auth import GitCredential, SourceAuthError, git_askpass_env, resolve_git_credential
+from tap.secret_masker import mask
 
 logger = logging.getLogger(__name__)
 
@@ -677,12 +678,12 @@ def _install_offline_first(slug: str, args: list[str], cred: GitCredential | Non
         logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", _one_log_line(slug))
         return offline
     # Not every offline failure is a cache miss (a build hook can fail too), so the first error is
-    # kept in the log rather than reported as one.
+    # kept in the log rather than reported as one: masked, since build output can carry a credential.
     lines = offline.stderr.strip().splitlines()
     logger.info(
         "[5f0a] pre-boot install: '%s' did not complete offline (%s); installing online",
         _one_log_line(slug),
-        _one_log_line(lines[-1] if lines else f"exit {offline.returncode}"),
+        _one_log_line(mask(lines[-1]) if lines else f"exit {offline.returncode}"),
     )
     return _run_install(args, cred)
 
@@ -693,8 +694,9 @@ def _dns_hint(stderr: str) -> str:
         return ""
     return (
         " — name resolution failed. A slow resolver (often a VPN's) can answer single lookups and "
-        "still fail uv's parallel ones. Boot once with the VPN off, or pin pypi.org, "
-        "files.pythonhosted.org and github.com with --add-host (Issue# 1543 - tap)."
+        "still fail uv's parallel ones. Lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and "
+        "UV_CONCURRENT_BUILDS) in .env.local. Booting once off the VPN or pinning hosts with --add-host "
+        "also works, as a temporary workaround where your local network policy allows it (Issue# 1543 - tap)."
     )
 
 

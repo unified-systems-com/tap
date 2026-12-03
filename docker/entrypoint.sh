@@ -305,7 +305,7 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     cat "${_tap_sync_err}" >&2
     if [[ "${_tap_sync_rc}" -ne 0 ]]; then
         if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then
-            _tap_sync_why="name resolution failed; a slow resolver (often a VPN's) can answer single lookups and still fail uv's parallel ones — boot once with the VPN off, or pin pypi.org, files.pythonhosted.org and github.com with --add-host (Issue# 1543 - tap)"
+            _tap_sync_why="name resolution failed; a slow resolver (often a VPN's) can answer single lookups and still fail uv's parallel ones — lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and UV_CONCURRENT_BUILDS) in .env.local; booting once off the VPN or pinning hosts with --add-host also works, as a temporary workaround where your local network policy allows it (Issue# 1543 - tap)"
         else
             _tap_sync_why="uv sync --all-packages failed (see above)"
         fi

@@ -787,6 +787,21 @@ def test_the_offline_error_is_kept_when_falling_back(
     assert "build hook raised ValueError" in caplog.text and "installing online" in caplog.text
 
 
+def test_a_credential_in_the_offline_error_is_masked_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Build output can carry a credential; the line kept from the offline attempt is masked."""
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"  # assembled: no literal token in the tree
+    _record_installs(
+        monkeypatch, [_Result(1, f"error: fetch https://x-access-token:{token}@example/x failed"), _Result(0)]
+    )
+
+    with caplog.at_level(logging.INFO, logger="tap.preboot"):
+        preboot._install_plugins([_editable_entry()], "someprofile")
+
+    assert token not in caplog.text and "installing online" in caplog.text
+
+
 def test_a_wheelhouse_install_runs_once_and_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     """A wheelhouse install is offline by design: one attempt, with --offline beside --no-index so a
     wheel's direct-URL dependency cannot fetch either."""
@@ -811,7 +826,8 @@ def test_a_dns_failure_names_name_resolution(monkeypatch: pytest.MonkeyPatch) ->
         preboot._install_plugins([_editable_entry()], "someprofile")
 
     message = str(excinfo.value)
-    assert "name resolution failed" in message and "--add-host" in message
+    assert "name resolution failed" in message and "UV_CONCURRENT_DOWNLOADS" in message
+    assert "local network policy" in message  # a workaround, not the first advice
 
 
 def test_any_other_failure_carries_no_dns_hint(monkeypatch: pytest.MonkeyPatch) -> None:
