@@ -343,6 +343,11 @@ services:
       # concurrency, and expect the budget to move with it. Empty = unset, so the single
       # authored default lives in tap/serving.py and is not re-typed here.
       TAP_WEB_WORKERS: "${TAP_WEB_WORKERS:-}"
+      # uv's parallelism for boot-time installs, for a host whose resolver can't keep up with uv's
+      # parallel lookups (Issue# 1543 - tap). Unset by default: the entrypoint drops an empty value,
+      # so uv's own defaults stand unless .env.local names one.
+      UV_CONCURRENT_DOWNLOADS: "${UV_CONCURRENT_DOWNLOADS:-}"
+      UV_CONCURRENT_BUILDS: "${UV_CONCURRENT_BUILDS:-}"
 
       # Django settings
       #

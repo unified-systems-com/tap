@@ -510,13 +510,31 @@ class OrderByItem:
         derive default aliases for unaliased RETURN items. The aggregation and
         type-scan projection paths use this; the envelope path uses `path`.
         """
-        steps = self.path.steps
-        if not steps:
-            return self.path.variable
-        last = steps[-1]
-        if isinstance(last, DotStep):
-            return last.name
-        return self.path.variable
+        return default_output_key(self.path)
+
+
+def default_output_key(path: FieldPath) -> str:
+    """The output key an unaliased field path contributes: its last dot-step name, else its variable.
+
+    The one definition of a default RETURN key, shared by the parser's duplicate-key
+    refusal, every executor row shape, and ORDER BY's alias lookup — so the key the
+    refusal checks is the key a row dict would carry.
+    """
+    last = path.steps[-1] if path.steps else None
+    return last.name if isinstance(last, DotStep) else path.variable
+
+
+def return_item_key(item: ReturnItem | AggregateReturnItem) -> str:
+    """The output key a RETURN item contributes to a row dict — its `AS` alias, or the default key.
+
+    An aggregate's alias is mandatory (the grammar requires `AS`); a field projection
+    without one takes :func:`default_output_key`.
+    """
+    if isinstance(item, AggregateReturnItem):
+        return item.alias
+    if item.alias is not None:
+        return item.alias
+    return default_output_key(item.path)
 
 
 @dataclass(frozen=True)

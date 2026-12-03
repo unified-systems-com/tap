@@ -21,8 +21,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/gryphon-playground-tap",
-          "rev": "v0.7.1",
-          "commit": "ac11db0dec91d35bdac7ee84fdf939ac6cf1562f"
+          "rev": "ebef570b23b2fa79369d3c3a0e309eba590ae5b6",
+          "commit": "ebef570b23b2fa79369d3c3a0e309eba590ae5b6"
         },
         "note": "Fixture: the Gridkin scenario corpus + harness that exercise the Gryphon query language; owns no types, depends_on grid_fixtures."
       },

@@ -656,6 +656,60 @@ def _secrets_root() -> Path | None:
     return resolve()
 
 
+def _dns_hint(stderr: str) -> str:
+    """A sentence naming DNS when a uv failure was name resolution, else "" (Issue# 1543 - tap)."""
+    if "dns error" not in stderr and "failed to lookup address information" not in stderr:
+        return ""
+    return (
+        " — name resolution failed. A slow resolver (often a VPN's) can answer single lookups and "
+        "still fail uv's parallel ones. On macOS Podman, check the machine's gvproxy: v0.9.0 has a DNS "
+        "regression fixed in v0.9.1 (restarting the machine while on the VPN works around it). "
+        "Lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and UV_CONCURRENT_BUILDS) in .env.local. "
+        "Booting once off the VPN or pinning hosts with --add-host also works, as a temporary workaround "
+        "where your local network policy allows it (Issue# 1543 - tap)."
+    )
+
+
+def _remove_undeclared_plugins(entries: list[dict[str, Any]]) -> None:
+    """Uninstall, and report, each package-mode plugin installed but not declared+enabled.
+
+    The boot sync is ``--inexact`` so installed plugins survive a restart and pre-boot's
+    satisfied check makes a reboot a no-op (Issue# 1551 - tap). The exact sync used to remove
+    them on every boot, which is also how a plugin dropped from the profile went away; that job
+    is now done here. Each one removed is a WARNING and a security ``InstanceFlaw`` naming the
+    slug and distribution (ruled 2026-12-03: uninstall and report, rather than fail the boot).
+    Anything that will not uninstall is left for :func:`_reconciliation_guard`, which still
+    fails the boot on undeclared code.
+    """
+    declared = {e["slug"] for e in entries}
+    for dist in importlib.metadata.distributions(path=_venv_site_packages()):
+        for ep in dist.entry_points:
+            if ep.group != TAP_PLUGINS_ENTRY_POINT_GROUP or ep.name in declared:
+                continue
+            name = dist.metadata["Name"]
+            result = _run_install(["uv", "pip", "uninstall", "--python", str(_VENV_DIR), name], None)
+            if result.returncode != 0:
+                logger.error(
+                    "[0c6d] pre-boot: undeclared plugin '%s' (%s) did not uninstall: %s",
+                    _one_log_line(ep.name),
+                    _one_log_line(name),
+                    _one_log_line(result.stderr.strip()),
+                )
+                continue
+            InstanceFlaw.report(
+                invariant_id="undeclared_plugin_removed",
+                tags=["security"],
+                handling=HANDLING_OBSERVE_CONTINUE,
+                message=(
+                    f"plugin '{ep.name}' ({name}) was installed but is not a declared, enabled `install` "
+                    f"entry in this profile; pre-boot uninstalled it so undeclared code does not load"
+                ),
+                logger=logger,
+                slug=ep.name,
+                distribution=name,
+            )
+
+
 def _run_install(args: list[str], cred: GitCredential | None) -> subprocess.CompletedProcess[str]:
     """Run one ``uv pip install``, feeding git credentials via ``GIT_ASKPASS`` when present.
 
@@ -773,7 +827,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/798219a3b898 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/18dd260ef59b (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -821,7 +875,7 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
         result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
-            raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode})")
+            raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
         logger.info("[c5d5] pre-boot install: '%s' installed", slug)
 
 
@@ -1161,9 +1215,9 @@ def _reconciliation_guard(entries: list[dict[str, Any]], discovered: dict[str, s
     omission retrofits expensively).
 
     Build-baked plugins are invisible here (they carry no ``tap.plugins`` entry point), so
-    the check is scoped to package-mode plugins by construction. In the normal entrypoint
-    flow ``uv sync --all-packages`` prunes package-mode dists before pre-boot reinstalls the
-    enabled set, so extras are normally zero; a non-empty set means real venv/profile drift.
+    the check is scoped to package-mode plugins by construction. In the normal dev flow
+    :func:`_remove_undeclared_plugins` has already uninstalled every extra and reported it, so
+    extras are normally zero; a non-empty set means one would not uninstall, and the boot stops.
     """
     install_slugs = {e["slug"] for e in entries}
     extras = sorted(set(discovered) - install_slugs)
@@ -1385,6 +1439,7 @@ def run_preboot(profile_id: str) -> list[str]:
     entries = _install_plugin_specs(profile)
     manifest = _product_manifest(profile_id)
     if manifest is None:
+        _remove_undeclared_plugins(entries)
         _install_plugins(entries, profile_id)
     else:
         _check_product_plugins(entries, manifest)
