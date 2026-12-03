@@ -123,7 +123,9 @@ def execute_search(
         if side == "nodes":
             keep = {n.get("entity_id") for n in page}
             envelope["edges"] = [
-                e for e in envelope["edges"] if e.get("from_entity_id") in keep and e.get("to_entity_id") in keep
+                e
+                for e in envelope["edges"]
+                if _edge_endpoint(e, "from_entity_id") in keep and _edge_endpoint(e, "to_entity_id") in keep
             ]
         envelope[side] = page
         envelope["info"]["total_count"] = total
@@ -246,6 +248,19 @@ def _resolve_limit(search: Search, caller_limit: int | None) -> tuple[int | None
         effective = search.max_limit
 
     return effective, warnings
+
+
+def _edge_endpoint(edge: dict[str, Any], key: str) -> Any:
+    """An edge envelope's endpoint id: in its `data` lane on the full and extended layers.
+
+    The spine surface carries no endpoints, so the lite layer has none to read and such an edge
+    is not kept by node-side paging (req-grid-search-exec-8). The `data` lane is read first; a
+    top-level key is the fallback for a runner that returns flat edges.
+    """
+    data = edge.get("data")
+    if isinstance(data, dict) and data.get(key) is not None:
+        return data[key]
+    return edge.get(key)
 
 
 def _normalize_envelope(raw: Any) -> dict[str, Any]:
