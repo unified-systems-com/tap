@@ -795,6 +795,19 @@ design absorbs a steered verdict rather than pretending to prevent steering.
   reasoning. The standing rule: **identity may raise scrutiny, never lower it.** "First-time
   contributor, young account, touching `.github/**`" sharpens review; "author is the maintainer"
   must not soften it, because the compromised-maintainer machine is this spec's #1 threat.
+- **Repo facts are a third bucket, read from the base ref (2026-12-03, tap#909).** TAP's shim
+  names `.github/ai-review-facts.md` as `repo-facts-path` (unified-ai-review#15). The harness
+  reads it through the contents API at the PR's base SHA, never the head, and gives it to the
+  seats as a labelled REPO FACTS bucket between the trusted facts and the untrusted text, capped
+  at 16 KiB (`repo-facts-max-kb`) with a visible marker if cut. Each entry is one fact plus the
+  canon file that backs it. A PR editing the file changes what the NEXT PR's seats are told,
+  never its own, and the screens name it as reviewer configuration. Its owner is `/.github/` in
+  CODEOWNERS.
+- **One exact hidden comment is exempt from the screen.** Generated traceability fragments open
+  with a fixed `<!-- GENERATED TRACEABILITY FRAGMENT … -->` line. The shim's
+  `screen-allow-html-comment-pattern` exempts that whole line and nothing else. The harness
+  refuses any pattern that would match an arbitrary comment, so every other hidden comment is
+  still reported.
 - **Injection pre-screen, before the seats (2026-08-20).** The harness runs a cheap dedicated
   detection pass over the PR's text and diff BEFORE the model seats: a small vendored
   injection-classifier model (shortlist researched 2026-08-20, PIGuard/MIT first — see the run
