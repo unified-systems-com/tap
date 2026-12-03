@@ -215,11 +215,12 @@ COPY pyproject.toml uv.lock* ./
 FROM base AS deps-warm
 RUN uv sync --frozen --all-packages
 # The plugins' build backends join the seed (Issue# 1543 - tap): installed once into a scratch
-# venv so their wheels and index pages land in this cache, then the venv goes. Hash-pinned, so
-# the seed manifest below covers exactly these bytes.
+# venv so their wheels and index pages land in this cache, then the venv goes. Hash-pinned and
+# wheels only, so nothing is built here from a source archive whose own build inputs the hashes
+# would not cover, and the seed manifest below covers exactly these bytes.
 COPY docker/build-backends.txt /build-backends.txt
 RUN uv venv /tmp/build-backends \
- && uv pip install --no-config --python /tmp/build-backends --require-hashes -r /build-backends.txt \
+ && uv pip install --no-config --only-binary :all: --python /tmp/build-backends --require-hashes -r /build-backends.txt \
  && rm -rf /tmp/build-backends /build-backends.txt
 # Hash manifest of the freshly-built cache, generated INSIDE this attested build
 # (req-cicd-supply-chain-provenance-2). Relative paths; written OUTSIDE the tree so
