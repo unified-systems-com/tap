@@ -4,13 +4,13 @@ import django.contrib.auth.models
 import django.contrib.auth.validators
 import django.db.models.deletion
 import django.utils.timezone
-import tap_auth.models
 from django.conf import settings
 from django.db import migrations, models
 
+import tap_auth.models
+
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
@@ -219,7 +219,7 @@ class Migration(migrations.Migration):
                     "provider_id",
                     models.CharField(help_text="Stable provider natural key, e.g. 'example-google'.", max_length=64),
                 ),
-                ("provider_type", models.CharField(help_text="Provider type, e.g. 'google_oidc'.", max_length=32)),
+                ("provider_type", models.CharField(help_text="Provider type, e.g. 'openid_connect'.", max_length=32)),
                 (
                     "subject",
                     models.CharField(

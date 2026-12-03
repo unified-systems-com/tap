@@ -43,8 +43,10 @@ class GriftRejectedError(TapCaresError):
     """Raised by `CollectorBase.submit_grift` when GRIFT rejected a batch.
 
     GRIFT validates/applies each batch atomically; a hard error (e.g. a
-    duplicate `entity_id`) rejects the whole batch — it lands in neither
-    `result.imported_batches` nor `skipped_batches`, only `result.errors`.
+    duplicate `entity_id`) rejects the whole batch. Rejected before it runs,
+    it is in neither `result.imported_batches` nor `skipped_batches`, only
+    `result.errors`; rejected while it runs, it keeps an `imported_batches`
+    entry with `landed` false, which is never claimed (-13).
     Under the default `on_rejection="abort"`, `submit_grift` records a
     structured `GRIFT_BATCH_REJECTED` error and raises this so the run
     fails loudly via the standard collector failure mode rather than

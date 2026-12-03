@@ -12,7 +12,7 @@ plus the per-login seams the social adapter drives (``evaluate_access``,
 (``allauth_provider``, ``callback_url``).
 
 The abstraction is **"produce one allauth APPS entry"**, not "be OIDC". That
-distinction was latent while ``google_oidc`` was the only implementation and the
+distinction was latent while ``openid_connect`` was the only implementation and the
 wiring could hardcode the ``openid_connect`` engine; ``github_oauth`` is plain
 OAuth 2.0 (GitHub publishes no OpenID discovery document for user login), rides
 allauth's ``github`` provider, and made the seam real (req-tap-auth-github-oauth).
@@ -99,7 +99,7 @@ class AccessDecision:
     - ``matched_rule`` names the policy clause that decided — ``allowed_domains``,
       ``owner_only`` — for the structured security log, so the
       log says WHICH rule fired without knowing the provider's vocabulary.
-    - ``hd`` and ``matched_domain`` are **google_oidc vocabulary** (the hosted-domain
+    - ``hd`` and ``matched_domain`` are **openid_connect vocabulary** (the hosted-domain
       claim). Other providers leave them None; a consumer must not read them as
       "the thing that matched" — that is ``matched_rule``.
     """
@@ -118,7 +118,7 @@ class AccessDecision:
 #: the IdP itself asserts as verified (lowercased, primary first).
 #:
 #: An OIDC provider carries verification INSIDE the token (``email_verified``), so
-#: google_oidc reads it straight off the claims. A plain-OAuth2 provider may not:
+#: openid_connect reads it straight off the claims. A plain-OAuth2 provider may not:
 #: GitHub's ``/user`` ``email`` field is a self-asserted profile field, and the
 #: verified set arrives from a separate ``/user/emails`` call that allauth makes
 #: and then strips out of ``extra_data`` (it becomes ``SocialLogin.email_addresses``
@@ -159,7 +159,7 @@ class ProviderConfig:
     """A single provider entry from the boot auth config (req-tap-auth-providers).
 
     Common fields are explicit; provider-type-specific settings (e.g. a
-    google_oidc provider's ``allowed_domains``) live in ``config`` and are
+    openid_connect provider's ``allowed_domains``) live in ``config`` and are
     interpreted by the concrete provider. ``secret`` is the *key* of the
     ``auth``-scoped ``*.secret.json`` holding the client credentials — a
     reference, never the secret value (req-tap-auth-providers-3). It defaults to
@@ -207,7 +207,7 @@ class Provider(Protocol):
     type: str
 
     #: The allauth provider the APPS entry is filed under — the outer key of
-    #: ``SOCIALACCOUNT_PROVIDERS`` (``openid_connect`` for google_oidc, ``github``
+    #: ``SOCIALACCOUNT_PROVIDERS`` (``openid_connect`` for openid_connect, ``github``
     #: for github_oauth). Declared here because the wiring used to hardcode
     #: ``openid_connect``: a second provider type filed under that key would have
     #: been handed to allauth's OIDC engine and failed on a missing ``server_url``.

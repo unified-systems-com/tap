@@ -201,6 +201,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
 
     validate_auth_section(section)
     _validate_initial_grants(section)
+    _validate_group_roles(section)
 
     providers = section.get("providers") or []
     for raw in providers:
@@ -229,6 +230,8 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
         if fails:
             logger.warning("[3b6d] non-critical provider %s self-test FAILED: %s", config.id, [r.check for r in fails])
 
+    _sweep_stale_idp_grants(section, echo=echo)
+
     _enforce_last_admin_invariant(
         allow_lockout=bool(section.get("allow_admin_lockout", False)),
         declared_admin_path=_declares_admin_path(section),
@@ -237,15 +240,78 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     echo("Auth phase: auth section applied (providers validated, last-admin invariant enforced).")
 
 
+def _sweep_stale_idp_grants(section: dict[str, Any], *, echo: Echo) -> None:
+    """Drop IdP-granted roles no login can refresh any more (req-tap-auth-idp-groups).
+
+    A login refreshes only its own provider's grants, so a provider removed from the record
+    (no callback reaches TAP for it), or a role no longer anywhere in a provider's
+    ``group_roles``, would otherwise leave its provenance pinning the role for good. Every
+    boot sweeps those rows under the same rule as a login: a role configuration declares
+    for the user stays, a role another provider's row still records stays, and anything
+    else is removed. Runs before the last-admin invariant, which then judges the result.
+    """
+    from tap_auth.idp_grants import KEPT_DECLARED, REVOKED, drop_grant, user_grants_locked
+    from tap_auth.models import IdpGroupGrant
+
+    mappable: dict[str, set[str]] = {}
+    for provider in section.get("providers") or []:
+        if not isinstance(provider, dict) or not provider.get("id"):
+            continue
+        mapping = provider.get("group_roles")
+        roles = mappable.setdefault(str(provider["id"]), set())
+        if isinstance(mapping, dict):
+            for granted in mapping.values():
+                if isinstance(granted, list):
+                    roles.update(str(r) for r in granted)
+
+    declared: dict[str, set[str]] = {}
+    for email in section.get("initial_admins") or []:
+        declared.setdefault(str(email).lower(), set()).add(_ADMIN_ROLE)
+    grants = section.get("initial_grants")
+    if isinstance(grants, dict):
+        for email, roles_for in grants.items():
+            if isinstance(roles_for, list):
+                declared.setdefault(str(email).lower(), set()).update(str(r) for r in roles_for)
+
+    stale = [
+        g
+        for g in IdpGroupGrant.objects.select_related("user", "group").order_by("pk")
+        if g.group.name not in mappable.get(g.provider_id, set())
+    ]
+    for grant in stale:
+        user, role, provider_id = grant.user, grant.group.name, grant.provider_id
+        with user_grants_locked(user):
+            outcome = drop_grant(grant, declared=declared.get((user.email or "").lower(), set()))
+        if outcome == REVOKED:
+            logger.warning(
+                "[c335] idp group role revoked at boot: provider=%s user=%s role=%s (provider or mapping gone)",
+                provider_id,
+                user.pk,
+                role,
+            )
+            echo(f"  [auth] revoked {role} from user {user.pk}: provider {provider_id} no longer maps it")
+        elif outcome == KEPT_DECLARED:
+            echo(f"  [auth] kept {role} for user {user.pk}: provider {provider_id} gone, role declared by config")
+
+
 def _declares_admin_path(section: dict[str, Any]) -> bool:
     """Whether the section declares a path to a human ``tap_admin`` on first login —
-    a non-empty ``initial_admins`` OR any ``initial_grants`` entry granting
-    ``tap_admin``. Either satisfies the last-admin invariant (req-tap-auth-boot)."""
+    a non-empty ``initial_admins``, any ``initial_grants`` entry granting ``tap_admin``, or
+    a provider that auto-provisions and whose IdP ``group_roles`` maps a group to ``tap_admin``
+    (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot)."""
     if section.get("initial_admins"):
         return True
     grants = section.get("initial_grants")
-    if isinstance(grants, dict):
-        return any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values())
+    if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
+        return True
+    for provider in section.get("providers") or []:
+        # Only a provider that can CREATE the user on first login is a bootstrap path: with
+        # auto_provision false it can promote an existing linked user, never the first admin.
+        if not isinstance(provider, dict) or provider.get("auto_provision", True) is False:
+            continue
+        mapping = provider.get("group_roles")
+        if isinstance(mapping, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in mapping.values()):
+            return True
     return False
 
 
@@ -272,6 +338,35 @@ def _validate_initial_grants(section: dict[str, Any]) -> None:
             f"auth.initial_grants names non-human-grantable or unknown role(s): {sorted(offending)}. "
             f"Only human-assignable roles may be granted at login: {sorted(HUMAN_ASSIGNABLE_ROLES)}."
         )
+
+
+def _validate_group_roles(section: dict[str, Any]) -> None:
+    """Boot-fatal guard for IdP group mapping (req-tap-auth-idp-groups): every role a
+    provider's ``group_roles`` names must be human-assignable, and a provider that declares
+    ``required_groups`` or ``group_roles`` must name its ``groups_claim``. The schema already
+    says both; this is the same defense-in-depth ``_validate_initial_grants`` gives, with a
+    precise boot failure instead of a grant the adapter would refuse at login."""
+    from tap_auth.roles import HUMAN_ASSIGNABLE_ROLES
+
+    for provider in section.get("providers") or []:
+        if not isinstance(provider, dict):
+            continue
+        pid = provider.get("id", "<unnamed>")
+        mapping = provider.get("group_roles")
+        if (mapping or provider.get("required_groups")) and not str(provider.get("groups_claim") or "").strip():
+            raise AuthBootError(
+                f"provider '{pid}' declares required_groups or group_roles but no groups_claim: "
+                "name the token claim that carries group membership (Okta: 'groups')."
+            )
+        if not isinstance(mapping, dict):
+            continue
+        offending = {r for role_list in mapping.values() if isinstance(role_list, list) for r in role_list}
+        offending -= HUMAN_ASSIGNABLE_ROLES
+        if offending:
+            raise AuthBootError(
+                f"provider '{pid}' group_roles names non-human-grantable or unknown role(s): {sorted(offending)}. "
+                f"Only human-assignable roles may be granted at login: {sorted(HUMAN_ASSIGNABLE_ROLES)}."
+            )
 
 
 def _pending_admin_invitation_exists() -> bool:

@@ -50,6 +50,7 @@ class _Batch:
         self.batch_entity_id = bid
         self.skips: list[object] = []  # mirrors GriftImportedBatch: a clean import skipped no edge
         self.authority: list[object] = []  # and made no authority claim
+        self.landed = True  # GriftImportedBatch.landed: it committed
 
 
 class _CleanCounts:
@@ -94,3 +95,30 @@ class TestSubmitGriftRejectionContract:
         assert result.counts.batches_imported == 1
         assert c.report.entries("error") == []
         assert c.produced_batches == [("b-1", "imported")]
+
+
+class _RolledBackBatch(_Batch):
+    """An executed batch that failed and rolled back: reported, not landed (GriftImportedBatch.landed)."""
+
+    def __init__(self, bid: str) -> None:
+        super().__init__(bid)
+        self.landed = False
+        self.skips = [{"event_id": "e", "edge_entity_id": "x", "edge_type": "T", "unresolved": []}]
+
+
+class _RolledBackResult:
+    imported_batches = [_RolledBackBatch("b-rolled")]
+    skipped_batches: list[object] = []
+    errors = [_Issue()]
+    counts = _Counts()
+
+
+class TestOnlyLandedBatchesAreClaimed:
+    @pytest.mark.spec("req-tap-cares-collector-grift-import-13")
+    def test_a_rolled_back_batch_is_never_claimed_imported(self, monkeypatch):
+        _stub_import(monkeypatch, _RolledBackResult())
+        ctx = _make()
+        with pytest.raises(GriftRejectedError):
+            ctx.submit_grift({"batches": []})
+        assert ctx.produced_batches == []
+        assert "GRIFT_EDGES_SKIPPED" not in [e["message_code"] for e in ctx.report.entries("warn")]

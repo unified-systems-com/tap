@@ -354,7 +354,7 @@ def run(
 ) -> str:
     """Classify the stores, activate if needed, and write the hand-off; return the road taken.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@a3bca0102616/958bc309c6c7 (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@8acccf134cb1/958bc309c6c7 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
     TAP-IMPLEMENTS: req-tap-bake-activate@757ddecd2b5e/958bc309c6c7 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
@@ -507,15 +507,26 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
         if link_mode == "owner":
             # A named instance owner (a Codespace's opener, req-tap-serving-codespace-7) is the first
             # admin, granted on their first sign-in. Declared, so an owner that names nobody is refused
-            # rather than quietly replaced by a link nobody asked for.
+            # rather than quietly replaced by a link nobody asked for — on every start, not only the
+            # first, because the owner is re-read from the environment each time.
+            if not _owner_named():
+                raise InitializeError(
+                    "TAP_FIRST_ADMIN_LINK=owner, but TAP_AUTH_INSTANCE_OWNER names nobody; "
+                    "resolve the owner, or declare TAP_FIRST_ADMIN_LINK=print to issue a link instead"
+                )
             if identity.get("first_login") != "owner":
-                if not _owner_named():
-                    raise InitializeError(
-                        "TAP_FIRST_ADMIN_LINK=owner, but TAP_AUTH_INSTANCE_OWNER names nobody; "
-                        "resolve the owner, or declare TAP_FIRST_ADMIN_LINK=print to issue a link instead"
-                    )
                 store.write({**identity, "first_login": "owner"})
                 logger.info("[i1a9] initializer: the instance owner is the first admin; no enrolment link issued")
+            return
+        if identity.get("first_login") in ("owner", "none"):
+            # The first admin was already settled under another declaration. Switching to `print` later
+            # does not mint a link on a restart: at most one link is ever issued automatically, and only at
+            # first activation. The operator mints one by hand if it is wanted.
+            logger.warning(
+                "[i1b1] initializer: TAP_FIRST_ADMIN_LINK=print, but the first admin was settled as %r; "
+                "no link issued (mint one with manage.py enroll_admin --email <you> --if-admin-exists add --print-token)",
+                identity["first_login"],
+            )
             return
         # Recorded before the link is minted, so a crash in between can never issue a second one.
         identity = {**identity, "first_login": "issuing"}

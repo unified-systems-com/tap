@@ -127,7 +127,7 @@ A federated provider (`req-tap-auth-providers`) is shaped entirely around extern
 #### Implementation
 
 - Method families (v0 `kind` values, closed set):
-  - `federated` — external IdP (`google_oidc` today; future SAML/Okta). Unchanged from `req-tap-auth-providers`; existing provider configs load as `federated`.
+  - `federated` — external IdP (`openid_connect` today; future SAML/Okta). Unchanged from `req-tap-auth-providers`; existing provider configs load as `federated`.
   - `passkey` — WebAuthn/TAP-native (`req-tap-auth-passkey-webauthn`).
   - `local_password` — legacy Django password; the degenerate local-credential member, off by default (`req-tap-auth-passkey-recovery`).
 - The boot `auth` section declares methods (federated providers continue to appear as today; the loader tags them `kind: federated`). A `passkey` method entry carries RP-ID/origin and ceremony policy, not secrets.

@@ -4809,3 +4809,84 @@ class TestGryphonBareDimensionsMultiStep:
         assert capture["sql"].statements, "empty answer must still execute real SQL"
         result_ids = {str(node["entity_id"]) for node in capture["envelope"]["nodes"]}
         assert (entity_id in result_ids) is matches
+
+
+# ---------------------------------------------------------------------------
+# Paging keeps the page's edges (req-grid-search-exec-8)
+# ---------------------------------------------------------------------------
+
+
+def _edge(eid: str, frm: str, to: str, *, lite: bool = False) -> dict[str, Any]:
+    spine = {"entity_id": eid, "entity_type": "edge"}
+    if lite:
+        return spine
+    return {**spine, "data": {"entity_id": eid, "from_entity_id": frm, "to_entity_id": to, "edge_type": "LINKS"}}
+
+
+def _paging_search() -> Search:
+    return Search(name="Hub and Spoke", search_type="gryphon", root="node", definition={"query": HUB_SPOKE_QUERY})
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestGryphonPagingKeepsEdges:
+    @pytest.mark.spec("req-grid-search-exec-8")
+    def test_a_paged_real_search_returns_its_edges(self):
+        """Through the real executor: a page holding every node keeps every edge between them."""
+        import uuid
+
+        from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+        from tap_grid.models import Edge
+
+        current = get_caller_context()
+        assert current is not None
+        set_caller_context(CallerContext(user=current.user, batch_id=str(uuid.uuid4())))
+        hub = Entity.objects.create(entity_type="grid_fixtures__constrained_source", name="Hub")
+        for name in ("North", "South"):
+            Edge.objects.create(
+                entity=Entity.objects.create(entity_type="edge"),
+                from_entity=hub,
+                to_entity=Entity.objects.create(entity_type="grid_fixtures__constrained_target", name=name),
+                edge_type="CONSTRAINED_LINK__grid_fixtures",
+            )
+        page = execute_search(_paging_search(), inputs={"entity_id": str(hub.pk)}, limit=10)["results"]
+        assert len(page["nodes"]) == 3
+        assert len(page["edges"]) == 2
+
+    @pytest.mark.spec("req-grid-search-exec-8")
+    def test_node_paging_keeps_edges_whose_endpoints_are_on_the_page(self, monkeypatch):
+        import tap_grid.search as search_module
+
+        nodes = [{"entity_id": n} for n in ("a", "b", "c")]
+        edges = [_edge("e1", "a", "b"), _edge("e2", "b", "c"), _edge("e3", "a", "a", lite=True)]
+        monkeypatch.setattr(
+            search_module, "_dispatch", lambda *_a, **_k: {"nodes": nodes, "edges": edges, "info": {}, "warnings": {}}
+        )
+        result = execute_search(_paging_search(), inputs={"entity_id": "a"}, limit=2)
+        page = result["results"]
+        assert [n["entity_id"] for n in page["nodes"]] == ["a", "b"]
+        assert [e["entity_id"] for e in page["edges"]] == ["e1"]
+        assert page["info"]["total_count"] == 3
+
+    @pytest.mark.spec("req-grid-search-exec-8")
+    def test_the_data_lane_wins_over_a_conflicting_top_level_key(self, monkeypatch):
+        import tap_grid.search as search_module
+
+        nodes = [{"entity_id": n} for n in ("a", "b", "c")]
+        mixed = {**_edge("e1", "a", "b"), "from_entity_id": None, "to_entity_id": "c"}
+        monkeypatch.setattr(
+            search_module, "_dispatch", lambda *_a, **_k: {"nodes": nodes, "edges": [mixed], "info": {}, "warnings": {}}
+        )
+        page = execute_search(_paging_search(), inputs={"entity_id": "a"}, limit=2)["results"]
+        assert [e["entity_id"] for e in page["edges"]] == ["e1"]
+
+    @pytest.mark.spec("req-grid-search-exec-8")
+    def test_unpaged_search_keeps_every_edge(self, monkeypatch):
+        import tap_grid.search as search_module
+
+        nodes = [{"entity_id": n} for n in ("a", "b", "c")]
+        edges = [_edge("e1", "a", "b"), _edge("e2", "b", "c")]
+        monkeypatch.setattr(
+            search_module, "_dispatch", lambda *_a, **_k: {"nodes": nodes, "edges": edges, "info": {}, "warnings": {}}
+        )
+        result = execute_search(_paging_search(), inputs={"entity_id": "a"})
+        assert [e["entity_id"] for e in result["edges"]] == ["e1", "e2"]
