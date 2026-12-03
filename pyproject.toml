@@ -207,7 +207,11 @@ required-version = ">=0.12.20,<0.14"
 no-binary-package = ["cryptography"]
 # Major-bound for key TRANSITIVES (same policy as the direct-deps block above;
 # constraint-dependencies bounds without declaring a direct dependency).
-constraint-dependencies = ["pydantic<3"]
+# python-dateutil<3: core reaches dateutil only through croniter, which runs on 2.x, but
+# botocore (aws_core's transport) declares python-dateutil<3.0.0. The 4.0.0 this lock took in
+# tap#1467 made every product image with aws_core unbakeable, because the bake resolves plugins
+# against this lock as constraints. Lift the bound when botocore lifts its own.
+constraint-dependencies = ["pydantic<3", "python-dateutil<3"]
 # Floor the BUILD backends uv fetches when compiling sdists (the --no-binary FIPS
 # builds above). These land in the image's wheel-cache seed, so a vulnerable build
 # backend there is a Trivy finding on the published artifact even though it is not
