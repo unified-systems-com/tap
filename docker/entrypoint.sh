@@ -102,6 +102,16 @@ tap_clear_if_other_image() {
     # Contents only: both are volume mount points and cannot be removed themselves.
     if [[ -d "$cache" ]]; then find "$cache" -mindepth 1 -delete; fi
     if [[ -d "$venv" ]]; then find "$venv" -mindepth 1 -delete; fi
+    # A clear that left files behind must stop the boot (Issue# 1544 - tap). A non-empty cache
+    # skips the image seed, so every later boot would quietly fetch from the network instead. Seen
+    # with files carrying an older container's SELinux label that this one may not delete.
+    local left=""
+    [[ -d "$cache" && -n "$(ls -A "$cache" 2>/dev/null)" ]] && left="uv cache (${cache})"
+    [[ -d "$venv" && -n "$(ls -A "$venv" 2>/dev/null)" ]] && left="${left:+${left} and }venv (${venv})"
+    if [[ -n "$left" ]]; then
+      emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
+      return 1
+    fi
   fi
   printf '%s\n' "$image_id"
 }
@@ -287,21 +297,15 @@ fi  # not a product image
 # the runtime env. Without this flag, members' deps stay in uv.lock but never
 # get installed.
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
-    echo "==> Syncing Python dependencies (uv sync --all-packages)..."
-    # Offline first, from the uv cache (the image seed, or what the last good boot left), and online
-    # only if the cache can't satisfy it, so a restart with nothing changed needs no name resolution
-    # (Issue# 1543 - tap). A failure that was name resolution says so: a slow resolver, often a VPN's,
-    # answers single lookups and fails uv's parallel ones, so the bare uv error reads as a packaging
-    # fault and a one-lookup network check passes.
+    echo "==> Syncing Python dependencies (uv sync --all-packages --inexact)..."
+    # --inexact: plugins are installed by pre-boot from the boot profile, never from uv.lock, so an
+    # exact sync deleted them on every boot and every restart reinstalled them (Issue# 1551 - tap).
+    # Pre-boot now removes the plugins the profile no longer declares itself. The cost: a core
+    # package dropped from uv.lock stays in the venv until the image changes, when the venv is reset.
+    # A failure that was name resolution says so (Issue# 1543 - tap), since the bare uv error reads as
+    # a packaging fault and a one-lookup network check passes.
     _tap_sync_err="$(mktemp)"
-    # --locked on the offline attempt: it reuses a lock that is already valid and never rewrites one
-    # from cached candidates; a lock that needs updating fails here and the online sync updates it.
-    if uv sync --all-packages --offline --locked 2>"${_tap_sync_err}"; then
-        _tap_sync_rc=0
-    else
-        echo "==> uv sync could not complete from the local cache ($(tail -n 1 "${_tap_sync_err}")); syncing online..."
-        if uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
-    fi
+    if uv sync --all-packages --inexact 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
     cat "${_tap_sync_err}" >&2
     if [[ "${_tap_sync_rc}" -ne 0 ]]; then
         if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then

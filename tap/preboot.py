@@ -57,7 +57,6 @@ from tap.plugin_identity import (
 from tap.plugin_identity import TAP_PLUGINS_ENTRY_POINT_GROUP as TAP_PLUGINS_ENTRY_POINT_GROUP
 from tap.plugin_identity import dist_name_for_slug as dist_name_for_slug
 from tap.plugin_source_auth import GitCredential, SourceAuthError, git_askpass_env, resolve_git_credential
-from tap.secret_masker import mask
 
 logger = logging.getLogger(__name__)
 
@@ -657,49 +656,58 @@ def _secrets_root() -> Path | None:
     return resolve()
 
 
-def _install_offline_first(slug: str, args: list[str], cred: GitCredential | None) -> subprocess.CompletedProcess[str]:
-    """Run one install from uv's cache alone, and only if that fails, from the network.
-
-    The boot sync is exact, so every restart reinstalls the plugins it pruned (see
-    :func:`_check_install_reconciliation`). The boot that first installed each one left its
-    source and build backend in uv's cache, so the offline attempt needs no name resolution
-    at all, and a restart survives a network that cannot serve uv's parallel lookups
-    (Issue# 1543 - tap). A cold cache fails the offline attempt fast, and the install then
-    runs online exactly as before; the offline error is logged, since a failing build hook looks the
-    same to this code as a cache miss. A wheelhouse install runs once, offline (``--no-index`` and
-    ``--offline``).
-    """
-    if "--no-index" in args:
-        # A wheelhouse install is offline by design: --no-index alone still lets a wheel's direct-URL
-        # dependency fetch, so --offline makes the boundary explicit, and there is no online retry.
-        return _run_install([*args[:3], "--offline", *args[3:]], cred)
-    offline = _run_install([*args[:3], "--offline", *args[3:]], cred)
-    if offline.returncode == 0:
-        logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", _one_log_line(slug))
-        return offline
-    # Not every offline failure is a cache miss (a build hook can fail too), so the first error is
-    # kept in the log rather than reported as one: masked, since build output can carry a credential.
-    lines = offline.stderr.strip().splitlines()
-    logger.info(
-        "[5f0a] pre-boot install: '%s' did not complete offline (%s); installing online",
-        _one_log_line(slug),
-        _one_log_line(mask(lines[-1]) if lines else f"exit {offline.returncode}"),
-    )
-    return _run_install(args, cred)
-
-
 def _dns_hint(stderr: str) -> str:
-    """A sentence naming DNS when a uv failure was name resolution, else ""."""
+    """A sentence naming DNS when a uv failure was name resolution, else "" (Issue# 1543 - tap)."""
     if "dns error" not in stderr and "failed to lookup address information" not in stderr:
         return ""
     return (
         " — name resolution failed. A slow resolver (often a VPN's) can answer single lookups and "
         "still fail uv's parallel ones. On macOS Podman, check the machine's gvproxy: v0.9.0 has a DNS "
         "regression fixed in v0.9.1 (restarting the machine while on the VPN works around it). "
-        "Lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and "
-        "UV_CONCURRENT_BUILDS) in .env.local. Booting once off the VPN or pinning hosts with --add-host "
-        "also works, as a temporary workaround where your local network policy allows it (Issue# 1543 - tap)."
+        "Lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and UV_CONCURRENT_BUILDS) in .env.local. "
+        "Booting once off the VPN or pinning hosts with --add-host also works, as a temporary workaround "
+        "where your local network policy allows it (Issue# 1543 - tap)."
     )
+
+
+def _remove_undeclared_plugins(entries: list[dict[str, Any]]) -> None:
+    """Uninstall, and report, each package-mode plugin installed but not declared+enabled.
+
+    The boot sync is ``--inexact`` so installed plugins survive a restart and pre-boot's
+    satisfied check makes a reboot a no-op (Issue# 1551 - tap). The exact sync used to remove
+    them on every boot, which is also how a plugin dropped from the profile went away; that job
+    is now done here. Each one removed is a WARNING and a security ``InstanceFlaw`` naming the
+    slug and distribution (ruled 2026-12-03: uninstall and report, rather than fail the boot).
+    Anything that will not uninstall is left for :func:`_reconciliation_guard`, which still
+    fails the boot on undeclared code.
+    """
+    declared = {e["slug"] for e in entries}
+    for dist in importlib.metadata.distributions(path=_venv_site_packages()):
+        for ep in dist.entry_points:
+            if ep.group != TAP_PLUGINS_ENTRY_POINT_GROUP or ep.name in declared:
+                continue
+            name = dist.metadata["Name"]
+            result = _run_install(["uv", "pip", "uninstall", "--python", str(_VENV_DIR), name], None)
+            if result.returncode != 0:
+                logger.error(
+                    "[0c6d] pre-boot: undeclared plugin '%s' (%s) did not uninstall: %s",
+                    _one_log_line(ep.name),
+                    _one_log_line(name),
+                    _one_log_line(result.stderr.strip()),
+                )
+                continue
+            InstanceFlaw.report(
+                invariant_id="undeclared_plugin_removed",
+                tags=["security"],
+                handling=HANDLING_OBSERVE_CONTINUE,
+                message=(
+                    f"plugin '{ep.name}' ({name}) was installed but is not a declared, enabled `install` "
+                    f"entry in this profile; pre-boot uninstalled it so undeclared code does not load"
+                ),
+                logger=logger,
+                slug=ep.name,
+                distribution=name,
+            )
 
 
 def _run_install(args: list[str], cred: GitCredential | None) -> subprocess.CompletedProcess[str]:
@@ -819,7 +827,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/da2271257ee5 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/18dd260ef59b (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -864,7 +872,7 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             _verify_wheelhouse_digest(entry)
         args = _uv_install_args(entry)
         logger.info("[a83c] pre-boot install: '%s' via %s", slug, " ".join(args))
-        result = _install_offline_first(slug, args, cred)
+        result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
             raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
@@ -1207,9 +1215,9 @@ def _reconciliation_guard(entries: list[dict[str, Any]], discovered: dict[str, s
     omission retrofits expensively).
 
     Build-baked plugins are invisible here (they carry no ``tap.plugins`` entry point), so
-    the check is scoped to package-mode plugins by construction. In the normal entrypoint
-    flow ``uv sync --all-packages`` prunes package-mode dists before pre-boot reinstalls the
-    enabled set, so extras are normally zero; a non-empty set means real venv/profile drift.
+    the check is scoped to package-mode plugins by construction. In the normal dev flow
+    :func:`_remove_undeclared_plugins` has already uninstalled every extra and reported it, so
+    extras are normally zero; a non-empty set means one would not uninstall, and the boot stops.
     """
     install_slugs = {e["slug"] for e in entries}
     extras = sorted(set(discovered) - install_slugs)
@@ -1431,6 +1439,7 @@ def run_preboot(profile_id: str) -> list[str]:
     entries = _install_plugin_specs(profile)
     manifest = _product_manifest(profile_id)
     if manifest is None:
+        _remove_undeclared_plugins(entries)
         _install_plugins(entries, profile_id)
     else:
         _check_product_plugins(entries, manifest)

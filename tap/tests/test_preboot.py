@@ -12,6 +12,7 @@ req-boot-variable-resolution, req-boot-snapshot).
 
 from __future__ import annotations
 
+import importlib.metadata
 import logging
 import subprocess
 from pathlib import Path
@@ -728,7 +729,8 @@ class TestWheelhouseDigestPin:
 
 
 # ---------------------------------------------------------------------------
-# Offline-first installs, and a DNS failure that says so (Issue# 1543 - tap)
+# A restart keeps its plugins; pre-boot removes undeclared ones (Issue# 1551 - tap), and a
+# DNS failure says so (Issue# 1543 - tap)
 # ---------------------------------------------------------------------------
 
 
@@ -738,103 +740,76 @@ class _Result:
         self.stderr = stderr
 
 
-def _editable_entry() -> dict[str, object]:
-    return {"slug": "a", "enabled": True, "source": {"type": "editable", "path": "_dev-plugins/a"}}
+class _EntryPoint:
+    def __init__(self, name: str) -> None:
+        self.group = preboot.TAP_PLUGINS_ENTRY_POINT_GROUP
+        self.name = name
 
 
-def _record_installs(monkeypatch: pytest.MonkeyPatch, results: list[_Result]) -> list[list[str]]:
-    monkeypatch.setattr(preboot, "_secrets_root", lambda: Path("/nonexistent"))
-    monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+class _Dist:
+    def __init__(self, dist_name: str, slug: str | None) -> None:
+        self.metadata = {"Name": dist_name}
+        self.entry_points = [_EntryPoint(slug)] if slug else []
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, dists: list[_Dist], results: list[_Result]) -> list[list[str]]:
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda path=None: iter(dists))
+    monkeypatch.setattr(preboot, "_venv_site_packages", lambda: [])
     ran: list[list[str]] = []
 
-    def _install(args: list[str], cred: object) -> _Result:
+    def _run(args: list[str], cred: object) -> _Result:
         ran.append(args)
         return results[len(ran) - 1]
 
-    monkeypatch.setattr(preboot, "_run_install", _install)
+    monkeypatch.setattr(preboot, "_run_install", _run)
     return ran
 
 
-def test_a_restart_installs_from_the_cache_without_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The cache satisfies the install, so the online form never runs."""
-    ran = _record_installs(monkeypatch, [_Result(0)])
-
-    preboot._install_plugins([_editable_entry()], "someprofile")
-
-    assert len(ran) == 1
-    assert ran[0][:4] == ["uv", "pip", "install", "--offline"]
-
-
-def test_a_cold_cache_falls_back_to_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    ran = _record_installs(monkeypatch, [_Result(1, "not in the cache"), _Result(0)])
-
-    preboot._install_plugins([_editable_entry()], "someprofile")
-
-    assert len(ran) == 2
-    assert "--offline" in ran[0] and "--offline" not in ran[1]
-    assert ran[1] == [a for a in ran[0] if a != "--offline"]
-
-
-def test_the_offline_error_is_kept_when_falling_back(
+def test_an_undeclared_plugin_is_uninstalled_and_reported(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A failed offline attempt is not always a cache miss, so its own error reaches the log."""
-    _record_installs(monkeypatch, [_Result(1, "error: build hook raised ValueError"), _Result(0)])
-
-    with caplog.at_level(logging.INFO, logger="tap.preboot"):
-        preboot._install_plugins([_editable_entry()], "someprofile")
-
-    assert "build hook raised ValueError" in caplog.text and "installing online" in caplog.text
-
-
-def test_a_credential_in_the_offline_error_is_masked_in_the_log(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Build output can carry a credential; the line kept from the offline attempt is masked."""
-    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"  # assembled: no literal token in the tree
-    _record_installs(
-        monkeypatch, [_Result(1, f"error: fetch https://x-access-token:{token}@example/x failed"), _Result(0)]
+    ran = _installed(
+        monkeypatch,
+        [_Dist("a-tap", "a"), _Dist("b-tap", "b"), _Dist("requests", None)],
+        [_Result(0)],
     )
 
+    with caplog.at_level(logging.WARNING, logger="tap.preboot"):
+        preboot._remove_undeclared_plugins([{"slug": "a", "enabled": True, "source": {"type": "editable"}}])
+
+    assert ran == [["uv", "pip", "uninstall", "--python", str(preboot._VENV_DIR), "b-tap"]]
+    assert "undeclared_plugin_removed" in caplog.text and "b-tap" in caplog.text
+
+
+def test_a_declared_plugin_is_left_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The restart no-op: everything installed is declared, so nothing is touched."""
+    ran = _installed(monkeypatch, [_Dist("a-tap", "a")], [])
+
+    preboot._remove_undeclared_plugins([{"slug": "a", "enabled": True, "source": {"type": "editable"}}])
+
+    assert ran == []
+
+
+def test_a_plugin_that_will_not_uninstall_is_left_for_the_guard(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No flaw claims a removal that didn't happen; the reconciliation guard then stops the boot."""
+    _installed(monkeypatch, [_Dist("b-tap", "b")], [_Result(1, "permission denied")])
+
     with caplog.at_level(logging.INFO, logger="tap.preboot"):
-        preboot._install_plugins([_editable_entry()], "someprofile")
+        preboot._remove_undeclared_plugins([])
 
-    assert token not in caplog.text and "installing online" in caplog.text
-
-
-def test_a_wheelhouse_install_runs_once_and_offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A wheelhouse install is offline by design: one attempt, with --offline beside --no-index so a
-    wheel's direct-URL dependency cannot fetch either."""
-    ran: list[list[str]] = []
-
-    def _install(args: list[str], cred: object) -> _Result:
-        ran.append(args)
-        return _Result(0)
-
-    monkeypatch.setattr(preboot, "_run_install", _install)
-
-    preboot._install_offline_first("a", ["uv", "pip", "install", "--no-index", "x==1"], None)
-
-    assert ran == [["uv", "pip", "install", "--offline", "--no-index", "x==1"]]
+    assert "did not uninstall" in caplog.text and "undeclared_plugin_removed" not in caplog.text
+    with pytest.raises(preboot.PrebootError, match="install reconciliation"):
+        preboot._reconciliation_guard([], {"b": "tap_plugin.b.apps.BConfig"})
 
 
-def test_a_dns_failure_names_name_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
-    dns = "cause: Failed to fetch: https://pypi.org/simple/hatchling/\n  cause: dns error"
-    _record_installs(monkeypatch, [_Result(1, "offline miss"), _Result(1, dns)])
+def test_a_dns_failure_names_name_resolution_and_gvproxy() -> None:
+    message = preboot._dns_hint("cause: Failed to fetch: https://pypi.org/simple/hatchling/\n  cause: dns error")
 
-    with pytest.raises(preboot.PrebootError) as excinfo:
-        preboot._install_plugins([_editable_entry()], "someprofile")
-
-    message = str(excinfo.value)
-    assert "name resolution failed" in message and "UV_CONCURRENT_DOWNLOADS" in message
-    assert "local network policy" in message  # a workaround, not the first advice
-    assert "gvproxy" in message  # the likely root cause on macOS Podman (Issue# 1358 - tap)
+    assert "name resolution failed" in message and "gvproxy" in message
+    assert "UV_CONCURRENT_DOWNLOADS" in message and "local network policy" in message
 
 
-def test_any_other_failure_carries_no_dns_hint(monkeypatch: pytest.MonkeyPatch) -> None:
-    _record_installs(monkeypatch, [_Result(1, "offline miss"), _Result(1, "No solution found")])
-
-    with pytest.raises(preboot.PrebootError) as excinfo:
-        preboot._install_plugins([_editable_entry()], "someprofile")
-
-    assert "name resolution" not in str(excinfo.value)
+def test_any_other_failure_carries_no_dns_hint() -> None:
+    assert preboot._dns_hint("No solution found when resolving") == ""

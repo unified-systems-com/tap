@@ -203,7 +203,7 @@ def _product_block() -> str:
 @pytest.mark.spec("req-tap-bake-immutable-env-2")
 def test_the_entrypoint_syncs_and_seeds_only_outside_a_product_image() -> None:
     text = (ROOT / "docker" / "entrypoint.sh").read_text()
-    sync = text.index("    if uv sync --all-packages --offline --locked ")
+    sync = text.index("    if uv sync --all-packages --inexact ")
     assert text.rfind('if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then', 0, sync) > text.rfind("\nfi\n", 0, sync)
     block = _product_block()
     assert "export UV_NO_SYNC=1 UV_OFFLINE=1" in block
