@@ -729,79 +729,73 @@ class TestWheelhouseDigestPin:
 
 
 # ---------------------------------------------------------------------------
-# A restart keeps its plugins; pre-boot removes undeclared ones (Issue# 1551 - tap), and a
+# A restart reinstalls its plugins from the cache, with no network (Issue# 1551 - tap), and a
 # DNS failure says so (Issue# 1543 - tap)
 # ---------------------------------------------------------------------------
 
 
-class _Result:
-    def __init__(self, returncode: int, stderr: str = "") -> None:
-        self.returncode = returncode
-        self.stderr = stderr
-
-
-class _EntryPoint:
-    def __init__(self, name: str) -> None:
-        self.group = preboot.TAP_PLUGINS_ENTRY_POINT_GROUP
-        self.name = name
-
-
 class _Dist:
-    def __init__(self, dist_name: str, slug: str | None) -> None:
+    def __init__(self, dist_name: str, version: str) -> None:
         self.metadata = {"Name": dist_name}
-        self.entry_points = [_EntryPoint(slug)] if slug else []
+        self.version = version
 
 
-def _installed(monkeypatch: pytest.MonkeyPatch, dists: list[_Dist], results: list[_Result]) -> list[list[str]]:
-    monkeypatch.setattr(importlib.metadata, "distributions", lambda path=None: iter(dists))
+def _plugin_src(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires: str | None, venv: list[_Dist]) -> Path:
+    if requires is not None:
+        (tmp_path / "pyproject.toml").write_text(f"[build-system]\nrequires = {requires}\n")
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda path=None: iter(venv))
     monkeypatch.setattr(preboot, "_venv_site_packages", lambda: [])
-    ran: list[list[str]] = []
-
-    def _run(args: list[str], cred: object) -> _Result:
-        ran.append(args)
-        return results[len(ran) - 1]
-
-    monkeypatch.setattr(preboot, "_run_install", _run)
-    return ran
+    return tmp_path
 
 
-def test_an_undeclared_plugin_is_uninstalled_and_reported(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+_BACKENDS = [_Dist("hatchling", "1.33.0"), _Dist("hatch-vcs", "0.5.0"), _Dist("editables", "0.6")]
+
+
+def test_a_plugin_whose_backend_the_venv_holds_builds_without_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ran = _installed(
-        monkeypatch,
-        [_Dist("a-tap", "a"), _Dist("b-tap", "b"), _Dist("requests", None)],
-        [_Result(0)],
-    )
+    """The restart path: the locked backends are in the venv, so the reinstall needs no index."""
+    src = _plugin_src(tmp_path, monkeypatch, '["hatchling>=1.27", "hatch-vcs"]', _BACKENDS)
 
-    with caplog.at_level(logging.WARNING, logger="tap.preboot"):
-        preboot._remove_undeclared_plugins([{"slug": "a", "enabled": True, "source": {"type": "editable"}}])
-
-    assert ran == [["uv", "pip", "uninstall", "--python", str(preboot._VENV_DIR), "b-tap"]]
-    assert "undeclared_plugin_removed" in caplog.text and "b-tap" in caplog.text
+    assert preboot._build_isolation_args(src, "widget") == ["--no-build-isolation"]
 
 
-def test_a_declared_plugin_is_left_installed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The restart no-op: everything installed is declared, so nothing is touched."""
-    ran = _installed(monkeypatch, [_Dist("a-tap", "a")], [])
-
-    preboot._remove_undeclared_plugins([{"slug": "a", "enabled": True, "source": {"type": "editable"}}])
-
-    assert ran == []
-
-
-def test_a_plugin_that_will_not_uninstall_is_left_for_the_guard(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    "requires",
+    [
+        '["setuptools>=61"]',  # another backend, not in the venv
+        '["hatchling>=99"]',  # a version outside the locked one
+        '["hatchling[extra]"]',  # extras cannot be checked against the venv
+        '["not a requirement!"]',
+        None,  # no build-system table: PEP 517's setuptools fallback
+    ],
+)
+def test_a_plugin_whose_backend_the_venv_does_not_satisfy_keeps_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, requires: str | None
 ) -> None:
-    """No flaw claims a removal that didn't happen; the reconciliation guard then stops the boot."""
-    _installed(monkeypatch, [_Dist("b-tap", "b")], [_Result(1, "permission denied")])
+    src = _plugin_src(tmp_path, monkeypatch, requires, _BACKENDS)
 
     with caplog.at_level(logging.INFO, logger="tap.preboot"):
-        preboot._remove_undeclared_plugins([])
+        assert preboot._build_isolation_args(src, "widget") == []
 
-    assert "did not uninstall" in caplog.text and "undeclared_plugin_removed" not in caplog.text
-    with pytest.raises(preboot.PrebootError, match="install reconciliation"):
-        preboot._reconciliation_guard([], {"b": "tap_plugin.b.apps.BConfig"})
+    assert "builds in isolation (needs the package index)" in caplog.text
+
+
+def test_a_requirement_whose_marker_does_not_apply_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = _plugin_src(tmp_path, monkeypatch, '["hatchling", "pywin32; sys_platform == \'win32\'"]', _BACKENDS)
+
+    assert preboot._build_isolation_args(src, "widget") == ["--no-build-isolation"]
+
+
+def test_editable_and_path_installs_carry_the_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = _plugin_src(tmp_path, monkeypatch, '["hatchling"]', _BACKENDS)
+    monkeypatch.setattr(preboot, "REPO_ROOT", tmp_path.parent)
+
+    editable = preboot._uv_install_args({"slug": "w", "source": {"type": "editable", "path": src.name}})
+    path = preboot._uv_install_args({"slug": "w", "source": {"type": "path", "path": src.name}})
+
+    assert editable == [*UV_PIP_PREFIX, "--no-build-isolation", "--editable", str(src)]
+    assert path == [*UV_PIP_PREFIX, "--no-build-isolation", str(src)]
 
 
 def test_a_dns_failure_names_name_resolution_and_gvproxy() -> None:
@@ -813,3 +807,47 @@ def test_a_dns_failure_names_name_resolution_and_gvproxy() -> None:
 
 def test_any_other_failure_carries_no_dns_hint() -> None:
     assert preboot._dns_hint("No solution found when resolving") == ""
+
+
+class _Result:
+    def __init__(self, returncode: int, stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+def _install_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, results: list[_Result]) -> list[list[str]]:
+    monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
+    monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+    ran: list[list[str]] = []
+
+    def _run(args: list[str], cred: object) -> _Result:
+        ran.append(args)
+        return results[len(ran) - 1]
+
+    monkeypatch.setattr(preboot, "_run_install", _run)
+    entry = {"slug": "w", "enabled": True, "source": {"type": "editable", "path": "plugins/w"}}
+    preboot._install_plugins([entry], "someprofile")
+    return ran
+
+
+def test_a_reinstall_reads_the_cache_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The restart path: everything is in the uv cache, so the one install never touches the network."""
+    ran = _install_with(monkeypatch, tmp_path, [_Result(0)])
+
+    assert len(ran) == 1 and ran[0][:4] == ["uv", "pip", "install", "--offline"]
+
+
+def test_a_cache_miss_retries_with_the_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="tap.preboot"):
+        ran = _install_with(monkeypatch, tmp_path, [_Result(1, "x was not found in the cache"), _Result(0)])
+
+    assert [a[3] == "--offline" for a in ran] == [True, False]
+    assert ran[1] == preboot._uv_install_args({"slug": "w", "source": {"type": "editable", "path": "plugins/w"}})
+    assert "not all in the uv cache" in caplog.text
+
+
+def test_when_both_attempts_fail_the_online_error_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(preboot.PrebootError, match="name resolution failed"):
+        _install_with(monkeypatch, tmp_path, [_Result(1, "not found in the cache"), _Result(1, "dns error")])
