@@ -243,7 +243,9 @@ PostGraphile precedent (the database GRANTs *are* the query surface).
 - The role holds `SELECT` on exactly: the tables of every `GRYPHON_SEARCHABLE` model
   (`req-grid-traversal-exec-searchable.sec`) plus the spine tables the executor always reads
   (`tap_entity`, `tap_edge`, `tap_entity_type`, `tap_dimension`). It holds no other table
-  privileges and no write privileges.
+  privileges and no write privileges. Planned, not landed: `req-grid-history-read-capability.sec`
+  (`spec-grid-security.md`) adds the history tables of those models, with a `grid.read_history`
+  check in code, in one change; sec-2 changes with it.
 - The role and its grants are provisioned at boot, after migrations settle, by
   `req-boot-search-role` — the grant set is derived from the searchable registry so it can
   never silently drift from the code, and it fails safe (a table not yet granted is simply
@@ -262,7 +264,7 @@ PostGraphile precedent (the database GRANTs *are* the query surface).
 
 **Landed vs. deferred in v0 (honest scope).** The role, its model-layer-derived `SELECT` grants,
 the resource-GUC pinning, and the 42501 detection tie-in are **built** (`tap_grid/search_role.py`,
-provisioned at boot; sec-1/2/3/4/6 `Implemented`). Two design points are not yet realized:
+provisioned at boot; sec-1/2/3/4/6 `Implemented`). The built role holds no history table; adding them is planned under `req-grid-history-read-capability.sec` and lands only with its check (item 8). Two design points are not yet realized:
 (a) the grant set is derived from the **grid-table classification** (`GRID_TABLE_ROLE`, one
 declaration per model, derived through `tap_grid/grid_tables.py` — the shared single source of
 truth also consumed by the ORM read backstop; `req-grid-table-classification.sec` in

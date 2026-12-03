@@ -1,6 +1,15 @@
 {
   "version": 1,
   "description": "Reference deploy profile — single-operator Google Workspace (OIDC) login: an auth-only standup with no outbound population. Google OIDC is the login path; the pinned operator becomes tap_admin on first verified login. The example.com values below are RFC 2606 placeholders — replace them with your own Workspace domain and operator address before booting.",
+  "secrets": [
+    {
+      "scope": "auth",
+      "key": "example-google",
+      "kind": "oidc_client",
+      "note": "OIDC web-app client for the example tenant: client id and secret only, redirect URI limited to this deployment.",
+      "source": "disk"
+    }
+  ],
   "auth": {
     "description": "Single-operator auth: one openid_connect (Google Workspace) provider restricted to a Google Workspace domain and pinned to a single operator address, who is the initial admin. Local password login is left enabled as a recovery floor so a misconfigured OIDC path cannot lock the operator out; disable it once the Google path is confirmed.",
     "providers": [
