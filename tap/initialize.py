@@ -423,7 +423,8 @@ def _owner_named() -> bool:
     """True only for an owner a sign-in can match: a JSON object with a numeric `user_id`.
 
     That is the shape `scripts/codespace-env` writes for a resolved owner. Anything else, empty,
-    `{}`, `null`, or a malformed value, names nobody, and the first admin link is issued instead.
+    `{}`, `null`, or a malformed value, names nobody; under `TAP_FIRST_ADMIN_LINK=owner` that refuses
+    the start (req-tap-bake-initializer-10).
     """
     raw = os.environ.get("TAP_AUTH_INSTANCE_OWNER") or ""
     try:
@@ -436,8 +437,10 @@ def _owner_named() -> bool:
 #: How the first admin is produced (req-tap-bake-initializer-10). Declared by every host that runs the
 #: initializer, with no default: `print` prints a one-time enrolment link at first activation, `owner`
 #: makes the named instance owner (`TAP_AUTH_INSTANCE_OWNER`) the first admin and refuses when it names
-#: nobody, and `none` issues nothing (the deployment mints the link itself, as the AMI box does through
-#: `TAP-EnrollFirstAdmin`, req-tap-ami-first-admin).
+#: nobody, and `none` issues nothing: the deployment supplies the first admin itself. On the AWS box that
+#: is the identity provider (`initial_admins`, or a `group_roles` mapping to `tap_admin`), with break-glass
+#: `manage.py enroll_admin --if-admin-exists add --print-token` in a native Session Manager shell
+#: (req-tap-ami-first-admin).
 FIRST_ADMIN_LINK_CHOICES = ("print", "owner", "none")
 
 
@@ -491,8 +494,9 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
             )
             return
         if link_mode == "none":
-            # The deployment mints the first admin itself (the AMI's TAP-EnrollFirstAdmin), so a link on
-            # stdout would be a bearer credential copied into every log destination (req-tap-ami-first-admin).
+            # The deployment supplies the first admin itself (on the AWS box, the identity provider; break-glass
+            # is `enroll_admin --if-admin-exists add --print-token`), so a link on stdout would be a bearer
+            # credential copied into every log destination (req-tap-ami-first-admin).
             if identity.get("first_login") != "none":
                 store.write({**identity, "first_login": "none"})
                 logger.info(
