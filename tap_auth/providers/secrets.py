@@ -27,7 +27,7 @@ from django.conf import settings
 from jsonschema import Draft202012Validator
 
 from tap.jsonfiles import JsonFileError, load_json_file, load_schema
-from tap.runtime_secrets import RuntimeSecretError, find_secret_file
+from tap.runtime_secrets import RuntimeSecretError, apply_source, find_secret_file, load_secret_envelope
 from tap.secrets_root import resolve as resolve_secrets_root
 from tap_auth.providers.base import ProviderError
 
@@ -70,14 +70,25 @@ def resolve_oauth_client_secret(key: str, *, scope: str = "auth") -> dict[str, s
     returns only the ``data`` block. Used by every provider type — OIDC and plain
     OAuth 2.0 alike — so the client-credential envelope has one reader.
     """
+    from tap.secret_masker import safe_exception_text
+
     try:
         path = find_secret_file(_secrets_root(), scope, key)
     except RuntimeSecretError as exc:
-        raise ProviderError(str(exc)) from exc
+        raise ProviderError(safe_exception_text(exc)) from None
     try:
         doc: dict[str, Any] = load_json_file(path)
     except JsonFileError as exc:
-        raise ProviderError(f"secret {scope}:{key} ({path.name}) is unreadable/invalid JSON: {exc}") from exc
+        raise ProviderError(
+            f"secret {scope}:{key} ({path.name}) is unreadable/invalid JSON: {safe_exception_text(exc)}"
+        ) from None
+    # Source-aware (req-tap-aws-secrets-5): a pointer envelope carries empty `data` and names
+    # its store; the value is fetched in memory and validated as if it were inline.
+    if isinstance(doc.get("metadata"), dict) and doc["metadata"].get("source"):
+        try:
+            doc = {**doc, "data": dict(apply_source(load_secret_envelope(path)).data)}
+        except RuntimeSecretError as exc:
+            raise ProviderError(f"secret {scope}:{key}: {safe_exception_text(exc)}") from None
     errors = sorted(_oauth_client_validator().iter_errors(doc), key=lambda e: list(e.path))
     if errors:
         detail = "; ".join(f"{list(e.path) or '<root>'}: {e.message}" for e in errors)

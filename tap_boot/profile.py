@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/c0d1c22dd392 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/50595d956649 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@823e36f75ade/c0d1c22dd392 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@954d8b564163/50595d956649 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -18,7 +18,8 @@ Spec: specs/spec-tap-boot-v0.md (req-boot-profile).
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import logging
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,20 @@ __all__ = [
 ]
 
 _SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "boot.schema.json"
+
+logger = logging.getLogger(__name__)
+
+# The secrets section's value stores (req-tap-aws-secrets). `disk`: inline data under
+# TAP_SECRETS_ROOT. `aws_secrets_manager`: a generated pointer envelope; the value is fetched
+# into memory through the `aws-secrets-source` provider, whose registered name this is.
+SECRET_SOURCE_DISK = "disk"
+SECRET_SOURCE_AWS = "aws_secrets_manager"
+
+# The scopes of the two consumers outside population (req-tap-aws-secrets): an auth
+# provider's client credentials (tap_auth.providers.secrets, scope "auth") and a private
+# plugin repository's install credential (tap.plugin_source_auth.SOURCE_SECRET_SCOPE).
+AUTH_SECRET_SCOPE = "auth"
+INSTALL_SECRET_SCOPE = "tap_plugins.source"
 
 # Profile-level default when the population section omits `on_failure`. Abort is
 # the safe default: a half-populated standup should fail loud, not look healthy.
@@ -83,6 +98,11 @@ class RequiredSecret:
     key: str
     kind: str
     note: str
+    # Where the value lives (req-tap-aws-secrets): "disk" or "aws_secrets_manager". A legacy
+    # `required_secrets` entry without it reads as "disk" (with a warning, for one release).
+    source: str = SECRET_SOURCE_DISK
+    # aws_secrets_manager only: the Secrets Manager secret NAME, never an ARN.
+    secret_id: str | None = None
 
     @property
     def ref(self) -> str:
@@ -274,10 +294,7 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         auth=data.get("auth"),
         web=data.get("web"),
         profile_kind=data.get("profile_kind"),
-        required_secrets=tuple(
-            RequiredSecret(scope=e["scope"], key=e["key"], kind=e["kind"], note=e["note"])
-            for e in data.get("required_secrets", [])
-        ),
+        required_secrets=_secret_entries(profile_id, data),
         configurations=tuple(
             ProfileConfiguration(
                 entity_id=e["entity_id"],
@@ -293,11 +310,67 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
             for e in data.get("configurations", [])
         ),
     )
-    _validate_secret_coherence(profile)
+    _validate_secret_coherence(profile, extra_consumers=tuple(_auth_and_install_consumers(data)))
     return profile
 
 
-def _validate_secret_coherence(profile: BootProfile) -> None:
+def _secret_entries(profile_id: str, data: dict[str, Any]) -> tuple[RequiredSecret, ...]:
+    """The record's secrets section (req-tap-aws-secrets), read from ``secrets`` or, for one
+    release, the deprecated ``required_secrets`` (the schema refuses both at once)."""
+    if "required_secrets" in data:
+        logger.warning(
+            "[b5e1] boot record '%s': 'required_secrets' is deprecated; rename it to 'secrets' and give "
+            "each entry a 'source' (req-tap-aws-secrets). It stops being accepted next release.",
+            profile_id,
+        )
+    raw = data.get("secrets", data.get("required_secrets", []))
+    entries = []
+    for e in raw:
+        if "source" not in e:
+            logger.warning(
+                "[b5e2] boot record '%s': secret %s:%s declares no 'source'; read as 'disk' for one release "
+                "(req-tap-aws-secrets). Declare it.",
+                profile_id,
+                e["scope"],
+                e["key"],
+            )
+        entries.append(
+            RequiredSecret(
+                scope=e["scope"],
+                key=e["key"],
+                kind=e["kind"],
+                note=e["note"],
+                source=e.get("source", SECRET_SOURCE_DISK),
+                secret_id=e.get("secret_id"),
+            )
+        )
+    return tuple(entries)
+
+
+def _auth_and_install_consumers(data: dict[str, Any]) -> Iterator[tuple[str, str]]:
+    """``(ref, consumer label)`` for the secret consumers outside population (req-tap-aws-secrets).
+
+    - An auth provider that takes client credentials: scope ``auth``, key = its ``secret``
+      override or its id. A GitHub device-flow entry has a public client and takes none.
+    - An install source's ``credential``: scope ``tap_plugins.source``.
+    """
+    auth = data.get("auth") or {}
+    for provider in auth.get("providers") or []:
+        if not isinstance(provider, dict) or provider.get("device_flow") is True:
+            continue
+        key = provider.get("secret") or provider.get("id")
+        if key:
+            yield f"{AUTH_SECRET_SCOPE}:{key}", f"auth provider '{provider.get('id')}'"
+    for plugin in (data.get("install") or {}).get("plugins") or []:
+        if not isinstance(plugin, dict) or not step_enabled(plugin):
+            continue
+        source = plugin.get("source") or {}
+        credential = source.get("credential") if isinstance(source, dict) else None
+        if credential:
+            yield f"{INSTALL_SECRET_SCOPE}:{credential}", f"install source of '{plugin.get('slug')}'"
+
+
+def _validate_secret_coherence(profile: BootProfile, *, extra_consumers: tuple[tuple[str, str], ...] = ()) -> None:
     """The two fail-loud rules keeping the dual declaration a checksum, not a drift point.
 
     Rule A (req-boot-required-secrets-3): every ENABLED step's secret ref resolves to a
@@ -309,6 +382,10 @@ def _validate_secret_coherence(profile: BootProfile) -> None:
     Rule B (req-boot-required-secrets-4): every entry is referenced by ≥1 enabled step —
     a stale entry (nothing enabled consumes it) invalidates the profile, so disabling a
     step mechanically drops its requirement.
+
+    ``extra_consumers`` are the auth providers and install sources (req-tap-aws-secrets).
+    They count as references for rule B; for rule A, a missing entry warns for one release
+    and then becomes an error like a step's.
     """
     declared = {entry.ref for entry in profile.required_secrets}
     if len(declared) != len(profile.required_secrets):
@@ -316,7 +393,7 @@ def _validate_secret_coherence(profile: BootProfile) -> None:
             {e.ref for e in profile.required_secrets if sum(x.ref == e.ref for x in profile.required_secrets) > 1}
         )
         raise BootProfileError(
-            f"Boot profile '{profile.profile_id}': duplicate required_secrets entr(y/ies): {', '.join(dupes)}."
+            f"Boot profile '{profile.profile_id}': duplicate secrets entr(y/ies): {', '.join(dupes)}."
         )
 
     ids = [c.entity_id for c in profile.configurations]
@@ -334,7 +411,7 @@ def _validate_secret_coherence(profile: BootProfile) -> None:
             if entry.secret not in declared:
                 raise BootProfileError(
                     f"Boot profile '{profile.profile_id}': {entry.label} names secret '{entry.secret}' but "
-                    "required_secrets declares no such entry (req-boot-required-secrets-3). "
+                    "the secrets section declares no such entry (req-boot-required-secrets-3). "
                     "Add the entry (scope/key/kind + least-privilege note)."
                 )
     for step in profile.enabled_steps:
@@ -344,15 +421,26 @@ def _validate_secret_coherence(profile: BootProfile) -> None:
             if ref not in declared:
                 raise BootProfileError(
                     f"Boot profile '{profile.profile_id}': step '{_step_name(step)}' references secret "
-                    f"'{ref}' but required_secrets declares no such entry (req-boot-required-secrets-3). "
+                    f"'{ref}' but the secrets section declares no such entry (req-boot-required-secrets-3). "
                     "Add the entry (scope/key/kind + least-privilege note)."
                 )
+
+    for ref, label in extra_consumers:
+        referenced.add(ref)
+        if ref not in declared:
+            logger.warning(
+                "[b5e3] boot record '%s': %s uses secret '%s', which the secrets section does not declare "
+                "(req-tap-aws-secrets). Add the entry; this becomes an error next release.",
+                profile.profile_id,
+                label,
+                ref,
+            )
 
     stale = sorted(declared - referenced)
     if stale:
         raise BootProfileError(
-            f"Boot profile '{profile.profile_id}': required_secrets entr(y/ies) referenced by no enabled "
-            f"step or configuration: {', '.join(stale)} (req-boot-required-secrets-4). Remove the stale entr(y/ies) — "
+            f"Boot profile '{profile.profile_id}': secrets entr(y/ies) referenced by no enabled "
+            f"step, configuration, auth provider or install source: {', '.join(stale)} (req-boot-required-secrets-4). Remove the stale entr(y/ies) — "
             "disabling a step drops its requirement."
         )
 

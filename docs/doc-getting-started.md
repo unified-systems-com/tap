@@ -147,7 +147,7 @@ credentials are required. Read the profile before reading the code if you want t
 what an instance actually is.
 
 **Credentials are declared, not discovered.** A profile that needs a credential says so in
-`required_secrets`, and the boot preflight checks the declarations in seconds — naming
+`secrets` (formerly `required_secrets`), and the boot preflight checks the declarations in seconds — naming
 what is missing before anything expensive runs. The default `core_dev` profile needs none
 at all, which is why you can be looking at a running grid before deciding whether to give
 it anything.

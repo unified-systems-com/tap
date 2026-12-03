@@ -1,0 +1,140 @@
+"""Generate pointer envelopes from a boot record's secrets section (req-tap-aws-secrets).
+
+On a host whose secrets live in a cloud store, nothing secret is written to any filesystem.
+At each start, before TAP loads its secrets, this writes one **pointer envelope** per
+``aws_secrets_manager`` entry into the secrets root: the envelope identity (scope, key,
+kind), the entry's note as the description, empty ``data``, and ``metadata.source`` /
+``metadata.source_ref`` naming the secret. TAP then resolves the value in memory through
+the secret-source seam (``tap.runtime_secrets.apply_source``). ``disk`` entries are left
+alone: their envelopes are provisioned on disk as before.
+
+Each generated file carries ``metadata.generated_by`` so a later run can remove the pointers
+it wrote for entries the record no longer declares. A file without that marker is never
+touched.
+
+Settings-free and import-safe like ``tap.preboot`` and ``tap.runtime_secrets``: it runs
+before Django is configured, from the raw record JSON. The record must already have passed
+schema validation (stage-0 verifies it); this module re-checks only what it relies on.
+
+    python -m tap.secret_pointers --record boot/acme.boot.json --out "$TAP_SECRETS_ROOT" --prefix tap/acme/
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+from tap.secret_naming import SECRET_SUFFIX
+
+AWS_SOURCE = "aws_secrets_manager"
+GENERATED_BY = "tap.secret_pointers"
+# The same shape the boot schema enforces on `secret_id`: a Secrets Manager NAME, never an ARN.
+_SECRET_ID = re.compile(r"^(?!arn:)[A-Za-z0-9/_+=.@-]{1,512}$")
+
+
+class SecretPointerError(Exception):
+    """The record's secrets section cannot be turned into pointers. Names no value."""
+
+
+def _entries(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    raw = record.get("secrets", record.get("required_secrets", []))
+    if not isinstance(raw, list):
+        raise SecretPointerError("the record's secrets section is not a list")
+    return [e for e in raw if isinstance(e, Mapping)]
+
+
+def pointer_envelopes(record: Mapping[str, Any], *, prefix: str) -> list[dict[str, Any]]:
+    """The pointer envelopes for the record's ``aws_secrets_manager`` entries.
+
+    Refuses (req-tap-aws-secrets-2) any ``secret_id`` that is missing, is an ARN, or lies
+    outside ``prefix``. ``prefix`` is required and non-empty: there is no "anywhere" default.
+    """
+    if not prefix or not prefix.strip():
+        raise SecretPointerError("a Secrets Manager prefix is required (the deployment's secrets.prefix)")
+    envelopes = []
+    for entry in _entries(record):
+        if entry.get("source") != AWS_SOURCE:
+            continue
+        ref = f"{entry.get('scope')}:{entry.get('key')}"
+        secret_id = entry.get("secret_id")
+        if not isinstance(secret_id, str) or not _SECRET_ID.match(secret_id):
+            raise SecretPointerError(f"secret {ref}: secret_id must be a Secrets Manager name, not an ARN")
+        if not secret_id.startswith(prefix):
+            raise SecretPointerError(f"secret {ref}: secret_id {secret_id!r} lies outside the prefix {prefix!r}")
+        envelopes.append(
+            {
+                "scope": entry["scope"],
+                "key": entry["key"],
+                "kind": entry["kind"],
+                "description": entry.get("note", ""),
+                "data": {},
+                "metadata": {
+                    "source": AWS_SOURCE,
+                    "source_ref": {"secret_id": secret_id},
+                    "generated_by": GENERATED_BY,
+                },
+            }
+        )
+    return envelopes
+
+
+def _generated(path: Path) -> bool:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return False
+    return (
+        isinstance(doc, dict)
+        and isinstance(doc.get("metadata"), dict)
+        and (doc["metadata"].get("generated_by") == GENERATED_BY)
+    )
+
+
+def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -> list[Path]:
+    """Write ``envelopes`` under ``out`` as ``<scope>/<key>.secret.json`` (mode 0600), and remove
+    pointers an earlier run generated that are no longer wanted. Returns the written paths."""
+    out.mkdir(parents=True, exist_ok=True)
+    wanted: list[Path] = []
+    for env in envelopes:
+        path = out / str(env["scope"]) / f"{env['key']}{SECRET_SUFFIX}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(env, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+        wanted.append(path)
+    keep = {p.resolve() for p in wanted}
+    for path in out.rglob(f"*{SECRET_SUFFIX}"):
+        if path.resolve() not in keep and _generated(path):
+            path.unlink()
+    return wanted
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--record", required=True, type=Path, help="the boot record JSON (already verified)")
+    parser.add_argument("--out", required=True, type=Path, help="the secrets root to write pointers into")
+    parser.add_argument("--prefix", required=True, help="the Secrets Manager prefix every secret_id must sit under")
+    args = parser.parse_args(argv)
+    try:
+        record = json.loads(args.record.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            raise SecretPointerError("the record is not a JSON object")
+        written = write_pointer_envelopes(pointer_envelopes(record, prefix=args.prefix), args.out)
+    except (OSError, ValueError, SecretPointerError) as exc:
+        print(f"secret pointers: refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"secret pointers: wrote {len(written)} pointer envelope(s) under {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

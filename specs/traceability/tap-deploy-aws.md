@@ -4,6 +4,13 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 42 |
+| mapped | 1 |
+| unbuilt | 41 |
 | retired | 3 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-aws-secrets` | Proposed | Tested | — | `req-tap-aws-secrets-1`, `req-tap-aws-secrets-2`, `req-tap-aws-secrets-5` |

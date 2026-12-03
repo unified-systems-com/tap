@@ -216,7 +216,7 @@ def test_duplicate_required_secret_entries_fail_loud(boot_dir):
             },
         },
     )
-    with pytest.raises(BootProfileError, match="duplicate required_secrets"):
+    with pytest.raises(BootProfileError, match="duplicate secrets"):
         load_profile("p")
 
 
@@ -237,3 +237,142 @@ def test_schema_rejects_required_secret_missing_note(boot_dir):
     )
     with pytest.raises(BootProfileError, match="schema"):
         load_profile("bad")
+
+
+# --------------------------------------------------------------------------- #
+# The secrets section (req-tap-aws-secrets, tap#1498)
+# --------------------------------------------------------------------------- #
+
+_GH_STEP = {
+    "type": "fire-collector",
+    "key": "github_core:github_core",
+    "enabled": True,
+    "secrets": ["github_core:collector"],
+}
+_OKTA = {
+    "id": "acme-okta",
+    "type": "openid_connect",
+    "display_name": "Acme",
+    "description": "test",
+    "server_url": "https://acme.okta.com",
+    "domain_source": "email",
+    "allowed_domains": ["acme.com"],
+}
+
+
+def _entry(**over: object) -> dict[str, object]:
+    e: dict[str, object] = {
+        "scope": "github_core",
+        "key": "collector",
+        "kind": "github_pat",
+        "note": "read-only PAT",
+        "source": "aws_secrets_manager",
+        "secret_id": "tap/acme/github",
+    }
+    e.update(over)
+    return e
+
+
+@pytest.mark.spec("req-boot-required-secrets-7")
+def test_secrets_section_parses_source_and_secret_id(boot_dir):
+    _write(boot_dir, "p", {"version": 1, "secrets": [_entry()], "population": {"steps": [_GH_STEP]}})
+    entry = load_profile("p").required_secrets[0]
+    assert (entry.source, entry.secret_id) == ("aws_secrets_manager", "tap/acme/github")
+
+
+@pytest.mark.spec("req-boot-required-secrets-7")
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _entry(secret_id="arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:tap/acme/github"),
+        {k: v for k, v in _entry().items() if k != "secret_id"},
+        _entry(source="disk"),  # disk with a secret_id
+        {k: v for k, v in _entry().items() if k not in ("source", "secret_id")},  # `secrets` requires source
+        _entry(value="hunter2"),  # no value field, ever
+    ],
+)
+@pytest.mark.spec("req-boot-required-secrets-7")
+def test_schema_refuses_a_malformed_secrets_entry(boot_dir, entry):
+    _write(boot_dir, "bad", {"version": 1, "secrets": [entry], "population": {"steps": [_GH_STEP]}})
+    with pytest.raises(BootProfileError, match="schema validation"):
+        load_profile("bad")
+
+
+@pytest.mark.spec("req-boot-required-secrets-7")
+def test_secrets_and_required_secrets_together_are_refused(boot_dir):
+    _write(
+        boot_dir,
+        "bad",
+        {"version": 1, "secrets": [_entry()], "required_secrets": [_entry()], "population": {"steps": [_GH_STEP]}},
+    )
+    with pytest.raises(BootProfileError, match="schema validation"):
+        load_profile("bad")
+
+
+@pytest.mark.spec("req-boot-required-secrets-7")
+def test_legacy_required_secrets_warns_and_reads_as_disk(boot_dir, caplog):
+    legacy = {"scope": "github_core", "key": "collector", "kind": "github_pat", "note": "read-only PAT"}
+    _write(boot_dir, "p", {"version": 1, "required_secrets": [legacy], "population": {"steps": [_GH_STEP]}})
+    entry = load_profile("p").required_secrets[0]
+    assert entry.source == "disk"
+    assert "[b5e1]" in caplog.text and "[b5e2]" in caplog.text
+
+
+@pytest.mark.spec("req-boot-required-secrets-8")
+def test_auth_and_install_credentials_count_as_consumers(boot_dir, caplog):
+    record = {
+        "version": 1,
+        "secrets": [
+            _entry(scope="auth", key="acme-okta", kind="oidc_client", secret_id="tap/acme/okta"),
+            _entry(scope="tap_plugins.source", key="acme_repo", secret_id="tap/acme/repo"),
+        ],
+        "auth": {"description": "test", "providers": [_OKTA]},
+        "install": {
+            "plugins": [
+                {
+                    "slug": "acme",
+                    "enabled": True,
+                    "source": {
+                        "type": "git",
+                        "url": "https://github.com/acme/acme-tap",
+                        "rev": "0" * 40,
+                        "credential": "acme_repo",
+                    },
+                }
+            ]
+        },
+    }
+    _write(boot_dir, "p", record)
+    try:
+        load_profile("p")  # neither entry is stale: an auth provider and an install source consume them
+    except BootProfileError as exc:  # pragma: no cover - surfaces a schema mismatch in the fixture
+        pytest.fail(str(exc))
+    assert "[b5e3]" not in caplog.text
+
+
+@pytest.mark.spec("req-boot-required-secrets-8")
+def test_an_undeclared_auth_secret_warns_for_one_release(boot_dir, caplog):
+    _write(boot_dir, "p", {"version": 1, "auth": {"description": "test", "providers": [_OKTA]}})
+    load_profile("p")
+    assert "[b5e3]" in caplog.text and "auth:acme-okta" in caplog.text
+
+
+@pytest.mark.spec("req-boot-required-secrets-8")
+def test_a_device_flow_provider_consumes_no_secret(boot_dir, caplog):
+    gh = {
+        "id": "demo-github",
+        "type": "github_oauth",
+        "display_name": "GitHub",
+        "description": "test",
+        "allowed_user_ids": [1],
+        "device_flow": True,
+        "client_id": "Ov23liEXAMPLE",
+    }
+    _write(boot_dir, "p", {"version": 1, "auth": {"description": "test", "providers": [gh]}})
+    load_profile("p")
+    assert "[b5e3]" not in caplog.text
+
+
+def test_shipped_operator_sso_declares_its_oidc_secret():
+    entry = load_profile("operator_sso").required_secrets[0]
+    assert (entry.ref, entry.kind, entry.source) == ("auth:example-google", "oidc_client", "disk")
