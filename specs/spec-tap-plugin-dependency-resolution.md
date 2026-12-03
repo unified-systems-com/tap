@@ -229,13 +229,13 @@ Settled while pulling this seam forward to serve the AWS CodeBuild CI lanes (`sp
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-plugin-depres-sources-1 | Source seam | Proposed | A secret declares its source via `metadata.source`; `runtime_secrets` dispatches to a registered provider (absent ⇒ disk). | Disk is the built-in; manifest stays disk-resident. |
-| req-tap-plugin-depres-sources-2 | Entry-point discovery | Proposed | Sources are discovered from `tap.secret_sources` distribution metadata, settings-free at preboot. | Mirrors `discover_entry_points()`. |
+| req-tap-plugin-depres-sources-1 | Source seam | Implemented | A secret declares its source via `metadata.source`; `runtime_secrets` dispatches to a registered provider (absent ⇒ disk). | Disk is the built-in; manifest stays disk-resident. |
+| req-tap-plugin-depres-sources-2 | Entry-point discovery | Implemented | Sources are discovered from `tap.secret_sources` distribution metadata, settings-free at preboot. | Mirrors `discover_entry_points()`. |
 | req-tap-plugin-depres-sources-3 | Cloud sources are plugin-contributed | Proposed | A slim, dedicated `aws_secrets_source` distribution ships the AWS Secrets Manager source (boto3); core carries no cloud SDK. | **Decision A** — not `aws_core`; bootstrap-tier, source-only (no `tap.plugins`). |
-| req-tap-plugin-depres-sources-4 | Missing source fails loud | Proposed | A secret naming an unregistered source raises, never silently degrades. | |
+| req-tap-plugin-depres-sources-4 | Missing source fails loud | Implemented | A secret naming an unregistered source raises, never silently degrades. | |
 | req-tap-plugin-depres-sources-5 | Seam is general | Proposed | The source seam serves all `runtime_secrets` consumers, not just keyring; `~/tap-secrets` becomes the disk source; the manifest stays TAP-owned while only the value moves; migration is per-secret. | Deliberately general by design. |
 | req-tap-plugin-depres-sources-6 | Read-only in v0 | Proposed | `runtime_secrets` resolves values from a source; it does not create or rotate them. A write path is out of scope for v0. | Rotation stays in the store / IaC. |
-| req-tap-plugin-depres-sources-7 | Routing in envelope metadata | Proposed | Routing is `metadata.source` + `metadata.source_ref`; `data` stays required (inline for disk, `{}` + provider-returned for a source). | No change to required fields or the guards. |
+| req-tap-plugin-depres-sources-7 | Routing in envelope metadata | Implemented | Routing is `metadata.source` + `metadata.source_ref`; `data` stays required (inline for disk, `{}` + provider-returned for a source). | No change to required fields or the guards. |
 
 ### Two-Phase Bootstrap Ordering
 ----

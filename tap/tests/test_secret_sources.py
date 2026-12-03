@@ -64,6 +64,7 @@ def _write_secret(
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.spec("req-tap-plugin-depres-sources-1")
 def test_resolve_sourced_data_dispatches_to_registered_source():
     src = _FakeSource(data={"token": "abc"})
     register_source(src)
@@ -72,6 +73,7 @@ def test_resolve_sourced_data_dispatches_to_registered_source():
     assert src.calls == [({"secret_id": "x"}, "tap_plugins.source", "ghp")]
 
 
+@pytest.mark.spec("req-tap-plugin-depres-sources-4")
 def test_unregistered_source_fails_loud():
     with pytest.raises(SecretSourceError, match="no such source is registered"):
         resolve_sourced_data("nope", {}, scope="s.x", key="k")
@@ -121,6 +123,7 @@ def _fake_ep(name: str, dist_name: str, loader):
     return types.SimpleNamespace(name=name, dist=types.SimpleNamespace(name=dist_name), load=loader)
 
 
+@pytest.mark.spec("req-tap-plugin-depres-sources-2")
 def test_discover_skips_non_allowlisted_distribution(monkeypatch):
     def _must_not_load():
         raise AssertionError("a non-allow-listed source entry point must never be loaded")
@@ -163,6 +166,7 @@ def test_disk_secret_unchanged(tmp_path):
     assert env.data == {"token": "inline"}
 
 
+@pytest.mark.spec("req-tap-plugin-depres-sources-1", "req-tap-plugin-depres-sources-7")
 def test_sourced_secret_resolves_through_provider(tmp_path):
     register_source(_FakeSource(data={"token": "from-store", "host": "github.com"}))
     _write_secret(
@@ -216,6 +220,7 @@ def test_malformed_source_field_rejected_at_parse(tmp_path):
         resolve_secret_envelope(tmp_path, "tap_plugins.source", "ghp")
 
 
+@pytest.mark.spec("req-tap-plugin-depres-sources-7")
 def test_malformed_source_ref_rejected_at_parse(tmp_path):
     _write_secret(
         tmp_path,
