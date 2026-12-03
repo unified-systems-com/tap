@@ -82,8 +82,11 @@ The v1 gryphon language supports these top-level clauses:
 - `WHERE` — predicate clause over bound variables
 - `RETURN` — projection clause
 
-Multiple `MATCH` clauses are allowed and are compositional: bindings from earlier `MATCH` clauses
-are in scope for later ones, exactly as in Cypher.
+Multiple `MATCH` clauses are allowed, but unlike Cypher they do not chain: each clause runs as an
+independent scan and the results are a union, deduplicated by entity id (shape-5). A variable
+bound in two clauses is refused (shape-8), and a union returns a graph only, with no row projection,
+ORDER BY or LIMIT (shape-12). To join, put the whole path in one `MATCH`. (Corrected 2026-12-03:
+this paragraph used to say bindings carry forward as in Cypher, which Gryphon never did.)
 
 The first version is intentionally read-only. It does not include write clauses such as `CREATE`,
 `MERGE`, `SET`, or `DELETE`. These are rejected at parse time rather than at runtime.

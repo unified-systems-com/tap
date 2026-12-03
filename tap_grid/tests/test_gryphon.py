@@ -5217,7 +5217,12 @@ class TestGryphonMixedReturn(_MinMaxFixture):
         assert isinstance(outcome, SearchExecutionError), f"{shape}: accepted, answered {outcome!r}"
         message = str(outcome)
         assert f"RETURN mixes the whole variable '{var}'" in message
-        assert f"`{var}.entity_id AS {var}_id`" in message and f"`RETURN {var}`" in message
+        if shape == "path-variable":
+            # Neither generic remedy runs for a path binding (refused before dispatch).
+            assert "is a path variable" in message and "named node or edge" in message
+            assert f"`{var}.entity_id AS {var}_id`" not in message
+        else:
+            assert f"`{var}.entity_id AS {var}_id`" in message and f"`RETURN {var}`" in message
         assert sql == [], f"{shape}: the refusal must fire before any SQL runs; issued {sql}"
         with pytest.raises(SearchExecutionError, match=r"RETURN mixes the whole variable"):
             explain_gryphon_raw(query, {})

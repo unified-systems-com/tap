@@ -591,7 +591,7 @@ def _reject_unbound_return_variables(ast: GryphonAST) -> None:
 def _reject_row_projection_over_union(ast: GryphonAST) -> None:
     """Refuse a row projection (field paths or aggregates) over more than one mandatory MATCH clause.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@9d9a1daca047/1932b75973de (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@a98a3c79bd37/1932b75973de (enforcement) —
         shape-12 (a union is graph-only) has its one structural home here, above every dispatch path.
 
     Several MATCH clauses are a union of independent scans (req-grid-traversal-lang-shape-5),
@@ -2629,7 +2629,7 @@ def _node_edge_name_clash(var: str) -> SearchExecutionError:
 def _repeated_variable_equality_filters(pattern: PathPattern, hop_paths: list[dict[str, str]]) -> dict[str, Any]:
     """Unify a variable that occurs at more than one position in ONE pattern.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@9d9a1daca047/75ae565cf150 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@a98a3c79bd37/75ae565cf150 (derivation) —
         `req-grid-traversal-lang-shape-9`: in-pattern variable reuse is a join, and this
         is the join — the one place the equality between two positions is emitted.
 
