@@ -887,7 +887,9 @@ def test_a_cache_miss_retries_with_the_network(
 
 def test_when_both_attempts_fail_the_online_error_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(preboot.PrebootError, match="name resolution failed"):
-        _install_with(monkeypatch, tmp_path, [_Result(1, "  cause: x was not found in the cache"), _Result(1, "dns error")])
+        _install_with(
+            monkeypatch, tmp_path, [_Result(1, "  cause: x was not found in the cache"), _Result(1, "dns error")]
+        )
 
 
 def test_an_offline_failure_that_is_not_a_cache_miss_is_not_retried(
