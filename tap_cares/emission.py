@@ -41,6 +41,7 @@ from django.db import transaction
 from django.tasks import task
 
 from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunConfiguration
+from tap_cares import run_progress
 from tap_cares.run_context import RunContext
 from tap_cares.run_report import (
     REASON_NOT_READY,
@@ -337,6 +338,7 @@ def close_run(
             **(extra or {}),
         }
         _patch(job_id, fields)
+    run_progress.clear(job_id)
     return True
 
 
@@ -409,8 +411,9 @@ class EmissionContext(RunContext):
         owner_slug: str = "",
         secret_data: Mapping[str, Any] | None = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        super().__init__(owner_slug=owner_slug, on_declare=on_declare)
+        super().__init__(owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress)
         self.job_id = job_id
         self.dry_run = dry_run
         self.deadline_at = deadline_at
@@ -875,6 +878,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     ctx = EmissionContext(
         job_id,
         on_declare=_persist_declaration(job_id),
+        on_progress=run_progress.publisher(job_id),
         dry_run=dry_run,
         deadline_at=deadline_at,
         owner_slug=emitter.emitter_registry.split(":", 1)[0],

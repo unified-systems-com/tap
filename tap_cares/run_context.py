@@ -37,8 +37,9 @@ class RunContext:
         *,
         owner_slug: str = "",
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        self.report = RunReport(owner_slug=owner_slug, on_declare=on_declare)
+        self.report = RunReport(owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress)
 
 
 class CollectionContext(RunContext):
@@ -51,8 +52,13 @@ class CollectionContext(RunContext):
         collector_class: type,
         registry_key: str,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        super().__init__(owner_slug=registry_key.split(":", 1)[0] if registry_key else "", on_declare=on_declare)
+        super().__init__(
+            owner_slug=registry_key.split(":", 1)[0] if registry_key else "",
+            on_declare=on_declare,
+            on_progress=on_progress,
+        )
         self.config = config
         self._collector_class = collector_class
         self._registry_key = registry_key
