@@ -111,7 +111,7 @@ RID: `req-grid-history-timeline`
 
 Status: `Approved for Development`
 
-One node's or edge's change history, read back in the order TAP wrote it. Every history-tracked row already has a history row per version (`req-grid-history-optout`, `req-grid-history-version`), but nothing reads them except the backend's own queryset, which `HistoryService.raw_records()` returns and reserves for internals. This requirement is the first read built on the history rows: the first item of `req-grid-history-query`, specified and built on its own, so that a module Search can ask what a row looked like at each of its versions and which fields changed between them. It is a grid read, held to the same rules as any other.
+One node's or edge's change history, read back in the order TAP wrote it. Every history-tracked row already has a history row per version (`req-grid-history-optout`, `req-grid-history-version`), but nothing reads them except the backend's own queryset, which `HistoryService.raw_records()` returns and reserves for internals. This requirement is the first read built on the history rows: the first item of `req-grid-history-query`, specified and built on its own, so that a module Search can ask what a row looked like at each of its versions and which fields changed between them. It is a history read, gated by its own capability (rule 7).
 
 #### Status Details
 
@@ -154,8 +154,8 @@ What exists today (read on core main, 2026-12-03): `HistoryService.timeline()`, 
 3. An untracked type raises `HistoryNotTracked` (`req-grid-history-optout-4`). It never returns an empty timeline, which would read as "never changed".
 4. An id with no entity row raises `LookupError` naming the id. A purged subject has no entity row, so it raises too.
 5. A subject whose history row count is not `Entity.version` is returned with `complete` false and both counts. Its entries are not renumbered, padded or dropped to look whole.
-6. A retired subject's timeline is returned, ending with its `retired` version when that history row exists, with or without a field filter (rule 2 keeps that version). An incomplete history follows rule 5: if the retirement row is missing, the timeline ends at the last recorded version and `complete` is false. History is the record of what the row was, so liveness does not hide it.
-7. It is a grid read. A caller reaches it through a path already gated on `grid.read` (Search execution, a view requiring `grid.read`), and the history tables stay in `grid_tables.history_tables()`, so an ORM read outside such a path is refused as it is today.
+6. A retired subject's timeline is returned, ending with its `retired` version when that history row exists, with or without a field filter (rule 2 keeps that version). An incomplete history follows rule 5: if the retirement row is missing, the timeline ends at the last recorded version that rule 2 keeps and `complete` is false. History is the record of what the row was, so liveness does not hide it.
+7. It is a history read, gated by `grid.read_history` on top of `grid.read` (`req-grid-history-read-capability.sec`). It checks `grid.read_history` on the bound caller first and raises `PermissionDenied` naming it. It reads on the `search_readonly` connection, whose role is granted the history tables and whose read backstop refuses a history read without the capability, so the check holds whichever connection its caller holds.
 8. It returns TAP's own dataclasses. No backend object (simple-history's records, querysets or managers) is part of the return value (`req-grid-history-backend-2`).
 9. It has no cap on entries. A subject's history is bounded by its version count, and a limit is a maintainer decision, never a default.
 10. Nodes and edges are both subjects. An edge's history is in the shared `Edge` history table (`req-grid-history-optout-7`).
@@ -181,7 +181,7 @@ A core `module` Search wrapping the call was considered and not specified. A mod
 | req-grid-history-timeline-8 | GRIFT Writes Count | Proposed | A GRIFT import that changes a field adds one entry; a re-import that changes nothing adds none (`req-grid-history-reobservation`). | |
 | req-grid-history-timeline-9 | Edges | Proposed | An edge's timeline is read from the `Edge` history table with the same entry shape. | |
 | req-grid-history-timeline-10 | No Backend Objects | Proposed | Every value in a `Timeline`, its entries and `rows()` is a TAP dataclass, a dict, a list or a JSON scalar or datetime; none is a simple-history record, queryset or model. | |
-| req-grid-history-timeline-11 | Grid Read | Proposed | Reading a history table outside a `grid.read`-gated path is refused as before, and the timeline function reads only through the history manager of a model in `grid_tables.history_tables()`. | |
+| req-grid-history-timeline-11 | History Read | Proposed | A caller holding `grid.read` but not `grid.read_history` is refused with `PermissionDenied` naming the capability before any statement; a caller holding both gets the timeline; the read runs on `search_readonly` through the history manager of a model in `grid_tables.history_tables()`. | |
 | req-grid-history-timeline-12 | One Snapshot | Proposed | A timeline read issues exactly one SQL statement for the history rows and both counts (asserted with Django's query capture), and a write committed before or after that statement is wholly included or wholly absent. | |
 
 #### Future
