@@ -916,7 +916,10 @@ def _run_collection_job(
     run_failure: str | None = None
     raised_kind = ""
     try:
-        cls(config).run(ctx)
+        # A batch the collector's code opens during its run is the collector's, whether it comes
+        # from `submit_grift` or from a service call of its own (req-grift-yield rule 1).
+        with ctx.write_identity_scope():
+            cls(config).run(ctx)
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error
         # there cannot chain the collector's exception into the queue's traceback.

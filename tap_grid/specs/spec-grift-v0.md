@@ -595,7 +595,7 @@ These schemas are normative for structure and basic field validation. Model-spec
 | req-grift-write-sections | [Write Sections](#write-sections) | Proposed | Optional `inserts`, `updates` and `replaces` sections beside `nodes` and `edges`, for nodes and edges |
 | req-grift-insert-only | [Insert-Only Records](#insert-only-records) | Proposed | A record in `inserts` is created if absent and leaves an existing row untouched |
 | req-grift-partial-update | [Updates Without Required Fields](#updates-without-required-fields) | Proposed | A record in `updates` writes the fields it carries, and an edge the keys it carries in `properties` |
-| req-grift-yield | [Yielding To Another Source](#yielding-to-another-source) | Proposed | Under `on_other_source: yield` a field another source asserted is skipped and reported |
+| req-grift-yield | [Yielding To Another Source](#yielding-to-another-source) | In Development | Under `on_other_source: yield` a field another source asserted is skipped and reported |
 | req-grift-full-replace | [Full Replace](#full-replace) | Proposed | A record in `replaces` is the whole object; omitted fields reset |
 | req-grift-collection-window | [Collection Window](#collection-window) | Proposed | `collected`: when a collector read each object, stated per record or once per batch, kept apart from the record's fields; format `"1"` only; an export states each row's spine pair |
 | req-grift-v0-nongoals | [v0 Non-Goals](#v0-non-goals) | Implemented | Explicit exclusions for this version |
@@ -1574,12 +1574,16 @@ An edge's `properties` is per-key for every edge type because it is the edge's o
 ----
 RID: `req-grift-yield`
 
-Status: `Proposed`
+Status: `In Development`
 
 Under `on_other_source: yield`, a record in `updates` writes a field only where no other source has asserted the field's current value. Issue# 1172 - tap.
 
 #### Status Details
-Proposed; nothing is built. Today (read, Issue# 1172 - tap) a sender can send a field, which replaces it whoever wrote it, or omit it, which leaves a stale value of its own in place, or read `flip_map` first and decide, with a gap. FLIP already names the batch that set each field's current value, and the batch carries `source` and `actor` (`req-grid-flip-map-2`, `req-grid-flip-batch-1`; `Batch.source` read in `tap_grid/models.py`). `source` is free text a document sets, so rule 1 does not use it: identity is set at the write boundary (Q52, Issue# 1284 - tap).
+In Development. One part is built, ahead of the rest, because per-key provenance (`req-grid-flip-nested`) needs to tell one source from another before any write yields: **core records a batch's write identity when it opens the batch** (the first paragraph of rule 1, ACID -13). `create_batch` (`tap_grid/batch.py`) is the one place a batch row is made, and it stores what `resolve_write_identity` (`tap_grid/write_identity.py`) returns in `Batch.write_identity`, a column in no service schema: `{"kind": "collector", "plugin": ..., "collector": ...}` inside the collector runner's scope (`CollectionContext.write_identity_scope` in `tap_cares/run_context.py`, entered around a run and around each `submit_grift`), `{"kind": "user", "user": <id>}` for any other write with an acting user, a named program actor included, and `{"kind": "none"}` for a write with neither. A batch opened before this column existed holds null, which is the **unknown** of rule 1. `same_source` in the same module is the comparison rule 1 states. Owner ruling, 2026-12-03 (Issue# 1173 - tap): build the recording first.
+
+Not built: everything else. No write yields, `on_other_source` does not exist in the schema, and the fixed-identity refusals of rule 1 (`batch_identity_mismatch` on a join or a force re-import) are not enforced; a batch can still be joined or re-executed by a writer of another identity, and its recorded identity does not change when it is.
+
+Before this (read, Issue# 1172 - tap) a sender can send a field, which replaces it whoever wrote it, or omit it, which leaves a stale value of its own in place, or read `flip_map` first and decide, with a gap. FLIP already names the batch that set each field's current value, and the batch carries `source` and `actor` (`req-grid-flip-map-2`, `req-grid-flip-batch-1`; `Batch.source` read in `tap_grid/models.py`). `source` is free text a document sets, so rule 1 does not use it: identity is set at the write boundary (Q52, Issue# 1284 - tap).
 
 Which source has the final say on a value is **not decided** here. Yield lets a second-hand source step aside and lets a closer source take a value from it; it does not rank two sources that both write with `overwrite`, or a source against an operator's edit. That needs a hierarchy of provenance, which the owner has deferred: Issue# 1341 - tap.
 
@@ -1623,6 +1627,7 @@ Which source has the final say on a value, and whether a ranking of sources, kin
 | req-grift-yield-10 | Identity Is The Boundary's, Not The Document's | Proposed | Two collectors whose batches state the same `source` text are different sources: the second, under `yield`, skips the first's field. One collector whose batches state different `source` texts is one source: under `yield` it refreshes its own field. A hand import of a document whose batch carries another grid's `metadata.collector` is identified by the acting user, not by that collector. An entry pointing at a batch with no identity is skipped by every yielding writer. | Rule 1; Q52 |
 | req-grift-yield-11 | Joining With The Same Identity | Proposed | A collector run opens a batch through `submit_grift`; a service call made by the same run, passing that batch's id, writes into it, and its FLIP entries point at the batch and resolve to the collector's identity. | Rule 1, fixed identity |
 | req-grift-yield-12 | A Different Identity Cannot Join Or Re-Execute | Proposed | An operator's service call passing a collector's batch id is refused with `batch_identity_mismatch`, and a force re-import of that batch by the operator is refused the same way; in both the batch's recorded identity, its rows, `flip_map` entries and events are as before, and nothing is written. | Rule 1, fixed identity; no restamp |
+| req-grift-yield-13 | Identity Is Recorded When The Batch Opens | Implemented | A batch a collector run imports records the collector's plugin slug and name; a batch any other write opens records the acting user; one opened with neither records that it has none. A document's `source`, a `metadata.collector` it carries, and its batch node cannot set the identity, and no service payload can. A batch opened before identities were recorded holds none of the three and is the same source as nothing. | Rule 1, the recording only. `tap_grid/tests/test_write_identity.py`, `tap_cares/tests/test_collector_write_identity.py` |
 
 ## Full Replace
 ----

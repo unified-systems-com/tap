@@ -2483,7 +2483,9 @@ class Batch(BaseModel):
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
-    MODEL_VERSION: ClassVar[int] = 2
+    # Version 3: the `write_identity` column (req-grift-yield rule 1). A document carries no value
+    # for it, so the step is the identity.
+    MODEL_VERSION: ClassVar[int] = 3
 
     _DESCRIPTION_JSON_SCHEMA: ClassVar[dict] = {
         "oneOf": [
@@ -2565,6 +2567,18 @@ class Batch(BaseModel):
         blank=True,
         related_name="batches",
         help_text="User who initiated the batch (if applicable).",
+    )
+    # Set once by `create_batch` and by nothing else (req-grift-yield rule 1). It is in no service
+    # schema, so no payload and no GRIFT document can set it; `source` above is a label only.
+    write_identity = models.JSONField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "Who wrote this batch, recorded by core when it opened: a collector (plugin slug and "
+            "collector name), the acting user, or none. Null on a batch opened before identities "
+            "were recorded."
+        ),
     )
     started_at = models.DateTimeField(
         auto_now_add=True,

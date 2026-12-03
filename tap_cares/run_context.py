@@ -114,6 +114,22 @@ class CollectionContext(RunContext):
             )
         self.account_identity = identity
 
+    # -- write identity (req-grift-yield rule 1) -------------------------------
+
+    def write_identity_scope(self) -> Any:
+        """The scope in which a batch this run opens is recorded as this collector's.
+
+        Core enters it around `run` and around each GRIFT import. A context built with no registry
+        key (a test's bare context) has no collector to name, and its writes are the acting user's.
+        """
+        import contextlib
+
+        from tap_grid.write_identity import collector_write_scope
+
+        if not self._registry_key:
+            return contextlib.nullcontext()
+        return collector_write_scope(self._registry_key)
+
     # -- GRIFT (req-tap-cares-collector-grift-import) -------------------------
 
     def submit_grift(
@@ -146,7 +162,7 @@ class CollectionContext(RunContext):
             stamp["run_configuration"]["account_identity"] = self.account_identity
         document = stamp_document(document, stamp)
 
-        with collector_derivation_scope():
+        with collector_derivation_scope(), self.write_identity_scope():
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
                 document,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]

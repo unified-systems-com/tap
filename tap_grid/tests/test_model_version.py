@@ -666,7 +666,7 @@ class TestCoreTypes:
         assert "keystone" in carried
         versions = {slug: mv.applied_version(slug) for slug in sorted(carried)}
         assert all(version is not None and version >= 1 for version in versions.values()), versions
-        assert versions["batch"] == 2  # declared since Issue# 1288 - tap
+        assert versions["batch"] == 3  # 2 at the floor (Issue# 1288 - tap); 3 adds write_identity (req-grift-yield rule 1)
 
 
 # ---------------------------------------------------------------------------

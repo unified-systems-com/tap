@@ -12,12 +12,22 @@ step here, keyed by the version it arrives at.
 
 from __future__ import annotations
 
-from tap_grid.version_links import SPINE, TypeLinks
+from typing import Any
+
+from tap_grid.version_links import SPINE, Step, TypeLinks
+
+
+def _unchanged(record: dict[str, Any]) -> dict[str, Any]:
+    """A step for a version that changes nothing a record asserts."""
+    return record
+
 
 LINKS: dict[str, TypeLinks] = {
     # Spine 2 at the floor: the typed row's ``batch_id`` removed and the two spine copies added
     # (req-grid-entity-spine-copies, Issue# 1288 - tap).
     SPINE: TypeLinks({}, oldest=2),
     # batch 2 at the floor: its event-time declaration (none), by the owner's ruling on Issue# 1284 - tap.
-    "batch": TypeLinks({}, oldest=2),
+    # batch 3: the core-set `write_identity` column (req-grift-yield rule 1). No document carries a
+    # value for it, so a version-2 record is already a version-3 record.
+    "batch": TypeLinks({3: Step(_unchanged)}, oldest=2),
 }
