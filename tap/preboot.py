@@ -665,10 +665,13 @@ def _install_offline_first(slug: str, args: list[str], cred: GitCredential | Non
     at all, and a restart survives a network that cannot serve uv's parallel lookups
     (Issue# 1543 - tap). A cold cache fails the offline attempt fast, and the install then
     runs online exactly as before; the offline error is logged, since a failing build hook looks the
-    same to this code as a cache miss. A wheelhouse install is already offline (``--no-index``).
+    same to this code as a cache miss. A wheelhouse install runs once, offline (``--no-index`` and
+    ``--offline``).
     """
     if "--no-index" in args:
-        return _run_install(args, cred)
+        # A wheelhouse install is offline by design: --no-index alone still lets a wheel's direct-URL
+        # dependency fetch, so --offline makes the boundary explicit, and there is no online retry.
+        return _run_install([*args[:3], "--offline", *args[3:]], cred)
     offline = _run_install([*args[:3], "--offline", *args[3:]], cred)
     if offline.returncode == 0:
         logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", _one_log_line(slug))

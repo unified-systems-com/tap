@@ -294,7 +294,9 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     # answers single lookups and fails uv's parallel ones, so the bare uv error reads as a packaging
     # fault and a one-lookup network check passes.
     _tap_sync_err="$(mktemp)"
-    if uv sync --all-packages --offline 2>"${_tap_sync_err}"; then
+    # --locked on the offline attempt: it reuses a lock that is already valid and never rewrites one
+    # from cached candidates; a lock that needs updating fails here and the online sync updates it.
+    if uv sync --all-packages --offline --locked 2>"${_tap_sync_err}"; then
         _tap_sync_rc=0
     else
         echo "==> uv sync could not complete from the local cache ($(tail -n 1 "${_tap_sync_err}")); syncing online..."

@@ -787,8 +787,9 @@ def test_the_offline_error_is_kept_when_falling_back(
     assert "build hook raised ValueError" in caplog.text and "installing online" in caplog.text
 
 
-def test_a_wheelhouse_install_runs_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A wheelhouse install is already offline (--no-index); it gets no second attempt."""
+def test_a_wheelhouse_install_runs_once_and_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wheelhouse install is offline by design: one attempt, with --offline beside --no-index so a
+    wheel's direct-URL dependency cannot fetch either."""
     ran: list[list[str]] = []
 
     def _install(args: list[str], cred: object) -> _Result:
@@ -799,7 +800,7 @@ def test_a_wheelhouse_install_runs_once(monkeypatch: pytest.MonkeyPatch) -> None
 
     preboot._install_offline_first("a", ["uv", "pip", "install", "--no-index", "x==1"], None)
 
-    assert ran == [["uv", "pip", "install", "--no-index", "x==1"]]
+    assert ran == [["uv", "pip", "install", "--offline", "--no-index", "x==1"]]
 
 
 def test_a_dns_failure_names_name_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
