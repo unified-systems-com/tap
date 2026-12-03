@@ -78,13 +78,6 @@ done
 # tap_clear_if_other_image <seed manifest> <uv cache dir> <venv dir>
 #   Prints this image's identity (empty for an image with no manifest), after emptying the
 #   cache and venv when they carry a different image's stamp, or none at all.
-# 0 when directory $1 is absent or provably empty: listing it succeeded and printed nothing.
-tap_dir_is_empty() {
-  local out
-  [[ -d "$1" ]] || return 0
-  out="$(ls -A -- "$1")" || return 1
-  [[ -z "$out" ]]
-}
 tap_clear_if_other_image() {
   local manifest="$1" cache="$2" venv="$3" image_id="" stamp
   [[ -f "$manifest" ]] || return 0
@@ -115,9 +108,14 @@ tap_clear_if_other_image() {
     # with files carrying an older container's SELinux label that this one may not delete. Exit
     # codes decide, not output alone: a find that failed, or a directory ls cannot read (which
     # lists as empty), counts as left behind.
-    local left=""
-    [[ "$cache_rc" -eq 0 ]] && tap_dir_is_empty "$cache" || left="uv cache (${cache})"
-    [[ "$venv_rc" -eq 0 ]] && tap_dir_is_empty "$venv" || left="${left:+${left} and }venv (${venv})"
+    local left="" listing
+    # Kept inside this function (no helper) so it stays one extractable unit for its tests.
+    if [[ "$cache_rc" -ne 0 ]] || { [[ -d "$cache" ]] && { ! listing="$(ls -A -- "$cache")" || [[ -n "$listing" ]]; }; }; then
+      left="uv cache (${cache})"
+    fi
+    if [[ "$venv_rc" -ne 0 ]] || { [[ -d "$venv" ]] && { ! listing="$(ls -A -- "$venv")" || [[ -n "$listing" ]]; }; }; then
+      left="${left:+${left} and }venv (${venv})"
+    fi
     if [[ -n "$left" ]]; then
       emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
       return 1
