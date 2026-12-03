@@ -9,9 +9,8 @@ end-to-end is the manual smoke.
 
 from __future__ import annotations
 
-from typing import Any
-
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from allauth.core.exceptions import ImmediateHttpResponse
@@ -30,9 +29,11 @@ PROVIDER_ID = "example-google"
 def _provider_raw(**over) -> dict:
     raw = {
         "id": PROVIDER_ID,
-        "type": "google_oidc",
+        "type": "openid_connect",
         "display_name": "example.com (Google)",
         "allowed_domains": ["example.com"],
+        "server_url": "https://accounts.google.com",
+        "domain_source": "hd",
     }
     raw.update(over)
     return raw
@@ -81,24 +82,47 @@ class TestEvaluateAccess:
         d = _eval(_provider_raw(), _claims(hd="evil.com", email="x@evil.com"))
         assert d.allowed is False and d.reason == "domain_not_allowed"
 
-    def test_deny_no_hd_no_fallback(self):
-        # consumer Google account: no hd, fallback off → denied (no silent email-domain match)
+    def test_deny_no_hd_when_source_is_hd(self):
+        # domain_source hd: no hd claim → denied (no silent email-domain match)
         c = _claims(email="operator@example.com")
         c.pop("hd")
         d = _eval(_provider_raw(), c)
         assert d.allowed is False and d.reason == "domain_not_allowed"
 
-    def test_allow_via_email_domain_fallback_when_enabled(self):
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_email_source_admits_verified_in_domain(self):
+        # An Okta-shaped login: no hd, verified email in an allowed domain.
         c = _claims(email="operator@example.com")
         c.pop("hd")
-        d = _eval(_provider_raw(email_domain_fallback=True), c)
+        d = _eval(_provider_raw(domain_source="email", server_url="https://acme.okta.com"), c)
         assert d.allowed is True and d.matched_domain == "example.com"
 
-    def test_fallback_still_requires_verified_email(self):
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_email_source_denies_unverified(self):
         c = _claims(email="operator@example.com", email_verified=False)
         c.pop("hd")
-        d = _eval(_provider_raw(email_domain_fallback=True), c)
+        d = _eval(_provider_raw(domain_source="email"), c)
         assert d.allowed is False and d.reason == "email_not_verified"
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_email_source_denies_out_of_domain(self):
+        c = _claims(email="someone@evil.com")
+        c.pop("hd")
+        d = _eval(_provider_raw(domain_source="email"), c)
+        assert d.allowed is False and d.reason == "domain_not_allowed"
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_email_source_ignores_a_spoofed_hd(self):
+        # Under domain_source email, a hd claim does not widen access.
+        d = _eval(_provider_raw(domain_source="email"), _claims(hd="example.com", email="x@evil.com"))
+        assert d.allowed is False and d.reason == "domain_not_allowed"
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_undeclared_domain_source_denies(self):
+        raw = _provider_raw()
+        raw.pop("domain_source")
+        d = _eval(raw, _claims())
+        assert d.allowed is False and d.reason == "domain_not_allowed"
 
     def test_deny_account_not_allowlisted(self):
         d = _eval(_provider_raw(allowed_emails=["someone-else@example.com"]), _claims())
@@ -123,7 +147,7 @@ class TestExternalIdentityModel:
     def test_redacted_subject_hides_full_value(self):
         u = get_user_model().objects.create_user(username="u1")
         ei = ExternalIdentity.objects.create(
-            provider_id=PROVIDER_ID, provider_type="google_oidc", subject="super-secret-sub", user=u
+            provider_id=PROVIDER_ID, provider_type="openid_connect", subject="super-secret-sub", user=u
         )
         assert "super-secret-sub" not in ei.redacted_subject
         assert ei.redacted_subject.startswith("sub#")
@@ -137,9 +161,11 @@ class TestExternalIdentityModel:
         from django.db import IntegrityError
 
         u = get_user_model().objects.create_user(username="u2")
-        ExternalIdentity.objects.create(provider_id=PROVIDER_ID, provider_type="google_oidc", subject="dup", user=u)
+        ExternalIdentity.objects.create(provider_id=PROVIDER_ID, provider_type="openid_connect", subject="dup", user=u)
         with pytest.raises(IntegrityError):
-            ExternalIdentity.objects.create(provider_id=PROVIDER_ID, provider_type="google_oidc", subject="dup", user=u)
+            ExternalIdentity.objects.create(
+                provider_id=PROVIDER_ID, provider_type="openid_connect", subject="dup", user=u
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -535,10 +561,10 @@ class TestOwnerGrant:
     def test_same_uid_on_a_DIFFERENT_provider_gets_nothing(self, settings, monkeypatch):
         """A uid is only unique WITHIN a provider.
 
-An earlier version of `_apply_owner_grant` compared the uid alone while claiming to key
-        on `(provider, uid)`. `TAP_AUTH_OWNER_ROLE` is a global setting, so a multi-provider
-        install that enables it would have handed the owner's role to whoever happened to
-        carry the same textual uid elsewhere.
+        An earlier version of `_apply_owner_grant` compared the uid alone while claiming to key
+                on `(provider, uid)`. `TAP_AUTH_OWNER_ROLE` is a global setting, so a multi-provider
+                install that enables it would have handed the owner's role to whoever happened to
+                carry the same textual uid elsewhere.
         """
         settings.TAP_AUTH_OWNER_ROLE = "tap_admin"
         settings.TAP_AUTH_INSTANCE_OWNER = {"user_id": "286052"}
@@ -570,7 +596,7 @@ An earlier version of `_apply_owner_grant` compared the uid alone while claiming
         Group.objects.get_or_create(name="tap_admin")
         monkeypatch.setattr(
             "tap_auth.adapter.get_provider_config",
-            lambda pid: SimpleNamespace(type="google_oidc", config={"owner_only": True}),
+            lambda pid: SimpleNamespace(type="openid_connect", config={"owner_only": True}),
         )
         login = self._Login("286052")
         login.account.provider = "corp-google"

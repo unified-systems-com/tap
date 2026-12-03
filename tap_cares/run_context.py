@@ -10,7 +10,7 @@ collector the batches it produced, its completeness surfaces and the account it 
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from tap_cares.exceptions import GriftRejectedError
@@ -38,8 +38,11 @@ class RunContext:
         owner_slug: str = "",
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        redact_values: Iterable[Any] = (),
     ) -> None:
-        self.report = RunReport(owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress)
+        self.report = RunReport(
+            owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress, redact_values=redact_values
+        )
 
 
 class CollectionContext(RunContext):
@@ -125,8 +128,10 @@ class CollectionContext(RunContext):
         Wraps `tap_grid.grift.grift_import`. Each imported or skipped batch is recorded on the
         context, and core links it to the job with a `PRODUCED_BATCH` edge at the close.
 
-        Rejection contract (`req-tap-cares-collector-grift-import-9..12`): a rejected batch lands in
-        neither ``imported_batches`` nor ``skipped_batches``. With ``on_rejection="abort"`` (the
+        Rejection contract (`req-tap-cares-collector-grift-import-9..13`): a batch rejected before it
+        runs is in neither ``imported_batches`` nor ``skipped_batches``; one rejected while it runs
+        keeps an ``imported_batches`` entry with ``landed`` false, which is never claimed. An
+        ``on_rejection="return"`` caller reading the result should check ``landed``. With ``on_rejection="abort"`` (the
         default) a non-empty ``result.errors`` records a ``GRIFT_BATCH_REJECTED`` error diagnostic and
         raises :class:`GriftRejectedError`; with ``"return"`` the caller owns ``result.errors``.
 
@@ -147,12 +152,17 @@ class CollectionContext(RunContext):
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
             )
 
-        self.produced_batches.extend((str(b.batch_entity_id), "imported") for b in result.imported_batches)
+        # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an
+        # entry in `imported_batches` for reporting, but nothing of it exists to link to
+        # (req-tap-cares-collector-grift-import-5; tenable job 28, 2026-12-03).
+        self.produced_batches.extend(
+            (str(b.batch_entity_id), "imported") for b in result.imported_batches if b.landed
+        )
         self.produced_batches.extend((str(b.batch_entity_id), "skipped") for b in result.skipped_batches)
 
         # Edges a permissive import declined to write: each is a `skip` BatchEvent of its batch, and the
         # report names them by event id (req-grid-import-grift-edge-endpoints-8).
-        skips = [skip for b in result.imported_batches for skip in b.skips]
+        skips = [skip for b in result.imported_batches if b.landed for skip in b.skips]
         if skips:
             self.report.core(
                 "warn",

@@ -269,7 +269,7 @@ class ExternalIdentity(models.Model):
     )
     provider_type = models.CharField(
         max_length=32,
-        help_text="Provider type, e.g. 'google_oidc'.",
+        help_text="Provider type, e.g. 'openid_connect'.",
     )
     subject = models.CharField(
         max_length=255,
@@ -353,6 +353,51 @@ class ExternalIdentity(models.Model):
         field uniquely and deterministically."""
         digest = hashlib.sha256(f"{provider_id}:{subject}".encode()).hexdigest()[:24]
         return f"ext-{provider_id}-{digest}"[:150]
+
+
+class IdpGroupGrant(models.Model):
+    """Provenance of one role membership that an IdP group claim granted (req-tap-auth-idp-groups).
+
+    A row exists exactly when the ``group_roles`` mapping of provider ``provider_id`` ADDED
+    ``user`` to ``group`` — the user was not a member, and the mapping made them one. Each
+    login reconciles: a mapped role the token no longer indicates is removed only if a row
+    records that the mapping granted it. A membership from any other source (``initial_admins``
+    / ``initial_grants``, the owner grant, an administrator) has no row, so the IdP can never
+    take it away. If the mapping indicates a role the user already holds from elsewhere, no row
+    is written — the mapping did not grant it.
+
+    Plain auth-infrastructure model, off the Entity spine like ``ExternalIdentity``.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="idp_group_grants",
+        help_text="The user the IdP group mapping added to the group.",
+    )
+    group = models.ForeignKey(
+        "auth.Group",
+        on_delete=models.CASCADE,
+        related_name="idp_group_grants",
+        help_text="The TAP role (Django group) the mapping granted.",
+    )
+    provider_id = models.CharField(
+        max_length=64,
+        help_text="The provider whose group_roles mapping granted the membership.",
+    )
+    granted_at = models.DateTimeField(
+        auto_now_add=True,
+        help_text="When the mapping granted the membership.",
+    )
+
+    class Meta:
+        db_table = "tap_idp_group_grant"
+        constraints = [
+            models.UniqueConstraint(fields=["user", "group"], name="tap_idp_group_grant_user_group_unique"),
+        ]
+
+    def __str__(self) -> str:
+        return f"idp-grant:{self.provider_id}:{self.group_id}->{self.user_id}"
 
 
 def _new_webauthn_user_handle() -> str:

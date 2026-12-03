@@ -10,13 +10,18 @@ req-tap-auth-google-oidc):
   - ``pre_social_login`` is the chokepoint. It resolves the provider's access
     policy and runs the provider's ``evaluate_access`` BEFORE any auto-signup; a
     disallowed account is denied here, never after a user exists. The POLICY is the
-    provider's (google_oidc: verified email + ``hd`` domain + ``allowed_emails``;
+    provider's (openid_connect: verified email + ``hd`` domain + ``allowed_emails``;
     github_oauth: numeric-id / login / owner allowlist) — this module knows only
     that a decision was made, never a provider's claim vocabulary. It also enforces
     linking-disabled: a new social account whose verified email matches an existing
     TAP user is refused (no silent auto-connect).
   - ``is_auto_signup_allowed`` gates provisioning on the provider's
     ``auto_provision`` policy.
+  - IdP group mapping (req-tap-auth-idp-groups): a provider that declares
+    ``group_roles`` has its mapped roles reconciled on EVERY login — on
+    ``save_user`` for a new user, at the end of ``pre_social_login`` for a
+    returning one — removing only memberships an ``IdpGroupGrant`` row says the
+    mapping itself granted.
   - ``save_user`` upserts the ``ExternalIdentity`` (durable subject link — an OIDC
     ``sub``, a GitHub numeric user id), stamps a deterministic non-display
     username, and applies the declared initial-admin grant. Display fields come
@@ -46,10 +51,10 @@ from django.shortcuts import render
 from django.utils import timezone
 
 from tap_auth.errors import DomainNotAllowed
-from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, UserKind
+from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, IdpGroupGrant, UserKind
 from tap_auth.providers import AccessDecision, get_provider, get_provider_config
-from tap_auth.providers.github_oauth import PROVIDER_TYPE as _OWNER_PROVIDER_TYPE
 from tap_auth.providers.base import VERIFIED_EMAILS_CLAIM, ProfileSnapshot
+from tap_auth.providers.github_oauth import PROVIDER_TYPE as _OWNER_PROVIDER_TYPE
 from tap_auth.roles import is_login_grantable
 
 logger = logging.getLogger(__name__)
@@ -183,6 +188,11 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                     ),
                 )
 
+        # A returning login never reaches save_user, so the IdP group mapping is
+        # reconciled here, after every gate has admitted it (req-tap-auth-idp-groups).
+        if sociallogin.is_existing and getattr(sociallogin.user, "pk", None):
+            self._reconcile_group_roles(sociallogin, sociallogin.user)
+
     def is_open_for_signup(self, request: HttpRequest, sociallogin: SocialLogin) -> bool:
         # Social provisioning must NOT be gated by the LOCAL public-signup toggle.
         # allauth's default delegates this to the account adapter's
@@ -201,6 +211,9 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         self._sync_external_identity(sociallogin, user)
         self._apply_initial_grants(user)
         self._apply_owner_grant(sociallogin, user)
+        # Last, so a role initial_admins / initial_grants / the owner grant already gave
+        # is seen as held and never recorded as IdP-granted (req-tap-auth-idp-groups).
+        self._reconcile_group_roles(sociallogin, user)
         return user
 
     # -- internals ---------------------------------------------------------
@@ -243,7 +256,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
 
         # ONLY a provider-asserted verified email. There used to be an
         # `or claims.get("email")` fallback here, which was unreachable under
-        # google_oidc (an allowed decision always carries a verified email) and a
+        # openid_connect (an allowed decision always carries a verified email) and a
         # privilege-escalation path under any provider whose payload carries an
         # UNVERIFIED address: this value becomes `User.email`, and `User.email` is
         # the key of the TAP_AUTH_INITIAL_GRANTS role map. GitHub's `/user` email
@@ -336,6 +349,68 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 continue
             user.groups.add(group)
             logger.info("[c331] initial grant applied: email=%s role=%s", user.email, role)
+
+    def _reconcile_group_roles(self, sociallogin: SocialLogin, user: Any) -> None:
+        """Reconcile the provider's IdP group mapping for this login (req-tap-auth-idp-groups).
+
+        TAP-IMPLEMENTS: req-tap-auth-idp-groups@b6ac01e9d49c/8d4e0db1d529 (enforcement) — mapped roles added
+            and removed on every login, removal bounded by recorded provenance.
+
+        Desired = the human-assignable roles ``group_roles`` maps the token's groups to.
+        - A desired role the user lacks is added, and an ``IdpGroupGrant`` row records
+          that the mapping granted it.
+        - A desired role the user already holds from elsewhere is left alone, with no
+          row: the mapping did not grant it, so it may never take it away.
+        - A role the mapping granted earlier (a row exists) that is no longer desired is
+          removed with its row. Memberships without a row are never touched, so
+          ``initial_admins`` / ``initial_grants`` / owner / administrator grants survive
+          the user leaving the IdP group.
+        A provider with no ``group_roles`` reconciles nothing.
+        """
+        provider_id = sociallogin.account.provider
+        config = get_provider_config(provider_id)
+        if config is None:
+            return
+        provider = get_provider(config.type)
+        mapper = getattr(provider, "mapped_roles", None)
+        if mapper is None:
+            return
+        claims = _claims_for(sociallogin)
+        mapped = mapper(config, claims)
+        if mapped is None:
+            return
+
+        desired: set[str] = set()
+        for role in sorted(mapped):
+            if not is_login_grantable(role):
+                logger.warning(
+                    "[6352] refusing non-human-grantable role in group_roles: provider=%s role=%s", provider_id, role
+                )
+                continue
+            desired.add(role)
+
+        for role in sorted(desired):
+            group = Group.objects.filter(name=role).first()
+            if group is None:
+                logger.warning("[7af3] group_roles maps to '%s' but the group is missing (run auth sync)", role)
+                continue
+            if user.groups.filter(pk=group.pk).exists():
+                continue
+            user.groups.add(group)
+            IdpGroupGrant.objects.get_or_create(user=user, group=group, defaults={"provider_id": provider_id})
+            logger.info("[c332] idp group role granted: provider=%s user=%s role=%s", provider_id, user.pk, role)
+
+        for grant in IdpGroupGrant.objects.filter(user=user, provider_id=provider_id).select_related("group"):
+            if grant.group.name in desired:
+                continue
+            user.groups.remove(grant.group)
+            grant.delete()
+            logger.warning(
+                "[c333] idp group role revoked: provider=%s user=%s role=%s (no longer in a mapped group)",
+                provider_id,
+                user.pk,
+                grant.group.name,
+            )
 
     def _apply_owner_grant(self, sociallogin: SocialLogin, user: Any) -> None:
         """Grant the instance OWNER a role, keyed on ``(provider, uid)`` — not on email.

@@ -75,7 +75,6 @@ req-grid-registry-entity
 req-grid-registry-meta
 req-grid-registry-scope
 req-grid-registry-scope-validators
-req-grid-search-exec
 req-grid-search-module
 req-grid-search-readonly-role.sec
 req-grid-search-readonly.sec
@@ -119,7 +118,6 @@ req-grift-validation
 req-tap-auth-app
 req-tap-auth-boot
 req-tap-auth-external-identity
-req-tap-auth-google-oidc
 req-tap-auth-local
 req-tap-auth-providers
 req-tap-auth-roles
