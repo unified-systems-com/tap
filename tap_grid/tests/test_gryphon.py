@@ -698,7 +698,8 @@ class TestGryphonReturnProjectionBoundaryEveryShape:
             "f",
         ),
     ]
-    REFUSED_PATHS = ['{x}.data.tags["k"]', '{x}.dimensions["zone"]', "{x}.dimensions.zone"]
+    # A leading bracket step (`x["name"]`) was skipped silently by the plain type-scan loop (PR 1574 review).
+    REFUSED_PATHS = ['{x}.data.tags["k"]', '{x}.dimensions["zone"]', "{x}.dimensions.zone", '{x}["name"]']
 
     def _build(self) -> None:
         """One leaf -> node link, each carrying a distinct `tags.k` (no dimensions are needed: refusals run no SQL)."""
@@ -748,9 +749,25 @@ class TestGryphonReturnProjectionBoundaryEveryShape:
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(executor, "materialize_rows", spy)
-            with pytest.raises(SearchExecutionError, match=r"dot-steps|walked into"):
+            with pytest.raises(SearchExecutionError, match=r"dot-step|walked into"):
                 self._run(query)
         assert issued == [], f"{shape}: the refusal must fire before the row query is built and run"
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-16")
+    @pytest.mark.parametrize("path", REFUSED_PATHS)
+    @pytest.mark.parametrize(("shape", "template", "var"), SHAPES, ids=[s[0] for s in SHAPES])
+    def test_refused_return_path_issues_no_query(self, shape: str, template: str, var: str, path: str) -> None:
+        """The refusal runs above the dispatch fork: nothing reaches the read alias at all."""
+        from django.db import connections
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.gryphon.executor import READONLY_DB_ALIAS
+
+        self._build()
+        with CaptureQueriesContext(connections[READONLY_DB_ALIAS]) as captured:
+            with pytest.raises(SearchExecutionError, match=r"dot-step|walked into"):
+                self._run(template.format(p=path.format(x=var)))
+        assert captured.captured_queries == [], f"{shape}: {[q['sql'] for q in captured.captured_queries]}"
 
     @pytest.mark.spec("req-grid-traversal-exec-row-materialization-16")
     @pytest.mark.parametrize(("shape", "template", "var"), SHAPES, ids=[s[0] for s in SHAPES])
@@ -5314,6 +5331,29 @@ class TestGryphonUnionRowProjection(_MinMaxFixture):
         assert sql == [], f"{shape}: the refusal must fire before any SQL runs; issued {sql}"
         with pytest.raises(SearchExecutionError, match=r"Run one query per MATCH clause"):
             explain_gryphon_raw(query, {})
+
+    @pytest.mark.spec("req-grid-traversal-lang-shape-12")
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            "ORDER BY f.name",
+            "LIMIT 2",
+            "RETURN f, a ORDER BY f.name",
+            "RETURN f, a LIMIT 2",
+            "RETURN f.name AS fn, a.name AS an ORDER BY fn",
+            "RETURN f.name AS fn, a.name AS an LIMIT 1",
+        ],
+    )
+    def test_union_order_by_and_limit_lead_with_the_remedy(self, tail: str) -> None:
+        """A union's ORDER BY / LIMIT refusal opens with its one remedy, in every RETURN form (PR 1574 review)."""
+        self._build()
+        outcome, sql = self._run_capturing(self.LEAF_NODE + tail)
+        assert isinstance(outcome, SearchExecutionError), outcome
+        message = str(outcome).removeprefix("Gryphon search execution failed: ")
+        assert message.startswith("Run one query per MATCH clause to use ORDER BY / LIMIT."), message
+        # Phrases other pins rely on: order-by-envelope-9's tests and this class's shape table.
+        assert "single labelled type-scan" in message and "exactly one top-level MATCH" in message
+        assert sql == []
 
     def test_refusal_names_each_clauses_variables(self) -> None:
         self._build()

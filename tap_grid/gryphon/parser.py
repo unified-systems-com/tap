@@ -633,7 +633,7 @@ def _validate_return_kind(ret: ReturnClause) -> None:
 def _validate_return_keys(ret: ReturnClause) -> None:
     """Refuse a row projection whose RETURN items resolve to the same output key.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@fe81bd776cc8/63197dc0200e (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@bfa115ead1de/63197dc0200e (enforcement) —
         the duplicate-output-key refusal (row-materialization-15) has its one structural home here.
 
     A row is a dict keyed by output key, so two items sharing one would collapse to

@@ -254,7 +254,17 @@ def _execute_gryphon_raw_impl(
     # envelope dispatch (hub-and-spoke, edge-type scan, multi-hop, bare
     # MATCH (n), multi-clause unions, queries carrying NOT EXISTS / OPTIONAL
     # MATCH) still rejects rather than silently ignore. A union has no row form
-    # either (req-grid-traversal-lang-shape-12), so its remedy is one query per clause.
+    # either (req-grid-traversal-lang-shape-12), so it gets its own message, in every
+    # RETURN form, leading with its one remedy: one query per clause.
+    if (ast.order_by is not None or ast.limit is not None) and len(ast.match_clauses) > 1:
+        raise SearchExecutionError(
+            "Run one query per MATCH clause to use ORDER BY / LIMIT. Several MATCH clauses are a union of "
+            "independent scans (req-grid-traversal-lang-shape-5) with no shared row order, so ORDER BY / LIMIT "
+            "are refused over a union in every RETURN form (req-grid-traversal-lang-shape-12): a row projection "
+            "needs exactly one top-level MATCH clause, and envelope ordering is supported only on a single "
+            "labelled type-scan (req-grid-gryphon-order-by-envelope). Without ORDER BY / LIMIT, RETURN only "
+            "bare variables to get the union as a graph."
+        )
     if (
         (ast.order_by is not None or ast.limit is not None)
         and _is_graph_envelope_return(ast.return_clause)
@@ -266,9 +276,7 @@ def _execute_gryphon_raw_impl(
             "e.g. MATCH (n:type) ORDER BY n.data.<field> [LIMIT n] — per "
             "req-grid-gryphon-order-by-envelope. Hub-and-spoke, edge-type scans, multi-hop, "
             "bare MATCH (n), and queries carrying NOT EXISTS or OPTIONAL MATCH each have a "
-            "different 'what does row order mean here' answer and remain row-projection-only. "
-            "Several MATCH clauses (a union) take neither: a union is graph-only "
-            "(req-grid-traversal-lang-shape-12), so run one query per MATCH clause to order or limit it."
+            "different 'what does row order mean here' answer and remain row-projection-only."
         )
 
     # Path variables: parsed since the grammar's first cut (`match_clause:
@@ -311,6 +319,11 @@ def _execute_gryphon_raw_impl(
     # any SQL (req-grid-traversal-lang-shape-12): each clause would project its own columns, apply its
     # own LIMIT and ORDER BY, and the rows would be concatenated ragged.
     _reject_row_projection_over_union(ast)
+
+    # Every RETURN field path of a row projection meets the v1 projection boundary HERE, above the
+    # fork and before `_prepare_temporal`'s LOOKUP reads, so a refused path runs no SQL on any shape
+    # (req-grid-traversal-exec-row-materialization-16). The per-tail calls stay as backstops.
+    _reject_non_projectable_return_paths(ast)
 
     # A temporal offset comparison (and its LOOKUPs) is validated and resolved HERE, above the
     # dispatch fork and after folding: shapes it cannot apply to are refused before any path
@@ -578,7 +591,7 @@ def _reject_unbound_return_variables(ast: GryphonAST) -> None:
 def _reject_row_projection_over_union(ast: GryphonAST) -> None:
     """Refuse a row projection (field paths or aggregates) over more than one mandatory MATCH clause.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@d7f47c9d4fa8/1932b75973de (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@2bfa78eecad0/1932b75973de (enforcement) —
         shape-12 (a union is graph-only) has its one structural home here, above every dispatch path.
 
     Several MATCH clauses are a union of independent scans (req-grid-traversal-lang-shape-5),
@@ -601,6 +614,23 @@ def _reject_row_projection_over_union(ast: GryphonAST) -> None:
         "(req-grid-traversal-lang-shape-5), and their rows would share no columns, LIMIT or ORDER BY. "
         f"Run one query per MATCH clause, or RETURN only bare variables ({example}) to get the union as a graph."
     )
+
+
+def _reject_non_projectable_return_paths(ast: GryphonAST) -> None:
+    """Run the v1 RETURN-projection gate over every field-path item of a row projection, before any SQL.
+
+    `_reject_non_projectable_return_path` is the one boundary every row tail applies, but the tails run
+    after `_prepare_temporal`, which resolves each LOOKUP with a read: a single-hop query with a LOOKUP
+    temporal filter and a refused RETURN path read the database before refusing (PR 1574 review). This
+    pre-dispatch pass refuses first on every shape. A graph-envelope RETURN has no projections and is
+    not checked; a row projection holds no bare item (refused at parse, returns-7), so every
+    `ReturnItem` here carries steps. Aggregate arguments are not projections and are not gated.
+    """
+    if _is_graph_envelope_return(ast.return_clause):
+        return
+    for item in ast.return_clause.items or ():
+        if isinstance(item, ReturnItem):
+            _reject_non_projectable_return_path(item.path)
 
 
 def _fold_param_predicates(predicate: Predicate | None, inputs: dict[str, Any]) -> Predicate | bool | None:
@@ -1084,7 +1114,7 @@ def _execute_type_scan(
 ) -> dict[str, Any]:
     """Execute a node-only MATCH pattern — scan all entities of the given type.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-patterns@34302e62ead9/82ba9bb3c6a1 (derivation) — the
+    TAP-IMPLEMENTS: req-grid-traversal-lang-patterns@34302e62ead9/bfb53f58dc07 (derivation) — the
         labelled node/edge pattern shape executes here.
 
     Applies a global WHERE clause filtered to predicates that reference the
@@ -1187,9 +1217,10 @@ def _execute_type_scan(
     # lookup via the same `_typescan_orm_path` the WHERE clause already uses, so a
     # nested JSON scalar sub-key is projected in PostgreSQL (`data -> 'k'`) rather
     # than walked in Python — retiring the former `_project_node` tail
-    # (req-grid-traversal-exec-row-materialization-4/6). Bare-variable items (no
-    # dot-steps) and items bound to another variable are skipped, matching the
-    # former projection.
+    # (req-grid-traversal-exec-row-materialization-4/6). Items bound to another
+    # variable are skipped (a single clause binds one variable here; a union row
+    # projection is refused above the fork, shape-12). A bare item cannot reach
+    # this loop (refused at parse, returns-7), and every other item meets the gate.
     if any(isinstance(item, AggregateReturnItem) for item in items):
         return {
             "nodes": [],
@@ -1202,10 +1233,10 @@ def _execute_type_scan(
     for idx, item in enumerate(items):
         if not isinstance(item, ReturnItem) or item.path.variable != var:
             continue
-        if not item.path.steps or not isinstance(item.path.steps[0], DotStep):
-            continue
-        # The shared v1 RETURN-projection gate (display lane, bracket keys,
-        # spine walks), the same call every row tail makes.
+        # The shared v1 RETURN-projection gate (leading dot-step, display lane,
+        # bracket keys, spine walks), the same call every row tail makes. A
+        # leading bracket step (`a["name"]`) used to be skipped here, dropping the
+        # column silently (PR 1574 review); the gate refuses it.
         _reject_non_projectable_return_path(item.path)
         internal = f"_ts_col_{idx}"
         annotations[internal] = F(_typescan_orm_path(item.path, qs.model))
@@ -1257,7 +1288,7 @@ def _typescan_aggregate_rows(
 ) -> list[dict[str, Any]]:
     """Aggregate a node-only type scan: ``MATCH (a:T) RETURN MAX(a.data.x) AS m, COUNT(a) AS n``.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-nodeonly-agg@ba484de43853/c1ea4e3da85d (derivation) — COUNT / MIN / MAX over a node-only scan lower here
+    TAP-IMPLEMENTS: req-grid-gryphon-nodeonly-agg@ba484de43853/8e7f0c727452 (derivation) — COUNT / MIN / MAX over a node-only scan lower here
 
     Rung 1, the same mechanism the edge-chain path uses: non-aggregate RETURN items are the
     GROUP BY keys, the aggregates are ``Count`` / ``Min`` / ``Max`` over annotated columns, and
@@ -1324,10 +1355,11 @@ def _typescan_aggregate_rows(
                 "Aggregate RETURN over a node-only scan can only name the scanned variable "
                 f"'{var}': group by '{var}.data.<field>' and aggregate '{var}'."
             )
-        if not item.path.steps or not isinstance(item.path.steps[0], DotStep):
+        if not item.path.steps:
             raise SearchExecutionError(
                 f"Aggregate RETURN groups by a field path, e.g. {var}.data.<field>; a bare '{var}' cannot be a group key."
             )
+        # A non-dot first step (`a["name"]`) is not a bare variable: the shared gate names it.
         _reject_non_projectable_return_path(item.path)
         internal = f"_ts_col_{idx}"
         annotations[internal] = _path_ref(_typescan_orm_path(item.path, model_cls))
@@ -2597,7 +2629,7 @@ def _node_edge_name_clash(var: str) -> SearchExecutionError:
 def _repeated_variable_equality_filters(pattern: PathPattern, hop_paths: list[dict[str, str]]) -> dict[str, Any]:
     """Unify a variable that occurs at more than one position in ONE pattern.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@d7f47c9d4fa8/75ae565cf150 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@2bfa78eecad0/75ae565cf150 (derivation) —
         `req-grid-traversal-lang-shape-9`: in-pattern variable reuse is a join, and this
         is the join — the one place the equality between two positions is emitted.
 
@@ -4104,7 +4136,7 @@ def _json_null_collapsed(annotations: dict[str, Any], group_internals: list[str]
 def materialize_rows(plan: MaterializationPlan) -> list[dict[str, Any]]:
     """The shared Layer-B row backend: a resolved plan -> the ``rows`` list.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@fe81bd776cc8/7c14471245c6 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@bfa115ead1de/7c14471245c6 (derivation) —
         the requirement exists to forbid per-dispatch row tails; this function is the one
         backend every shape reaches, so a fifth row tail is a defect by construction.
 
