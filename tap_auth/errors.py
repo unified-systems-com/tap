@@ -105,6 +105,14 @@ class AccountNotAllowlisted(LoginDenied):
     reason = "account_not_allowlisted"
 
 
+class GroupNotAllowed(LoginDenied):
+    """The account passed the email and domain checks, but the provider declares
+    ``required_groups`` and the token's groups claim names none of them
+    (req-tap-auth-idp-groups). An absent claim counts as no groups."""
+
+    reason = "group_not_allowed"
+
+
 class SubjectUnusable(LoginDenied):
     """The IdP answered without the durable subject this provider keys identity on.
 

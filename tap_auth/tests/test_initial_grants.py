@@ -66,6 +66,15 @@ class TestRoleAssignmentModel:
         enum = schema["properties"]["initial_grants"]["additionalProperties"]["items"]["enum"]
         assert set(enum) == roles.HUMAN_ASSIGNABLE_ROLES
 
+    @pytest.mark.spec("req-tap-auth-idp-groups-5")
+    def test_schema_group_roles_enum_stays_in_sync_with_human_assignable(self):
+        # The IdP group mapping grants through the same human-only boundary.
+        schema = json.loads(_SCHEMA.read_text())
+        enum = schema["properties"]["providers"]["items"]["properties"]["group_roles"]["additionalProperties"]["items"][
+            "enum"
+        ]
+        assert set(enum) == roles.HUMAN_ASSIGNABLE_ROLES
+
 
 # --------------------------------------------------------------------------- #
 # the settings-time merge (initial_grants + initial_admins -> one map)

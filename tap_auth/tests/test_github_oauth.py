@@ -126,7 +126,7 @@ class TestRegistry:
     @pytest.mark.spec("req-tap-auth-github-oauth-1")
     def test_registered_as_a_second_type(self):
         assert PROVIDER_TYPE in provider_types()
-        assert "google_oidc" in provider_types()  # the first one is still there
+        assert "openid_connect" in provider_types()  # the first one is still there
         assert get_provider(PROVIDER_TYPE).type == PROVIDER_TYPE
 
     @pytest.mark.spec("req-tap-auth-github-oauth-1")
@@ -135,7 +135,7 @@ class TestRegistry:
         # openid_connect would hand it to allauth's OIDC engine, which reads
         # app.settings["server_url"].
         assert get_provider(PROVIDER_TYPE).allauth_provider == "github"
-        assert get_provider("google_oidc").allauth_provider == "openid_connect"
+        assert get_provider("openid_connect").allauth_provider == "openid_connect"
 
 
 # --------------------------------------------------------------------------- #
@@ -356,7 +356,7 @@ class TestValidateConfig:
         assert results["tap_base_url"].status is SelfTestStatus.FAIL
 
     def test_wrong_type_fails_fast(self):
-        cfg = ProviderConfig.from_dict({"id": "p", "type": "google_oidc", "display_name": "P"})
+        cfg = ProviderConfig.from_dict({"id": "p", "type": "openid_connect", "display_name": "P"})
         results = GitHubOAuthProvider().validate_config(cfg)
         assert results[0].check == "type" and results[0].status is SelfTestStatus.FAIL
 
@@ -531,9 +531,11 @@ class TestAllauthSettings:
         _write_secret(tmp_path, key="example-google", kind="oidc_client")
         google = {
             "id": "example-google",
-            "type": "google_oidc",
+            "type": "openid_connect",
             "display_name": "example.com",
             "allowed_domains": ["example.com"],
+            "server_url": "https://accounts.google.com",
+            "domain_source": "hd",
         }
         out = build_socialaccount_providers([google, _raw()])
         assert set(out) == {"openid_connect", "github"}

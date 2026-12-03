@@ -19,7 +19,7 @@ the tap apps so tap_web wins template resolution (APP_DIRS first-match-wins) and
 overrides allauth's defaults.
 
 One allauth provider app per TAP provider TYPE, not per configured provider: the
-``openid_connect`` engine backs every ``google_oidc`` provider (each addressed by
+``openid_connect`` engine backs every ``openid_connect`` provider (each addressed by
 a stable ``provider_id`` natural key) and the ``github`` engine backs
 ``github_oauth`` (req-tap-auth-github-oauth). Both are listed unconditionally.
 They must be: this list is built at settings-import time from a static constant,

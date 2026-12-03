@@ -22,7 +22,6 @@ tap_auth/tests/test_boot_auth.py:type-arg:2
 tap_auth/tests/test_enforcement.py:func-returns-value:1
 tap_auth/tests/test_health.py:type-arg:2
 tap_auth/tests/test_login_wall.py:attr-defined:3
-tap_auth/tests/test_providers.py:no-untyped-call:9
 tap_auth/tests/test_providers.py:type-arg:2
 tap_auth/tests/test_sessions.py:arg-type:1
 tap_cares/management/commands/dev_validation_spike.py:no-untyped-def:2

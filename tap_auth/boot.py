@@ -201,6 +201,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
 
     validate_auth_section(section)
     _validate_initial_grants(section)
+    _validate_group_roles(section)
 
     providers = section.get("providers") or []
     for raw in providers:
@@ -239,13 +240,18 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
 
 def _declares_admin_path(section: dict[str, Any]) -> bool:
     """Whether the section declares a path to a human ``tap_admin`` on first login —
-    a non-empty ``initial_admins`` OR any ``initial_grants`` entry granting
-    ``tap_admin``. Either satisfies the last-admin invariant (req-tap-auth-boot)."""
+    a non-empty ``initial_admins``, any ``initial_grants`` entry granting ``tap_admin``, or
+    a provider whose IdP ``group_roles`` maps a group to ``tap_admin``
+    (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot)."""
     if section.get("initial_admins"):
         return True
     grants = section.get("initial_grants")
-    if isinstance(grants, dict):
-        return any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values())
+    if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
+        return True
+    for provider in section.get("providers") or []:
+        mapping = provider.get("group_roles") if isinstance(provider, dict) else None
+        if isinstance(mapping, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in mapping.values()):
+            return True
     return False
 
 
@@ -272,6 +278,35 @@ def _validate_initial_grants(section: dict[str, Any]) -> None:
             f"auth.initial_grants names non-human-grantable or unknown role(s): {sorted(offending)}. "
             f"Only human-assignable roles may be granted at login: {sorted(HUMAN_ASSIGNABLE_ROLES)}."
         )
+
+
+def _validate_group_roles(section: dict[str, Any]) -> None:
+    """Boot-fatal guard for IdP group mapping (req-tap-auth-idp-groups): every role a
+    provider's ``group_roles`` names must be human-assignable, and a provider that declares
+    ``required_groups`` or ``group_roles`` must name its ``groups_claim``. The schema already
+    says both; this is the same defense-in-depth ``_validate_initial_grants`` gives, with a
+    precise boot failure instead of a grant the adapter would refuse at login."""
+    from tap_auth.roles import HUMAN_ASSIGNABLE_ROLES
+
+    for provider in section.get("providers") or []:
+        if not isinstance(provider, dict):
+            continue
+        pid = provider.get("id", "<unnamed>")
+        mapping = provider.get("group_roles")
+        if (mapping or provider.get("required_groups")) and not str(provider.get("groups_claim") or "").strip():
+            raise AuthBootError(
+                f"provider '{pid}' declares required_groups or group_roles but no groups_claim: "
+                "name the token claim that carries group membership (Okta: 'groups')."
+            )
+        if not isinstance(mapping, dict):
+            continue
+        offending = {r for role_list in mapping.values() if isinstance(role_list, list) for r in role_list}
+        offending -= HUMAN_ASSIGNABLE_ROLES
+        if offending:
+            raise AuthBootError(
+                f"provider '{pid}' group_roles names non-human-grantable or unknown role(s): {sorted(offending)}. "
+                f"Only human-assignable roles may be granted at login: {sorted(HUMAN_ASSIGNABLE_ROLES)}."
+            )
 
 
 def _pending_admin_invitation_exists() -> bool:

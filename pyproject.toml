@@ -82,7 +82,7 @@ dependencies = [
     # keeps those deps owned by allauth — the thing that actually imports them.
     "django-allauth[socialaccount]>=65,<66",
     # requests is a DIRECT dependency of core tap_auth — the Google OIDC provider
-    # (tap_auth/providers/google_oidc.py) and tap_auth/middleware.py import it at
+    # (tap_auth/providers/openid_connect.py) and tap_auth/middleware.py import it at
     # module load. Declared explicitly rather than relied on transitively (it used
     # to arrive only via a plugin's deps): a minimal / headless profile that omits
     # the AWS/etc. plugins would otherwise fail to import auth at startup — caught
