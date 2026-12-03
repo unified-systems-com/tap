@@ -21,8 +21,8 @@ contract and is out of scope here except where the two share it.
 
 The plan changed on 2026-12-03 from a baked Marketplace AMI with a CloudFormation template to this
 one (rulings recorded in PR# 1500 - tap). Requirements that only the AMI plan needed are kept with the
-status `Retired` and a note, so their history stays readable; the file name and the `req-tap-aws-*`
-identifiers are unchanged ([open decision D18](#open-decisions)).
+status `Retired` and a note, so their history stays readable. The file was `spec-tap-deploy-ami.md`
+with `req-tap-ami-*` identifiers until the rename to this name and `req-tap-aws-*` (decision D18, Issue# 1515 - tap).
 
 This spec exists because TAP has a lifecycle but no deployment. [`spec-tap-baked-instance.md`](spec-tap-baked-instance.md)
 defines build, initialize once, serve and upgrade, and its host table already lists "a hosted
@@ -2144,7 +2144,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 | Proxy trust | Derived from the declaration's hostname and terminator | The box's edge | The ALB |
 | Logs | The JSON message object on stdout/stderr | The engine's driver | The task's log configuration |
 | Backups | Layer 1 is the platform's snapshots; Layer 2 is the full-backup archive, kept where the platform's snapshots carry it | AWS Backup snapshots of the data volume, holding the dump | RDS and EFS backups |
-| First admin | From the identity provider; break-glass `enroll_admin`, a single-use link redeemed at once (it appears in the recorded session transcript, accepted because it is spent first) | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
+| First admin | From the identity provider; break-glass `enroll_admin`, a single-use, short-lived link | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell, whose recorded transcript shows the link (accepted: redeem it at once and confirm it is spent, see `req-tap-aws-first-admin-8`) | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
 
 This table becomes its own spec when the HA tier starts. Until then it lives here, and a change to
 the box that would contradict a row is a change to this requirement.
@@ -2416,4 +2416,4 @@ at all.
 | D15 | Pricing: free or BYOL with a support offer, hourly, or a contract | Free or BYOL with a professional-services listing, which needs no metering code; any metering later goes in a plugin, never core | Hourly pricing needs a metering call from the box, which is a transport and has to live outside core |
 | D16 | Whether strict egress is the default the module presents | Deferred 2026-12-03 with strict egress (Issue# 1528 - tap) | |
 | D17 | Whether the box refuses a data volume whose grid id differs from one the declaration names | Yes, once the declaration can carry the grid id; it stops a box attaching another installation's volume by mistake | Without it, a wrong attachment serves someone else's installation under this hostname |
-| D18 | Spec name and home, now that there is no AMI | Keep this file and the `req-tap-aws-*` identifiers for now (renaming churns every reference and traceability fragment); rename to `spec-tap-deploy-aws.md` with `req-tap-aws-*` in one mechanical PR if you want the name to match | Renaming mid-build breaks claims and fragments in flight; keeping it leaves a name that says AMI on a deployment that builds none |
+| D18 | Spec name and home, now that there is no AMI | Ruled 2026-12-03 (Q52): renamed to `spec-tap-deploy-aws.md` with `req-tap-aws-*` in one mechanical PR (Issue# 1515 - tap), after the AMI-era `spec-tap-deploy-ami.md` and `req-tap-ami-*` | Renaming mid-build breaks claims and fragments in flight; keeping it leaves a name that says AMI on a deployment that builds none |
