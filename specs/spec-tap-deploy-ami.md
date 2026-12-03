@@ -2144,7 +2144,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 | Proxy trust | Derived from the declaration's hostname and terminator | The box's edge | The ALB |
 | Logs | The JSON message object on stdout/stderr | The engine's driver | The task's log configuration |
 | Backups | Layer 1 is the platform's snapshots; Layer 2 is the full-backup archive, kept where the platform's snapshots carry it | AWS Backup snapshots of the data volume, holding the dump | RDS and EFS backups |
-| First admin | From the identity provider; break-glass `enroll_admin`, never logged by the deployment | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
+| First admin | From the identity provider; break-glass `enroll_admin`, a single-use link redeemed at once (it appears in the recorded session transcript, accepted because it is spent first) | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
 
 This table becomes its own spec when the HA tier starts. Until then it lives here, and a change to
 the box that would contradict a row is a change to this requirement.
