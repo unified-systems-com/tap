@@ -539,21 +539,32 @@ def _uv_install_args(entry: dict[str, Any]) -> list[str]:
     raise PrebootError(f"plugin '{entry['slug']}': unknown source type '{stype}'")
 
 
+# A PEP 508 distribution name, so the one handed to uv as an argument is a name and nothing else.
+_DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
+
+# What uv prints when --offline is the only reason an install failed: a registry package or a git
+# commit it has not cached. Any other failure (a build error, a bad requirement) is not retried.
+_CACHE_MISS = re.compile(r"network (?:connectivity )?(?:was|is) disabled|not found in the cache")
+
+
 def _offline(args: list[str]) -> list[str]:
     """``args`` (a ``uv pip install`` command) with ``--offline``, so uv reads only its cache."""
     return [*args[:3], "--offline", *args[3:]]
 
 
 def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
-    """``["--no-build-isolation"]`` when the venv already holds the source's build requirements.
+    """``--no-build-isolation-package <the plugin>`` when the venv holds its build requirements.
 
     The boot sync is exact, so pre-boot reinstalls every editable and path plugin on every boot
     (Issue# 1551 - tap). In an isolated build uv resolves the build backend from the package
     index each time, so a restart needed the network. Building in the venv instead uses the
     backend the lock already put there (hatchling, hatch-vcs and editables, in the ``dev``
-    group), and the install needs no network. A source whose ``[build-system] requires`` the
-    venv does not satisfy (another backend, a version outside the locked one, extras, no table
-    at all) keeps isolation, and the log says that install needs the index.
+    group), and the install needs no network. The flag names the plugin's own distribution, so
+    a source distribution among its dependencies still builds in isolation with its own
+    backend. A source whose ``[build-system] requires`` the venv does not satisfy (another
+    backend, a version outside the locked one, extras, a direct URL whose provenance the venv
+    cannot show, no table at all) or whose ``[project] name`` is missing keeps isolation, and
+    the log says that install needs the index.
     """
     import tomllib
 
@@ -562,13 +573,16 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
 
     try:
         with open(src_dir / "pyproject.toml", "rb") as fh:
-            requires = tomllib.load(fh).get("build-system", {}).get("requires")
+            pyproject = tomllib.load(fh)
     except OSError, tomllib.TOMLDecodeError:
-        requires = None
-    if not isinstance(requires, list) or not requires:
+        pyproject = {}
+    build_system, project = pyproject.get("build-system"), pyproject.get("project")
+    requires = build_system.get("requires") if isinstance(build_system, dict) else None
+    name = project.get("name") if isinstance(project, dict) else None
+    if not isinstance(requires, list) or not requires or not isinstance(name, str) or not _DIST_NAME.match(name):
         # NOSONAR (S5145) — `_one_log_line` replaces every control character in the slug.
         logger.info(
-            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): no build-system requires",
+            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): no build-system requires or project name",
             _one_log_line(slug),
         )  # NOSONAR (S5145)
         return []
@@ -589,7 +603,7 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
         if req.marker is not None and not req.marker.evaluate():
             continue
         version = installed.get(canonicalize_name(req.name))
-        if req.extras or version is None or not req.specifier.contains(version, prereleases=True):
+        if req.url or req.extras or version is None or not req.specifier.contains(version, prereleases=True):
             unmet.append(raw)
     if unmet:
         # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
@@ -599,7 +613,7 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
             _one_log_line(", ".join(unmet)),
         )  # NOSONAR (S5145)
         return []
-    return ["--no-build-isolation"]
+    return ["--no-build-isolation-package", name]
 
 
 def _wheelhouse_dist_name(find_links: Path, slug: str, version: str) -> str:
@@ -852,7 +866,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/09ba94d5e194 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/1fc1323f74b9 (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -897,13 +911,15 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             _verify_wheelhouse_digest(entry)
         args = _uv_install_args(entry)
         logger.info("[a83c] pre-boot install: '%s' via %s", slug, " ".join(args))
-        result = _run_install(_offline(args), cred)
-        if result.returncode != 0:
+        # A wheelhouse install is already --no-index and air-gapped by design; it gets one attempt.
+        offline_first = entry.get("source", {}).get("type") != "wheelhouse"
+        result = _run_install(_offline(args) if offline_first else args, cred)
+        if offline_first and result.returncode != 0 and _CACHE_MISS.search(result.stderr):
             # Cache-first, then the network: the exact boot sync removed this plugin and its own
             # dependencies, and a reinstall that reads only the uv cache survives a restart with
-            # no working DNS (Issue# 1551 - tap). Something the cache does not hold yet (a first
-            # boot, a new dependency) takes the second, online attempt, whose error is the one
-            # reported. The cost: offline, a dependency range resolves to the newest version the
+            # no working DNS (Issue# 1551 - tap). Only a cache miss (a first boot, a new
+            # dependency) takes the second, online attempt, whose error is then the one reported;
+            # any other offline failure is reported as it stands. The cost: offline, a dependency range resolves to the newest version the
             # cache holds rather than the newest published, until the cache next misses.
             # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
             logger.info(

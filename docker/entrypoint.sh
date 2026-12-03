@@ -308,9 +308,11 @@ fi  # not a product image
 # get installed.
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     echo "==> Syncing Python dependencies (uv sync --all-packages)..."
-    # Exact on purpose: anything not in uv.lock (a plugin the profile no longer declares, a removed
-    # plugin's dependencies, a hand install) is deleted here, before the first venv Python starts
-    # below, so its .pth startup hooks never run. An --inexact sync let them run at the FIPS check,
+    # Exact on purpose: every installed distribution not in uv.lock (a plugin the profile no longer
+    # declares, a removed plugin's dependencies, a hand install) is uninstalled here, before the
+    # first venv Python starts below, so the .pth startup hooks it installed never run. That covers
+    # the files a distribution's install record lists; a file dropped into site-packages outside
+    # any distribution is not uv's to remove, and the venv is reset whenever the image changes. An --inexact sync let them run at the FIPS check,
     # ahead of pre-boot (Issue# 1551 - tap). The cost is that pre-boot reinstalls the declared
     # plugins on every boot; it does that from the uv cache, with no network (see
     # tap/preboot.py _build_isolation_args). A failure that was name resolution says so

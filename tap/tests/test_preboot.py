@@ -742,7 +742,9 @@ class _Dist:
 
 def _plugin_src(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires: str | None, venv: list[_Dist]) -> Path:
     if requires is not None:
-        (tmp_path / "pyproject.toml").write_text(f"[build-system]\nrequires = {requires}\n")
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "widget-tap"\n[build-system]\nrequires = {requires}\n'
+        )
     monkeypatch.setattr(importlib.metadata, "distributions", lambda path=None: iter(venv))
     monkeypatch.setattr(preboot, "_venv_site_packages", lambda: [])
     return tmp_path
@@ -757,7 +759,7 @@ def test_a_plugin_whose_backend_the_venv_holds_builds_without_isolation(
     """The restart path: the locked backends are in the venv, so the reinstall needs no index."""
     src = _plugin_src(tmp_path, monkeypatch, '["hatchling>=1.27", "hatch-vcs"]', _BACKENDS)
 
-    assert preboot._build_isolation_args(src, "widget") == ["--no-build-isolation"]
+    assert preboot._build_isolation_args(src, "widget") == ["--no-build-isolation-package", "widget-tap"]
 
 
 @pytest.mark.parametrize(
@@ -767,6 +769,7 @@ def test_a_plugin_whose_backend_the_venv_holds_builds_without_isolation(
         '["hatchling>=99"]',  # a version outside the locked one
         '["hatchling[extra]"]',  # extras cannot be checked against the venv
         '["not a requirement!"]',
+        '["hatchling @ https://example.invalid/hatchling-1.33.0-py3-none-any.whl"]',  # provenance unprovable
         None,  # no build-system table: PEP 517's setuptools fallback
     ],
 )
@@ -784,7 +787,7 @@ def test_a_plugin_whose_backend_the_venv_does_not_satisfy_keeps_isolation(
 def test_a_requirement_whose_marker_does_not_apply_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = _plugin_src(tmp_path, monkeypatch, '["hatchling", "pywin32; sys_platform == \'win32\'"]', _BACKENDS)
 
-    assert preboot._build_isolation_args(src, "widget") == ["--no-build-isolation"]
+    assert preboot._build_isolation_args(src, "widget") == ["--no-build-isolation-package", "widget-tap"]
 
 
 def test_editable_and_path_installs_carry_the_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -794,8 +797,8 @@ def test_editable_and_path_installs_carry_the_decision(tmp_path: Path, monkeypat
     editable = preboot._uv_install_args({"slug": "w", "source": {"type": "editable", "path": src.name}})
     path = preboot._uv_install_args({"slug": "w", "source": {"type": "path", "path": src.name}})
 
-    assert editable == [*UV_PIP_PREFIX, "--no-build-isolation", "--editable", str(src)]
-    assert path == [*UV_PIP_PREFIX, "--no-build-isolation", str(src)]
+    assert editable == [*UV_PIP_PREFIX, "--no-build-isolation-package", "widget-tap", "--editable", str(src)]
+    assert path == [*UV_PIP_PREFIX, "--no-build-isolation-package", "widget-tap", str(src)]
 
 
 def test_a_dns_failure_names_name_resolution_and_gvproxy() -> None:
@@ -815,7 +818,9 @@ class _Result:
         self.stderr = stderr
 
 
-def _install_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, results: list[_Result]) -> list[list[str]]:
+def _install_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, results: list[_Result], source: dict[str, str] | None = None
+) -> list[list[str]]:
     monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
     monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
     ran: list[list[str]] = []
@@ -825,7 +830,7 @@ def _install_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, results: list
         return results[len(ran) - 1]
 
     monkeypatch.setattr(preboot, "_run_install", _run)
-    entry = {"slug": "w", "enabled": True, "source": {"type": "editable", "path": "plugins/w"}}
+    entry = {"slug": "w", "enabled": True, "source": source or {"type": "editable", "path": "plugins/w"}}
     preboot._install_plugins([entry], "someprofile")
     return ran
 
@@ -841,7 +846,11 @@ def test_a_cache_miss_retries_with_the_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO, logger="tap.preboot"):
-        ran = _install_with(monkeypatch, tmp_path, [_Result(1, "x was not found in the cache"), _Result(0)])
+        ran = _install_with(
+            monkeypatch,
+            tmp_path,
+            [_Result(1, "Packages were unavailable because the network was disabled"), _Result(0)],
+        )
 
     assert [a[3] == "--offline" for a in ran] == [True, False]
     assert ran[1] == preboot._uv_install_args({"slug": "w", "source": {"type": "editable", "path": "plugins/w"}})
@@ -850,4 +859,22 @@ def test_a_cache_miss_retries_with_the_network(
 
 def test_when_both_attempts_fail_the_online_error_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(preboot.PrebootError, match="name resolution failed"):
-        _install_with(monkeypatch, tmp_path, [_Result(1, "not found in the cache"), _Result(1, "dns error")])
+        _install_with(monkeypatch, tmp_path, [_Result(1, "x was not found in the cache"), _Result(1, "dns error")])
+
+
+def test_an_offline_failure_that_is_not_a_cache_miss_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build error is reported as it stands; it never quietly becomes a network install."""
+    with pytest.raises(preboot.PrebootError, match="install failed"):
+        _install_with(monkeypatch, tmp_path, [_Result(1, "Failed to build `w` with hatchling")])
+
+
+def test_a_wheelhouse_install_gets_one_attempt_and_no_offline_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(preboot, "_verify_wheelhouse_digest", lambda entry: None)
+    monkeypatch.setattr(preboot, "_uv_install_args", lambda entry: [*UV_PIP_PREFIX, "--no-index", "w==1"])
+
+    with pytest.raises(preboot.PrebootError):
+        _install_with(monkeypatch, tmp_path, [_Result(1, "network was disabled")], {"type": "wheelhouse"})

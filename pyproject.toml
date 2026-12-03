@@ -177,9 +177,9 @@ dev = [
     # with --no-build-isolation, from the uv cache, with no network. Locked here, they ride the
     # image's wheel-cache seed too. hatchling + hatch-vcs is the org's plugin build backend
     # (unified-systems-plugin-conventions); editables is what hatchling's editable build needs.
-    "hatchling>=1.27",
-    "hatch-vcs>=0.4",
-    "editables>=0.5",
+    "hatchling>=1.27,<2",
+    "hatch-vcs>=0.4,<1",
+    "editables>=0.5,<1",
 ]
 
 # -----------------------------------------------------------------------------
