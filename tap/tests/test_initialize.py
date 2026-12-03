@@ -43,6 +43,9 @@ class _FakeConn:
 @pytest.fixture
 def cluster(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A fake cluster: what the database holds, the passwords tried, and every owner re-key."""
+    # Every host that runs the initializer declares how the first admin is produced; tests that are
+    # about something else take today's laptop behaviour, and the link tests below override it.
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "print")
     state: dict[str, Any] = {
         "relations": 0, "tap_schema": False, "stamp": "", "rekeys": [], "stamps": [], "tried": [],
         "fail_rekey": False, "locks": 0,
@@ -379,6 +382,7 @@ def test_a_failed_link_mint_is_never_retried_automatically(
 def test_a_named_owner_is_the_first_admin_and_no_link_is_issued(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "owner")
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
     initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
     calls: list[str] = []
@@ -406,12 +410,31 @@ def test_a_codespace_on_the_initializers_road_is_guarded_keyed_and_booted_once()
     assert 'if [ "${CODESPACES:-}" = "true" ] && [ -z "${TAP_INITIALIZED}" ]; then' in text
 
 
-@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.spec("req-tap-bake-hosts-5", "req-tap-bake-initializer-10")
 @pytest.mark.parametrize("owner", ["", " ", "{}", "null", "[]", "not json", '{"login": "visitor"}', '{"user_id": "abc"}'])
-def test_an_owner_that_names_nobody_still_gets_the_link(
+def test_an_owner_that_names_nobody_is_refused_not_replaced_by_a_link(
     owner: str, store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "owner")
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", owner)
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    calls: list[str] = []
+
+    def runner(argv: list[str]) -> int:
+        calls.append(argv[2])
+        return 0
+
+    with pytest.raises(initialize.InitializeError, match="names nobody"):
+        initialize.finish(store, initialize.Target(URL), runner=runner)
+    assert "enroll_admin" not in calls, "no link is issued in the owner's place"
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+def test_print_issues_the_link_even_when_an_owner_is_named(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing is inferred from the owner variable any more: print means print.
+    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
     initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
     calls: list[str] = []
 
@@ -423,6 +446,50 @@ def test_an_owner_that_names_nobody_still_gets_the_link(
     assert calls == ["boot", "enroll_admin"]
     identity = store.read()
     assert identity is not None and identity["first_login"] == "issued"
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+def test_none_issues_no_link(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "none")
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    calls: list[str] = []
+
+    def runner(argv: list[str]) -> int:
+        calls.append(argv[2])
+        return 0
+
+    initialize.finish(store, initialize.Target(URL), runner=runner)
+    initialize.finish(store, initialize.Target(URL), runner=runner)
+    assert calls == ["boot", "boot"], "boot runs each time; enroll_admin never"
+    identity = store.read()
+    assert identity is not None and identity["first_login"] == "none"
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+@pytest.mark.parametrize("value", [None, "", "yes", "Print"])
+def test_an_undeclared_link_mode_is_refused_before_boot(
+    value: str | None,
+    store: initialize.StateStore,
+    cluster: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    if value is None:
+        monkeypatch.delenv("TAP_FIRST_ADMIN_LINK", raising=False)
+    else:
+        monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", value)
+    calls: list[str] = []
+
+    def runner(argv: list[str]) -> int:
+        calls.append(argv[2])
+        return 0
+
+    with pytest.raises(initialize.InitializeError, match="print, owner, none"):
+        initialize.finish(store, initialize.Target(URL), runner=runner)
+    assert calls == [], "refused before boot runs"
 
 
 @pytest.mark.spec("req-tap-auth-passkey-genesis-5")
@@ -443,3 +510,13 @@ def test_the_initializer_mints_the_first_admin_link_with_refuse(
     assert len(minted) == 1
     argv = minted[0]
     assert argv[argv.index("--if-admin-exists") + 1] == "refuse"
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+def test_an_undeclared_link_mode_stops_run_before_anything_is_minted(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TAP_FIRST_ADMIN_LINK", raising=False)
+    with pytest.raises(initialize.InitializeError, match="TAP_FIRST_ADMIN_LINK"):
+        initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    assert store.read() is None, "no identity minted"

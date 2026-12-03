@@ -354,11 +354,12 @@ def run(
 ) -> str:
     """Classify the stores, activate if needed, and write the hand-off; return the road taken.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@59b6c8617552/0e2d215781bf (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@a3bca0102616/958bc309c6c7 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@757ddecd2b5e/0e2d215781bf (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@757ddecd2b5e/958bc309c6c7 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
+    _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
     identity = store.read()
     stored = identity["owner_password"] if identity else ""
     maint = connect(target, [stored, target.bootstrap_password], MAINTENANCE_DB)
@@ -432,6 +433,27 @@ def _owner_named() -> bool:
     return isinstance(owner, dict) and bool(re.fullmatch(r"[0-9]+", str(owner.get("user_id") or "")))
 
 
+#: How the first admin is produced (req-tap-bake-initializer-10). Declared by every host that runs the
+#: initializer, with no default: `print` prints a one-time enrolment link at first activation, `owner`
+#: makes the named instance owner (`TAP_AUTH_INSTANCE_OWNER`) the first admin and refuses when it names
+#: nobody, and `none` issues nothing (the deployment mints the link itself, as the AMI box does through
+#: `TAP-EnrollFirstAdmin`, req-tap-ami-first-admin).
+FIRST_ADMIN_LINK_CHOICES = ("print", "owner", "none")
+
+
+def _first_admin_link_mode() -> str:
+    """The declared `TAP_FIRST_ADMIN_LINK`, or a loud refusal naming the choices."""
+    mode = (os.environ.get("TAP_FIRST_ADMIN_LINK") or "").strip()
+    if mode not in FIRST_ADMIN_LINK_CHOICES:
+        shown = repr(mode) if mode else "unset"
+        raise InitializeError(
+            f"TAP_FIRST_ADMIN_LINK is {shown}; declare one of {', '.join(FIRST_ADMIN_LINK_CHOICES)}: "
+            "print (print a one-time enrolment link at first start), owner (the named instance owner is the "
+            "first admin), none (issue no link; the deployment mints it)"
+        )
+    return mode
+
+
 def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], int] = _run_child) -> None:
     """Finish under the installation lock: boot, then the first admin link once.
 
@@ -443,6 +465,7 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
     identity = store.read()
     if identity is None or identity["status"] != ACTIVE:
         raise InitializeError("Finish needs an activated installation")
+    link_mode = _first_admin_link_mode()  # before boot, so a missing declaration costs nothing
     email = os.environ.get("TAP_ADMIN_EMAIL") or "admin@localhost"
     base_url = os.environ.get("TAP_BASE_URL") or "http://localhost:8000"
     if not _EMAIL_RE.match(email) or not _BASE_URL_RE.match(base_url):
@@ -467,11 +490,26 @@ def finish(store: StateStore, target: Target, *, runner: Callable[[list[str]], i
                 "if you have none, run: manage.py enroll_admin --email <you> --if-admin-exists refuse --print-token"
             )
             return
-        if identity.get("first_login") == "owner" or _owner_named():
+        if link_mode == "none":
+            # The deployment mints the first admin itself (the AMI's TAP-EnrollFirstAdmin), so a link on
+            # stdout would be a bearer credential copied into every log destination (req-tap-ami-first-admin).
+            if identity.get("first_login") != "none":
+                store.write({**identity, "first_login": "none"})
+                logger.info(
+                    "[i1b0] initializer: TAP_FIRST_ADMIN_LINK=none; no enrolment link issued "
+                    "(mint one with manage.py enroll_admin --if-admin-exists refuse)"
+                )
+            return
+        if link_mode == "owner":
             # A named instance owner (a Codespace's opener, req-tap-serving-codespace-7) is the first
-            # admin, granted on their first sign-in; a passkey link beside it would be a second way in
-            # that nobody asked for. An unresolved owner leaves this empty, and the link is issued.
+            # admin, granted on their first sign-in. Declared, so an owner that names nobody is refused
+            # rather than quietly replaced by a link nobody asked for.
             if identity.get("first_login") != "owner":
+                if not _owner_named():
+                    raise InitializeError(
+                        "TAP_FIRST_ADMIN_LINK=owner, but TAP_AUTH_INSTANCE_OWNER names nobody; "
+                        "resolve the owner, or declare TAP_FIRST_ADMIN_LINK=print to issue a link instead"
+                    )
                 store.write({**identity, "first_login": "owner"})
                 logger.info("[i1a9] initializer: the instance owner is the first admin; no enrolment link issued")
             return
