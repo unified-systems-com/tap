@@ -66,11 +66,29 @@ def test_a_later_run_removes_only_the_pointers_it_generated(tmp_path):
     assert names == ["a.secret.json", "manual.secret.json"]
 
 
-def test_the_command_refuses_without_writing(tmp_path, capsys):
+def test_the_command_writes_into_the_secrets_root(tmp_path, monkeypatch, capsys):
+    record = tmp_path / "r.boot.json"
+    record.write_text(json.dumps(_record(_aws())))
+    out = tmp_path / "secrets"
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(out))
+    assert main(["--record", str(record), "--prefix", PREFIX]) == 0
+    assert [p.name for p in out.rglob("*.secret.json")] == ["collector.secret.json"]
+
+
+def test_the_command_refuses_without_a_secrets_root(tmp_path, monkeypatch, capsys):
+    record = tmp_path / "r.boot.json"
+    record.write_text(json.dumps(_record(_aws())))
+    monkeypatch.delenv("TAP_SECRETS_ROOT", raising=False)
+    assert main(["--record", str(record), "--prefix", PREFIX]) == 1
+    assert "TAP_SECRETS_ROOT is not set" in capsys.readouterr().err
+
+
+def test_the_command_refuses_without_writing(tmp_path, monkeypatch, capsys):
     record = tmp_path / "r.boot.json"
     record.write_text(json.dumps(_record(_aws(secret_id="tap/other/x"))))
     out = tmp_path / "secrets"
-    assert main(["--record", str(record), "--out", str(out), "--prefix", PREFIX]) == 1
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(out))
+    assert main(["--record", str(record), "--prefix", PREFIX]) == 1
     assert "outside the prefix" in capsys.readouterr().err
     assert not list(out.rglob("*.secret.json")) if out.exists() else True
 

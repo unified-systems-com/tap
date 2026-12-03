@@ -16,7 +16,10 @@ Settings-free and import-safe like ``tap.preboot`` and ``tap.runtime_secrets``: 
 before Django is configured, from the raw record JSON. The record must already have passed
 schema validation (stage-0 verifies it); this module re-checks only what it relies on.
 
-    python -m tap.secret_pointers --record boot/acme.boot.json --out "$TAP_SECRETS_ROOT" --prefix tap/acme/
+    TAP_SECRETS_ROOT=<secrets root> python -m tap.secret_pointers --record boot/acme.boot.json --prefix tap/acme/
+
+The pointers go into the secrets root TAP itself reads (``tap.secrets_root.resolve()``), never a
+directory named on the command line, so they cannot land anywhere TAP would not look.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from tap import secrets_root
 from tap.secret_naming import SECRET_SUFFIX
 
 AWS_SOURCE = "aws_secrets_manager"
@@ -168,18 +172,21 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--record", required=True, type=Path, help="the boot record JSON (already verified)")
-    parser.add_argument("--out", required=True, type=Path, help="the secrets root to write pointers into")
     parser.add_argument("--prefix", required=True, help="the Secrets Manager prefix every secret_id must sit under")
     args = parser.parse_args(argv)
+    out = secrets_root.resolve()
+    if out is None:
+        print("secret pointers: refused: TAP_SECRETS_ROOT is not set", file=sys.stderr)
+        return 1
     try:
         record = json.loads(args.record.read_text(encoding="utf-8"))
         if not isinstance(record, dict):
             raise SecretPointerError("the record is not a JSON object")
-        written = write_pointer_envelopes(pointer_envelopes(record, prefix=args.prefix), args.out)
+        written = write_pointer_envelopes(pointer_envelopes(record, prefix=args.prefix), out)
     except (OSError, ValueError, SecretPointerError) as exc:
         print(f"secret pointers: refused: {exc}", file=sys.stderr)
         return 1
-    print(f"secret pointers: wrote {len(written)} pointer envelope(s) under {args.out}")
+    print(f"secret pointers: wrote {len(written)} pointer envelope(s) under {out}")
     return 0
 
 
