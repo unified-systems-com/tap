@@ -226,11 +226,15 @@ first pass the customer writes a full record. Layered overlays on a product reco
 
 The declaration's `boot_record` field names where the record lives and its sha256, both required:
 
-- a git pointer, `git+https://<host>/<repo>@<rev>#<record>`, resolved by the built stage-0 fetcher
-  (`tap/boot_pointer.py`), which runs inside the app image on the host
+- a git pointer to a **public** repository, `git+https://<host>/<repo>@<rev>#<record>`, resolved by the
+  built stage-0 fetcher (`tap/boot_pointer.py`), which runs inside the app image on the host
   (`docker run --rm <app image digest> python -m tap.boot_pointer …`), so nothing is installed on
   the host; or
-- an S3 object in the customer's bucket, fetched with the AWS CLI already on the AMI.
+- an S3 object in the customer's bucket, fetched with the AWS CLI already on the AMI under the
+  instance profile. **A private record goes here.** The record is fetched before its `secrets` section
+  can be read, so a credential for a private git repository would have to come from somewhere other
+  than the record. The first pass avoids that cycle: private records are staged in S3, which the
+  instance profile reaches with no further secret, and git pointers are public only.
 
 The host step runs before the stack starts. It fetches the record, compares its canonical sha256
 (`tap/boot_records.py`) with the declared one and refuses on a mismatch, keeps the verified copy at
@@ -264,8 +268,13 @@ package can change what boots on this road. Three things bound it:
   directory of pre-built, digest-checked wheels, `req-tap-plugin-arch-sources-6`) or the baked product
   image road, whose install manifest pins every wheel digest (`req-tap-bake-product-image-2`).
 
-A record may be public. It holds no secret value: its `secrets` section carries pointers only, and the
-credential-pattern scanner runs over the record before the stack starts.
+A record may be public, so it must hold no secret value. The record format has no field for one: the
+`secrets` section carries pointers only. But other sections hold free-form configuration, and nothing
+structural stops a customer typing a password into one. The credential-pattern scanner runs over the
+record before the stack starts and refuses recognizable credentials. It is a backstop, not a proof: a
+secret in an unrecognized format passes it. So the usage instructions and the record-writing skill say
+plainly that every credential belongs in Secrets Manager, named from the `secrets` section, and that
+anything else in the record is published with it.
 
 #### Acceptance Criteria
 
@@ -276,7 +285,8 @@ credential-pattern scanner runs over the record before the stack starts.
 | req-tap-ami-boot-record-3 | Changed Only By Apply | Proposed | Pointing the declaration parameter at a new record, then rebooting, leaves the box on the old record and reporting the new one as pending until `TAP-ApplyDeclaration` runs. | Same rule as `req-tap-ami-declaration-6` |
 | req-tap-ami-boot-record-4 | Pinned Plugins Boot | Proposed | A record whose install entries pin commits boots with exactly those commits installed, and the crypto-BOM gate passes before TAP serves. | |
 | req-tap-ami-boot-record-6 | Closure Recorded | Proposed | Each boot's run record lists every installed distribution with its version, and `TAP-Status` reports a closure that changed since the previous boot. | The integrity limit of index-resolved dependencies, made visible |
-| req-tap-ami-boot-record-5 | No Value In The Record | Proposed | A record containing a value the credential-pattern scanner flags is refused before any container starts. | |
+| req-tap-ami-boot-record-5 | Recognizable Values Refused | Proposed | A record containing a value the credential-pattern scanner flags is refused before any container starts. | A backstop; the scanner cannot prove a record holds no secret |
+| req-tap-ami-boot-record-7 | Private Records From S3 | Proposed | A record in a private S3 object boots with no credential other than the instance profile; a git pointer to a repository that needs authentication is refused, naming S3 as the road for private records. | Avoids the fetch-before-secrets cycle |
 
 ### Secrets From Secrets Manager, In Memory Only
 ----
