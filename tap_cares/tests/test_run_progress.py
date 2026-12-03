@@ -66,6 +66,14 @@ class ReportsThenRaises(NotConfigurable, CollectorBase):
         raise RuntimeError("killed mid-way")
 
 
+class ReportsThenSealsInvalid(NotConfigurable, CollectorBase):
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_scopes([A])
+        ctx.report.count("nodes", 5)
+        ctx.report.scope_done(A, "complete")
+        ctx.report.extension(f"{SCOPE}.unregistered", schema_version="1", data={})
+
+
 class ChecksProgressWhileRunning(NotConfigurable, CollectorBase):
     """Reads its own published progress from the cache before it returns."""
 
@@ -242,6 +250,16 @@ class TestCollectorRuns:
         assert sealed == {"a": ("complete", ""), "b": ("failed", "scope_unreported")}
         assert last["done"] == {"complete": 1, "partial": 0, "failed": 0, "not_attempted": 0}
         assert job.report["counts"]["component"] == last["counts"]
+
+    @pytest.mark.spec("req-tap-cares-run-progress-4")
+    def test_an_invalid_report_is_replaced_and_carries_none_of_the_progress(self, captured) -> None:
+        job = run_collection(_register("progress_invalid", ReportsThenSealsInvalid))
+        job.refresh_from_db()
+        last = captured[str(job.entity_id)][-1]
+        assert (last["done"]["complete"], last["counts"]) == (1, {"nodes": 5})
+        assert (job.status, job.conclusion_reason) == ("failed", "invalid_report")
+        assert not job.report["counts"].get("component")
+        assert run_progress.read(str(job.entity_id)) is None
 
     @pytest.mark.spec("req-tap-cares-run-progress-5")
     def test_the_entry_is_cleared_when_the_run_closes(self, captured) -> None:
