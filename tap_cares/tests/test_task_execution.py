@@ -488,6 +488,7 @@ class TestCredentialEchoedInAnError:
         row read it (Issue# 1466 - tap)."""
         col = _register_and_fetch("echo-st-ret", _NotReadyEchoingEverywhere, scope="tap_cares.tests.fakes")
         job, (worker, failed) = self._run_on_a_worker(col)
+        assert failed, "the queue must have stored the failure, or the check below proves nothing"
         self._assert_nowhere(job, worker, failed)
         assert _LEAKED not in job.failure
         from tap_cares.exceptions import CollectorNotReadyError
