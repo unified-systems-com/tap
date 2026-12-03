@@ -157,6 +157,7 @@ class RunReport:
         owner_slug: str = "",
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        redact_values: Iterable[Any] = (),
     ) -> None:
         self._owner_slug = owner_slug
         # Core persists the declaration on the run row when it is made (owner ruling 2026-12-01,
@@ -166,6 +167,11 @@ class RunReport:
         # Progress leaves the worker as it changes (req-tap-cares-run-progress, owner rulings
         # cares-config Q54): advisory, never the report's source, and never able to fail the run.
         self._on_progress = on_progress
+        # The values the seal masks besides the loaded-secret registry (an emitter's envelope
+        # data): progress is masked with the same ones, since it leaves the worker first.
+        self._redact_values: list[Any] = list(redact_values)
+        # Terminal scopes by status, kept as they are reported so a snapshot never rescans them.
+        self._done: dict[str, int] = dict.fromkeys(SCOPE_STATUSES, 0)
         self._declared: str = UNDECLARED
         self._scopes: dict[Scope, dict[str, Any]] = {}
         self._order: list[Scope] = []
@@ -227,6 +233,7 @@ class RunReport:
         if message:
             entry["message"] = message
         self._scopes[scope] = entry
+        self._done[status] += 1
         self._publish_progress()
 
     # -- diagnostics -------------------------------------------------------
@@ -316,18 +323,16 @@ class RunReport:
             declared = 0
         else:
             declared = None
-        done = {status: 0 for status in SCOPE_STATUSES}
-        for entry in self._scopes.values():
-            done[entry["status"]] += 1
         return cast(
             "dict[str, Any]",
             sanitize(
                 {
                     "declared": declared,
-                    "done": done,
+                    "done": dict(self._done),
                     "counts": dict(self._component_counts),
                     "updated_at": datetime.now(UTC).isoformat(),
-                }
+                },
+                extra_values=self._redact_values,
             ),
         )
 

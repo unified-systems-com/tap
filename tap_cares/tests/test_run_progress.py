@@ -142,6 +142,31 @@ class TestPublishedAsItHappens:
 # ---------------------------------------------------------------------------
 
 
+class TestRedactionAndCost:
+    @pytest.mark.spec("req-tap-cares-run-progress-1")
+    def test_progress_is_masked_with_the_values_the_seal_masks(self) -> None:
+        envelope_value = "env-val-" + "9f8e7d6c5b4a"  # assembled: not registered with the global masker
+        got: list[dict[str, Any]] = []
+        report = RunReport(on_progress=got.append, redact_values=[{"token": envelope_value}])
+        report.count(f"sent to {envelope_value}", 1)
+        assert got and envelope_value not in repr(got)
+
+    @pytest.mark.spec("req-tap-cares-run-progress-1")
+    def test_a_snapshot_does_not_rescan_reported_scopes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        report = RunReport(on_progress=lambda _s: None)
+        scopes = [Scope("account", str(i)) for i in range(3)]
+        report.declare_scopes(scopes)
+        for scope in scopes:
+            report.scope_done(scope, "complete")
+
+        class NoIteration(dict[Scope, dict[str, Any]]):
+            def values(self) -> Any:
+                raise AssertionError("progress rescanned the reported scopes")
+
+        monkeypatch.setattr(report, "_scopes", NoIteration(report._scopes))
+        assert report.progress()["done"]["complete"] == 3
+
+
 class TestStore:
     @pytest.mark.spec("req-tap-cares-run-progress-5")
     def test_publish_read_clear_round_trip_without_a_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,12 +231,15 @@ class TestCollectorRuns:
         assert (seen["declared"], seen["done"]["complete"], seen["counts"]) == (1, 0, {"nodes": 3})
 
     @pytest.mark.spec("req-tap-cares-run-progress-4")
-    def test_a_run_killed_mid_way_left_progress_consistent_with_what_it_reported(self, captured) -> None:
+    def test_a_run_whose_code_raised_mid_way_left_progress_consistent_with_its_report(self, captured) -> None:
         job = run_collection(_register("progress_raise", ReportsThenRaises))
         job.refresh_from_db()
         last = captured[str(job.entity_id)][-1]
         assert job.status == "failed"
         assert (last["declared"], last["done"]["complete"], last["counts"]) == (2, 1, {"nodes": 7})
+        sealed = {s["key"]: s["status"] for s in job.report["scopes"]}
+        assert sealed["a"] == "complete"
+        assert job.report["counts"]["component"] == {"nodes": 7}
 
     @pytest.mark.spec("req-tap-cares-run-progress-5")
     def test_the_entry_is_cleared_when_the_run_closes(self, captured) -> None:
@@ -232,6 +260,8 @@ class TestCollectorRuns:
         job.refresh_from_db()
         assert job.status == "abandoned"
         assert captured[str(job.entity_id)]
+        # The mop-up's report says the scope reports were lost; no reader sees the snapshot beside it.
+        assert job.report["scopes_declared"] == "lost"
         assert run_progress.read(str(job.entity_id)) is None
 
     @pytest.mark.spec("req-tap-cares-run-progress-3")
