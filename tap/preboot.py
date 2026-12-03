@@ -670,9 +670,9 @@ def _install_offline_first(slug: str, args: list[str], cred: GitCredential | Non
         return _run_install(args, cred)
     offline = _run_install([*args[:3], "--offline", *args[3:]], cred)
     if offline.returncode == 0:
-        logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", slug)
+        logger.info("[7d1e] pre-boot install: '%s' satisfied from the local cache (offline)", _one_log_line(slug))
         return offline
-    logger.info("[5f0a] pre-boot install: '%s' is not in the local cache; installing online", slug)
+    logger.info("[5f0a] pre-boot install: '%s' is not in the local cache; installing online", _one_log_line(slug))
     return _run_install(args, cred)
 
 
