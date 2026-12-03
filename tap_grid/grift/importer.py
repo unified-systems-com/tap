@@ -157,7 +157,7 @@ class GriftImportedBatch:
 
     A batch that failed during execution (rolled back) or aborted under --sweep-strict keeps its
     entry here for reporting; `landed` says which batches actually committed. Count and claim only
-    the ones that landed (req-grid-import-grift-landed).
+    the ones that landed; tap_cares claims only these (req-tap-cares-collector-grift-import-13).
     """
 
     batch_entity_id: str

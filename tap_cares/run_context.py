@@ -125,8 +125,10 @@ class CollectionContext(RunContext):
         Wraps `tap_grid.grift.grift_import`. Each imported or skipped batch is recorded on the
         context, and core links it to the job with a `PRODUCED_BATCH` edge at the close.
 
-        Rejection contract (`req-tap-cares-collector-grift-import-9..12`): a rejected batch lands in
-        neither ``imported_batches`` nor ``skipped_batches``. With ``on_rejection="abort"`` (the
+        Rejection contract (`req-tap-cares-collector-grift-import-9..13`): a batch rejected before it
+        runs is in neither ``imported_batches`` nor ``skipped_batches``; one rejected while it runs
+        keeps an ``imported_batches`` entry with ``landed`` false, which is never claimed. An
+        ``on_rejection="return"`` caller reading the result should check ``landed``. With ``on_rejection="abort"`` (the
         default) a non-empty ``result.errors`` records a ``GRIFT_BATCH_REJECTED`` error diagnostic and
         raises :class:`GriftRejectedError`; with ``"return"`` the caller owns ``result.errors``.
 
