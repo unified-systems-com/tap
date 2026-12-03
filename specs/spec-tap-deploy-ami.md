@@ -314,6 +314,13 @@ which may only call `secretsmanager:GetSecretValue` on the declared prefix. `imd
 role, and a compromised plugin can read only what TAP itself could, never write a backup, read the
 declaration or mint the first-admin secret.
 
+**That guarantee holds only under `imds.containers: denied`.** Under `allowed` (open decision D3),
+every process in `web` can also reach the instance role through IMDS, so a compromised plugin is no
+longer limited to `GetSecretValue` on the prefix. A box declared `allowed` still resolves secrets in
+memory, but `TAP-Status` reports that the scoped-identity boundary is not in force, and the usage
+instructions say so. `req-tap-ami-secrets-3` is tested under `denied`; under `allowed` its test asserts
+the warning instead.
+
 The declaration's `secrets.prefix` names the Secrets Manager prefix (for example `tap/acme/`). A record
 whose `secret_id` falls outside it is refused before the stack starts. A rotated value takes effect at the
 next restart, with no record change; pointing an entry at a different secret is a new record.
@@ -324,7 +331,7 @@ next restart, with no record change; pointing an entry at a different secret is 
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-secrets-1 | No Value On Any Filesystem | Proposed | With a known secret value stored in Secrets Manager and in use, a scan of the root volume, the data volume and every container's filesystem finds no copy of it. | Swap off, as EC2 instances ship |
 | req-tap-ami-secrets-2 | Prefix Enforced | Proposed | A record whose `secret_id` lies outside the declared prefix is refused before any container starts; the app secrets role is denied `GetSecretValue` outside it. | Policy simulator |
-| req-tap-ami-secrets-3 | Scoped Role Only | Proposed | From inside `web`, the only AWS identity available is the app secrets role, which can call nothing but `GetSecretValue` on the prefix; an IMDS token request fails. | |
+| req-tap-ami-secrets-3 | Scoped Role Only | Proposed | Under `imds.containers: denied`, the only AWS identity available inside `web` is the app secrets role, which can call nothing but `GetSecretValue` on the prefix, and an IMDS token request fails; under `allowed`, `TAP-Status` reports that the boundary is not in force. | |
 | req-tap-ami-secrets-4 | Rotation At Restart | Proposed | After a secret's value changes in Secrets Manager, the next restart uses the new value with no record change. | |
 | req-tap-ami-secrets-5 | Every Consumer In Memory | Proposed | Each secret consumer resolves a sourced value through the seam; a pointer envelope with empty `data` works for collectors, emitters, auth providers and install credentials. | The consumer audit |
 | req-tap-ami-secrets-6 | Provider Only In The AMI Image | Proposed | The `tap-web` image contains no `aws-secrets-source` distribution; the release's app image contains exactly the pinned one. | |
