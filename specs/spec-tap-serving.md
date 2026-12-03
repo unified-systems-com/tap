@@ -1372,7 +1372,7 @@ budget are independently valuable and land first. This is what turns "runs under
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-serving-proxy-1 | Forwarded Headers Trusted Narrowly | Proposed | Protocol and host are taken from forwarded headers only when they arrive from the configured proxy; a client-supplied header does not change either. | |
+| req-tap-serving-proxy-1 | Forwarded Headers Trusted Narrowly | Implemented | Protocol is taken from the forwarded scheme header only when it arrives from the configured proxy; a client-supplied header does not change it. One declaration (`TAP_SECURE_PROXY_SSL_HEADER` plus `TAP_TRUSTED_PROXY_IPS`, read once by `tap.serving.trusted_proxy`) configures gunicorn (`secure_scheme_headers`, `forwarded_allow_ips`) and Django (`SECURE_PROXY_SSL_HEADER`, with a first-in-chain middleware that drops the header from undeclared peers). Undeclared, gunicorn honours no scheme header; a half declaration, `*`, or an any-address network refuses to start. | tap#503. Forwarded host is not trusted at all (`USE_X_FORWARDED_HOST` stays off). |
 | req-tap-serving-proxy-2 | Secure Cookies Under TLS | Proposed | Session and CSRF cookies are marked secure in a TLS deployment. | |
 | req-tap-serving-proxy-3 | Posture Gate Passable | Proposed | The deploy security-posture gate is reachable and passes on a correctly-configured deployment. | Closes tap#272 |
 | req-tap-serving-proxy-4 | Health Probe Correct Behind A Hostname | Proposed | The health probe reports healthy on a correctly-configured deployment reached by its deployment hostname. | Closes tap#277 |

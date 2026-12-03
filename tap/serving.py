@@ -27,9 +27,11 @@ Spec: `specs/spec-tap-serving.md` — `req-tap-serving-server`, `req-tap-serving
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import sys
+from dataclasses import dataclass
 
 # The configured database aliases, for the connection budget below. A stdlib-only,
 # Django-free leaf like this module — importing it keeps the gunicorn master's pre-Django
@@ -557,3 +559,87 @@ def development_connection_budget() -> int:
     the gunicorn heartbeat mount and the container stop allowance already use.
     """
     return connection_budget(test_lane_workers=TEST_LANE_WORKERS)
+
+
+# ---------------------------------------------------------------------------
+# The trusted proxy: one declaration, read by gunicorn and by Django (tap#503).
+# ---------------------------------------------------------------------------
+
+#: The scheme header a trusted proxy sets, in Django's META form with its secure value:
+#: "HTTP_X_FORWARDED_PROTO,https". Unset: no proxy is trusted.
+TRUSTED_PROXY_HEADER_ENV = "TAP_SECURE_PROXY_SSL_HEADER"
+#: The peers allowed to set it: comma-separated addresses or networks ("172.18.0.0/16").
+#: Required with the header, refused without it. `*` and the any-address networks are
+#: refused: they would let any client claim HTTPS.
+TRUSTED_PROXY_IPS_ENV = "TAP_TRUSTED_PROXY_IPS"
+
+
+class TrustedProxyError(ValueError):
+    """The trusted-proxy declaration is malformed or half-declared."""
+
+
+@dataclass(frozen=True)
+class TrustedProxy:
+    """Who may tell TAP a request arrived over HTTPS, and how (req-tap-serving-proxy-1)."""
+
+    #: Django META form, e.g. "HTTP_X_FORWARDED_PROTO".
+    header: str
+    #: The value that means "secure", e.g. "https".
+    value: str
+    #: The peers whose header is believed.
+    peers: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+
+    @property
+    def wire_header(self) -> str:
+        """The header as sent on the wire and as gunicorn names it: "X-FORWARDED-PROTO"."""
+        return self.header.removeprefix("HTTP_").replace("_", "-").upper()
+
+    def trusts(self, peer: str) -> bool:
+        """Whether ``peer`` (an address string) is one of the declared proxies."""
+        try:
+            address = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        return any(address in network for network in self.peers)
+
+
+def trusted_proxy() -> TrustedProxy | None:
+    """The trusted-proxy declaration, or None when no proxy is trusted.
+
+    TAP-IMPLEMENTS: req-tap-serving-proxy@13a87f554374/cba261c6d13d (derivation) — the one place the trusted proxy is
+        decided; gunicorn's `secure_scheme_headers`/`forwarded_allow_ips` and Django's
+        `SECURE_PROXY_SSL_HEADER` plus its peer check all read this.
+
+    Both halves are declared together or not at all; anything malformed fails closed.
+    """
+    raw_header = os.environ.get(TRUSTED_PROXY_HEADER_ENV, "").strip()
+    raw_ips = os.environ.get(TRUSTED_PROXY_IPS_ENV, "").strip()
+    if not raw_header and not raw_ips:
+        return None
+    if not raw_header:
+        raise TrustedProxyError(f"{TRUSTED_PROXY_IPS_ENV} is set but {TRUSTED_PROXY_HEADER_ENV} is not; declare both")
+    header, _, value = raw_header.partition(",")
+    header, value = header.strip(), value.strip()
+    # Strip FIRST, then reject either side empty: an empty secure value would match a request
+    # carrying an empty forwarded header, so any client could assert HTTPS.
+    if not header or not value:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_HEADER_ENV} must be 'HEADER_NAME,value' with both parts non-empty after "
+            f"trimming (e.g. 'HTTP_X_FORWARDED_PROTO,https'); got {raw_header!r}"
+        )
+    if not raw_ips:
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_HEADER_ENV} is set but {TRUSTED_PROXY_IPS_ENV} is not: name the proxy's addresses, "
+            "or any client could claim HTTPS"
+        )
+    peers = []
+    for part in raw_ips.split(","):
+        part = part.strip()
+        try:
+            network = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            raise TrustedProxyError(f"{TRUSTED_PROXY_IPS_ENV}: {part!r} is not an address or network") from None
+        if network.prefixlen == 0:
+            raise TrustedProxyError(f"{TRUSTED_PROXY_IPS_ENV}: {part!r} trusts every address; name the proxy")
+        peers.append(network)
+    return TrustedProxy(header=header, value=value, peers=tuple(peers))

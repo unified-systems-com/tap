@@ -204,9 +204,16 @@ header_map = "drop"
 #: `forwarder_headers` ONLY when the peer address is in this list (or it is `*`, or the peer
 #: is a unix socket). Requests here arrive from the Docker bridge, not loopback, so no peer
 #: is trusted and a client-supplied `X-Forwarded-Proto` cannot make a plaintext request look
-#: secure. There is no proxy in front of TAP today; when there is, this is one of the values
-#: `req-tap-serving-proxy` requires to be set deliberately, as a reviewed change.
-forwarded_allow_ips = "127.0.0.1,::1"
+#: secure.
+#:
+#: Both values now come from the ONE trusted-proxy declaration (`tap.serving.trusted_proxy()`,
+#: tap#503), the same one Django's `SECURE_PROXY_SSL_HEADER` reads. Undeclared: gunicorn
+#: honours no scheme header at all (gunicorn's default trusts three, from loopback) and keeps
+#: the loopback-only peer list. Declared: exactly the declared header and value, from exactly
+#: the declared peers. A malformed or half declaration refuses to start.
+_proxy = serving.trusted_proxy()
+secure_scheme_headers = {_proxy.wire_header: _proxy.value} if _proxy else {}
+forwarded_allow_ips = ",".join(str(n) for n in _proxy.peers) if _proxy else "127.0.0.1,::1"
 
 #: PROXY protocol, off. gunicorn defaults: `"off"` / loopback. Stated for the same reason:
 #: enabling it makes gunicorn parse a PROXY header from the peer and TRUST the client address
@@ -502,13 +509,10 @@ LIBRARY_DEFAULTS_ACKNOWLEDGED = {
         "reload_engine",
         "reload_extra_files",
     ),
-    # Unreachable while no peer is trusted: `gunicorn/http/message.py` reads these only for a
-    # peer inside `forwarded_allow_ips`, pinned to loopback above. Named here rather than
-    # assigned so the reason travels with them if that pin ever moves.
-    "proxy_unreachable": (
-        "secure_scheme_headers",
-        "forwarder_headers",
-    ),
+    # Unreachable unless a peer is trusted: `gunicorn/http/message.py` reads it only for a peer
+    # inside `forwarded_allow_ips`. TAP sets no forwarded path (SCRIPT_NAME / PATH_INFO), so
+    # the default stays. `secure_scheme_headers` left this group for an assignment (tap#503).
+    "proxy_unreachable": ("forwarder_headers",),
 }
 
 #: Why an acknowledged default is NOT compared by value. Three states, never two: a default
@@ -593,7 +597,6 @@ LIBRARY_DEFAULTS_OBSERVED = {
     "reload_engine": "auto",
     "reload_extra_files": [],
     "reuse_port": False,
-    "secure_scheme_headers": {"X-FORWARDED-PROTOCOL": "ssl", "X-FORWARDED-PROTO": "https", "X-FORWARDED-SSL": "on"},
     "sendfile": None,
     "spew": False,
     "statsd_host": None,

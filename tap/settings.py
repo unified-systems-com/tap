@@ -208,24 +208,19 @@ DEPLOY_POSTURE_ENFORCED = (not DEBUG) or _env_flag("TAP_DEPLOY_POSTURE_ENFORCED"
 # where a proxy you control strips and re-sets it on every request
 # (req-tap-serving-proxy). Format: "HEADER_NAME,value", e.g.
 # "HTTP_X_FORWARDED_PROTO,https".
-_proxy_ssl_header = os.environ.get("TAP_SECURE_PROXY_SSL_HEADER", "").strip()
-SECURE_PROXY_SSL_HEADER: tuple[str, str] | None = None
-if _proxy_ssl_header:
-    _header, _, _value = _proxy_ssl_header.partition(",")
-    _header, _value = _header.strip(), _value.strip()
-    # Strip FIRST, then reject either side empty. The first draft tested `not _value`
-    # before stripping and never checked `_header` at all, so `"HTTP_X_FORWARDED_PROTO, "`
-    # parsed to `(..., "")` and `",https"` to `("", "https")`. The first is the dangerous
-    # one: a request arriving with an empty forwarded header would compare equal to the
-    # configured secure value, so any client could assert HTTPS. A malformed trust
-    # declaration must fail closed — this setting exists to decide who is believed.
-    if not _header or not _value:
-        raise ImproperlyConfigured(
-            "TAP_SECURE_PROXY_SSL_HEADER must be 'HEADER_NAME,value' with both parts "
-            f"non-empty after trimming (e.g. 'HTTP_X_FORWARDED_PROTO,https'); "
-            f"got {_proxy_ssl_header!r}"
-        )
-    SECURE_PROXY_SSL_HEADER = (_header, _value)
+# The header and the peers allowed to send it are ONE declaration (tap.serving.trusted_proxy,
+# tap#503), read here and by gunicorn: TAP_SECURE_PROXY_SSL_HEADER plus TAP_TRUSTED_PROXY_IPS.
+# Django believes the header from any peer once this is set, so
+# tap.proxy_trust.UntrustedForwardedHeaderMiddleware drops it from undeclared peers first.
+from tap.serving import TrustedProxyError, trusted_proxy  # noqa: E402
+
+try:
+    TAP_TRUSTED_PROXY = trusted_proxy()
+except TrustedProxyError as exc:
+    raise ImproperlyConfigured(str(exc)) from None
+SECURE_PROXY_SSL_HEADER: tuple[str, str] | None = (
+    (TAP_TRUSTED_PROXY.header, TAP_TRUSTED_PROXY.value) if TAP_TRUSTED_PROXY else None
+)
 
 # =============================================================================
 # Serving Profile
@@ -508,6 +503,9 @@ from tap.secret_masker import install_excepthooks  # noqa: E402
 install_excepthooks()
 
 MIDDLEWARE = [
+    # First: drop a forwarded scheme header that did not come from the declared proxy, before
+    # anything reads request.is_secure() (req-tap-serving-proxy-1, tap#503).
+    "tap.proxy_trust.UntrustedForwardedHeaderMiddleware",
     # Development-only: no-store on page responses so reloads pick up edits.
     # Outermost so it has the final say on Cache-Control; inert in the production
     # serving profile. Static is WhiteNoise's job below, not this one.

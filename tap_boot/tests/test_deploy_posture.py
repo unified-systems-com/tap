@@ -318,7 +318,8 @@ class TestTheTrustedProxyDeclarationFailsClosed:
 
         import tap.settings as tap_settings
 
-        with mock.patch.dict(os.environ, {"TAP_SECURE_PROXY_SSL_HEADER": value}):
+        env = {"TAP_SECURE_PROXY_SSL_HEADER": value, "TAP_TRUSTED_PROXY_IPS": "172.18.0.0/16" if value else ""}
+        with mock.patch.dict(os.environ, env):
             return importlib.reload(tap_settings)
 
     @pytest.mark.parametrize(
