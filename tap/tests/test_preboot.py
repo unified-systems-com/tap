@@ -740,10 +740,16 @@ class _Dist:
         self.version = version
 
 
-def _plugin_src(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requires: str | None, venv: list[_Dist]) -> Path:
+def _plugin_src(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requires: str | None,
+    venv: list[_Dist],
+    backend: str = "hatchling.build",
+) -> Path:
     if requires is not None:
         (tmp_path / "pyproject.toml").write_text(
-            f'[project]\nname = "widget-tap"\n[build-system]\nrequires = {requires}\n'
+            f'[project]\nname = "widget-tap"\n[build-system]\nrequires = {requires}\nbuild-backend = "{backend}"\n'
         )
     monkeypatch.setattr(importlib.metadata, "distributions", lambda path=None: iter(venv))
     monkeypatch.setattr(preboot, "_venv_site_packages", lambda: [])
@@ -782,6 +788,28 @@ def test_a_plugin_whose_backend_the_venv_does_not_satisfy_keeps_isolation(
         assert preboot._build_isolation_args(src, "widget") == []
 
     assert "builds in isolation (needs the package index)" in caplog.text
+
+
+def test_a_backend_other_than_hatchling_keeps_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hook-time build requirements are known for hatchling only; setuptools may ask for more."""
+    src = _plugin_src(tmp_path, monkeypatch, '["hatchling"]', _BACKENDS, backend="setuptools.build_meta")
+
+    assert preboot._build_isolation_args(src, "widget") == []
+
+
+def test_the_isolation_log_never_carries_the_raw_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A direct URL can carry credentials; the log names the package only."""
+    src = _plugin_src(
+        tmp_path, monkeypatch, '["hatchling @ https://user:s3cret@example.invalid/hatchling.whl"]', _BACKENDS
+    )
+
+    with caplog.at_level(logging.INFO, logger="tap.preboot"):
+        assert preboot._build_isolation_args(src, "widget") == []
+
+    assert "does not satisfy hatchling" in caplog.text
+    assert "s3cret" not in caplog.text and "example.invalid" not in caplog.text
 
 
 def test_a_requirement_whose_marker_does_not_apply_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -870,11 +898,21 @@ def test_an_offline_failure_that_is_not_a_cache_miss_is_not_retried(
         _install_with(monkeypatch, tmp_path, [_Result(1, "Failed to build `w` with hatchling")])
 
 
-def test_a_wheelhouse_install_gets_one_attempt_and_no_offline_flag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_wheelhouse_install_gets_one_offline_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Air-gapped by design: --offline as well as --no-index, and no online retry on any failure."""
     monkeypatch.setattr(preboot, "_verify_wheelhouse_digest", lambda entry: None)
     monkeypatch.setattr(preboot, "_uv_install_args", lambda entry: [*UV_PIP_PREFIX, "--no-index", "w==1"])
+    ran: list[list[str]] = []
+    monkeypatch.setattr(preboot, "_secrets_root", lambda: tmp_path / "absent")
+    monkeypatch.setattr(preboot, "_is_satisfied", lambda entry: False)
+
+    def _run(args: list[str], cred: object) -> _Result:
+        ran.append(args)
+        return _Result(1, "network was disabled")
+
+    monkeypatch.setattr(preboot, "_run_install", _run)
 
     with pytest.raises(preboot.PrebootError):
-        _install_with(monkeypatch, tmp_path, [_Result(1, "network was disabled")], {"type": "wheelhouse"})
+        preboot._install_plugins([{"slug": "w", "enabled": True, "source": {"type": "wheelhouse"}}], "p")
+
+    assert len(ran) == 1 and ran[0][:4] == ["uv", "pip", "install", "--offline"] and "--no-index" in ran[0]

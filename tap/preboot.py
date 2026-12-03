@@ -542,6 +542,10 @@ def _uv_install_args(entry: dict[str, Any]) -> list[str]:
 # A PEP 508 distribution name, so the one handed to uv as an argument is a name and nothing else.
 _DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 
+# The one build backend whose hook-time build requirements are known and locked (see
+# _build_isolation_args); any other keeps an isolated build.
+_VERIFIED_BACKEND = "hatchling.build"
+
 # What uv prints when --offline is the only reason an install failed: a registry package or a git
 # commit it has not cached. Any other failure (a build error, a bad requirement) is not retried.
 _CACHE_MISS = re.compile(r"network (?:connectivity )?(?:was|is) disabled|not found in the cache")
@@ -553,23 +557,35 @@ def _offline(args: list[str]) -> list[str]:
 
 
 def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
-    """``--no-build-isolation-package <the plugin>`` when the venv holds its build requirements.
+    """``--no-build-isolation-package <the plugin>`` when the venv can build it without the index.
 
     The boot sync is exact, so pre-boot reinstalls every editable and path plugin on every boot
     (Issue# 1551 - tap). In an isolated build uv resolves the build backend from the package
     index each time, so a restart needed the network. Building in the venv instead uses the
     backend the lock already put there (hatchling, hatch-vcs and editables, in the ``dev``
     group), and the install needs no network. The flag names the plugin's own distribution, so
-    a source distribution among its dependencies still builds in isolation with its own
-    backend. A source whose ``[build-system] requires`` the venv does not satisfy (another
-    backend, a version outside the locked one, extras, a direct URL whose provenance the venv
-    cannot show, no table at all) or whose ``[project] name`` is missing keeps isolation, and
-    the log says that install needs the index.
+    a source distribution among its dependencies still builds in isolation with its own backend.
+
+    Only the backend verified for this, ``hatchling.build`` (the org's plugin convention), opts
+    out: a backend can ask for more build requirements from its hooks than ``[build-system]
+    requires`` lists, and those are known here for hatchling alone (``editables``, locked). Any
+    other backend, an unmet or direct-URL requirement, extras, or a missing ``[project] name``
+    keeps isolation, and the log names why by package name only, never the raw requirement,
+    which could carry a URL with credentials in it.
     """
     import tomllib
 
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.utils import canonicalize_name
+
+    def _isolated(why: str) -> list[str]:
+        # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
+        logger.info(
+            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): %s",
+            _one_log_line(slug),
+            _one_log_line(why),
+        )  # NOSONAR (S5145)
+        return []
 
     try:
         with open(src_dir / "pyproject.toml", "rb") as fh:
@@ -577,15 +593,15 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
     except OSError, tomllib.TOMLDecodeError:
         pyproject = {}
     build_system, project = pyproject.get("build-system"), pyproject.get("project")
-    requires = build_system.get("requires") if isinstance(build_system, dict) else None
+    build_system = build_system if isinstance(build_system, dict) else {}
+    requires, backend = build_system.get("requires"), build_system.get("build-backend")
     name = project.get("name") if isinstance(project, dict) else None
-    if not isinstance(requires, list) or not requires or not isinstance(name, str) or not _DIST_NAME.match(name):
-        # NOSONAR (S5145) — `_one_log_line` replaces every control character in the slug.
-        logger.info(
-            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): no build-system requires or project name",
-            _one_log_line(slug),
-        )  # NOSONAR (S5145)
-        return []
+    if not isinstance(name, str) or not _DIST_NAME.match(name):
+        return _isolated("no usable [project] name")
+    if backend != _VERIFIED_BACKEND:
+        return _isolated("its build backend is not hatchling.build")
+    if not isinstance(requires, list) or not requires:
+        return _isolated("no build-system requires")
     installed = {
         canonicalize_name(d.metadata["Name"]): d.version
         for d in importlib.metadata.distributions(path=_venv_site_packages())
@@ -598,21 +614,15 @@ def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
         except InvalidRequirement:
             req = None
         if req is None:
-            unmet.append(str(raw))
+            unmet.append("an unparsable requirement")
             continue
         if req.marker is not None and not req.marker.evaluate():
             continue
         version = installed.get(canonicalize_name(req.name))
         if req.url or req.extras or version is None or not req.specifier.contains(version, prereleases=True):
-            unmet.append(raw)
+            unmet.append(canonicalize_name(req.name))
     if unmet:
-        # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
-        logger.info(
-            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): the venv does not satisfy %s",
-            _one_log_line(slug),
-            _one_log_line(", ".join(unmet)),
-        )  # NOSONAR (S5145)
-        return []
+        return _isolated("the venv does not satisfy " + ", ".join(unmet))
     return ["--no-build-isolation-package", name]
 
 
@@ -866,7 +876,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/1fc1323f74b9 (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/c075189c055f (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -911,9 +921,10 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             _verify_wheelhouse_digest(entry)
         args = _uv_install_args(entry)
         logger.info("[a83c] pre-boot install: '%s' via %s", slug, " ".join(args))
-        # A wheelhouse install is already --no-index and air-gapped by design; it gets one attempt.
+        # A wheelhouse install is air-gapped by design: one attempt, --offline as well as
+        # --no-index, so not even a direct URL in a wheel's metadata can be fetched.
         offline_first = entry.get("source", {}).get("type") != "wheelhouse"
-        result = _run_install(_offline(args) if offline_first else args, cred)
+        result = _run_install(_offline(args), cred)
         if offline_first and result.returncode != 0 and _CACHE_MISS.search(result.stderr):
             # Cache-first, then the network: the exact boot sync removed this plugin and its own
             # dependencies, and a reinstall that reads only the uv cache survives a restart with

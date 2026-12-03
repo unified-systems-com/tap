@@ -312,7 +312,9 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     # declares, a removed plugin's dependencies, a hand install) is uninstalled here, before the
     # first venv Python starts below, so the .pth startup hooks it installed never run. That covers
     # the files a distribution's install record lists; a file dropped into site-packages outside
-    # any distribution is not uv's to remove, and the venv is reset whenever the image changes. An --inexact sync let them run at the FIPS check,
+    # any distribution is not uv's to remove, and the venv is reset whenever the image changes.
+    # One gap remains: when uv's cached interpreter info is cold, uv itself starts the venv Python
+    # to query it before uninstalling anything, and site runs the .pth hooks then (Issue# 1573 - tap). An --inexact sync let them run at the FIPS check,
     # ahead of pre-boot (Issue# 1551 - tap). The cost is that pre-boot reinstalls the declared
     # plugins on every boot; it does that from the uv cache, with no network (see
     # tap/preboot.py _build_isolation_args). A failure that was name resolution says so
