@@ -4,5 +4,12 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 12 |
+| mapped | 1 |
+| unbuilt | 11 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-plugin-depres-sources` | Partially Implemented | Implemented | `resolve_sourced_data` | — |

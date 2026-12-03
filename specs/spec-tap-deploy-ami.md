@@ -88,7 +88,9 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
 | req-tap-ami-shape | [One Box, One Installation](#one-box-one-installation) | Proposed | AL2023 minimal + container engine + host tools + TAP images by digest; data on its own EBS volume |
-| req-tap-ami-image-only | [The Image Is The Only TAP Artifact](#the-image-is-the-only-tap-artifact) | Proposed | No host install of TAP; the AMI never carries a second copy |
+| req-tap-ami-image-only | [The Image Is The Only TAP Artifact](#the-image-is-the-only-tap-artifact) | Proposed | No host install of TAP; base images by digest; plugins come from the customer's record at boot |
+| req-tap-ami-boot-record | [Booting A Customer Record](#booting-a-customer-record) | Proposed | The box boots a customer's own boot record, fetched by the host, pinned by sha256, bind-mounted as the boot profile; not hermetic |
+| req-tap-ami-secrets | [Secrets From Secrets Manager, In Memory Only](#secrets-from-secrets-manager-in-memory-only) | Proposed | The record's `secrets` section points at Secrets Manager; values live only in TAP's memory; a scoped container-credentials endpoint |
 | req-tap-ami-runtime | [The Production Runtime](#the-production-runtime) | Proposed | A production definition of the reference compose under one systemd unit; digest-only, no build, no dev volumes, durable Postgres |
 | req-tap-ami-declaration | [The Box Declaration](#the-box-declaration) | Proposed | One JSON document, JSON-Schema-validated, every choice explicit; the box refuses to serve without it |
 | req-tap-ami-data-volume | [The Data Volume](#the-data-volume) | Proposed | Fixed layout on a separate encrypted EBS volume; refuse to start on the root volume |
@@ -175,20 +177,30 @@ RID: `req-tap-ami-image-only`
 
 Status: `Proposed`
 
-TAP code runs on the box only inside the published images: the release's product image (`tap-web`
-plus the record's plugins), `tap-db`, and the TLS edge image if
-[`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx) settles on one. The AMI build never runs `pip`, `uv` or a
+TAP code runs on the box only inside containers: the release's app image (`tap-web` by digest, with
+the one layer [`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only) adds), `tap-db`,
+`tap-nginx` ([`req-tap-ami-tls-edge`](#the-tls-edge-tap-nginx)), and the plugins the customer's boot
+record installs into the app container at boot
+([`req-tap-ami-boot-record`](#booting-a-customer-record)). The AMI build never runs `pip`, `uv` or a
 plugin install on the host, and the host has no Python environment holding TAP.
 
-Three properties ride on this, and a host install would lose each one:
+**The box is not hermetic (ruled 2026-12-02).** A customer arrives with their own boot record, which
+they may write with an assistant's help, and the box boots it, pulling its plugins from the internet
+at their pinned commits. A baked product image with every plugin inside, and the strict-egress mode
+that depends on it, are a later road for buyers who need them, not the default.
+
+Three properties ride on running TAP only in containers, and a host install would lose each one:
 
 1. **The FIPS boundary.** The images run crypto through the pinned OpenSSL FIPS provider with
    system-wide activation, and `tap.fips` refuses to start unless the declared mode is the enforced
    one (`Dockerfile` header, `docker/activate-fips-system-wide.sh`, `req-fips-pedantic-install`).
 2. **The verified-digest chain.** Every image is attested by its build workflow and scanned
    (`publish-images.yml`, `trivy-nightly.yml`, `req-tap-bake-attest`).
-3. **The baked plugins.** The product image's install manifest ties each plugin to its commit and
-   wheel digest, and pre-boot checks every file against it (`req-tap-bake-product-image-3`).
+3. **Pinned plugins, checked at boot.** Pre-boot installs each plugin at the 40-hex commit its record
+   entry names, so a re-pointed tag cannot change what boots
+   ([`req-boot-bootstrap-install-commit-pin`](spec-tap-boot-bootstrap.md)), and the crypto-BOM gate
+   runs over everything installed before TAP serves (`tap/crypto_bom.py`). A baked product image's
+   install manifest (`req-tap-bake-product-image-3`) is the stronger form, on the later road.
 
 Running containers costs little on one host. The measurable cost is the bridge network's NAT on the
 request path. Whether host networking removes enough of it to be worth binding Postgres and gunicorn
@@ -201,6 +213,103 @@ measurement, not assumed.
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-image-only-1 | No Host TAP | Proposed | The AMI's file system contains no TAP or plugin Python distribution outside the container engine's image store. | A scan of the built AMI |
 | req-tap-ami-image-only-2 | Digest Or Refuse | Proposed | The runtime refuses to start a TAP container referenced by tag only; every image reference on the box is `name@sha256:…`. | |
+
+### Booting A Customer Record
+----
+RID: `req-tap-ami-boot-record`
+
+Status: `Proposed`
+
+The box boots one boot record ([`spec-tap-boot-v0.md`](spec-tap-boot-v0.md)) that the customer
+provides: plugins, auth, population and the secrets it needs, in TAP's own validated format. For the
+first pass the customer writes a full record. Layered overlays on a product record are deferred.
+
+The declaration's `boot_record` field names where the record lives and its sha256, both required:
+
+- a git pointer, `git+https://<host>/<repo>@<rev>#<record>`, resolved by the built stage-0 fetcher
+  (`tap/boot_pointer.py`), which runs inside the app image on the host
+  (`docker run --rm <app image digest> python -m tap.boot_pointer …`), so nothing is installed on
+  the host; or
+- an S3 object in the customer's bucket, fetched with the AWS CLI already on the AMI.
+
+The host step runs before the stack starts. It fetches the record, compares its canonical sha256
+(`tap/boot_records.py`) with the declared one and refuses on a mismatch, keeps the verified copy at
+`box/boot/<id>.boot.json` on the data volume, and the runtime definition bind-mounts it read-only at
+`/app/boot/<id>.boot.json` with `TAP_BOOT_PROFILE=<id>`. That is the staging `spawn-session --boot-file`
+and `--from` already do. Every later start uses the kept copy and re-checks its digest. A new record is a
+declaration change, applied only through `TAP-ApplyDeclaration`, never picked up at start.
+`TAP_BOOT_FROM` ([`req-boot-bootstrap-command`](spec-tap-boot-bootstrap.md)) is not used on the box;
+it remains the road for hosts without this machinery.
+
+Pre-boot installs the record's plugins at their pinned commits into the app container's one writable
+venv path ([`req-tap-ami-runtime`](#the-production-runtime)), resolving any private-repo credential
+from the record's `secrets` section first ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+The record's plugin sources (the git hosts and the package index) are egress the box needs
+([`req-tap-ami-network`](#ingress-egress-and-strict-egress)).
+
+A record may be public. It holds no secret value: its `secrets` section carries pointers only, and the
+credential-pattern scanner runs over the record before the stack starts.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ami-boot-record-1 | Digest Or Refuse | Proposed | A fetched record whose sha256 differs from the declaration's is refused before any container starts, naming both digests. | |
+| req-tap-ami-boot-record-2 | Re-Checked At Every Start | Proposed | Altering the kept copy on the data volume makes the next start refuse, naming the mismatch. | |
+| req-tap-ami-boot-record-3 | Changed Only By Apply | Proposed | Pointing the declaration parameter at a new record, then rebooting, leaves the box on the old record and reporting the new one as pending until `TAP-ApplyDeclaration` runs. | Same rule as `req-tap-ami-declaration-6` |
+| req-tap-ami-boot-record-4 | Pinned Plugins Boot | Proposed | A record whose install entries pin commits boots with exactly those commits installed, and the crypto-BOM gate passes before TAP serves. | |
+| req-tap-ami-boot-record-5 | No Value In The Record | Proposed | A record containing a value the credential-pattern scanner flags is refused before any container starts. | |
+
+### Secrets From Secrets Manager, In Memory Only
+----
+RID: `req-tap-ami-secrets`
+
+Status: `Proposed`
+
+Every credential the box needs is named in the record's `secrets` section, which grows out of
+`required_secrets` (tap#1498). An entry carries scope, key, kind and a least-privilege note, plus
+`source` (`aws_secrets_manager`, or `disk` on other hosts) and `secret_id`, a Secrets Manager **name**,
+never an ARN, so a record works in any account and region and publishes no account id. The section
+covers collector and emitter credentials, install credentials for private plugin repos
+(`tap_plugins.source`), and auth providers' client credentials (`tap_auth`). Non-secret auth
+configuration (issuer, domains, `initial_admins`) stays plain in the record's `auth` section.
+
+**No value is written anywhere (ruled 2026-12-02).** At each start the host writes **pointer**
+envelopes generated from the section into `/run/tap-secrets`: `data` empty, `metadata.source` and
+`metadata.source_ref` naming the secret. They hold nothing secret, and they are regenerated every start,
+never kept on the data volume. TAP resolves each value in its own memory through the secret-source seam
+(`tap/secret_sources.py`, `tap/runtime_secrets.py`, [`req-tap-plugin-depres-sources`](spec-tap-plugin-dependency-resolution.md)).
+Every secret consumer, CARES's startup loader and pre-boot's install-credential path included, resolves
+sourced values this way rather than reading `data` from the file; the build audits each one.
+
+**The provider lives only in the AMI's image.** `aws-secrets-source` (`tap-build-dependencies`,
+allow-listed by name in core) is baked into the release's app image, a thin layer `FROM tap-web@<digest>`
+built and attested like the other images. It is never added to `tap-web` itself, so core ships no cloud
+SDK (ruled 2026-12-02).
+
+**The container gets a scoped identity, not the instance's.** A host service serves the app containers
+short-lived credentials through the SDKs' standard container-credential provider
+(`AWS_CONTAINER_CREDENTIALS_FULL_URI` and an authorization token), the mechanism ECS task roles and EKS
+Pod Identity use. The credentials are for the app secrets role ([`req-tap-ami-iam`](#narrow-roles)),
+which may only call `secretsmanager:GetSecretValue` on the declared prefix. `imds.containers` stays
+`denied` ([`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared)), so no container holds the instance
+role, and a compromised plugin can read only what TAP itself could, never write a backup, read the
+declaration or mint the first-admin secret.
+
+The declaration's `secrets.prefix` names the Secrets Manager prefix (for example `tap/acme/`). A record
+whose `secret_id` falls outside it is refused before the stack starts. A rotated value takes effect at the
+next restart, with no record change; pointing an entry at a different secret is a new record.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ami-secrets-1 | No Value On Any Filesystem | Proposed | With a known secret value stored in Secrets Manager and in use, a scan of the root volume, the data volume and every container's filesystem finds no copy of it. | Swap off, as EC2 instances ship |
+| req-tap-ami-secrets-2 | Prefix Enforced | Proposed | A record whose `secret_id` lies outside the declared prefix is refused before any container starts; the app secrets role is denied `GetSecretValue` outside it. | Policy simulator |
+| req-tap-ami-secrets-3 | Scoped Role Only | Proposed | From inside `web`, the only AWS identity available is the app secrets role, which can call nothing but `GetSecretValue` on the prefix; an IMDS token request fails. | |
+| req-tap-ami-secrets-4 | Rotation At Restart | Proposed | After a secret's value changes in Secrets Manager, the next restart uses the new value with no record change. | |
+| req-tap-ami-secrets-5 | Every Consumer In Memory | Proposed | Each secret consumer resolves a sourced value through the seam; a pointer envelope with empty `data` works for collectors, emitters, auth providers and install credentials. | The consumer audit |
+| req-tap-ami-secrets-6 | Provider Only In The AMI Image | Proposed | The `tap-web` image contains no `aws-secrets-source` distribution; the release's app image contains exactly the pinned one. | |
 
 ### The Production Runtime
 ----
@@ -228,7 +337,7 @@ named ways and no others:
 | Port published on loopback for a laptop | gunicorn reachable only from the TLS edge; Postgres published nowhere |
 | Named volumes in the engine's store | Bind mounts into the data volume's fixed layout ([`req-tap-ami-data-volume`](#the-data-volume)) |
 | No restart policy | Restart on failure for every service, and the whole stack under one systemd unit ordered after the data volume's mount and the engine |
-| Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`); `/run/tap-gunicorn` stays a tmpfs as it is today |
+| Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`): `/run/tap-gunicorn` stays a tmpfs as it is today, and one venv path holds the plugins the record installs at boot ([`req-tap-ami-boot-record`](#booting-a-customer-record)) |
 | No logging section | The declared log driver ([`req-tap-ami-logs`](#structured-logs-leave-the-box)) |
 | `max_connections=150`, `max_locks_per_transaction=512` as literals | `max_connections` derived on the box; no lock-table override after `tap#1348` ([`req-tap-ami-postgres`](#postgres-on-the-box)) |
 
@@ -334,6 +443,8 @@ requires every field below, and none has a default:
 | Field | What it decides | Requirement |
 | --- | --- | --- |
 | `release` | The release manifest digest the box runs | [`req-tap-ami-release`](#one-release-one-manifest) |
+| `boot_record` | Where the customer's boot record lives (git pointer or S3 object) and its sha256 | [`req-tap-ami-boot-record`](#booting-a-customer-record) |
+| `secrets` | The Secrets Manager prefix every `secret_id` must sit under | [`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only) |
 | `hostname` | The hostname users reach, which also fixes the passkey relying-party ID | [`req-tap-ami-tls`](#tls-modes) |
 | `tls` | The TLS mode and its parameters | [`req-tap-ami-tls`](#tls-modes) |
 | `logs` | The log driver and destination | [`req-tap-ami-logs`](#structured-logs-leave-the-box) |
@@ -382,13 +493,13 @@ The data volume is a separate EBS volume, encrypted with the installation's KMS 
 | --- | --- | --- |
 | `postgres/` | The Postgres data directory | `tap-db` `PGDATA` |
 | `installation/` | The initializer's state store: identity, progress, minted secrets | `TAP_INSTALLATION_DIR` ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)) |
-| `secrets/` | Secret envelopes | `TAP_SECRETS_ROOT` (default `/run/tap-secrets`, `tap/settings.py:330`) |
+| (none) | Secret envelopes are not kept here: pointer envelopes are regenerated at every start into `/run/tap-secrets`, and values never leave TAP's memory ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)) | `TAP_SECRETS_ROOT` (`/run/tap-secrets`, `tap/settings.py:330`) |
 | `files/` | The file store | `TAP_FILES_ROOT` ([`spec-tap-file-store.md`](spec-tap-file-store.md)) |
 | `plugin-data/` | Plugin data directories | `TAP_PLUGIN_DATA_ROOT` |
 | `logs/` | File logs and boot run records | `/app/logs` |
 | `tls/` | Certificates, keys and ACME account state | the TLS edge |
 | `staging/` | Dumps and support bundles waiting to upload | host tools only |
-| `box/` | The declaration copy, the running release, the update journal | host tools only |
+| `box/` | The declaration copy, the verified boot record (`box/boot/`), the running release, the update journal | host tools; `box/boot/<id>.boot.json` bind-mounted read-only into the app containers |
 
 The engine's image store stays on the root volume. Images are replaceable from the release, and
 keeping them off the data volume keeps its snapshots to the installation's own state.
@@ -422,17 +533,20 @@ First boot runs in this order, each step recorded in the update journal on the d
 1. **Validate the declaration.** Undeclared or invalid: stop here.
 2. **Prepare the data volume.** Format it only when it carries no filesystem at all; a volume with a
    filesystem but no TAP layout is refused, never formatted.
-3. **Generate the bootstrap database password** from the kernel's CSPRNG into a root-only file on the
+3. **Fetch and verify the boot record**, keep it in `box/boot/`, and write the pointer envelopes its
+   `secrets` section names; start the container-credentials service
+   ([`req-tap-ami-boot-record`](#booting-a-customer-record), [`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+4. **Generate the bootstrap database password** from the kernel's CSPRNG into a root-only file on the
    data volume. The reference compose's constant `bootstrap-replaced-at-first-start` never appears on
    the box. The initializer re-keys the database away from it on its first run, as it does today
    (`req-tap-bake-installation-identity-1`), and the file is then emptied.
-4. **Obtain the TLS certificate** for the declared mode ([`req-tap-ami-tls`](#tls-modes)). The box
+5. **Obtain the TLS certificate** for the declared mode ([`req-tap-ami-tls`](#tls-modes)). The box
    does not serve TAP over plain HTTP while it waits.
-5. **Start the stack.** The `web` container's start runs the initializer
+6. **Start the stack.** Pre-boot installs the record's plugins, then the `web` container's start runs the initializer
    (`python -m tap.initialize run`, `docker/entrypoint.sh`), which activates the installation: a new
    grid id, `SECRET_KEY` and role passwords, each minted from `secrets` and written to
    `installation/` (`tap/initialize.py`). Boot then runs under the installation lock.
-6. **Hold the first-admin link** for [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log).
+7. **Hold the first-admin link** for [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log).
 
 The instance id is never the trigger for minting. A replacement instance given the same data volume
 finds an activated installation and mints nothing
@@ -572,7 +686,7 @@ RID: `req-tap-ami-iam`
 
 Status: `Proposed`
 
-The template creates seven principals, in six rows below (the restore-test row is two instance profiles), each scoped by the box's tags and its installation's resources:
+The template creates eight principals, in seven rows below (the restore-test row is two instance profiles), each scoped by the box's tags and its installation's resources:
 
 | Principal | Holds | Never holds |
 | --- | --- | --- |
@@ -580,6 +694,7 @@ The template creates seven principals, in six rows below (the restore-test row i
 | **Automation role** | Run by SSM Automation for updates, snapshots and restore tests: `ec2:CreateSnapshot` and AMI/volume operations on resources tagged with this installation, `ssm:SendCommand` on the TAP documents, put and get on the backup bucket's `journal/` prefix | Interactive access |
 | **Operator role** | `ssm:SendCommand` on the TAP documents that do not update software (every row of the allow-list except `TAP-Update`, `TAP-UpdateDatabase` and `TAP-OSUpgrade`); `ssm:StartAutomationExecution` on the update, replacement and restore-test runbooks, with `iam:PassRole` on the automation role only; read logs, metrics and backup state; read the `first-admin-link` secret | `ssm:SendCommand` on the three update documents, Session Manager, IAM and KMS policy changes |
 | **Break-glass role** | Start a Session Manager shell, which carries `sudo`; assumed only through a separate, logged path the customer controls (for example MFA and a ticket) | Anything else; it is not used for routine operation |
+| **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write, the declaration parameter and the `first-admin-link` secret |
 | **Restore-test profiles** | Two instance profiles, one per restore-test instance ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule)). The scratch box's: SSM core and get on the release bundle the run names, and no CloudWatch Logs write. The archive sandbox's: SSM core and get on the one archive object and `.digest` the run names. Each: `kms:Decrypt` on the installation's key through S3 only, for those reads | Any write to the backup bucket (Layer 2 prefixes, `journal/`, the restore-test records); the production declaration parameter; any Secrets Manager secret |
 | **Agent role** | Read logs, metrics, alarms, backup and restore-test results, parameter versions, `secretsmanager:DescribeSecret` | `GetSecretValue`, `SendCommand` on documents that change state, Session Manager ([`req-tap-ami-agent`](#agent-operation)) |
 
@@ -625,8 +740,9 @@ Whether TAP's containers may do that is a declared choice, `imds.containers`, an
 the instance's hop limit from it:
 
 - `denied`: hop limit 1. Only host processes (the SSM agent, the CloudWatch agent, the container
-  engine's `awslogs` driver, the host tools) hold AWS credentials. TAP inside `web` holds none, so a
-  secret routed to AWS Secrets Manager must be materialized by a host tool, and a plugin that needs
+  engine's `awslogs` driver, the host tools) hold the instance's credentials. TAP inside `web` reads its
+  secrets with the scoped app secrets role from the container-credentials service
+  ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), and a plugin that needs other
   AWS credentials cannot get them from the instance.
 - `allowed`: hop limit 2. Processes in `web` act as the instance profile. This is what the
   allow-listed `aws-secrets-source` distribution's ambient authentication expects
@@ -691,7 +807,9 @@ address range of users.
 **Egress.** Every outbound destination has a declared reason. The box's own needs are fixed: the SSM,
 EC2 messages, SSM messages, CloudWatch Logs, CloudWatch, KMS, S3, STS and Secrets Manager endpoints
 (Secrets Manager for the first-admin link and any secret routed there), the AL2023
-package repositories (or a mirror) for OS updates, and, by TLS mode, the ACME directory or ACM. TAP's
+package repositories (or a mirror) for OS updates, by TLS mode the ACME directory or ACM, and the boot
+record's sources: the git hosts and package index its plugins install from at boot
+([`req-tap-ami-boot-record`](#booting-a-customer-record)). TAP's
 needs are its plugins': a collector reaches the systems it collects from. Core ships no transports, so
 egress is a property of the record's plugins, and each plugin declares its outbound destinations
 (hosts, or a pattern with a reason) in its manifest. The release manifest
@@ -699,7 +817,9 @@ egress is a property of the record's plugins, and each plugin declares its outbo
 print it, because Marketplace requires external connections to be disclosed.
 
 **Strict egress** (`egress.mode: strict`) is the mode for a buyer whose boundary forbids open outbound
-traffic. The template then creates VPC interface endpoints for each AWS service the box uses, an S3
+traffic. It belongs to the later baked-product-image road: a box booting a customer record pulls that
+record's plugins from the internet ([`req-tap-ami-boot-record`](#booting-a-customer-record)), which strict
+egress forbids. The template then creates VPC interface endpoints for each AWS service the box uses, an S3
 gateway endpoint, no NAT route, and a security group whose egress rules list only those endpoints and
 the plugin destinations the customer approves. TAP updates in this mode arrive as a `bundle` the
 customer stages in their own S3 bucket, reached through the gateway endpoint
@@ -1289,8 +1409,11 @@ each plugin from its own repository, pinned in the boot record by tag and 40-hex
 ([`req-boot-install-section`](spec-tap-boot-v0.md)). A **product release** joins them into one set of
 artifacts:
 
-- one product image digest per architecture, baked `FROM tap-web@digest` with the record's plugins
-  ([`req-tap-bake-product-image`](spec-tap-baked-instance.md#the-product-image));
+- one app image digest per architecture: `tap-web@digest` plus `aws-secrets-source`
+  ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)); the record's plugins arrive
+  at boot. A product image baked with the plugins
+  ([`req-tap-bake-product-image`](spec-tap-baked-instance.md#the-product-image)) is the later road for
+  strict egress;
 - the `tap-db` digest the release was tested with, and the range of `tap-db` images it supports: one
   Postgres major and an oldest `tap-db` release, because `db` is updated on its own
   ([`req-tap-ami-db-update`](#updating-the-database-container));
@@ -1947,7 +2070,7 @@ the box that would contradict a row is a change to this requirement.
 | Phase | Delivers | Requirements |
 | --- | --- | --- |
 | 0 | Settle the two facts everything rests on: an SSH-less AMI passes "Test this version" (D1), and the GovCloud listing's delivery and pricing options | `-access`, `-marketplace` |
-| 1 | A box from a hand-built AMI: runtime, declaration, data volume, first boot, first admin through SSM, one TLS mode, JSON logs, health metrics | `-shape`, `-image-only`, `-runtime`, `-declaration`, `-data-volume`, `-first-boot`, `-first-admin`, `-access`, `-iam`, `-imds`, `-kms`, `-tls`, `-tls-edge`, `-logs`, `-health-metrics` |
+| 1 | A box from a hand-built AMI: runtime, declaration, data volume, first boot, first admin through SSM, one TLS mode, JSON logs, health metrics | `-shape`, `-image-only`, `-boot-record`, `-secrets`, `-runtime`, `-declaration`, `-data-volume`, `-first-boot`, `-first-admin`, `-access`, `-iam`, `-imds`, `-kms`, `-tls`, `-tls-edge`, `-logs`, `-health-metrics` |
 | 2 | Recoverable: both backup layers, retention and copies, the restore-test runbook | `-backup`, `-backup-retention`, `-restore-test`, `-failure-model` |
 | 3 | Updatable: release manifest, in-place `web` update and rollback, `db` update, OS updates, replacement, Postgres major | `-release`, `-app-update`, `-db-update`, `-os-update`, `-replacement`, `-pg-major` |
 | 4 | Listable: the AMI pipeline, all TLS modes, strict egress, FIPS variant, support bundle, boundary document, cost tables, agent skill | the rest |

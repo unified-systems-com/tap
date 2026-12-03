@@ -209,6 +209,10 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@86d47219fab7/e5b498648740 (derivation) — the one stage-0
+        fetch: the git arm pulls only the record out of the artifact without installing it, and the
+        local-path arm returns the file as-is; every pointer resolution routes through here.
+
     The git arm does a blobless/no-checkout/depth-1 clone into a throwaway tempdir under
     ``out_dir``, pulls only the one record blob, verifies it against the artifact's declared
     ``[[boot.records]]`` sha256, writes ``<out_dir>/<record>.boot.json``, and discards the clone.
