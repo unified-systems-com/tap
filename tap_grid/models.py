@@ -2649,6 +2649,9 @@ class NaturalKeyRecipe(models.Model):
 
     entity_type = models.CharField(max_length=255, unique=True)
     fingerprint = models.CharField(max_length=64)
+    # When this fingerprint was recorded, which is when the recipe last changed (or was first seen).
+    # A later sync that finds the same fingerprint leaves it alone, even one that repaired stale
+    # keys: it is not "when a sync last ran". Nothing reads it; it is for an operator's eyes.
     synced_at = models.DateTimeField(auto_now=True)
 
     class Meta:

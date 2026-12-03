@@ -108,10 +108,26 @@ class TestIdentityIsRecordedWhenTheBatchOpens:
         assert not Batch.all_objects.filter(entity_id=batch_id).exists()
 
     @RECORDED
-    def test_a_batch_opened_before_identities_were_recorded_holds_none_of_them(self) -> None:
-        assert Batch._meta.get_field("write_identity").null is True
+    def test_no_payload_can_set_it(self) -> None:
         assert "write_identity" not in Batch.FIELD_CRUD_SCHEMA
         assert "write_identity" not in Batch.PATCH_EXTRA_FIELDS
+
+    @RECORDED
+    def test_a_batch_row_with_no_recorded_identity_is_unknown_and_nobodys(self) -> None:
+        """A row as the migration leaves a batch opened before it: the column is null. That is
+        "unknown", which is not "no identity" and is the same source as nothing."""
+        from tap_grid.models import Entity
+        from tap_grid.write_guard import unguarded_write
+
+        with unguarded_write():
+            entity = Entity.objects.create(id=uuid.uuid7(), entity_type="batch", name="legacy")
+            Batch.objects.create(entity=entity, name="legacy", source="before")
+        legacy = _identity(entity.id)
+        assert legacy is None
+        recorded = _identity(create_batch(source="after").entity_id)
+        assert recorded is not None and recorded != {"kind": "none"}
+        assert not same_source(legacy, legacy)
+        assert not same_source(legacy, recorded)
 
 
 class TestResolution:
