@@ -237,9 +237,11 @@ class TestCollectorRuns:
         last = captured[str(job.entity_id)][-1]
         assert job.status == "failed"
         assert (last["declared"], last["done"]["complete"], last["counts"]) == (2, 1, {"nodes": 7})
-        sealed = {s["key"]: s["status"] for s in job.report["scopes"]}
-        assert sealed["a"] == "complete"
-        assert job.report["counts"]["component"] == {"nodes": 7}
+        sealed = {s["key"]: (s["status"], s.get("reason", "")) for s in job.report["scopes"]}
+        # What the snapshot counted as done keeps its status; the never-reported scope is the seal's.
+        assert sealed == {"a": ("complete", ""), "b": ("failed", "scope_unreported")}
+        assert last["done"] == {"complete": 1, "partial": 0, "failed": 0, "not_attempted": 0}
+        assert job.report["counts"]["component"] == last["counts"]
 
     @pytest.mark.spec("req-tap-cares-run-progress-5")
     def test_the_entry_is_cleared_when_the_run_closes(self, captured) -> None:
