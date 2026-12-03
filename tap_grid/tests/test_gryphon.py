@@ -4868,6 +4868,18 @@ class TestGryphonPagingKeepsEdges:
         assert page["info"]["total_count"] == 3
 
     @pytest.mark.spec("req-grid-search-exec-8")
+    def test_the_data_lane_wins_over_a_conflicting_top_level_key(self, monkeypatch):
+        import tap_grid.search as search_module
+
+        nodes = [{"entity_id": n} for n in ("a", "b", "c")]
+        mixed = {**_edge("e1", "a", "b"), "from_entity_id": None, "to_entity_id": "c"}
+        monkeypatch.setattr(
+            search_module, "_dispatch", lambda *_a, **_k: {"nodes": nodes, "edges": [mixed], "info": {}, "warnings": {}}
+        )
+        page = execute_search(_paging_search(), inputs={"entity_id": "a"}, limit=2)["results"]
+        assert [e["entity_id"] for e in page["edges"]] == ["e1"]
+
+    @pytest.mark.spec("req-grid-search-exec-8")
     def test_unpaged_search_keeps_every_edge(self, monkeypatch):
         import tap_grid.search as search_module
 

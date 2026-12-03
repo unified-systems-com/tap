@@ -254,13 +254,13 @@ def _edge_endpoint(edge: dict[str, Any], key: str) -> Any:
     """An edge envelope's endpoint id: in its `data` lane on the full and extended layers.
 
     The spine surface carries no endpoints, so the lite layer has none to read and such an edge
-    is not kept by node-side paging (req-grid-search-exec-8). A top-level key is read first for
-    any runner that returns flat edges.
+    is not kept by node-side paging (req-grid-search-exec-8). The `data` lane is read first; a
+    top-level key is the fallback for a runner that returns flat edges.
     """
-    if key in edge:
-        return edge[key]
     data = edge.get("data")
-    return data.get(key) if isinstance(data, dict) else None
+    if isinstance(data, dict) and data.get(key) is not None:
+        return data[key]
+    return edge.get(key)
 
 
 def _normalize_envelope(raw: Any) -> dict[str, Any]:
