@@ -21,13 +21,14 @@ from tap.secret_naming import SECRET_SUFFIX
 from tap_auth.providers import (
     ProviderConfig,
     SelfTestPhase,
+    SelfTestResult,
     SelfTestStatus,
     build_socialaccount_providers,
     get_provider,
     provider_types,
 )
 from tap_auth.providers.base import ProviderError
-from tap_auth.providers.google_oidc import GoogleOidcProvider
+from tap_auth.providers.openid_connect import OpenIdConnectProvider
 from tap_auth.providers.registry import UnknownProviderType
 from tap_auth.providers.secrets import resolve_oauth_client_secret, secret_exists
 
@@ -61,9 +62,11 @@ def _write_secret(
 def _cfg(**over) -> ProviderConfig:
     raw = {
         "id": "example-google",
-        "type": "google_oidc",
+        "type": "openid_connect",
         "display_name": "example.com (Google)",
         "allowed_domains": ["example.com"],
+        "server_url": "https://accounts.google.com",
+        "domain_source": "hd",
     }
     raw.update(over)
     return ProviderConfig.from_dict(raw)
@@ -95,7 +98,7 @@ def _mock_response(status: int, payload: dict | None):
 class TestProviderConfig:
     def test_from_dict_minimal(self):
         c = ProviderConfig.from_dict(
-            {"id": "p", "type": "google_oidc", "display_name": "P", "allowed_domains": ["x.com"]}
+            {"id": "p", "type": "openid_connect", "display_name": "P", "allowed_domains": ["x.com"]}
         )
         assert c.id == "p"
         assert c.secret_key == "p"  # defaults to id
@@ -104,23 +107,25 @@ class TestProviderConfig:
 
     def test_from_dict_missing_required_raises(self):
         with pytest.raises(ProviderError, match="missing required field"):
-            ProviderConfig.from_dict({"type": "google_oidc"})
+            ProviderConfig.from_dict({"type": "openid_connect"})
 
     def test_explicit_secret_key(self):
-        c = ProviderConfig.from_dict({"id": "p", "type": "google_oidc", "display_name": "P", "secret": "shared-secret"})
+        c = ProviderConfig.from_dict(
+            {"id": "p", "type": "openid_connect", "display_name": "P", "secret": "shared-secret"}
+        )
         assert c.secret_key == "shared-secret"
 
 
 class TestRegistry:
     def test_get_known(self):
-        assert get_provider("google_oidc").type == "google_oidc"
+        assert get_provider("openid_connect").type == "openid_connect"
 
     def test_unknown_raises(self):
         with pytest.raises(UnknownProviderType, match="unknown provider type"):
             get_provider("saml")
 
     def test_provider_types(self):
-        assert "google_oidc" in provider_types()
+        assert "openid_connect" in provider_types()
 
 
 # --------------------------------------------------------------------------- #
@@ -163,61 +168,84 @@ class TestSecretResolver:
 
 
 # --------------------------------------------------------------------------- #
-# google_oidc validate_config
+# openid_connect validate_config
 # --------------------------------------------------------------------------- #
 
 
-class TestGoogleOidcValidate:
-    def _by_check(self, results):
+class TestOpenIdConnectValidate:
+    def _by_check(self, results: list[SelfTestResult]) -> dict[str, SelfTestResult]:
         return {r.check: r for r in results}
 
     def test_valid_config_passes(self, settings):
         settings.TAP_BASE_URL = "https://rampart.example.com"
-        results = GoogleOidcProvider().validate_config(_cfg())
+        results = OpenIdConnectProvider().validate_config(_cfg())
         by = self._by_check(results)
         assert by["allowed_domains"].status is SelfTestStatus.PASS
         assert by["tap_base_url"].status is SelfTestStatus.PASS
 
     def test_missing_allowed_domains_fails(self, settings):
         settings.TAP_BASE_URL = "https://rampart.example.com"
-        results = GoogleOidcProvider().validate_config(_cfg(allowed_domains=[]))
+        results = OpenIdConnectProvider().validate_config(_cfg(allowed_domains=[]))
         assert self._by_check(results)["allowed_domains"].status is SelfTestStatus.FAIL
 
     def test_missing_tap_base_url_fails(self, settings):
         settings.TAP_BASE_URL = ""
-        results = GoogleOidcProvider().validate_config(_cfg())
+        results = OpenIdConnectProvider().validate_config(_cfg())
         assert self._by_check(results)["tap_base_url"].status is SelfTestStatus.FAIL
 
     def test_wrong_type_fails_fast(self, settings):
         settings.TAP_BASE_URL = "https://x"
-        results = GoogleOidcProvider().validate_config(_cfg(type="saml"))
+        results = OpenIdConnectProvider().validate_config(_cfg(type="saml"))
         assert results[0].check == "type" and results[0].status is SelfTestStatus.FAIL
 
     def test_malformed_allowed_emails_warn(self, settings):
         settings.TAP_BASE_URL = "https://x"
-        results = GoogleOidcProvider().validate_config(_cfg(allowed_emails=["not-an-email"]))
+        results = OpenIdConnectProvider().validate_config(_cfg(allowed_emails=["not-an-email"]))
         assert self._by_check(results)["allowed_emails"].status is SelfTestStatus.WARN
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_missing_server_url_fails(self, settings):
+        settings.TAP_BASE_URL = "https://x"
+        results = OpenIdConnectProvider().validate_config(_cfg(server_url=""))
+        assert self._by_check(results)["server_url"].status is SelfTestStatus.FAIL
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    @pytest.mark.parametrize("source", [None, "", "domain", "HD"])
+    def test_undeclared_or_unknown_domain_source_fails(self, settings, source):
+        settings.TAP_BASE_URL = "https://x"
+        raw = {
+            "id": "p",
+            "type": "openid_connect",
+            "display_name": "P",
+            "allowed_domains": ["x.com"],
+            "server_url": "https://idp.x.com",
+        }
+        if source is not None:
+            raw["domain_source"] = source
+        cfg = ProviderConfig.from_dict(raw)
+        results = OpenIdConnectProvider().validate_config(cfg)
+        assert self._by_check(results)["domain_source"].status is SelfTestStatus.FAIL
 
     def test_callback_url_derivation(self, settings):
         settings.TAP_BASE_URL = "https://rampart.example.com/"
-        url = GoogleOidcProvider().callback_url(_cfg())
+        url = OpenIdConnectProvider().callback_url(_cfg())
         assert url == "https://rampart.example.com/auth/oidc/example-google/login/callback/"
 
 
 # --------------------------------------------------------------------------- #
-# google_oidc self_test (offline + mocked live)
+# openid_connect self_test (offline + mocked live)
 # --------------------------------------------------------------------------- #
 
 
-class TestGoogleOidcSelfTest:
-    def _by_check(self, results):
+class TestOpenIdConnectSelfTest:
+    def _by_check(self, results: list[SelfTestResult]) -> dict[str, SelfTestResult]:
         return {r.check: r for r in results}
 
     def test_offline_secret_present(self, tmp_path, settings):
         settings.TAP_SECRETS_ROOT = str(tmp_path)
         settings.TAP_BASE_URL = "https://x"
         _write_secret(tmp_path, "example-google")
-        provider = GoogleOidcProvider()
+        provider = OpenIdConnectProvider()
         cfg = _cfg()
         secrets = provider.resolve_secrets(cfg)
         by = self._by_check(provider.self_test(cfg, secrets, live=False))
@@ -228,14 +256,14 @@ class TestGoogleOidcSelfTest:
     def test_offline_secret_missing(self, tmp_path, settings):
         settings.TAP_SECRETS_ROOT = str(tmp_path)
         settings.TAP_BASE_URL = "https://x"
-        by = self._by_check(GoogleOidcProvider().self_test(_cfg(), {}, live=False))
+        by = self._by_check(OpenIdConnectProvider().self_test(_cfg(), {}, live=False))
         assert by["secret"].status is SelfTestStatus.FAIL
 
     def test_live_discovery_pass(self, tmp_path, settings):
         settings.TAP_SECRETS_ROOT = str(tmp_path)
         settings.TAP_BASE_URL = "https://x"
         _write_secret(tmp_path, "example-google")
-        provider = GoogleOidcProvider()
+        provider = OpenIdConnectProvider()
         cfg = _cfg()
         with mock.patch.object(requests, "get", return_value=_mock_response(200, _discovery_doc())):
             by = self._by_check(provider.self_test(cfg, provider.resolve_secrets(cfg), live=True))
@@ -245,7 +273,7 @@ class TestGoogleOidcSelfTest:
         settings.TAP_SECRETS_ROOT = str(tmp_path)
         settings.TAP_BASE_URL = "https://x"
         _write_secret(tmp_path, "example-google")
-        provider = GoogleOidcProvider()
+        provider = OpenIdConnectProvider()
         cfg = _cfg()
         with mock.patch.object(requests, "get", side_effect=requests.ConnectionError("boom")):
             by = self._by_check(provider.self_test(cfg, provider.resolve_secrets(cfg), live=True))
@@ -255,7 +283,7 @@ class TestGoogleOidcSelfTest:
         settings.TAP_SECRETS_ROOT = str(tmp_path)
         settings.TAP_BASE_URL = "https://x"
         _write_secret(tmp_path, "example-google")
-        provider = GoogleOidcProvider()
+        provider = OpenIdConnectProvider()
         cfg = _cfg()
         with mock.patch.object(requests, "get", return_value=_mock_response(200, {"issuer": "x"})):
             by = self._by_check(provider.self_test(cfg, provider.resolve_secrets(cfg), live=True))
@@ -271,12 +299,30 @@ class TestAllauthWiring:
     def test_build_allauth_settings_entry(self, tmp_path, settings):
         settings.TAP_SECRETS_ROOT = str(tmp_path)
         _write_secret(tmp_path, "example-google")
-        provider = GoogleOidcProvider()
+        provider = OpenIdConnectProvider()
         cfg = _cfg()
         entry = provider.build_allauth_settings(cfg, provider.resolve_secrets(cfg))
         assert entry["provider_id"] == "example-google"
         assert entry["client_id"].endswith("apps.googleusercontent.com")
         assert entry["settings"]["server_url"] == "https://accounts.google.com"
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-12")
+    def test_pkce_is_on_in_the_allauth_app(self, tmp_path, settings):
+        settings.TAP_SECRETS_ROOT = str(tmp_path)
+        _write_secret(tmp_path, "example-google")
+        provider = OpenIdConnectProvider()
+        cfg = _cfg(server_url="https://acme.okta.com", domain_source="email")
+        entry = provider.build_allauth_settings(cfg, provider.resolve_secrets(cfg))
+        assert entry["settings"] == {"server_url": "https://acme.okta.com", "oauth_pkce_enabled": True}
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_build_refuses_without_server_url(self, tmp_path, settings):
+        settings.TAP_SECRETS_ROOT = str(tmp_path)
+        _write_secret(tmp_path, "example-google")
+        provider = OpenIdConnectProvider()
+        cfg = _cfg(server_url="")
+        with pytest.raises(ProviderError, match="server_url"):
+            provider.build_allauth_settings(cfg, provider.resolve_secrets(cfg))
 
     def test_build_socialaccount_providers_empty(self):
         assert build_socialaccount_providers([]) == {}
@@ -286,9 +332,11 @@ class TestAllauthWiring:
         _write_secret(tmp_path, "example-google")
         raw = {
             "id": "example-google",
-            "type": "google_oidc",
+            "type": "openid_connect",
             "display_name": "example.com",
             "allowed_domains": ["example.com"],
+            "server_url": "https://accounts.google.com",
+            "domain_source": "hd",
         }
         out = build_socialaccount_providers([raw])
         assert "openid_connect" in out
@@ -296,7 +344,14 @@ class TestAllauthWiring:
 
     def test_critical_missing_secret_raises(self, tmp_path, settings):
         settings.TAP_SECRETS_ROOT = str(tmp_path)  # no secret written
-        raw = {"id": "p", "type": "google_oidc", "display_name": "P", "allowed_domains": ["x.com"]}
+        raw = {
+            "id": "p",
+            "type": "openid_connect",
+            "display_name": "P",
+            "allowed_domains": ["x.com"],
+            "server_url": "https://idp.x.com",
+            "domain_source": "email",
+        }
         with pytest.raises(ProviderError):
             build_socialaccount_providers([raw])
 
@@ -304,10 +359,12 @@ class TestAllauthWiring:
         settings.TAP_SECRETS_ROOT = str(tmp_path)  # no secret written
         raw = {
             "id": "p",
-            "type": "google_oidc",
+            "type": "openid_connect",
             "display_name": "P",
             "critical_for_boot": False,
             "allowed_domains": ["x.com"],
+            "server_url": "https://idp.x.com",
+            "domain_source": "email",
         }
         assert build_socialaccount_providers([raw]) == {}
 

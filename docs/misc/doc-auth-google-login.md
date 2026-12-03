@@ -14,14 +14,14 @@ related_docs:
 # Google OIDC Login — Go-Live Checklist
 
 How to take a TAP instance from "authN code is built" to "a real person logs in
-with Google." The code path (allauth + `google_oidc` provider + the TAP security
+with Google." The code path (allauth + `openid_connect` provider + the TAP security
 adapter + boot wiring) is built, tested, and live-verified up to the redirect to
 Google; the only step a browser/human must complete is the consent round-trip.
 
 ## What's already done
 
 - allauth + `/auth/` routes, the default-deny login wall, the no-access page.
-- The `google_oidc` provider, the security adapter (verified-email / `hd`-domain /
+- The `openid_connect` provider, the security adapter (verified-email / `hd`-domain /
   `allowed_emails` / linking-disabled), `ExternalIdentity`, gated provisioning,
   initial-admin-on-first-login.
 - The `operator_sso` boot profile (`boot/operator_sso.boot.json`) wiring the
@@ -45,6 +45,11 @@ http://localhost:8010/auth/oidc/example-google/login/callback/
   returned `hd` claim).
 - Scopes: `openid`, `email`, `profile` (non-sensitive — no Google review needed).
 - For a deployed instance, add `https://<host>/auth/oidc/example-google/login/callback/`.
+- The profile's provider entry declares the issuer and where the domain comes
+  from — neither has a default: `"type": "openid_connect"`,
+  `"server_url": "https://accounts.google.com"`, `"domain_source": "hd"`.
+  The same type serves Okta, Entra ID or Keycloak with that IdP's issuer and
+  `"domain_source": "email"`.
 
 ## Wire the running server to the profile
 

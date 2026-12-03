@@ -26,9 +26,9 @@
             "pattern": "^[a-z][a-z0-9-]*$"
           },
           "type": {
-            "description": "Provider type. 'google_oidc' (Google Workspace, OIDC) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored.",
+            "description": "Provider type. 'openid_connect' (any OpenID Connect IdP — Google Workspace, Okta, Entra ID, Keycloak, Cognito — on allauth's stock openid_connect app) or 'github_oauth' (GitHub, plain OAuth 2.0 — GitHub publishes no OpenID discovery document for user login). Unknown types fail boot immediately (req-tap-auth-providers). Each type reads a DIFFERENT set of the config fields below; the allOf branches at the end of this section enforce that, so a field belonging to the other type is rejected rather than accepted and ignored.",
             "type": "string",
-            "enum": ["google_oidc", "github_oauth"]
+            "enum": ["openid_connect", "github_oauth"]
           },
           "display_name": {
             "description": "Human-facing provider name on the login page (distinct from id).",
@@ -54,21 +54,22 @@
             "type": "boolean"
           },
           "allowed_domains": {
-            "description": "google_oidc: Workspace domains permitted to log in, enforced via the returned hd claim (req-tap-auth-google-oidc). Required and non-empty — there is no 'any Google account' login.",
+            "description": "openid_connect: domains permitted to log in, read from the declared domain_source (req-tap-auth-google-oidc). Required and non-empty — there is no 'any account' login.",
             "type": "array",
             "items": {"type": "string", "minLength": 1}
           },
           "allowed_emails": {
-            "description": "google_oidc: optional allowlist of individual verified emails within allowed_domains (e.g. pin an example.com provider to a single operator). Absent/empty ⇒ domain-only.",
+            "description": "openid_connect: optional allowlist of individual verified emails within allowed_domains (e.g. pin an example.com provider to a single operator). Absent/empty ⇒ domain-only.",
             "type": "array",
             "items": {"type": "string", "format": "email"}
           },
-          "email_domain_fallback": {
-            "description": "google_oidc: match the verified-email domain when no hd is returned (consumer accounts). OFF by default; Workspace/customer providers require a returned hd. email_verified is still required when on.",
-            "type": "boolean"
+          "domain_source": {
+            "description": "openid_connect: where the domain checked against allowed_domains is read from, declared because no IdP is assumed. 'hd': the RETURNED Google Workspace hosted-domain claim (never the request-side hint); a login with no hd is denied. 'email': the domain of the provider-asserted VERIFIED email (Okta, Entra ID, Keycloak, Cognito send no hd). email_verified is required either way.",
+            "type": "string",
+            "enum": ["hd", "email"]
           },
           "server_url": {
-            "description": "google_oidc: OIDC issuer base URL. Defaults to Google (https://accounts.google.com). NOT available for github_oauth — allauth's GitHub adapter reads its GITHUB_URL at class-definition time, so a GitHub Enterprise Server base URL is process-global and cannot be expressed per provider entry.",
+            "description": "openid_connect: the OIDC issuer base URL, required — there is no default IdP (Google: https://accounts.google.com; Okta: https://<org>.okta.com or https://<org>.okta.com/oauth2/<server>). The issuer is the tenant boundary. NOT available for github_oauth — allauth's GitHub adapter reads its GITHUB_URL at class-definition time, so a GitHub Enterprise Server base URL is process-global and cannot be expressed per provider entry.",
             "type": "string",
             "format": "uri"
           },
@@ -93,10 +94,10 @@
         },
         "allOf": [
           {
-            "description": "google_oidc reads the domain/email policy and the OIDC issuer; the GitHub allowlist fields are not its vocabulary and must not be accepted-then-ignored (a config that exists and does nothing is worse than one that is rejected).",
-            "if": {"properties": {"type": {"const": "google_oidc"}}, "required": ["type"]},
+            "description": "openid_connect reads the declared issuer and the domain/email policy; the GitHub allowlist fields are not its vocabulary and must not be accepted-then-ignored (a config that exists and does nothing is worse than one that is rejected).",
+            "if": {"properties": {"type": {"const": "openid_connect"}}, "required": ["type"]},
             "then": {
-              "required": ["allowed_domains"],
+              "required": ["allowed_domains", "server_url", "domain_source"],
               "properties": {
                 "allowed_domains": {"minItems": 1},
                 "allowed_user_ids": false,
@@ -105,7 +106,7 @@
             }
           },
           {
-            "description": "github_oauth reads the account allowlist and requires at least one clause of it — there is no 'any GitHub account' login, the same rule as google_oidc's mandatory allowed_domains. Every clause names a NUMERIC user id: there is deliberately no allowlist-by-login, because a handle admits whoever holds it at login time rather than a durable account. The Google-only fields are refused.",
+            "description": "github_oauth reads the account allowlist and requires at least one clause of it — there is no 'any GitHub account' login, the same rule as openid_connect's mandatory allowed_domains. Every clause names a NUMERIC user id: there is deliberately no allowlist-by-login, because a handle admits whoever holds it at login time rather than a durable account. The OIDC-only fields are refused.",
             "if": {"properties": {"type": {"const": "github_oauth"}}, "required": ["type"]},
             "then": {
               "anyOf": [
@@ -115,7 +116,7 @@
               "properties": {
                 "allowed_domains": false,
                 "allowed_emails": false,
-                "email_domain_fallback": false,
+                "domain_source": false,
                 "server_url": false
               }
             }

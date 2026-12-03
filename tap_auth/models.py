@@ -269,7 +269,7 @@ class ExternalIdentity(models.Model):
     )
     provider_type = models.CharField(
         max_length=32,
-        help_text="Provider type, e.g. 'google_oidc'.",
+        help_text="Provider type, e.g. 'openid_connect'.",
     )
     subject = models.CharField(
         max_length=255,

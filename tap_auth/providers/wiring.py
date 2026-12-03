@@ -43,7 +43,7 @@ def build_socialaccount_providers(
         {"openid_connect": {"APPS": [...]}, "github": {"APPS": [...]}}
 
     That grouping key used to be the module constant ``openid_connect``, which was
-    correct only while google_oidc was the sole provider type: a github_oauth entry
+    correct only while openid_connect was the sole provider type: a github_oauth entry
     filed there would have been handed to allauth's OIDC engine, which reads
     ``app.settings["server_url"]`` and would have raised KeyError on the first login
     — a runtime failure for a configuration mistake the wiring made, not the

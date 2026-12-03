@@ -41,10 +41,12 @@ def _section(**over) -> dict:
 def _provider(**over) -> dict:
     p = {
         "id": "example-google",
-        "type": "google_oidc",
+        "type": "openid_connect",
         "display_name": "example.com",
         "description": "test provider",
         "allowed_domains": ["example.com"],
+        "server_url": "https://accounts.google.com",
+        "domain_source": "hd",
     }
     p.update(over)
     return p
@@ -76,7 +78,7 @@ class TestSettingsReaders:
         assert "operator@example.com" in section["initial_admins"]
 
     def test_providers_for_settings(self):
-        assert providers_for_settings("operator_sso")[0]["type"] == "google_oidc"
+        assert providers_for_settings("operator_sso")[0]["type"] == "openid_connect"
 
     def test_initial_admins_for_settings(self):
         assert initial_admins_for_settings("operator_sso") == ["operator@example.com"]
@@ -104,9 +106,33 @@ class TestValidation:
             validate_auth_section(_section(providers=[_provider(type="saml")]))
 
     def test_provider_missing_required_fails(self):
-        bad = {"id": "p", "type": "google_oidc"}  # no display_name/description
+        bad = {"id": "p", "type": "openid_connect"}  # no display_name/description
         with pytest.raises(AuthBootError):
             validate_auth_section(_section(providers=[bad]))
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_openid_connect_without_server_url_fails_schema(self):
+        p = _provider()
+        p.pop("server_url")
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(providers=[p]))
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_openid_connect_without_domain_source_fails_schema(self):
+        p = _provider()
+        p.pop("domain_source")
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(providers=[p]))
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-11")
+    def test_unknown_domain_source_fails_schema(self):
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(providers=[_provider(domain_source="claim")]))
+
+    def test_old_type_name_is_refused(self):
+        # No alias: the renamed type is the only OIDC type (tap#1513).
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(providers=[_provider(type="google_oidc")]))
 
     def test_shipped_operator_sso_profile_is_valid(self):
         section = read_auth_section("operator_sso")

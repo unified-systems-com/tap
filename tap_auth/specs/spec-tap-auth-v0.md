@@ -74,7 +74,7 @@ This spec supersedes the user/auth architecture previously parked under `tap_gri
 | req-tap-auth-service-boundary | [Service Boundary Enforcement](#service-boundary-enforcement) | Proposed | AuthZ at service boundary; AuthN at edges |
 | req-tap-auth-boot | [Boot Profile Integration](#boot-profile-integration) | Implemented | Auth config is a boot-profile section with tap_auth-owned schema fragment; last-admin invariant + deploy gate |
 | req-tap-auth-providers | [Provider Framework](#provider-framework) | Implemented | Provider-specific validation/self-tests/settings builders; `auth_selftest` command |
-| req-tap-auth-google-oidc | [Google OIDC Provider](#google-oidc-provider) | Implemented | First provider type; allowed domains (hd); verified email; allowed_emails; discovery live check |
+| req-tap-auth-google-oidc | [OpenID Connect Provider](#openid-connect-provider) | Implemented | The `openid_connect` type: allauth's stock OIDC app for any IdP (Google, Okta, Entra, Keycloak, Cognito); declared issuer and domain source; verified email; allowed_emails; PKCE; discovery live check. RID keeps its historical name |
 | req-tap-auth-github-device-flow | [GitHub Device Flow](#github-device-flow) | Proposed | Secretless sign-in for a deployment whose hostname is generated per instance: no callback, no wildcard, no client_secret — a public client_id only. Token acquisition only; identity and policy stay on the existing github_oauth chokepoint |
 | req-tap-auth-github-oauth | [GitHub OAuth Provider](#github-oauth-provider) | Implemented | Second provider type; plain OAuth 2.0 (GitHub is not an OIDC IdP for user login); identity AND policy keyed on the numeric user id; allowed_user_ids/owner_only policy; live credential-adjudication self-test |
 | req-tap-auth-local | [Local Password Auth](#local-password-auth) | Implemented | Dev/default recovery path; disable (both backends) separate from user deactivation |
@@ -604,7 +604,7 @@ These phases are guidance for implementation sessions, not a requirement to exec
 3. Add `authorize(...)`, typed errors, denial logging, and test fixtures.
 4. Wire service-boundary checks for grid read/write/delete/purge/import paths.
 5. Add boot schema fragment and auth boot application.
-6. Add allauth and `google_oidc` provider config/self-test/build path.
+6. Add allauth and `openid_connect` provider config/self-test/build path.
 7. Add local-auth disable and session invalidation management operations.
 
 #### Acceptance Criteria
@@ -692,18 +692,23 @@ build_allauth_settings(provider_config, secrets)
 
 ---
 
-### Google OIDC Provider
+### OpenID Connect Provider
 ----
 RID: `req-tap-auth-google-oidc`  
 
 Status: `Implemented`
 
-`google_oidc` is the first concrete external provider type.
+`openid_connect` is the OIDC provider type, for any standards-compliant IdP: Google Workspace, Okta, Entra ID, Keycloak, Cognito. It is allauth's stock `openid_connect` app (`allauth.socialaccount.providers.openid_connect`), one `SOCIALACCOUNT_PROVIDERS["openid_connect"]["APPS"]` entry per provider, built from the boot record so the client secret resolves into memory rather than into settings or allauth's `SocialApp` table (`req-tap-auth-providers-3`). TAP adds no OIDC protocol code, only policy.
+
+The RID keeps its historical name. This type was `google_oidc` until tap#1513: the same allauth app with two silent Google defaults (the issuer, and `hd`-claim domain matching). Both are now declared, and the old type name is refused with no alias (no field deployments existed).
 
 #### Implementation
 
-- Google/OIDC is first because a deploying organization most often runs Google Workspace and `example.com` is Google-managed.
-- `example.com` and the deploying organization's domain are represented as separate `google_oidc` providers.
+- Google Workspace was the first IdP because a deploying organization most often runs it and `example.com` is Google-managed. Okta is the second (the AWS deployment, `spec-tap-deploy-ami.md`); it needs no code, only a provider entry.
+- `example.com` and the deploying organization's domain are represented as separate `openid_connect` providers.
+- `server_url`, the OIDC issuer, is **required**; there is no default IdP. Google declares `https://accounts.google.com`; Okta declares `https://<org>.okta.com` or a custom authorization server under it. Only that issuer's users can obtain a token for the app, so the issuer is the tenant boundary.
+- `domain_source` is **required**: which assertion the domain checked against `allowed_domains` is read from. `hd` reads the returned Google Workspace hosted-domain claim (below); `email` reads the domain of the provider-asserted verified email, for IdPs that send no `hd` (Okta, Entra ID, Keycloak, Cognito). An undeclared or unknown value fails validation and denies every login.
+- PKCE is always on: the built app entry sets allauth's own `oauth_pkce_enabled`.
 - Customer/deploy providers require `allowed_domains`.
 - Providers may optionally declare `allowed_emails`: an explicit allowlist of individual accounts. When present, only those accounts may log in through this provider; absent or empty means domain-only (no per-account restriction). This is how a `example.com` provider can be pinned to a single operator — e.g. allow only `operator@example.com` even though the whole `example.com` domain is otherwise eligible.
   - `allowed_emails` is matched against the provider-asserted **verified** email (`email` with `email_verified=true`), normalized and case-insensitive.
@@ -713,19 +718,17 @@ Status: `Implemented`
     - logged as a structured security event (provider id, reason code, verified email where safe, truncated/hashed subject) so an operator can see who was turned away;
     - returned to the calling AuthN surface (the allauth callback/adapter) as a typed result so it can show the user a *specific* hint — they authenticated correctly with the right domain, but their account is not on this deployment's allowlist and an administrator must add them — rather than an opaque failure.
   - These login-denial reason codes belong to the `tap_auth.errors` vocabulary alongside the policy errors, so AuthN-edge denials and service-boundary denials draw from one taxonomy.
-- There is no "any Google account" escape hatch. A provider that wants broad access lists the relevant domain(s) in `allowed_domains` explicitly; dev environments use local password auth (`req-tap-auth-local`) or a deliberately broad `allowed_domains`.
+- There is no "any account" escape hatch. A provider that wants broad access lists the relevant domain(s) in `allowed_domains` explicitly; dev environments use local password auth (`req-tap-auth-local`) or a deliberately broad `allowed_domains`.
 - Auto-provisioning is provider-specific.
 - Auto-provisioning requires:
   - allowed provider
   - allowed domain
   - account present in `allowed_emails` when that allowlist is configured
   - `email_verified=true`
-- Existing linked human users are blocked from login if Google later returns `email_verified=false`.
-- Allowed domains are enforced using the **returned** Google `hd` claim in the ID token — the trustworthy hosted-domain assertion. The request-side `hd` *hint* is never used for access control (Google's own guidance: rely on the returned claim, not the request parameter).
-- Email-domain fallback (matching the verified-email domain when no `hd` is present, e.g. consumer Google accounts) is **opt-in per provider and OFF by default for customer/deploy providers**. A Workspace-backed customer provider (e.g. `acme-google`) requires a returned `hd` match and does **not** silently fall back to email-domain matching.
-  - When a provider explicitly enables email-domain fallback, every fallback decision is logged — the absence of `hd` is itself security-relevant.
-  - `email_verified=true` is still required regardless of which path matched.
-- `google_oidc` live self-test fetches Google's OIDC discovery document.
+- Existing linked human users are blocked from login if the IdP later returns `email_verified=false`.
+- Under `domain_source: hd`, allowed domains are enforced using the **returned** Google `hd` claim in the ID token — the trustworthy hosted-domain assertion. The request-side `hd` *hint* is never used for access control (Google's own guidance: rely on the returned claim, not the request parameter). A login with no `hd` is denied; a Workspace-backed provider (e.g. `acme-google`) never silently falls back to email-domain matching, because falling back is now a different declared value, not a default.
+- Under `domain_source: email`, the domain is that of the verified email, and an `hd` claim, if one arrives, neither widens nor narrows access. `email_verified=true` is required under either source.
+- `openid_connect` live self-test fetches the declared issuer's OIDC discovery document.
 - The self-test covers reachability at **boot**; the **runtime** complement is that a transient provider-unreachable *during the login/callback flow* (allauth fetching the discovery doc, exchanging the authorization code, or fetching userinfo — all `requests` calls) is caught at the auth edge and rendered as a friendly, retryable page (HTTP 503 with `Retry-After`) rather than an uncaught 500. The rescue is scoped to the `/auth/` flow — the one place TAP makes outbound IdP calls inside a request — so a `requests` failure from any other view stays a real 500 (a genuine defect, not masked). This is graceful failure, not a security control: a denied login is still a deliberate 403 via the adapter, distinct from an unreachable-IdP 503.
 - Auto-provisioned users receive no TAP groups unless explicitly configured as initial admins.
 - Authenticated users may have no TAP permissions; they see a generic no-access page.
@@ -734,15 +737,18 @@ Status: `Implemented`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-google-oidc-1 | Concrete Provider | Implemented | `google_oidc` is the first provider type. | |
-| req-tap-auth-google-oidc-2 | Allowed Domains | Implemented | Customer/deploy Google providers require allowed domains. | |
+| req-tap-auth-google-oidc-1 | Concrete Provider | Implemented | `openid_connect` is the OIDC provider type, built on allauth's stock `openid_connect` app; the former `google_oidc` name is refused. | |
+| req-tap-auth-google-oidc-2 | Allowed Domains | Implemented | Customer/deploy providers require allowed domains. | |
 | req-tap-auth-google-oidc-3 | Verified Email | Implemented | Auto-provision and continued login require verified email. | |
-| req-tap-auth-google-oidc-4 | Discovery Check | Implemented | Live self-test fetches Google OIDC discovery metadata. | |
+| req-tap-auth-google-oidc-4 | Discovery Check | Implemented | Live self-test fetches the declared issuer's OIDC discovery metadata. | |
 | req-tap-auth-google-oidc-5 | No Default Groups | Implemented | Auto-provisioned users get no groups unless explicitly initial-admin configured. | |
 | req-tap-auth-google-oidc-6 | Named Allowlist | Implemented | Providers may restrict login to an explicit `allowed_emails` allowlist, enforced on every login and only within the allowed domains; there is no any-account escape hatch. | |
 | req-tap-auth-google-oidc-7 | Allowlist Denial Surfaced | Implemented | A domain-allowed but non-allowlisted login fails closed with a distinct `account_not_allowlisted` reason that is logged and returned to the AuthN surface for a specific user-facing hint. | |
-| req-tap-auth-google-oidc-8 | Returned hd Only | Implemented | Domain enforcement uses the returned `hd` claim, never the request-side hint; email-domain fallback is opt-in per provider and off by default for customer providers. | |
+| req-tap-auth-google-oidc-8 | Returned hd Only | Implemented | Under `domain_source: hd`, domain enforcement uses the returned `hd` claim, never the request-side hint, and a login without one is denied. | |
 | req-tap-auth-google-oidc-9 | Runtime Unreachable Graceful | Implemented | A transient provider-reachability failure (`requests.RequestException`) during the OAuth login/callback flow renders a retryable 503 page instead of an uncaught 500; scoped to `/auth/` so non-auth `requests` failures stay real 500s. The runtime complement to the boot-time discovery self-test (-4). | |
+| req-tap-auth-google-oidc-10 | Issuer Declared | Implemented | `server_url` is required by the schema and by validation; building the allauth app without it raises. There is no default IdP. | tap#1513 |
+| req-tap-auth-google-oidc-11 | Domain Source Declared | Implemented | `domain_source` (`hd` or `email`) is required; `email` admits a verified email in an allowed domain and denies unverified or out-of-domain ones; under `email` an `hd` claim does not widen access; an undeclared source denies. | tap#1513 |
+| req-tap-auth-google-oidc-12 | PKCE On | Implemented | The built allauth app entry carries `oauth_pkce_enabled: true`. | tap#1513 |
 | req-tap-auth-google-oidc-fips-algorithm | FIPS Algorithm Clash Graceful | Implemented | Under `TAP_FIPS=1`, an IdP signing its `id_token` with a non-approved algorithm (JWS `ES256K`, or RSA < 2048 bits) fails inside allauth's `jwtkit.fetch_key → algorithm.from_jwk()` with `cryptography.InternalError` / `ValueError` — neither a `PyJWTError` nor an allauth error type, so it escapes both allauth's handler and the `-9` `RequestException` rescue into an uncaught 500 with no hint FIPS is the cause. `CallerContextMiddleware.process_exception` recognizes the signatures via `tap.crypto_errors.explain_crypto_error` (Django-free, in `tap/` per no-`tap_*`-interdeps) and renders a branded **502** (the IdP returned something this FIPS-mode instance cannot process — not transient, so no `Retry-After`), scoped to `/auth/`. Built in the change that flipped `TAP_FIPS=1` (req-cicd-base-image-lifecycle-6). Design + exact signatures: `docs/misc/doc-fips-assessment-record.md` §5.3. | |
 
 ---
@@ -798,7 +804,7 @@ Status: `Implemented`
 #### Implementation
 
 - **GitHub is not an OIDC provider for user login.** `https://github.com/.well-known/openid-configuration` returns 404 (checked 2026-09-20); the issuer that does answer, `token.actions.githubusercontent.com`, is Actions *workload* identity, not human sign-in. GitHub user auth is plain OAuth 2.0.
-- `github_oauth` therefore rides **allauth's `github` provider**, not `openid_connect`. This is what made the provider abstraction's real shape visible: it is "produce one allauth APPS entry", not "be OIDC". Three places in the framework had encoded the narrower reading while `google_oidc` was the only implementation, and each is now a fact the provider states about itself:
+- `github_oauth` therefore rides **allauth's `github` provider**, not `openid_connect`. This is what made the provider abstraction's real shape visible: it is "produce one allauth APPS entry", not "be OIDC". Three places in the framework had encoded the narrower reading while `openid_connect` was the only implementation, and each is now a fact the provider states about itself:
   - the allauth-settings wiring grouped every APPS entry under a module constant `openid_connect`; providers now declare `allauth_provider`. A GitHub entry filed under the OIDC engine would have raised `KeyError: 'server_url'` on the first login — a runtime failure produced by the wiring, not by the operator.
   - the callback URL was derived as `/auth/oidc/<provider_id>/login/callback/`; `callback_url` is now per-provider, because allauth routes openid_connect apps *per `provider_id`* and OAuth2 apps at one fixed path per provider class.
   - display-profile extraction in the social adapter read literal Google claim names (`picture`, `given_name`, `family_name`, `hd`); providers now return a `ProfileSnapshot` from their own vocabulary. GitHub answers with `avatar_url` and a single free-text `name`, so before this a GitHub login produced a user with no avatar and no name — silently, every field being optional.
@@ -806,12 +812,12 @@ Status: `Implemented`
 - **The access policy lives in `evaluate_access`**, the existing per-provider seam, not a second gate. Its clauses are a union; at least one must be configured:
   - `allowed_user_ids` — numeric ids. The only way to name an account in committed config.
   - `owner_only` — "only the account that created this instance". The intent is declared in the profile; the VALUE is derived at boot from the environment (`TAP_AUTH_INSTANCE_OWNER`), so committed config never hardcodes a handle. This is the shape the single-operator Codespaces standup needs. The owner resolves by **numeric `user_id` only**; an owner supplied as a `login` alone is unresolvable, FAILs the offline self-test with a message naming the missing id, and denies every login with `policy_unresolvable`.
-- There is no "any GitHub account" login, for the same reason `google_oidc` requires `allowed_domains`: GitHub sign-up is open to the world, so an unset policy would publish the instance. An unset policy FAILs the offline self-test.
+- There is no "any GitHub account" login, for the same reason `openid_connect` requires `allowed_domains`: GitHub sign-up is open to the world, so an unset policy would publish the instance. An unset policy FAILs the offline self-test.
 - A **declared but unresolvable** `owner_only` denies with its own reason code (`policy_unresolvable`) and FAILs the offline self-test. It never degrades to allow-anyone: a policy that exists and has no value to enforce is the presence-not-correctness shape, and the safe reading of "no owner known" is "nobody".
-- **Verified email is re-expressed, not dropped.** `google_oidc` requires a provider-asserted verified email as the precondition for access because its gate *is* the domain of that email. GitHub's gate is not email-derived, so the requirement moves:
+- **Verified email is re-expressed, not dropped.** `openid_connect` requires a provider-asserted verified email as the precondition for access because its gate *is* the domain of that email. GitHub's gate is not email-derived, so the requirement moves:
   - Access does **not** require a verified email — refusing an explicitly allowlisted numeric id over an unrelated missing address would deny for a reason the policy never expressed.
   - *Trusting* an email does require verification. GitHub's `/user` `email` is **self-asserted** (the account holder types it in), so it is never promoted to `AccessDecision.verified_email`. Only addresses GitHub itself marks verified are eligible.
-  - This is load-bearing: `AccessDecision.verified_email` becomes `User.email`, and `User.email` is the key of the `TAP_AUTH_INITIAL_GRANTS` role map. A self-asserted address matching an initial-admin entry would otherwise be an unauthenticated grant of `tap_admin`. The social adapter's old `or claims.get("email")` fallback — unreachable under `google_oidc`, where an allowed decision always carries a verified email — was exactly that path, and is removed.
+  - This is load-bearing: `AccessDecision.verified_email` becomes `User.email`, and `User.email` is the key of the `TAP_AUTH_INITIAL_GRANTS` role map. A self-asserted address matching an initial-admin entry would otherwise be an unauthenticated grant of `tap_admin`. The social adapter's old `or claims.get("email")` fallback — unreachable under `openid_connect`, where an allowed decision always carries a verified email — was exactly that path, and is removed.
   - The verified set costs **no extra API call**: allauth already fetches `/user/emails` when `SOCIALACCOUNT_QUERY_EMAIL` is on and hands it over as `SocialLogin.email_addresses` (it strips it back out of `extra_data`). The social adapter normalizes that list into the claims under one namespaced key, so every provider sees verification the same way and nothing re-derives a fact allauth already holds.
 - **What "live" means for an OAuth2 provider.** There is no discovery document, and "GET api.github.com answers" is a check that can only fail when GitHub is down — a green light for a misconfigured app, which is the false-green shape. What *can* fail is the credential pair, so the live self-test presents it at the code-exchange endpoint with a deliberately invalid authorization code, making GitHub adjudicate the credentials before it looks at the code:
   - `bad_verification_code` → PASS (the request got past credential validation, so the OAuth App is real and live).
@@ -842,7 +848,7 @@ A GitHub OAuth App is a credential-bearing artifact and is created by a human, n
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-github-oauth-1 | Second Provider Type | Implemented | `github_oauth` is registered in the provider registry alongside `google_oidc` and declares allauth's `github` engine; `build_socialaccount_providers` groups entries by the engine each provider declares rather than a hardcoded `openid_connect`. | |
+| req-tap-auth-github-oauth-1 | Second Provider Type | Implemented | `github_oauth` is registered in the provider registry alongside `openid_connect` and declares allauth's `github` engine; `build_socialaccount_providers` groups entries by the engine each provider declares rather than a hardcoded `openid_connect`. | |
 | req-tap-auth-github-oauth-2 | Numeric-Id Identity | Implemented | The durable subject is GitHub's numeric user id, never the login: a login rename produces the same `ExternalIdentity` row, not a second one. | |
 | req-tap-auth-github-oauth-3 | Access Policy Required | Implemented | A `github_oauth` provider must configure at least one of `allowed_user_ids` / `owner_only`; an unset policy FAILs the offline self-test. There is no any-GitHub-account login, and no allowlist-by-login at all. | |
 | req-tap-auth-github-oauth-4 | Outside-Policy Refused | Implemented | A GitHub account outside the configured policy is denied in `evaluate_access` with `account_not_allowlisted`, proven by a negative test rather than by a successful login. | |
@@ -1199,7 +1205,6 @@ AI and machine execution must use named TAP actors, but detailed AI delegation i
 ## Backlog
 
 - SAML provider implementation.
-- Generic OIDC provider after `google_oidc`.
 - **IdP-claim → TAP-role mapping (post-MVP).** Delegate role assignment to the customer's identity provider: the IdP asserts group/role membership and TAP maps it to its own roles on each login, instead of (or alongside) the operator-curated `auth.initial_grants` map (`req-tap-auth-boot`). The standard shape is a per-provider **claim→role map** in the provider config (e.g. `{"tap-admins": "tap_admin", "tap-viewers": "tap_viewer"}`), read from the **verified token** at the same chokepoint that already enforces `hd`/`email_verified` (`evaluate_access`), and synced to group membership in the adapter's `save_user` path — `ProviderConfig.config` is already the per-provider passthrough where such a map would live, so the seams exist. Two materially different cases: providers that emit a **`groups`/`roles` claim in the ID token** (Okta, Entra/Azure AD, Auth0, Keycloak) are the easy, token-native path; **Google Workspace does not** (see the Google-specific entry below) and needs the Admin SDK Directory API instead. **The load-bearing design decision is reconciliation semantics:** unlike `initial_grants`, which is deliberately *add-only* (a typo can't revoke), IdP-claim mapping is normally *authoritative/reconciling* — drop out of the upstream group and lose the mapped role on next login, since the point is to delegate lifecycle to the customer's directory. Running both models at once needs an explicit per-source rule (config grants additive; claim-mapped grants authoritative over only the claim-mapped group set). The same security boundary still binds: a claim map may grant **only human-assignable roles** (`req-tap-auth-roles` — never `tap_bootloader`/`tap_cares.*`), regardless of what the upstream group is named. **Deferred because** every current use case has at most a small handful of users (mostly the operator); `allowed_emails` + `initial_grants` cover "let this set of people in" without the extra IdP integration and its credential/security surface. This lands when a customer arrives managing their own users at scale in their own IdP — at which point Okta/Entra (token-native claims) are the natural first targets over Google.
 - Group-based access (Google). Gate login and/or map TAP roles by upstream Google Workspace group membership. This is **not** available via Google OIDC ID tokens — unlike Okta/Entra, Google does not emit a `groups` claim — so it requires either the Admin SDK Directory API (a service account with domain-wide delegation + `admin.directory.group.readonly` scope, queried server-side after login) or a SAML provider with group-attribute mapping. Both are separate, heavier integrations with their own credentials and security surface. Until then, `allowed_emails` is the per-account substitute for "let this set of people in."
 - Plugin-declared capabilities and groups.

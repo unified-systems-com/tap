@@ -31,9 +31,11 @@ def _write_secret(root: Path, key: str, *, scope: str = "auth") -> None:
 def _provider(**over: object) -> dict:
     raw: dict = {
         "id": "example-google",
-        "type": "google_oidc",
+        "type": "openid_connect",
         "display_name": "example.com (Google)",
         "allowed_domains": ["example.com"],
+        "server_url": "https://accounts.google.com",
+        "domain_source": "hd",
     }
     raw.update(over)
     return raw
@@ -70,7 +72,7 @@ class TestProbeAuthProviders:
         assert "example-google:unknown_type" in result.context["failed"]
 
     def test_malformed_config_reports_config_error(self, settings) -> None:
-        settings.TAP_AUTH_PROVIDERS = [{"type": "google_oidc"}]  # missing id/display_name
+        settings.TAP_AUTH_PROVIDERS = [{"type": "openid_connect"}]  # missing id/display_name
         result = probe_auth_providers()
         assert result.status is ProbeStatus.UNHEALTHY
         assert result.code == "auth.providers.config_error"

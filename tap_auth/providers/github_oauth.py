@@ -29,7 +29,7 @@ renamed-and-re-registered login was a way in. They are gone
 
 Verified email: re-expressed, not dropped
 ------------------------------------------
-google_oidc requires a provider-asserted verified email as the precondition for
+openid_connect requires a provider-asserted verified email as the precondition for
 access, because its gate IS the domain of that email. GitHub's gate is not derived
 from email at all, so the requirement moves rather than disappearing:
 
@@ -64,7 +64,7 @@ Config fields (under the provider entry's type-specific ``config``)
                                 the offline self-test.
 
 At least one of the two must be present — there is no "any GitHub account"
-login, mirroring google_oidc's required ``allowed_domains``. They are a UNION: a
+login, mirroring openid_connect's required ``allowed_domains``. They are a UNION: a
 login satisfying any configured clause is admitted.
 
 Deliberately NOT implemented (named, so their absence is not mistaken for coverage)
@@ -246,7 +246,7 @@ class GitHubOAuthProvider:
         return _result("device_flow", SelfTestStatus.PASS, off, "device flow: public client_id, no secret required")
 
     def _policy_check(self, config: ProviderConfig) -> SelfTestResult:
-        """There is no 'any GitHub account' login (the google_oidc allowed_domains rule)."""
+        """There is no 'any GitHub account' login (the openid_connect allowed_domains rule)."""
         off = SelfTestPhase.OFFLINE
         ids = self._allowed_user_ids(config)
         owner_only = self._owner_only(config)
@@ -504,7 +504,7 @@ class GitHubOAuthProvider:
     def _credentials_check(self, secrets: Mapping[str, str], *, live: bool) -> SelfTestResult:
         """The live check: are these client credentials a real, live GitHub OAuth App?
 
-        An OAuth 2.0 provider has no discovery document, so the google_oidc live check
+        An OAuth 2.0 provider has no discovery document, so the openid_connect live check
         has no analogue — and "GET api.github.com answers" would be a check that can
         only fail when GitHub itself is down, i.e. a green light for a misconfigured
         app. That is the false-green shape this repo keeps finding.

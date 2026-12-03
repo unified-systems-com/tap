@@ -131,7 +131,9 @@ DEBUG = _env_flag("DEBUG", False)
 # that an EMPTY list falls back to a permissive development default. So this list is the
 # enforcement, and a deployment must name its own hostnames here: inheriting these means
 # the deployment answers nothing (a loud 400), never that it answers everything.
-ALLOWED_HOSTS = [h for h in (h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1,.localhost").split(",")) if h]
+ALLOWED_HOSTS = [
+    h for h in (h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1,.localhost").split(",")) if h
+]
 
 # Origins whose cross-origin POSTs Django trusts for CSRF. Django compares the request's
 # Origin/Referer against this list SCHEME-AND-ALL, and its default is EMPTY — so the
@@ -287,6 +289,7 @@ TAP_CASCADE_MAX_CLOSURE = int(os.environ.get("TAP_CASCADE_MAX_CLOSURE", "5000"))
 # which isolated stack a browser tab is pointing at. Empty for the primary stack.
 # Set per-worktree in .env.local — see specs/spec-dev-multisession.md.
 TAP_SESSION_LABEL = os.environ.get("TAP_SESSION_LABEL", "")
+
 
 # Cookie names per stack (tap#773). Browsers scope cookies by host, not port, and every
 # dev stack runs on `localhost`, so with Django's default names each stack overwrote the
@@ -819,14 +822,14 @@ SOCIALACCOUNT_EMAIL_AUTHENTICATION = False
 
 # Ask a plain-OAuth2 provider for the user's VERIFIED email addresses
 # (req-tap-auth-github-oauth). An OIDC id_token carries `email_verified` inline, so
-# google_oidc never needed this; GitHub does not — its `/user` `email` is a field the
+# openid_connect never needed this; GitHub does not — its `/user` `email` is a field the
 # account holder types in, and the verified set comes from a separate `/user/emails`
 # call. This flag is what makes allauth request the `user:email` scope and make that
 # call, populating `SocialLogin.email_addresses` with GitHub's own verified flags.
 # Off, TAP would be left with a self-asserted address; and since the email a login
 # yields becomes `User.email`, which keys TAP_AUTH_INITIAL_GRANTS, that is an
 # authorization input, not a profile nicety. allauth's openid_connect provider does
-# not read this setting, so it changes nothing for google_oidc.
+# not read this setting, so it changes nothing for openid_connect.
 SOCIALACCOUNT_QUERY_EMAIL = True
 
 # TAP-owned allauth adapters (req-tap-auth-external-identity). The social adapter

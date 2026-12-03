@@ -1,23 +1,32 @@
-"""Google Workspace OIDC provider (req-tap-auth-google-oidc).
+"""OpenID Connect provider (req-tap-auth-google-oidc — the RID keeps its historical name).
 
-The first concrete external provider type. Backed by allauth's ``openid_connect``
-provider (each TAP provider is one OIDC app addressed by its stable
-``provider_id``). The security-critical login decisions — verified email,
+The OIDC provider type, for any standards-compliant IdP: Google Workspace, Okta,
+Entra ID, Keycloak, Cognito. It IS allauth's stock ``openid_connect`` app (each TAP
+provider is one OIDC app addressed by its stable ``provider_id``); TAP adds no OIDC
+protocol code, only policy. Formerly ``google_oidc``, which was this same app with two
+silent Google defaults (issuer and ``hd`` domain matching); both are now declared
+(tap#1513). The security-critical login decisions — verified email,
 ``hd``-claim domain enforcement, ``allowed_emails`` pin, linking-disabled — live
 in the TAP social adapter (req-tap-auth-external-identity), NOT here: this module
 owns *configuration*, *secret resolution*, *self-tests*, and *allauth settings*.
 
 Config fields (under the provider entry's type-specific ``config``):
-    allowed_domains       list[str]  REQUIRED — Workspace domains permitted to log
-                                     in (enforced via the returned ``hd`` claim).
-                                     No "any Google account" escape hatch.
+    server_url            str        REQUIRED — the OIDC issuer (e.g.
+                                     ``https://accounts.google.com``,
+                                     ``https://<org>.okta.com``). No default: the
+                                     issuer is the tenant boundary, so it is declared.
+    allowed_domains       list[str]  REQUIRED — domains permitted to log in. No
+                                     "any account" escape hatch.
+    domain_source         str        REQUIRED — which assertion the domain is read
+                                     from: ``hd`` (the returned Google Workspace
+                                     hosted-domain claim; a login without one is
+                                     denied) or ``email`` (the domain of the
+                                     provider-asserted VERIFIED email; Okta, Entra,
+                                     Keycloak, Cognito, which send no ``hd``).
     allowed_emails        list[str]  OPTIONAL — narrow to specific verified emails
                                      within allowed_domains (e.g. a single operator).
-    email_domain_fallback bool       OFF by default — match the verified-email
-                                     domain when no ``hd`` is returned (consumer
-                                     accounts). Customer/Workspace providers leave
-                                     this off and require a returned ``hd``.
-    server_url            str        OIDC issuer; defaults to Google.
+
+PKCE is always on (allauth's ``oauth_pkce_enabled`` app setting).
 """
 
 from __future__ import annotations
@@ -40,8 +49,9 @@ from tap_auth.providers.base import (
 )
 from tap_auth.providers.secrets import resolve_oauth_client_secret, secret_exists
 
-PROVIDER_TYPE = "google_oidc"
-DEFAULT_SERVER_URL = "https://accounts.google.com"
+PROVIDER_TYPE = "openid_connect"
+#: Where the domain checked against ``allowed_domains`` is read from (declared, never inferred).
+DOMAIN_SOURCES = ("hd", "email")
 DISCOVERY_PATH = "/.well-known/openid-configuration"
 DOCS_URL = "spec-tap-auth-v0 § req-tap-auth-google-oidc"
 
@@ -60,8 +70,12 @@ def _truthy(value: Any) -> bool:
     return str(value).strip().lower() == "true"
 
 
-class GoogleOidcProvider:
-    """google_oidc provider implementation (see module docstring)."""
+class OpenIdConnectProvider:
+    """openid_connect provider implementation (see module docstring).
+
+    TAP-IMPLEMENTS: req-tap-auth-google-oidc@7849dec98e39/da6b4f84d00d (enforcement) — the declared issuer,
+        declared domain source and PKCE on allauth's stock openid_connect app.
+    """
 
     type = PROVIDER_TYPE
     allauth_provider = "openid_connect"
@@ -69,7 +83,15 @@ class GoogleOidcProvider:
     # -- config helpers ----------------------------------------------------
 
     def _server_url(self, config: ProviderConfig) -> str:
-        return str(config.config.get("server_url") or DEFAULT_SERVER_URL).rstrip("/")
+        """The declared issuer. Raises ProviderError when absent — there is no default."""
+        url = str(config.config.get("server_url") or "").strip().rstrip("/")
+        if not url:
+            raise ProviderError(f"provider {config.id}: server_url (the OIDC issuer) is required")
+        return url
+
+    def _domain_source(self, config: ProviderConfig) -> str | None:
+        value = str(config.config.get("domain_source") or "").strip()
+        return value if value in DOMAIN_SOURCES else None
 
     def _allowed_domains(self, config: ProviderConfig) -> Sequence[str]:
         raw = config.config.get("allowed_domains") or []
@@ -102,8 +124,8 @@ class GoogleOidcProvider:
                     "allowed_domains",
                     SelfTestStatus.FAIL,
                     off,
-                    "google_oidc requires a non-empty allowed_domains — there is no "
-                    "'any Google account' login. List the Workspace domain(s) explicitly.",
+                    "openid_connect requires a non-empty allowed_domains — there is no "
+                    "'any account' login. List the permitted domain(s) explicitly.",
                 )
             )
         else:
@@ -126,8 +148,33 @@ class GoogleOidcProvider:
                     )
                 )
 
-        if not isinstance(config.config.get("email_domain_fallback", False), bool):
-            results.append(_result("email_domain_fallback", SelfTestStatus.FAIL, off, "must be a boolean"))
+        server_url = str(config.config.get("server_url") or "").strip()
+        if not server_url:
+            results.append(
+                _result(
+                    "server_url",
+                    SelfTestStatus.FAIL,
+                    off,
+                    "server_url (the OIDC issuer) is required — there is no default IdP. "
+                    "Google is https://accounts.google.com; Okta is https://<org>.okta.com.",
+                )
+            )
+        else:
+            results.append(_result("server_url", SelfTestStatus.PASS, off, f"issuer {server_url}"))
+
+        source = self._domain_source(config)
+        if source is None:
+            results.append(
+                _result(
+                    "domain_source",
+                    SelfTestStatus.FAIL,
+                    off,
+                    f"domain_source must be declared as one of {', '.join(DOMAIN_SOURCES)}: "
+                    "'hd' (Google Workspace hosted-domain claim) or 'email' (verified-email domain)",
+                )
+            )
+        else:
+            results.append(_result("domain_source", SelfTestStatus.PASS, off, f"domain read from {source}"))
 
         if self.callback_url(config) is None:
             results.append(
@@ -152,11 +199,10 @@ class GoogleOidcProvider:
         Order of checks (each fails closed with a distinct reason code):
           1. email present + ``email_verified`` true — a verified email is the
              precondition for everything else.
-          2. domain: enforced via the RETURNED ``hd`` claim (the trustworthy
-             hosted-domain assertion). Email-domain fallback applies ONLY when the
-             provider opted in (off by default for Workspace/customer providers),
-             and even then ``email_verified`` is still required. A login with no
-             ``hd`` and no fallback is denied — no silent email-domain matching.
+          2. domain: read from the DECLARED ``domain_source``. ``hd``: the RETURNED
+             hosted-domain claim (never the request hint); a login with no ``hd``
+             is denied — no silent email-domain matching. ``email``: the domain of
+             the verified email from step 1. An undeclared source denies.
           3. allowed_emails: when configured, the verified email must be on the
              list. Narrows WITHIN allowed_domains, never widens; enforced on every
              login (email is mutable, so this is not a one-time provisioning gate).
@@ -177,18 +223,23 @@ class GoogleOidcProvider:
             )
 
         allowed_domains = set(self._allowed_domains(config))
-        fallback = bool(config.config.get("email_domain_fallback", False))
+        source = self._domain_source(config)
 
-        if hd_norm:
+        if source == "hd" and hd_norm:
             matched = hd_norm
-        elif fallback:
+        elif source == "email":
             matched = email.split("@")[-1]
         else:
+            detail = (
+                "domain_source is hd but no hd claim was returned"
+                if source == "hd"
+                else "domain_source is not declared (hd or email)"
+            )
             return AccessDecision(
                 allowed=False,
                 reason=DomainNotAllowed.reason,
                 user_message="Your account's domain is not permitted on this deployment.",
-                log_detail="no hd claim returned and email-domain fallback is disabled",
+                log_detail=detail,
                 verified_email=email,
                 matched_rule="allowed_domains",
             )
@@ -230,8 +281,8 @@ class GoogleOidcProvider:
         )
 
     def profile_snapshot(self, config: ProviderConfig, claims: Mapping[str, Any]) -> ProfileSnapshot:
-        """Google's display-only claim vocabulary (``name`` / ``given_name`` /
-        ``family_name`` / ``picture`` / ``hd``). Cosmetic: nothing here is an input
+        """The OIDC standard display claims (``name`` / ``given_name`` /
+        ``family_name`` / ``picture``, plus Google's ``hd`` when present). Cosmetic: nothing here is an input
         to ``evaluate_access`` or to the identity key."""
         return ProfileSnapshot(
             display_name=str(claims.get("name") or ""),
@@ -268,7 +319,10 @@ class GoogleOidcProvider:
 
     def _discovery_check(self, config: ProviderConfig, *, live: bool) -> SelfTestResult:
         live_phase = SelfTestPhase.LIVE
-        url = self._server_url(config) + DISCOVERY_PATH
+        try:
+            url = self._server_url(config) + DISCOVERY_PATH
+        except ProviderError as exc:
+            return _result("discovery", SelfTestStatus.FAIL, live_phase, str(exc))
         if not live:
             return _result("discovery", SelfTestStatus.SKIP, live_phase, f"live check skipped ({url})")
         try:
@@ -294,5 +348,7 @@ class GoogleOidcProvider:
             "name": config.display_name,
             "client_id": secrets["client_id"],
             "secret": secrets["client_secret"],
-            "settings": {"server_url": self._server_url(config)},
+            # oauth_pkce_enabled is allauth's own per-app switch (OAuth2Provider.get_pkce_params);
+            # off by default for OAuth2 apps, always on here.
+            "settings": {"server_url": self._server_url(config), "oauth_pkce_enabled": True},
         }

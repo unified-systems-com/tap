@@ -10,7 +10,7 @@ req-tap-auth-google-oidc):
   - ``pre_social_login`` is the chokepoint. It resolves the provider's access
     policy and runs the provider's ``evaluate_access`` BEFORE any auto-signup; a
     disallowed account is denied here, never after a user exists. The POLICY is the
-    provider's (google_oidc: verified email + ``hd`` domain + ``allowed_emails``;
+    provider's (openid_connect: verified email + ``hd`` domain + ``allowed_emails``;
     github_oauth: numeric-id / login / owner allowlist) — this module knows only
     that a decision was made, never a provider's claim vocabulary. It also enforces
     linking-disabled: a new social account whose verified email matches an existing
@@ -48,8 +48,8 @@ from django.utils import timezone
 from tap_auth.errors import DomainNotAllowed
 from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, UserKind
 from tap_auth.providers import AccessDecision, get_provider, get_provider_config
-from tap_auth.providers.github_oauth import PROVIDER_TYPE as _OWNER_PROVIDER_TYPE
 from tap_auth.providers.base import VERIFIED_EMAILS_CLAIM, ProfileSnapshot
+from tap_auth.providers.github_oauth import PROVIDER_TYPE as _OWNER_PROVIDER_TYPE
 from tap_auth.roles import is_login_grantable
 
 logger = logging.getLogger(__name__)
@@ -243,7 +243,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
 
         # ONLY a provider-asserted verified email. There used to be an
         # `or claims.get("email")` fallback here, which was unreachable under
-        # google_oidc (an allowed decision always carries a verified email) and a
+        # openid_connect (an allowed decision always carries a verified email) and a
         # privilege-escalation path under any provider whose payload carries an
         # UNVERIFIED address: this value becomes `User.email`, and `User.email` is
         # the key of the TAP_AUTH_INITIAL_GRANTS role map. GitHub's `/user` email
