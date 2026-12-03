@@ -80,7 +80,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | Area | As built (cited) | New here |
 | --- | --- | --- |
 | Images | `tap-web` and `tap-db` built on Wolfi, multi-arch, attested and Trivy-scanned on every main push (`.github/workflows/publish-images.yml`, `trivy-nightly.yml`); product images baked `FROM tap-web@digest` (`.github/workflows/bake-product-image.yml`, `req-tap-bake-product-image`) | A release manifest naming every digest of one product release, verified before the box runs it |
-| Lifecycle | One initializer per installation under an advisory lock in the maintenance database, durable progress, minting of `SECRET_KEY`, role passwords and grid id (`tap/initialize.py`, `req-tap-bake-initializer`); a required `TAP_FIRST_ADMIN_LINK` (`print`, `owner` or `none`) is required (`req-tap-bake-initializer-10`) | The box's first start drives it with `none`; the first-admin link goes into Secrets Manager through an allow-listed operation, never the log |
+| Lifecycle | One initializer per installation under an advisory lock in the maintenance database, durable progress, minting of `SECRET_KEY`, role passwords and grid id (`tap/initialize.py`, `req-tap-bake-initializer`); a `TAP_FIRST_ADMIN_LINK` (`print`, `owner` or `none`) is required (`req-tap-bake-initializer-10`) | The box declares `none`; the first admin comes from the IdP (`initial_admins`, or a `group_roles` mapping to `tap_admin`), and break-glass is `enroll_admin` in a native Session Manager shell |
 | Reference compose | Two containers, `db` and `web`, by digest, an `installation` volume, a bootstrap database password the initializer re-keys (`deploy/compose.yml` in `rampart-20x-playground-tap`) | A production definition: no bootstrap constant, durable tuning, persisted logs, production serve profile, restart policies, a systemd unit |
 | Serving | gunicorn sync workers, WhiteNoise, fail-closed settings, `TAP_SECURE_PROXY_SSL_HEADER` unset by default (`tap/settings.py:209-226`, `req-tap-serving-server`); proxy posture Proposed (`req-tap-serving-proxy`) | A TLS edge on the box and the trusted-proxy settings derived from it |
 | Health | `manage.py health --set readiness` in the image `HEALTHCHECK` every 120 s (`Dockerfile:497`); no unauthenticated HTTP health endpoint (`req-tap-health-exposure`, `/healthz` removed) | Host-side probes that turn the CLI verdict into metrics and alarms |
@@ -344,7 +344,9 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   and every state-changing operation run only after a required reviewer approves (a GitHub environment,
   or a Jenkins `input` step), and the plan that was reviewed is the one applied.
 - **What a pull-request plan may run.** A pull request's Terraform configuration runs with the plan
-  role's credentials, so the plan is a trust boundary. Plans run only for branches in the environment
+  role's credentials, so the plan is a trust boundary. Same-repository pull-request configuration does run
+  under that role: the bound is the plan role itself (read-only, secret-free), which is the accepted
+  residual; the lock file and the policy check narrow what runs but are not the trust anchor. Plans run only for branches in the environment
   repository itself, never for pull requests from forks. The root configuration commits its provider
   lock file (`.terraform.lock.hcl`) and calls the deploy module pinned to a release. A policy check in
   the environment repository's CI fails the pull request before the plan if the configuration uses an
@@ -513,7 +515,9 @@ deployment names it in a required `boot_record` variable with no default (ruled 
 repository URL, the record's path, a 40-hex commit and the record's sha256. A branch or tag is refused,
 because it can move while the variable stays the same. For a private repository, `boot_record.credential`
 names a Secrets Manager secret (under the declared prefix) holding a read-only token for that one
-repository. The credential sits **beside** the pointer, never inside the record, which breaks the cycle
+repository. Because it sits under the app prefix, TAP's scoped identity can read it, the same identity
+stage-0 uses to fetch the record. That is accepted under the trust-inside-TAP rule: the token only reads
+one repository, and TAP's own code already holds the app's data access. The credential sits **beside** the pointer, never inside the record, which breaks the cycle
 of a record that must be fetched before its own `secrets` section can be read. S3 is not a boot-record
 source.
 
@@ -621,8 +625,8 @@ short-lived credentials through the SDKs' standard container-credential provider
 Pod Identity use. The credentials are for the app secrets role ([`req-tap-ami-iam`](#narrow-roles)),
 which may only call `secretsmanager:GetSecretValue` on the declared prefix. `imds.containers` stays
 `denied` ([`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared)), so no container holds the instance
-role, and a compromised plugin can read only what TAP itself could, never write a backup, read the
-declaration or mint the first-admin secret.
+role, and a compromised plugin can read only what TAP itself could, never write a backup or read the
+declaration.
 
 **That guarantee holds only under `imds.containers: denied`.** Under `allowed` (open decision D3),
 every process in `web` can also reach the instance role through IMDS, so a compromised plugin is no
@@ -939,8 +943,8 @@ first-admin secret, no enrolment play and no Secrets Manager grant for one (rule
 
 **Break-glass.** When the identity provider is broken or misconfigured, an operator opens a native Session
 Manager shell (the break-glass path, [`req-tap-ami-access`](#declared-access-channels)), runs
-`manage.py enroll_admin --if-admin-exists add --print-token` inside `web`, and uses the link at once. The
-link is single-use and short-lived. It does appear in that session's recorded transcript, which is
+`manage.py enroll_admin --if-admin-exists add --print-token` inside `web`, redeems the link immediately,
+then confirms it is spent (a second use is refused). The link is single-use and short-lived. It does appear in that session's recorded transcript, which is
 accepted: by the time anyone could read the transcript, the link is used or expired. Further admins are
 invited inside TAP by an admin.
 
@@ -1098,7 +1102,8 @@ tags and its installation's resources:
 | **Restore-test profile** | The scratch box's instance profile ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
 
 Snapshot rights sit with AWS Backup's own service role, not the instance, so a compromised `web`
-container (which can reach IMDS when [`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared) allows it)
+container (which reaches no instance credentials under `imds.containers: denied`, and only when
+[`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared) is declared `allowed`)
 cannot delete or replace the installation's backups, and Vault Lock stops the pipeline's roles deleting
 them too ([`req-tap-ami-backup-retention`](#retention-and-copies)).
 
@@ -1136,10 +1141,11 @@ the instance's hop limit from it:
   secrets with the scoped app secrets role from the container-credentials service
   ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), and a plugin that needs other
   AWS credentials cannot get them from the instance.
-- `allowed`: hop limit 2. Processes in `web` act as the instance profile. This is what the
-  allow-listed `aws-secrets-source` distribution's ambient authentication expects
-  ([`req-tap-plugin-depres-bootstrap`](spec-tap-plugin-dependency-resolution.md)), and what an AWS
-  collector plugin needs to assume its own role.
+- `allowed`: hop limit 2. Processes in `web` act as the instance profile. Only an AWS collector
+  plugin that needs ambient instance identity to assume its own role needs this. `aws-secrets-source`
+  does not: the SDK's standard credential chain picks up the container-credentials endpoint
+  (`AWS_CONTAINER_CREDENTIALS_FULL_URI`) under `denied`
+  ([`req-tap-plugin-depres-bootstrap`](spec-tap-plugin-dependency-resolution.md)).
 
 The trade-off is real either way, so neither is a default; [open decision D3](#open-decisions) records
 the recommendation.
@@ -1718,9 +1724,11 @@ set; the gate and queue release follow unchanged. Until step 5, the box runs the
 **Rollback** depends on whether the schema moved, which the journal knows:
 
 - **No migration applied**: start the app containers on the previous release identity, staged and gated
-  the same way: the previous image digests **and** the previous boot record and its plugin set (the kept
-  copy from before the update), so a failed record-only bump runs the old record and plugins again, not
-  only the old image.
+  the same way: the previous image digests **and** the previous boot record, with its plugins reinstalled
+  from the closure recorded at the last good boot (the exact versions then installed), so a failed
+  record-only bump runs the old record and its recorded closure again, not only the old image. The
+  closure is exact versions, not hashes: transitive dependencies resolve from the index unhashed (ruled
+  Q28), so a version republished upstream since the last good boot is not caught here.
 - **A migration applied**: TAP does not promise that older code runs against a newer schema, and its
   migrations are forward-only. The run stops the stack, replaces the data volume with one made from
   step 4's snapshot, and starts the previous release. The replacement goes through Terraform, never out
@@ -1751,7 +1759,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-ami-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
 | req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
 | req-tap-ami-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
-| req-tap-ami-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record and the previous plugin set again, with the same image digests throughout. | |
+| req-tap-ami-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record again with its plugins reinstalled at the exact versions recorded at the last good boot, with the same image digests throughout. | |
 | req-tap-ami-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
 
 ### Updating The Database Container
@@ -2136,7 +2144,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 | Proxy trust | Derived from the declaration's hostname and terminator | The box's edge | The ALB |
 | Logs | The JSON message object on stdout/stderr | The engine's driver | The task's log configuration |
 | Backups | Layer 1 is the platform's snapshots; Layer 2 is the full-backup archive, kept where the platform's snapshots carry it | AWS Backup snapshots of the data volume, holding the dump | RDS and EFS backups |
-| First admin | Minted on request, never logged | An allow-listed operation writing to Secrets Manager | A one-off task whose output goes to the requester only |
+| First admin | From the identity provider; break-glass `enroll_admin`, never logged by the deployment | The record's `initial_admins` or `group_roles`; break-glass in a native Session Manager shell | The same IdP path; break-glass as a one-off task whose output goes to the requester only |
 
 This table becomes its own spec when the HA tier starts. Until then it lives here, and a change to
 the box that would contradict a row is a change to this requirement.
@@ -2393,7 +2401,7 @@ at all.
 | --- | --- | --- | --- |
 | D1 | Retired 2026-12-03 with the AMI: sshd now follows the declared channels (`req-tap-ami-access`) | — | — |
 | D2 | Ruled 2026-12-02: TLS terminates in `tap-nginx`, open-source nginx on the pinned Wolfi base with TAP's FIPS provider (verified by probe), with a shell ACME client inside it; the specific client is approved by name in the build PR | Ruled | — |
-| D3 | Whether containers may reach IMDS (hop limit 1 or 2) | Declared per box, no default; the environment's variables ask. Recommend `denied` unless the record has a component that needs ambient AWS identity (an AWS secret source or an AWS collector), and say in the usage instructions that `allowed` gives every process in `web` the instance role | `allowed` by habit hands the instance role to any code in `web`; `denied` by habit breaks AWS collectors and the Secrets Manager source at first preflight |
+| D3 | Whether containers may reach IMDS (hop limit 1 or 2) | Declared per box, no default; the environment's variables ask. Recommend `denied` (the first pass and X1 declare it); the Secrets Manager source works under `denied` through the scoped container-credentials endpoint. Declare `allowed` only for an AWS collector that needs ambient instance identity, and say in the usage instructions that `allowed` gives every process in `web` the instance role | `allowed` by habit hands the instance role to any code in `web`; `denied` breaks only an AWS collector that relies on the instance role, at first preflight |
 | D4 | Ruled 2026-12-01, amended 2026-12-03: TAP updates by replacing containers in place, `web` and `db` separately, from the pipeline; images always come from the declared registry (the `bundle` road is gone); instance replacement is recovery, not an update road | Ruled | — |
 | D5 | Where release signatures are verified | In the deployment's pipeline before the playbook pulls, and on the box with `gh attestation verify --bundle --custom-trusted-root --signer-workflow`, which puts `gh` (a Go binary and crypto provider) on the host | Verifying only in the pipeline leaves in-place updates trusting a digest alone; adding `gh` adds an unvalidated provider to the FIPS inventory |
 | D6 | Whether the box carries a syslog daemon (the runtime itself is ruled: the Compose plugin under one systemd unit, 2026-12-01) | No syslog daemon unless a buyer needs the syslog route | A daemon nobody uses is attack surface and patch load; without one, the syslog route has nothing on the host to forward through |

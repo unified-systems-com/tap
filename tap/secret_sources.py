@@ -147,12 +147,14 @@ def resolve_sourced_data(source_name: str, ref: Mapping[str, Any], *, scope: str
     Fails loud (``req-tap-plugin-depres-sources-4``) if the source is unregistered — never a
     silent degrade to an empty or disk value. ``ref`` is the envelope's
     ``metadata.source_ref``. A provider ``fetch`` failure is re-raised as
-    ``SecretSourceError`` with the secret's ``scope``/``key`` for diagnostics (the value
-    itself is never included).
+    ``SecretSourceError`` with the secret's ``scope``/``key`` for diagnostics. That diagnostic
+    interpolates the provider's own exception text and chains the exception, so what a provider
+    puts in its error message can reach a log; scrubbing it is tracked in Issue# 1498 - tap.
 
     TAP-IMPLEMENTS: req-tap-plugin-depres-sources@7b613bc969f5/1d84bfc3f964 (derivation) — the one
-        dispatch from an envelope's `metadata.source` to a registered provider; the value is
-        returned in memory only and never written or logged.
+        dispatch from an envelope's `metadata.source` to a registered provider; the resolved value
+        is returned in memory only and this function never writes or logs it (provider error text
+        may appear in its diagnostics).
     """
     _discover()
     provider = _REGISTRY.get(source_name)
