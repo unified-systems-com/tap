@@ -18,4 +18,11 @@ jobs:
   capture:
     permissions:
       contents: read
-    uses: unified-systems-com/unified-ai-review/.github/workflows/capture.yml@064ad93f60cfe8913a33811e5c62720364bab76f # main 2026-10-08 — fork-PR resolution, ambiguous-head refusal, 32k seat budget + cut-off marker, diff-context input, scoped screens (#11 #12 #19 #20 #25)
+    uses: unified-systems-com/unified-ai-review/.github/workflows/capture.yml@cf76e4cfafc605a548c1dfe194b103eac07ba77f # main 2026-12-03 — repo facts bucket, seat program as seat/seat.py, replay tool (#28 #29 #30)
+    with:
+      # 25 lines of context (tap#909, the ruled tap#908 plan) so a seat can see whether a guard,
+      # fetch or definition sits just outside a hunk. Measured over the 22 replay cases
+      # (unified-ai-review#18): diffs grow 1.7x in total and the largest is 249 KB, a quarter of
+      # the cap below, so none is cut.
+      diff-context-lines: 25
+      diff-size-cap-kb: 1024
