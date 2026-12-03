@@ -828,6 +828,7 @@ def test_a_dns_failure_names_name_resolution(monkeypatch: pytest.MonkeyPatch) ->
     message = str(excinfo.value)
     assert "name resolution failed" in message and "UV_CONCURRENT_DOWNLOADS" in message
     assert "local network policy" in message  # a workaround, not the first advice
+    assert "gvproxy" in message  # the likely root cause on macOS Podman (Issue# 1358 - tap)
 
 
 def test_any_other_failure_carries_no_dns_hint(monkeypatch: pytest.MonkeyPatch) -> None:

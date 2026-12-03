@@ -694,7 +694,9 @@ def _dns_hint(stderr: str) -> str:
         return ""
     return (
         " — name resolution failed. A slow resolver (often a VPN's) can answer single lookups and "
-        "still fail uv's parallel ones. Lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and "
+        "still fail uv's parallel ones. On macOS Podman, check the machine's gvproxy: v0.9.0 has a DNS "
+        "regression fixed in v0.9.1 (restarting the machine while on the VPN works around it). "
+        "Lower uv's parallelism with UV_CONCURRENT_DOWNLOADS (and "
         "UV_CONCURRENT_BUILDS) in .env.local. Booting once off the VPN or pinning hosts with --add-host "
         "also works, as a temporary workaround where your local network policy allows it (Issue# 1543 - tap)."
     )
