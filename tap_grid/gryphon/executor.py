@@ -253,7 +253,8 @@ def _execute_gryphon_raw_impl(
     # kind X" panel shape, per req-grid-gryphon-order-by-envelope). Every other
     # envelope dispatch (hub-and-spoke, edge-type scan, multi-hop, bare
     # MATCH (n), multi-clause unions, queries carrying NOT EXISTS / OPTIONAL
-    # MATCH) still rejects rather than silently ignore.
+    # MATCH) still rejects rather than silently ignore. A union has no row form
+    # either (req-grid-traversal-lang-shape-12), so its remedy is one query per clause.
     if (
         (ast.order_by is not None or ast.limit is not None)
         and _is_graph_envelope_return(ast.return_clause)
@@ -264,9 +265,10 @@ def _execute_gryphon_raw_impl(
             "aggregates. The only envelope-mode carve-out is a single labelled type-scan — "
             "e.g. MATCH (n:type) ORDER BY n.data.<field> [LIMIT n] — per "
             "req-grid-gryphon-order-by-envelope. Hub-and-spoke, edge-type scans, multi-hop, "
-            "bare MATCH (n), multi-clause unions, and queries carrying NOT EXISTS or "
-            "OPTIONAL MATCH each have a different 'what does row order mean here' answer "
-            "and remain row-projection-only."
+            "bare MATCH (n), and queries carrying NOT EXISTS or OPTIONAL MATCH each have a "
+            "different 'what does row order mean here' answer and remain row-projection-only. "
+            "Several MATCH clauses (a union) take neither: a union is graph-only "
+            "(req-grid-traversal-lang-shape-12), so run one query per MATCH clause to order or limit it."
         )
 
     # Path variables: parsed since the grammar's first cut (`match_clause:
@@ -304,6 +306,11 @@ def _execute_gryphon_raw_impl(
     # A RETURN item on a variable no mandatory MATCH clause binds is refused for the same reason
     # (req-grid-traversal-lang-shape-11): the type-scan projection skipped it silently.
     _reject_unbound_return_variables(ast)
+
+    # A row projection over several mandatory MATCH clauses is refused here, above the fork, before
+    # any SQL (req-grid-traversal-lang-shape-12): each clause would project its own columns, apply its
+    # own LIMIT and ORDER BY, and the rows would be concatenated ragged.
+    _reject_row_projection_over_union(ast)
 
     # A temporal offset comparison (and its LOOKUPs) is validated and resolved HERE, above the
     # dispatch fork and after folding: shapes it cannot apply to are refused before any path
@@ -545,10 +552,11 @@ def _reject_unbound_where_variables(ast: GryphonAST) -> None:
 def _reject_unbound_return_variables(ast: GryphonAST) -> None:
     """Refuse a RETURN item that names a variable NO mandatory MATCH clause binds (GRY-ARCH-3).
 
-    The node-only type-scan projection skips a RETURN item whose variable is not the scan variable,
-    which is right for a multi-MATCH union (one global RETURN, each clause projects its own
-    variables) and wrong when no clause binds the name: ``MATCH (a:t) RETURN b.name`` then answered a
-    different question with the column missing. The chain road and aggregate arguments already refuse
+    The node-only type-scan projection skips a RETURN item whose variable is not the scan variable.
+    With no clause binding the name that is a drop: ``MATCH (a:t) RETURN b.name`` answered a
+    different question with the column missing. (Over a multi-MATCH union the same skip produced
+    ragged rows; a row projection over a union is refused outright by
+    ``_reject_row_projection_over_union``, req-grid-traversal-lang-shape-12.) The chain road and aggregate arguments already refuse
     this; the type scan now does too, naming the bound variables. A query with OPTIONAL MATCH keeps its own
     RETURN handling (``req-grid-traversal-lang-shape-11``).
     """
@@ -565,6 +573,34 @@ def _reject_unbound_return_variables(ast: GryphonAST) -> None:
                 "impossible, and skipping it would drop the column. Name the node in the pattern, e.g. "
                 "(x:label), and use that name in RETURN (req-grid-traversal-lang-shape-11)."
             )
+
+
+def _reject_row_projection_over_union(ast: GryphonAST) -> None:
+    """Refuse a row projection (field paths or aggregates) over more than one mandatory MATCH clause.
+
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@d7f47c9d4fa8/1932b75973de (enforcement) —
+        shape-12 (a union is graph-only) has its one structural home here, above every dispatch path.
+
+    Several MATCH clauses are a union of independent scans (req-grid-traversal-lang-shape-5),
+    defined for nodes and edges only. Over a node-only type-scan union, a row projection ran each
+    clause on its own: each projected only its own columns (one empty row per entity for a clause
+    projecting none), applied the whole LIMIT and ORDER BY itself, and the rows were concatenated
+    ragged (unified-systems-com/tap#1565). Every other path already refused, with messages that
+    named no remedy. Owner ruling Q13a (2026-12-03): refuse, before any SQL. The "exactly one
+    top-level MATCH" wording is the one the aggregate refusal and the advanced executor already
+    use, which stay behind this as backstops. A graph-envelope RETURN (omitted, or bare variables
+    only) over a union is unchanged.
+    """
+    if len(ast.match_clauses) < 2 or _is_graph_envelope_return(ast.return_clause):
+        return
+    bare = [v for mc in ast.match_clauses for v in sorted(_clause_bound_variables(mc))]
+    example = f"`RETURN {', '.join(bare)}`" if bare else "bare variables"
+    raise SearchExecutionError(
+        f"A row projection (field paths or aggregates) needs exactly one top-level MATCH clause; this query "
+        f"has {len(ast.match_clauses)}. Several MATCH clauses are a union of independent scans "
+        "(req-grid-traversal-lang-shape-5), and their rows would share no columns, LIMIT or ORDER BY. "
+        f"Run one query per MATCH clause, or RETURN only bare variables ({example}) to get the union as a graph."
+    )
 
 
 def _fold_param_predicates(predicate: Predicate | None, inputs: dict[str, Any]) -> Predicate | bool | None:
@@ -714,12 +750,12 @@ def _execute_ast(
     (``_reject_variables_bound_in_multiple_match_clauses``,
     req-grid-traversal-lang-shape-8). Composition stays a known gap (shape-7).
     """
-    if len(ast.match_clauses) > 1 and any(
-        isinstance(item, AggregateReturnItem) for item in (ast.return_clause.items or ())
-    ):
+    # Backstop: `_reject_row_projection_over_union` refuses every union row projection above the
+    # fork (req-grid-traversal-lang-shape-12); this only fires if a caller reaches here around it.
+    if len(ast.match_clauses) > 1 and not _is_graph_envelope_return(ast.return_clause):
         raise SearchExecutionError(
             "Row projection with field paths or aggregates requires exactly one top-level MATCH clause: "
-            "an aggregate over several MATCH clauses would aggregate each clause separately."
+            "each clause would project, aggregate and limit separately (req-grid-traversal-lang-shape-12)."
         )
     all_nodes: dict[str, dict[str, Any]] = {}
     all_edges: dict[str, dict[str, Any]] = {}
@@ -1385,7 +1421,7 @@ def _apply_order_limit_typescan_envelope(
 ):
     """Apply ORDER BY / LIMIT to a type-scan queryset in graph-envelope mode.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-order-by-envelope@26c6977be171/0537d76762db (derivation) —
+    TAP-IMPLEMENTS: req-grid-gryphon-order-by-envelope@088d8b23e8b0/0537d76762db (derivation) —
         ORDER BY / LIMIT on a type-scan graph envelope is applied here.
 
     Envelope mode has no RETURN aliases, so ORDER BY terms must carry a full
@@ -1406,7 +1442,7 @@ def _apply_order_limit_typescan_envelope(
        :audience: external-user; agent; developer
        :affordance: querying
        :covered-by: gridkin:order_by_limit_envelope-latest-emission-by-data-field-limit-1
-       :limitations: Single labelled type-scan only — hub-and-spoke, edge-type scan, multi-hop, bare MATCH (n), multi-clause unions, and queries carrying NOT EXISTS / OPTIONAL MATCH keep the rejection.
+       :limitations: Single labelled type-scan only — hub-and-spoke, edge-type scan, multi-hop, bare MATCH (n), multi-clause unions, and queries carrying NOT EXISTS / OPTIONAL MATCH keep the rejection; a union takes no ORDER BY / LIMIT in any RETURN form (req-grid-traversal-lang-shape-12).
 
        A labelled type-scan returning a graph envelope accepts
        ``ORDER BY <var>.<field-path>`` and ``LIMIT n`` so the
@@ -2561,7 +2597,7 @@ def _node_edge_name_clash(var: str) -> SearchExecutionError:
 def _repeated_variable_equality_filters(pattern: PathPattern, hop_paths: list[dict[str, str]]) -> dict[str, Any]:
     """Unify a variable that occurs at more than one position in ONE pattern.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@6766a81e8151/75ae565cf150 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-lang-shape@d7f47c9d4fa8/75ae565cf150 (derivation) —
         `req-grid-traversal-lang-shape-9`: in-pattern variable reuse is a join, and this
         is the join — the one place the equality between two positions is emitted.
 
@@ -3464,7 +3500,7 @@ def _resolve_order_cols(
 ) -> list[str]:
     """Translate an ORDER BY clause into Django `.order_by()` column args.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-order-by@52cc61a175d1/85313af36f80 (derivation) — ORDER BY
+    TAP-IMPLEMENTS: req-grid-gryphon-order-by@c25a50797b87/85313af36f80 (derivation) — ORDER BY
         columns (including aggregated ones) resolve here.
 
     Each ORDER BY term names a RETURN output by key; it is mapped to that

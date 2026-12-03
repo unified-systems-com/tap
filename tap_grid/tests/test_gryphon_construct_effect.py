@@ -320,7 +320,6 @@ class TestInPatternVariableReuseIsAJoin:
         with pytest.raises(SearchExecutionError, match="cannot reuse the MATCH variable"):
             _issued("MATCH (t:batch) OPTIONAL MATCH (t)-[:X]->(t) RETURN t.entity_id AS a, COUNT(t) AS c")
 
-
     @pytest.mark.parametrize(
         "query",
         [
@@ -405,8 +404,9 @@ class TestWhereOnAnUnboundVariable:
 
     def test_a_union_keeps_its_per_clause_scoping(self):
         # One global WHERE over two independent MATCH clauses: a leaf on the other clause's variable
-        # must not apply to this one (shape-5). The refusal is for ONE mandatory MATCH only.
-        assert _issued('MATCH (a:batch) MATCH (b:batch) WHERE a.data.name = "x" RETURN a.name AS n')
+        # must not apply to this one (shape-5). The refusal is for ONE mandatory MATCH only. A union
+        # is graph-only (shape-12, tap#1565), so the RETURN names bare variables.
+        assert _issued('MATCH (a:batch) MATCH (b:batch) WHERE a.data.name = "x" RETURN a, b')
 
     def test_optional_match_keeps_its_scoping(self):
         assert _issued(
@@ -438,7 +438,14 @@ class TestReturnOnAnUnboundVariable:
         assert _issued("MATCH (a:batch) RETURN a.name AS x")
 
     def test_a_union_return_on_another_clauses_variable_is_kept(self):
-        assert _issued("MATCH (a:batch) MATCH (b:batch) RETURN a.name AS x, b.name AS y")
+        # A bare RETURN of another clause's variable is bound, so it is kept (a graph envelope).
+        assert _issued("MATCH (a:batch) MATCH (b:batch) RETURN a, b")
+
+    @pytest.mark.spec("req-grid-traversal-lang-shape-12")
+    def test_a_union_row_projection_is_refused(self):
+        # tap#1565: this used to run once per clause and concatenate ragged rows; it pinned only that SQL ran.
+        with pytest.raises(SearchExecutionError, match="exactly one top-level MATCH.*Run one query per MATCH clause"):
+            _issued("MATCH (a:batch) MATCH (b:batch) RETURN a.name AS x, b.name AS y")
 
 
 class TestInputNullPredicateEffect:

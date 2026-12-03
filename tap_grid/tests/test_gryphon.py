@@ -5248,6 +5248,108 @@ class TestGryphonMixedReturn(_MinMaxFixture):
 
 
 @pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestGryphonUnionRowProjection(_MinMaxFixture):
+    """req-grid-traversal-lang-shape-12: a row projection (field paths or aggregates) over more than
+    one mandatory MATCH clause is refused above the dispatch fork, before any SQL, naming the remedy
+    (owner ruling Q13a, 2026-12-03, unified-systems-com/tap#1565).
+
+    Before the ruling a node-only type-scan union ran the projection once per clause: each clause
+    projected only its own columns (ragged rows, and one empty `{}` row per entity of a clause that
+    projected nothing), applied the whole LIMIT itself, and ORDER BY was refused with a false
+    "not a RETURN output" message. A union with a graph-envelope RETURN is unchanged.
+    """
+
+    LEAF_NODE = "MATCH (f:grid_fixtures__leaf) MATCH (a:grid_fixtures__node) "
+    # (shape id, query, what the unfixed executor did)
+    SHAPES = [
+        ("ragged-rows", LEAF_NODE + "RETURN f.name AS fn, a.name AS an", "4 {fn} rows then 6 {an} rows"),
+        ("empty-rows", LEAF_NODE + "RETURN f.name AS fn", "4 {fn} rows then 6 {} rows"),
+        ("limit-per-clause", LEAF_NODE + "RETURN f.name AS fn, a.name AS an LIMIT 1", "2 rows for LIMIT 1"),
+        ("order-by", LEAF_NODE + "RETURN f.name AS fn, a.name AS an ORDER BY fn", "false 'not a RETURN output'"),
+        (
+            "three-clauses",
+            "MATCH (v:grid_fixtures__hub) " + LEAF_NODE + "RETURN v.name AS vn, f.name AS fn, a.name AS an",
+            "3 + 4 + 6 ragged rows",
+        ),
+        (
+            "same-type-twice",
+            "MATCH (a:grid_fixtures__node) MATCH (b:grid_fixtures__node) RETURN a.name AS an, b.name AS bn",
+            "6 {an} rows then 6 {bn} rows",
+        ),
+        ("where", LEAF_NODE + 'WHERE f.name = "f1" RETURN f.name AS fn, a.name AS an', "1 {fn} then 6 {an}"),
+        ("unaliased", LEAF_NODE + "RETURN f.name, a.data.kind", "ragged {name} / {kind}"),
+        ("aggregate", LEAF_NODE + "RETURN COUNT(a) AS n", "refused, no remedy named"),
+    ]
+    IDS = [s[0] for s in SHAPES]
+
+    @staticmethod
+    def _run_capturing(query: str) -> tuple[Any, list[str]]:
+        """Run through `execute_search`; return (result or the raised exception, SQL issued on the read alias)."""
+        from django.db import connections
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.gryphon.executor import READONLY_DB_ALIAS
+
+        with CaptureQueriesContext(connections[READONLY_DB_ALIAS]) as captured:
+            try:
+                outcome: Any = execute_search(
+                    Search(search_type="gryphon", root="node", name="union-rows", definition={"query": query}),
+                    inputs={},
+                )
+            except SearchExecutionError as exc:
+                outcome = exc
+        return outcome, [q["sql"] for q in captured.captured_queries]
+
+    @pytest.mark.spec("req-grid-traversal-lang-shape-12")
+    @pytest.mark.parametrize(("shape", "query", "before"), SHAPES, ids=IDS)
+    def test_union_row_projection_is_refused_before_any_sql(self, shape: str, query: str, before: str) -> None:
+        from tap_grid.gryphon.executor import explain_gryphon_raw
+
+        self._build()
+        outcome, sql = self._run_capturing(query)
+        assert isinstance(outcome, SearchExecutionError), f"{shape} (was: {before}): accepted, answered {outcome!r}"
+        message = str(outcome)
+        assert "exactly one top-level MATCH" in message
+        assert "Run one query per MATCH clause" in message and "RETURN only bare variables" in message
+        assert sql == [], f"{shape}: the refusal must fire before any SQL runs; issued {sql}"
+        with pytest.raises(SearchExecutionError, match=r"Run one query per MATCH clause"):
+            explain_gryphon_raw(query, {})
+
+    def test_refusal_names_each_clauses_variables(self) -> None:
+        self._build()
+        outcome, _ = self._run_capturing(self.LEAF_NODE + "RETURN f.name AS fn, a.name AS an")
+        assert "this query has 2" in str(outcome) and "`RETURN f, a`" in str(outcome), outcome
+
+    @pytest.mark.spec("req-grid-traversal-lang-shape-12")
+    def test_capture_is_not_vacuous(self) -> None:
+        """An accepted union on the same alias does issue SQL, so the empty capture above means something."""
+        self._build()
+        outcome, sql = self._run_capturing(self.LEAF_NODE + "RETURN f, a")
+        assert not isinstance(outcome, Exception), outcome
+        assert sql
+
+    @pytest.mark.spec("req-grid-traversal-lang-shape-12")
+    def test_union_graph_envelope_is_unchanged(self) -> None:
+        """Positive control: a union with bare variables, or with RETURN omitted, is still a graph."""
+        self._build()
+        names = {"f1", "f2", "f3", "f4", "a1", "a2", "a3", "a4", "a5", "a6"}
+        for query in (self.LEAF_NODE + "RETURN f, a", self.LEAF_NODE.strip()):
+            outcome, _ = self._run_capturing(query)
+            assert not isinstance(outcome, Exception), f"{query}: {outcome}"
+            assert outcome["rows"] == []
+            assert {n["name"] for n in outcome["nodes"]} == names
+
+    @pytest.mark.spec("req-grid-traversal-lang-shape-12")
+    def test_single_match_row_projection_is_unchanged(self) -> None:
+        """Positive control: one MATCH clause projects rows exactly as before, LIMIT and ORDER BY included."""
+        self._build()
+        rows = self._rows("MATCH (f:grid_fixtures__leaf) RETURN f.name AS fn ORDER BY fn DESC LIMIT 2")
+        assert rows == [{"fn": "f4"}, {"fn": "f3"}]
+        rows = self._rows(self.ONE_HOP + 'WHERE a.name = "a1" RETURN f.name AS fn, a.name AS an')
+        assert rows == [{"fn": "f1", "an": "a1"}]
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
 class TestGryphonIntegerEntityIdNotRefused(_MinMaxFixture):
     """An integer compared with `entity_id` must be refused, not coerced (unified-systems-com/tap#1552).
 
