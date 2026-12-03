@@ -148,7 +148,9 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
 
         config = get_provider_config(provider_id)
         if config is None:
-            # A provider with no TAP policy must not be able to log anyone in.
+            # A provider with no TAP policy must not be able to log anyone in, and the
+            # roles its mapping granted earlier go with it (req-tap-auth-idp-groups).
+            self._revoke_mapped_roles_on_denial(sociallogin)
             self._deny(
                 request,
                 provider_id=provider_id,
@@ -163,6 +165,11 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
 
         decision = get_provider(config.type).evaluate_access(config, claims)
         if not decision.allowed:
+            # A verified token that no longer passes the gate (dropped from required_groups,
+            # de-listed email or domain) is the deprovisioning signal: the roles this
+            # provider's mapping granted are revoked BEFORE the refusal, so leaving the IdP
+            # group cannot keep tap_admin alive on an open session or a local password.
+            self._revoke_mapped_roles_on_denial(sociallogin)
             self._deny(request, provider_id=provider_id, subject=subject, decision=decision)
 
         # Linking disabled (req-tap-auth-external-identity): a NEW social account
@@ -353,7 +360,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
     def _reconcile_group_roles(self, sociallogin: SocialLogin, user: Any) -> None:
         """Reconcile the provider's IdP group mapping for this login (req-tap-auth-idp-groups).
 
-        TAP-IMPLEMENTS: req-tap-auth-idp-groups@b6ac01e9d49c/8d4e0db1d529 (enforcement) — mapped roles added
+        TAP-IMPLEMENTS: req-tap-auth-idp-groups@fff9fbb966b4/2a4f8880f806 (enforcement) — mapped roles added
             and removed on every login, removal bounded by recorded provenance.
 
         Desired = the human-assignable roles ``group_roles`` maps the token's groups to.
@@ -365,7 +372,16 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
           removed with its row. Memberships without a row are never touched, so
           ``initial_admins`` / ``initial_grants`` / owner / administrator grants survive
           the user leaving the IdP group.
-        A provider with no ``group_roles`` reconciles nothing.
+        A provider with no ``group_roles`` has an empty desired set: nothing is added, and
+        any role a mapping it declared earlier recorded is removed, so deleting the mapping
+        is a revocation, not a freeze.
+
+        Roles also declared for this user by configuration (``initial_admins`` /
+        ``initial_grants``, the owner grant) are never removed here: the provenance row is
+        dropped and the membership stays, because the declaration now holds it.
+
+        Provenance is per provider. A membership two providers' mappings both hold is removed
+        only when the last of them stops indicating it.
         """
         provider_id = sociallogin.account.provider
         config = get_provider_config(provider_id)
@@ -373,15 +389,10 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             return
         provider = get_provider(config.type)
         mapper = getattr(provider, "mapped_roles", None)
-        if mapper is None:
-            return
-        claims = _claims_for(sociallogin)
-        mapped = mapper(config, claims)
-        if mapped is None:
-            return
+        mapped = mapper(config, _claims_for(sociallogin)) if mapper is not None else None
 
         desired: set[str] = set()
-        for role in sorted(mapped):
+        for role in sorted(mapped or ()):
             if not is_login_grantable(role):
                 logger.warning(
                     "[6352] refusing non-human-grantable role in group_roles: provider=%s role=%s", provider_id, role
@@ -394,23 +405,64 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
             if group is None:
                 logger.warning("[7af3] group_roles maps to '%s' but the group is missing (run auth sync)", role)
                 continue
-            if user.groups.filter(pk=group.pk).exists():
-                continue
-            user.groups.add(group)
-            IdpGroupGrant.objects.get_or_create(user=user, group=group, defaults={"provider_id": provider_id})
-            logger.info("[c332] idp group role granted: provider=%s user=%s role=%s", provider_id, user.pk, role)
+            if not user.groups.filter(pk=group.pk).exists():
+                user.groups.add(group)
+                IdpGroupGrant.objects.get_or_create(user=user, group=group, provider_id=provider_id)
+                logger.info("[c332] idp group role granted: provider=%s user=%s role=%s", provider_id, user.pk, role)
+            elif IdpGroupGrant.objects.filter(user=user, group=group).exclude(provider_id=provider_id).exists():
+                # Already held, but only because another provider's mapping granted it: this
+                # provider indicates it too, so it shares the provenance.
+                IdpGroupGrant.objects.get_or_create(user=user, group=group, provider_id=provider_id)
 
+        self._revoke_unmapped(sociallogin, user, desired)
+
+    def _revoke_mapped_roles_on_denial(self, sociallogin: SocialLogin) -> None:
+        """Revoke every role this provider's mapping granted a RETURNING user who is now refused.
+
+        Only an existing, linked account: a new login that is refused has no user and no
+        grants. Runs before ``_deny`` raises (req-tap-auth-idp-groups)."""
+        user = getattr(sociallogin, "user", None)
+        if sociallogin.is_existing and getattr(user, "pk", None):
+            self._revoke_unmapped(sociallogin, user, desired=set())
+
+    def _revoke_unmapped(self, sociallogin: SocialLogin, user: Any, desired: set[str]) -> None:
+        """Remove the roles this provider's mapping granted that are no longer ``desired``."""
+        provider_id = sociallogin.account.provider
+        declared = self._declared_roles(sociallogin, user)
         for grant in IdpGroupGrant.objects.filter(user=user, provider_id=provider_id).select_related("group"):
-            if grant.group.name in desired:
+            group = grant.group
+            if group.name in desired:
                 continue
-            user.groups.remove(grant.group)
             grant.delete()
+            if group.name in declared:
+                logger.info(
+                    "[c334] idp mapping no longer indicates role=%s for user=%s, but configuration declares it: "
+                    "provenance dropped, membership kept",
+                    group.name,
+                    user.pk,
+                )
+                continue
+            if IdpGroupGrant.objects.filter(user=user, group=group).exists():
+                continue  # another provider's mapping still holds it
+            user.groups.remove(group)
             logger.warning(
-                "[c333] idp group role revoked: provider=%s user=%s role=%s (no longer in a mapped group)",
+                "[c333] idp group role revoked: provider=%s user=%s role=%s (no longer indicated by the mapping)",
                 provider_id,
                 user.pk,
-                grant.group.name,
+                group.name,
             )
+
+    def _declared_roles(self, sociallogin: SocialLogin, user: Any) -> set[str]:
+        """Roles configuration declares for this user: ``TAP_AUTH_INITIAL_GRANTS`` by verified
+        email (``initial_admins`` folded in) and the owner grant. The mapping never removes these."""
+        roles: set[str] = set()
+        grants = getattr(settings, "TAP_AUTH_INITIAL_GRANTS", {}) or {}
+        if getattr(user, "email", ""):
+            roles.update(grants.get(user.email.lower()) or ())
+        owner_role = self._owner_role_for(sociallogin)
+        if owner_role:
+            roles.add(owner_role)
+        return roles
 
     def _apply_owner_grant(self, sociallogin: SocialLogin, user: Any) -> None:
         """Grant the instance OWNER a role, keyed on ``(provider, uid)`` — not on email.
@@ -439,9 +491,29 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         a role that is not human-grantable is refused here too, so this can never be used to
         give a person a program actor's authority.
         """
-        role = (getattr(settings, "TAP_AUTH_OWNER_ROLE", "") or "").strip()
+        role = self._owner_role_for(sociallogin)
         if not role:
             return
+        uid = str(getattr(getattr(sociallogin, "account", None), "uid", "") or "").strip()
+        group = Group.objects.filter(name=role).first()
+        if group is None:
+            logger.warning(
+                "[9d15] owner grant declared for uid=%s but group '%s' is missing (run auth sync)",
+                uid,
+                role,
+            )
+            return
+
+        user.groups.add(group)
+        logger.info("[9d16] owner grant applied: provider_uid=%s role=%s", uid, role)
+
+    def _owner_role_for(self, sociallogin: SocialLogin) -> str | None:
+        """The role ``TAP_AUTH_OWNER_ROLE`` grants this login, or None when it does not apply
+        (no role declared, no owner resolved, a different uid, the wrong provider, or a role
+        that is not human-grantable). See ``_apply_owner_grant`` for why each check exists."""
+        role = (getattr(settings, "TAP_AUTH_OWNER_ROLE", "") or "").strip()
+        if not role:
+            return None
 
         from tap_auth.providers.github_oauth import instance_owner
 
@@ -449,13 +521,13 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         if not owner_id:
             # No owner resolved. `evaluate_access` already denies in this state; granting on
             # an unresolved owner would be the mirror-image fail-open of that refusal.
-            return
+            return None
 
         account = getattr(sociallogin, "account", None)
         provider_id = str(getattr(account, "provider", "") or "").strip()
         uid = str(getattr(account, "uid", "") or "").strip()
         if uid != owner_id:
-            return
+            return None
 
         # BIND THE PROVIDER, not just the uid — and bind it by TYPE, not merely by "some
         # provider that declares owner_only".
@@ -482,7 +554,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 "[9d17] owner uid matched on provider=%s, which does not declare owner_only — refusing the grant",
                 provider_id or "<none>",
             )
-            return
+            return None
         if getattr(config, "type", "") != _OWNER_PROVIDER_TYPE:
             logger.warning(
                 "[9d18] owner uid matched on provider=%s of type=%s, but the instance owner id "
@@ -491,23 +563,12 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 getattr(config, "type", "") or "<none>",
                 _OWNER_PROVIDER_TYPE,
             )
-            return
+            return None
 
         if not is_login_grantable(role):
             logger.warning("[9d14] refusing non-human-grantable TAP_AUTH_OWNER_ROLE: role=%s", role)
-            return
-
-        group = Group.objects.filter(name=role).first()
-        if group is None:
-            logger.warning(
-                "[9d15] owner grant declared for uid=%s but group '%s' is missing (run auth sync)",
-                uid,
-                role,
-            )
-            return
-
-        user.groups.add(group)
-        logger.info("[9d16] owner grant applied: provider_uid=%s role=%s", uid, role)
+            return None
+        return role
 
 
 class TapAccountAdapter(DefaultAccountAdapter):

@@ -241,7 +241,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
 def _declares_admin_path(section: dict[str, Any]) -> bool:
     """Whether the section declares a path to a human ``tap_admin`` on first login —
     a non-empty ``initial_admins``, any ``initial_grants`` entry granting ``tap_admin``, or
-    a provider whose IdP ``group_roles`` maps a group to ``tap_admin``
+    a provider that auto-provisions and whose IdP ``group_roles`` maps a group to ``tap_admin``
     (req-tap-auth-idp-groups). Any one satisfies the last-admin invariant (req-tap-auth-boot)."""
     if section.get("initial_admins"):
         return True
@@ -249,7 +249,11 @@ def _declares_admin_path(section: dict[str, Any]) -> bool:
     if isinstance(grants, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in grants.values()):
         return True
     for provider in section.get("providers") or []:
-        mapping = provider.get("group_roles") if isinstance(provider, dict) else None
+        # Only a provider that can CREATE the user on first login is a bootstrap path: with
+        # auto_provision false it can promote an existing linked user, never the first admin.
+        if not isinstance(provider, dict) or provider.get("auto_provision", True) is False:
+            continue
+        mapping = provider.get("group_roles")
         if isinstance(mapping, dict) and any(isinstance(r, list) and _ADMIN_ROLE in r for r in mapping.values()):
             return True
     return False

@@ -33,6 +33,7 @@ class TapAuthConfig(AppConfig):
         # critical_for_boot providers, so the probe is the non-blocking runtime
         # view. See tap_auth/health.py and spec-tap-cares-secrets.md
         # (Conditional Validation Lives In Health Probes).
+        import tap_auth.signals  # noqa: F401  (registers the IdpGroupGrant provenance handlers)
         from tap_auth.health import probe_auth_providers
         from tap_health.registry import register_health_probe
         from tap_health.selection import READINESS
