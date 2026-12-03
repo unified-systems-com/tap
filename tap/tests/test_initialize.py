@@ -401,9 +401,11 @@ def test_a_named_owner_is_the_first_admin_and_no_link_is_issued(
 @pytest.mark.spec("req-tap-bake-hosts-5")
 def test_a_codespace_on_the_initializers_road_is_guarded_keyed_and_booted_once() -> None:
     text = (Path(__file__).resolve().parents[2] / "docker" / "entrypoint.sh").read_text()
-    derive = text[text.index("# Codespaces derivation (gs#101)") : text.index("# Initializer (req-tap-bake-initializer")]
+    derive = text[
+        text.index("# Codespaces derivation (gs#101)") : text.index("# Initializer (req-tap-bake-initializer")
+    ]
     # A prebuild has no name: the derivation aborts, and exits, before the initializer can mint anything.
-    assert 'emit_abort codespace-derive' in derive and "exit 1" in derive
+    assert "emit_abort codespace-derive" in derive and "exit 1" in derive
     # The initializer owns the key wherever it runs.
     assert '[[ -n "${TAP_PRODUCT_IMAGE}" && -n "${TAP_INSTALLATION_DIR:-}" ]]' in derive and "--no-secret-key" in derive
     # Finish boots an initialized installation; the Codespace's own boot stands aside.
@@ -411,7 +413,9 @@ def test_a_codespace_on_the_initializers_road_is_guarded_keyed_and_booted_once()
 
 
 @pytest.mark.spec("req-tap-bake-hosts-5", "req-tap-bake-initializer-10")
-@pytest.mark.parametrize("owner", ["", " ", "{}", "null", "[]", "not json", '{"login": "visitor"}', '{"user_id": "abc"}'])
+@pytest.mark.parametrize(
+    "owner", ["", " ", "{}", "null", "[]", "not json", '{"login": "visitor"}', '{"user_id": "abc"}']
+)
 def test_an_owner_that_names_nobody_is_refused_not_replaced_by_a_link(
     owner: str, store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -520,3 +524,44 @@ def test_an_undeclared_link_mode_stops_run_before_anything_is_minted(
     with pytest.raises(initialize.InitializeError, match="TAP_FIRST_ADMIN_LINK"):
         initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
     assert store.read() is None, "no identity minted"
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+@pytest.mark.parametrize("settled", ["owner", "none"])
+def test_switching_to_print_after_the_first_admin_is_settled_issues_no_link(
+    settled: str, store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", settled)
+    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    calls: list[str] = []
+
+    def runner(argv: list[str]) -> int:
+        calls.append(argv[2])
+        return 0
+
+    initialize.finish(store, initialize.Target(URL), runner=runner)
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "print")
+    initialize.finish(store, initialize.Target(URL), runner=runner)
+    assert calls == ["boot", "boot"], "a later print declaration never mints on restart"
+    identity = store.read()
+    assert identity is not None and identity["first_login"] == settled
+
+
+@pytest.mark.spec("req-tap-bake-initializer-10")
+def test_owner_is_revalidated_on_every_start(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "owner")
+    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
+    initialize.run(store, initialize.Target(URL), handoff=tmp_path / "a.env")
+    calls: list[str] = []
+
+    def runner(argv: list[str]) -> int:
+        calls.append(argv[2])
+        return 0
+
+    initialize.finish(store, initialize.Target(URL), runner=runner)
+    monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", "")
+    with pytest.raises(initialize.InitializeError, match="names nobody"):
+        initialize.finish(store, initialize.Target(URL), runner=runner)
