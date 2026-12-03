@@ -83,7 +83,7 @@ Not yet implemented in `tap_grid`. This requirement is intended to guide the his
 #### Implementation
 The history query model must support, at minimum:
 
-1. `timeline_for(subject)` returning a subject's ordered change history. Specified and built on its own as `req-grid-history-timeline`, the first slice of this requirement.
+1. A subject's ordered change history: `timeline(subject)`, specified and built on its own as `req-grid-history-timeline`, the first slice of this requirement.
 2. `between(start, end)` returning history rows in a bounded time window.
 3. `latest_before(timestamp)` returning the latest known stored state prior to a cutoff.
 4. `as_of(timestamp)` as a service-level composition over `latest_before`.
@@ -139,7 +139,7 @@ What exists today (read on core main, 2026-12-03): `HistoryService.timeline()`, 
 | `version` | The entry's 1-based position among all of the subject's history rows in `history_id` order. A filter never renumbers it. |
 | `recorded_at` | The history row's transaction time (`history_date`). |
 | `change` | `created`, `changed` or `retired`. `retired` is the retirement's final history row (`req-grid-entity-spine-copies` rule 13, `req-grid-history-event-time-5`). |
-| `actor` | The user recorded on the history row, or `None`. |
+| `actor` | The primary key of the user recorded on the history row, or `None`. Never a user object. |
 | `batch_id` | The batch recorded on the history row (`HistoricalBatchRecord.batch_id`), or `None`. |
 | `event_start`, `event_end`, `event_precision` | The event time recorded on the history row (`req-grid-history-event-time`); `None` where not recorded. |
 | `values` | The type's own fields at that version, keyed by field name, as JSON-ready values. |
@@ -150,7 +150,7 @@ What exists today (read on core main, 2026-12-03): `HistoryService.timeline()`, 
 **Rules.**
 
 1. Order is `history_id` ascending, the subject's append order (`req-grid-history-version` rules 5 and 6). `history_date` never orders entries and never breaks a tie.
-2. `fields` names fields of the subject's type. When given, `entries` keeps the first version and every version whose `changed` contains one of the names. A name the type does not have raises `ValueError` naming it. The kept entries keep their `version`.
+2. `fields` names fields of the subject's type. When given, `entries` keeps the first version, every version whose `changed` contains one of the names, and the `retired` version if there is one. A name the type does not have raises `ValueError` naming it. The kept entries keep their `version`.
 3. An untracked type raises `HistoryNotTracked` (`req-grid-history-optout-4`). It never returns an empty timeline, which would read as "never changed".
 4. An id with no entity row raises `LookupError` naming the id. A purged subject has no entity row, so it raises too.
 5. A subject whose history row count is not `Entity.version` is returned with `complete` false and both counts. Its entries are not renumbered, padded or dropped to look whole.
@@ -172,8 +172,8 @@ A core `module` Search wrapping the call was considered and not specified. A mod
 | --- | --- | :---: | --- | --- |
 | req-grid-history-timeline-1 | Write Order | Proposed | A node created, changed twice and retired through the service layer has four entries, `created`, `changed`, `changed`, `retired`, with versions 1 to 4 in `history_id` order, and `complete` true. | |
 | req-grid-history-timeline-2 | Values And Changes | Proposed | Each entry's `values` hold the row's fields at that version; `changed` names exactly the fields that differ from the previous version; the first entry lists every field. | |
-| req-grid-history-timeline-3 | Time, Actor, Batch, Event Time | Proposed | Each entry carries the history row's `history_date`, user, batch id and event-time columns; a row written with no batch has `batch_id` `None`. | |
-| req-grid-history-timeline-4 | Field Filter | Proposed | With `fields=["pain"]` on a row whose `pain` changed at version 3 but not at version 2, the entries are versions 1 and 3, numbered 1 and 3; an unknown field name raises `ValueError` naming it. | |
+| req-grid-history-timeline-3 | Time, Actor, Batch, Event Time | Proposed | Each entry carries the history row's `history_date`, the user's primary key, the batch id and the event-time columns; a row written with no batch has `batch_id` `None`, and one with no user has `actor` `None`. | |
+| req-grid-history-timeline-4 | Field Filter | Proposed | With `fields=["pain"]` on a row whose `pain` changed at version 3 but not at version 2, then retired at version 4 without changing `pain`, the entries are versions 1, 3 and 4, numbered 1, 3 and 4; an unknown field name raises `ValueError` naming it. | |
 | req-grid-history-timeline-5 | Untracked Raises | Proposed | A type declaring `TRACK_HISTORY = False` raises `HistoryNotTracked`. | |
 | req-grid-history-timeline-6 | Unknown Raises | Proposed | An id with no entity row, and a purged subject's id, raise `LookupError` naming the id. | |
 | req-grid-history-timeline-7 | Incomplete Is Stated | Proposed | A subject whose history row count differs from `Entity.version` is returned with `complete` false and both counts, with its entries unchanged. | |
@@ -204,7 +204,7 @@ The required semantics are:
 
 1. `recorded_at` / transaction time is generated by TAP and is never trusted from the client.
 2. `observed_at` is source/world time supplied by the write path when available.
-3. History entries are ordered by TAP transaction time.
+3. History entries are ordered by append order, `history_id` (`req-grid-history-version` rule 5). Transaction time is recorded on every entry and is monotonic with that order (rule 6 forbids backdating), but it never orders entries or breaks a tie.
 4. Historical reconstruction in v1 is defined in terms of TAP stored state, not full real-world temporal truth.
 5. Perspective-enabled writes may also include `observed_at`, but that does not replace TAP's own recorded time.
 
