@@ -78,7 +78,6 @@ req-grid-registry-scope-validators
 req-grid-search-module
 req-grid-search-readonly-role.sec
 req-grid-search-readonly.sec
-req-grid-search-results
 req-grid-service-batch-precommit-consistency
 req-grid-service-batch-signals
 req-grid-service-discovery

@@ -39,6 +39,7 @@ from dataclasses import field as dc_field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DataError, ProgrammingError
 from django.db.models import BooleanField, Expression
 from django.utils import timezone
@@ -88,6 +89,7 @@ from tap_grid.gryphon.ast_nodes import (
     ReturnItem,
     TemporalComparison,
     WhereClause,
+    return_item_key,
 )
 from tap_grid.gryphon.capture import capture_sql, gryphon_stage
 from tap_grid.gryphon.parser import GryphonParseError, parse_gryphon
@@ -312,15 +314,28 @@ def _execute_gryphon_raw_impl(
     try:
         if ast.optional_match_clauses:
             with gryphon_stage("optional-match"):
-                return _execute_optional_match(ast, inputs, db_alias=db_alias, layer=layer, scope=scope)
-
-        if _has_advanced_features(ast):
+                envelope = _execute_optional_match(ast, inputs, db_alias=db_alias, layer=layer, scope=scope)
+        elif _has_advanced_features(ast):
             with gryphon_stage("advanced"):
-                return _execute_advanced(ast, inputs, db_alias=db_alias, layer=layer, scope=scope)
-
-        return _execute_ast(ast, inputs, db_alias=db_alias, layer=layer, scope=scope)
+                envelope = _execute_advanced(ast, inputs, db_alias=db_alias, layer=layer, scope=scope)
+        else:
+            envelope = _execute_ast(ast, inputs, db_alias=db_alias, layer=layer, scope=scope)
+    except DjangoValidationError as exc:
+        # A comparison value the field cannot hold — a non-UUID against `entity_id`, from a
+        # literal or a $param — is refused by Django's field prep deep inside the lookup, on
+        # every dispatch path, as a ValidationError the documented contract does not name
+        # (req-grid-search-results-3). Normalized here, above the fork, like the parse error.
+        raise SearchExecutionError(
+            f"A comparison value does not fit the field it is compared with: {' '.join(exc.messages)} "
+            "Check the literal or the $param input and supply a value of the field's type "
+            '(entity_id takes a UUID string such as "00000000-0000-0000-0000-000000000000").'
+        ) from exc
     finally:
         _TEMPORAL_CTX.reset(token)
+    # `rows` is always present, even when it is `[]` (req-grid-gryphon-rows-2): set once here,
+    # above every fork, so no dispatch path can omit it from a graph envelope or an empty projection.
+    envelope.setdefault("rows", [])
+    return envelope
 
 
 @requires_capability(READ_CAPABILITY, operation="explain_gryphon_raw")
@@ -741,11 +756,9 @@ def _execute_ast(
         # Warnings (e.g. a hub-and-spoke anchor not found) must reach the caller.
         all_warnings.update(result.get("warnings", {}))
 
-    envelope: dict[str, Any] = {"nodes": list(all_nodes.values()), "edges": list(all_edges.values())}
-    # An aggregate RETURN always answers in `rows`, even when it has no groups, so a caller can tell
-    # "zero groups" from "this was a graph envelope".
-    if all_rows or any(isinstance(item, AggregateReturnItem) for item in (ast.return_clause.items or ())):
-        envelope["rows"] = all_rows
+    # `rows` is always present, even when it is `[]` (req-grid-gryphon-rows-2): a projection that
+    # matches nothing and a graph envelope both carry it empty (req-grid-gryphon-rows-6).
+    envelope: dict[str, Any] = {"nodes": list(all_nodes.values()), "edges": list(all_edges.values()), "rows": all_rows}
     if all_warnings:
         envelope["warnings"] = all_warnings
     return envelope
@@ -1324,16 +1337,11 @@ def _typescan_aggregate_rows(
 def _return_item_key(item: Any) -> str:
     """The output key a RETURN item contributes — its alias, or default name.
 
-    For an aggregate item the alias is mandatory. For a field projection the
-    key is the explicit `AS` alias if present, else the last dot-step name
-    (matching the group-pair keys `materialize_rows` projects).
+    Delegates to the AST's one definition (`return_item_key`), which the parser's
+    duplicate-key refusal also uses, so every row shape keys its columns exactly as
+    the refusal checked them (`req-grid-traversal-exec-row-materialization-15`).
     """
-    if isinstance(item, AggregateReturnItem):
-        return item.alias
-    if item.alias is not None:
-        return item.alias
-    last = item.path.steps[-1] if item.path.steps else None
-    return last.name if isinstance(last, DotStep) else item.path.variable
+    return return_item_key(item)
 
 
 def _typescan_order_cols(
@@ -1855,7 +1863,9 @@ class _KeyLookup(Expression):
         summarize: bool = False,
         for_save: bool = False,
     ) -> Any:
-        lhs = _LiteralKeyPath(self.column, self.key).expression().resolve_expression(query, allow_joins, reuse, summarize)
+        lhs = (
+            _LiteralKeyPath(self.column, self.key).expression().resolve_expression(query, allow_joins, reuse, summarize)
+        )
         return query.build_lookup([self.lookup], lhs, self.value)
 
 
@@ -3568,9 +3578,10 @@ def _rows_from_values(
 
     Projected (group) column values are stringified when they are UUIDs
     (``hasattr(val, "hex")``); aggregate values pass through unchanged. Row-dict
-    key order follows the RETURN projection order and duplicate user aliases
-    collapse last-write-wins, preserved byte-identically
-    (`req-grid-traversal-exec-row-materialization-15`).
+    key order follows the RETURN projection order. Output keys are unique by the
+    time a plan reaches here: the parser refuses a RETURN whose items share one
+    (`req-grid-traversal-exec-row-materialization-15`), so no assignment below
+    overwrites another column.
     """
     post = aggregate_postprocess or {}
     rows: list[dict[str, Any]] = []
@@ -4060,7 +4071,7 @@ def _json_null_collapsed(annotations: dict[str, Any], group_internals: list[str]
 def materialize_rows(plan: MaterializationPlan) -> list[dict[str, Any]]:
     """The shared Layer-B row backend: a resolved plan -> the ``rows`` list.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@edbd98db287d/7c14471245c6 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@cdd0dbb15501/7c14471245c6 (derivation) —
         the requirement exists to forbid per-dispatch row tails; this function is the one
         backend every shape reaches, so a fifth row tail is a defect by construction.
 
@@ -4325,10 +4336,10 @@ def _compute_rows(
 ) -> list[dict[str, Any]]:
     """Execute the queryset and produce row dicts honoring RETURN aliases and aggregates.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-count@3d4f1458fd64/d62cc67d040f (derivation) — COUNT
+    TAP-IMPLEMENTS: req-grid-gryphon-count@3d4f1458fd64/62224c5293d5 (derivation) — COUNT
         aggregation and its implicit GROUP BY key set compute here.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-rows@577171676b4f/d62cc67d040f (derivation) — the envelope's
+    TAP-IMPLEMENTS: req-grid-gryphon-rows@db21f00fe1de/62224c5293d5 (derivation) — the envelope's
         rows field is populated here.
 
     All RETURN columns are first annotated as F-aliases on the queryset, then
@@ -4384,10 +4395,9 @@ def _compute_rows(
         if not fp.steps or not isinstance(fp.steps[0], DotStep):
             raise SearchExecutionError("RETURN field paths must start with a dot-step.")
         orm_path = _resolve_orm_path(bindings[fp.variable], fp)
-        # Last dot-step name becomes the default user-facing alias when the
-        # author didn't supply an explicit AS alias.
-        last_dot_step_name = fp.steps[-1].name if isinstance(fp.steps[-1], DotStep) else fp.steps[0].name
-        user_alias = fi.alias or last_dot_step_name
+        # The explicit AS alias, else the shared default key — the same key the parser's
+        # duplicate-key refusal checked (req-grid-traversal-exec-row-materialization-15).
+        user_alias = _return_item_key(fi)
         internal = f"_g_col_{idx}"
         annotations[internal] = _path_ref(orm_path)
         group_by_pairs.append((internal, user_alias))

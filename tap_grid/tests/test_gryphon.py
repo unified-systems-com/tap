@@ -267,6 +267,60 @@ class TestGryphonExecutor:
         with pytest.raises(SearchExecutionError, match="parse error"):
             execute_gryphon_raw("\x13ì", {})
 
+    @pytest.mark.spec("req-grid-search-results-3")
+    @pytest.mark.parametrize(
+        ("query", "inputs"),
+        [
+            ("MATCH (h:grid_fixtures__hub) WHERE h.entity_id = $id RETURN h", {"id": "not-a-uuid"}),
+            ("MATCH (h:grid_fixtures__hub) WHERE h.entity_id = $id RETURN h.name AS n", {"id": "not-a-uuid"}),
+            ("MATCH (h:grid_fixtures__hub) WHERE h.entity_id IN [$id] RETURN h", {"id": "not-a-uuid"}),
+            ('MATCH (h:grid_fixtures__hub) WHERE h.entity_id = "not-a-uuid" RETURN h', {}),
+            ("MATCH (h) WHERE h.entity_id = $id RETURN h", {"id": "not-a-uuid"}),
+            ("MATCH (h)-[e]-(n) WHERE h.entity_id = $id RETURN h, e, n", {"id": "not-a-uuid"}),
+            (
+                "MATCH (h:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node) "
+                "WHERE h.entity_id = $id RETURN n.name AS x",
+                {"id": "not-a-uuid"},
+            ),
+            (
+                "MATCH (h:grid_fixtures__hub) OPTIONAL MATCH (h)-[:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node) "
+                "WHERE h.entity_id = $id RETURN h.name AS x, COUNT(n) AS c",
+                {"id": "not-a-uuid"},
+            ),
+        ],
+    )
+    def test_value_the_field_refuses_is_a_caller_error_not_a_crash(self, query: str, inputs: dict[str, Any]):
+        """A comparison value the field cannot hold (a non-UUID against `entity_id`) escaped as
+        Django's ValidationError from deep inside the ORM lookup, on every dispatch path, so a
+        caller that catches the documented SearchExecutionError crashed instead. It is a caller
+        error with a remedy, raised at the same chokepoint that normalizes parse errors."""
+        from tap_grid.gryphon.executor import execute_gryphon_raw
+
+        with pytest.raises(SearchExecutionError, match=r"not a valid UUID.*supply a value of the field's type"):
+            execute_gryphon_raw(query, inputs)
+
+    @pytest.mark.spec("req-grid-gryphon-rows-2")
+    @pytest.mark.parametrize(
+        "query",
+        [
+            'MATCH (a:grid_fixtures__node) WHERE a.name = "nobody" RETURN a.name AS n',
+            'MATCH (a:grid_fixtures__node) WHERE a.name = "nobody" RETURN a',
+            'MATCH (a:grid_fixtures__node) WHERE a.name = "nobody"',
+            'MATCH (a) WHERE a.name = "nobody" RETURN a',
+            "MATCH (h:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node) RETURN h, n",
+            "MATCH (h:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node) RETURN n.name AS x",
+            'MATCH (a:grid_fixtures__node) MATCH (h:grid_fixtures__hub) WHERE a.name = "nobody" RETURN a, h',
+        ],
+    )
+    def test_rows_is_present_on_every_envelope_even_when_empty(self, query: str):
+        """`rows` is always present, even when it is `[]`: a projection that matches nothing, and
+        every graph envelope (req-grid-gryphon-rows-6: non-aggregating queries carry an empty
+        `rows`). `_execute_ast` only added the key when it had rows or an aggregate."""
+        from tap_grid.gryphon.executor import execute_gryphon_raw
+
+        result = execute_gryphon_raw(query, {})
+        assert result["rows"] == []
+
     def test_hub_spoke_returns_hub_and_neighbors(self):
         """Hub-and-spoke traversal returns hub + one-hop neighbors and edges."""
         import uuid
@@ -864,9 +918,7 @@ class TestGryphonDimensionsMultiStep:
                 "query": (f"MATCH (c:grid_fixtures__constrained_source) WHERE {where} " "RETURN c.entity_id, c.name")
             },
         )
-        # `rows` is omitted from the envelope entirely when the projection
-        # matches nothing, so read it defensively.
-        return {r["name"] for r in execute_search(search, inputs={}).get("rows", [])}
+        return {r["name"] for r in execute_search(search, inputs={})["rows"]}
 
     # --- ACID -1: the bracketed form matches --------------------------------
 
@@ -1846,7 +1898,7 @@ class TestGryphonV2Executor:
         assert edge_types == {"OWNS", "NESTING_LINK__grid_fixtures"}
 
         # rows should be empty for graph envelope
-        assert result.get("rows", []) == []
+        assert result["rows"] == []
 
     def test_two_hop_bare_variable_return_graph_envelope(self):
         """req-grid-gryphon-multihop-envelope-2: RETURN with bare variables returns named entities."""
@@ -2036,7 +2088,7 @@ class TestGryphonInlineEdgePropertyFilter:
             },
         )
         result = execute_search(search, inputs={})
-        assert result.get("rows", []) == []
+        assert result["rows"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -2501,7 +2553,7 @@ class TestGryphonInListExecutor:
                 "query": "MATCH (c:grid_fixtures__constrained_source) WHERE c.name IN [] RETURN c.name AS name"
             },
         )
-        assert execute_search(search, inputs={}).get("rows", []) == []
+        assert execute_search(search, inputs={})["rows"] == []
 
     def test_in_list_with_param_elements(self):
         """req-grid-traversal-lang-in-5: $param list elements resolve at execution time."""
@@ -3494,9 +3546,8 @@ class TestGryphonRegexExecutor:
         """req-grid-traversal-lang-regex-6: a NULL needle (via `$pattern=None`)
         compiles to a tautologically-false `Q` — the row set is empty, the
         executor does not crash. This is the explicit "NULL pattern doesn't
-        crash, doesn't match" contract. The envelope omits the `rows` key
-        entirely when the projected row set is empty — same envelope shape
-        the Gridkin runner exposes for the matching scenario."""
+        crash, doesn't match" contract. The envelope still carries an empty
+        `rows` (req-grid-gryphon-rows-2)."""
         self._make(("alpha", "x"), ("beta", "x"))
         envelope = execute_search(
             self._search(
@@ -3504,7 +3555,7 @@ class TestGryphonRegexExecutor:
             ),
             inputs={"pattern": None},
         )
-        assert envelope.get("rows", []) == []
+        assert envelope["rows"] == []
 
     def test_regex_param_pattern_resolves_at_execution(self):
         """req-grid-traversal-lang-regex-8: $pattern resolves at execution time."""
@@ -4890,3 +4941,111 @@ class TestGryphonPagingKeepsEdges:
         )
         result = execute_search(_paging_search(), inputs={"entity_id": "a"})
         assert [e["entity_id"] for e in result["edges"]] == ["e1", "e2"]
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestGryphonDuplicateReturnKeys(_MinMaxFixture):
+    """req-grid-traversal-exec-row-materialization-15: two RETURN items sharing one output key
+    are refused at parse, naming the key and the AS remedy (owner ruling Q8a, 2026-12-03).
+
+    Before the ruling the row dict kept whichever item came last and silently dropped the other
+    column. The refusal covers explicit `AS` aliases, the implicit key of an unaliased path (its
+    last dot-step name), and aggregate aliases, on every row shape.
+    """
+
+    REFUSED = [
+        # explicit alias twice
+        "MATCH (a:grid_fixtures__node) RETURN a.name AS n, a.data.kind AS n",
+        # implicit key twice: the same path, and two paths ending in the same step
+        "MATCH (a:grid_fixtures__node) RETURN a.name, a.name",
+        "MATCH (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) RETURN f.name, a.name",
+        # implicit key against an explicit alias
+        "MATCH (a:grid_fixtures__node) RETURN a.name, a.data.kind AS name",
+        # a group key and an aggregate sharing an alias, on each row shape
+        "MATCH (a:grid_fixtures__node) RETURN a.data.kind AS n, COUNT(a) AS n",
+        "MATCH (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) "
+        "RETURN f.name AS n, COUNT(a) AS n",
+        "MATCH (f:grid_fixtures__leaf) OPTIONAL MATCH (f)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) "
+        "RETURN f.name AS c, COUNT(a) AS c",
+        # two aggregates sharing an alias
+        "MATCH (a:grid_fixtures__node) RETURN COUNT(a) AS n, MAX(a.data.severity_score) AS n",
+    ]
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-15")
+    @pytest.mark.parametrize("query", REFUSED)
+    def test_duplicate_output_key_is_refused_at_parse(self, query: str) -> None:
+        with pytest.raises(GryphonParseError, match=r"output column '\w+' more than once.*with AS"):
+            parse_gryphon(query)
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-15")
+    @pytest.mark.parametrize("query", REFUSED)
+    def test_duplicate_output_key_is_refused_on_execute(self, query: str) -> None:
+        """Every execute entry point surfaces the parse refusal as the documented caller error,
+        and nothing runs: the refusal fires before any dispatch path builds a row."""
+        from tap_grid.gryphon.executor import explain_gryphon_raw
+
+        self._build()
+        with pytest.raises(SearchExecutionError, match=r"output column '\w+' more than once"):
+            self._rows(query)
+        with pytest.raises(SearchExecutionError, match=r"more than once"):
+            explain_gryphon_raw(query, {})
+
+    def test_refusal_names_the_duplicated_key(self) -> None:
+        with pytest.raises(GryphonParseError, match=r"output column 'kind' more than once"):
+            parse_gryphon("MATCH (a:grid_fixtures__node) RETURN a.data.kind, a.name AS kind")
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-15")
+    def test_distinct_keys_keep_every_column(self) -> None:
+        """The not-refused side: distinct keys, explicit or implicit, each keep their own column."""
+        self._build()
+        rows = self._rows('MATCH (a:grid_fixtures__node) WHERE a.name = "a1" RETURN a.name AS n, a.data.kind AS k')
+        assert rows == [{"n": "a1", "k": "scanner-x"}]
+        rows = self._rows('MATCH (a:grid_fixtures__node) WHERE a.name = "a1" RETURN a.name, a.data.kind')
+        assert rows == [{"name": "a1", "kind": "scanner-x"}]
+        rows = self._rows(
+            self.ONE_HOP + 'WHERE a.name = "a1" RETURN f.name AS finding, a.name, COUNT(a) AS alerts ORDER BY finding'
+        )
+        assert rows == [{"finding": "f1", "name": "a1", "alerts": 1}]
+
+    def test_bare_variable_envelope_is_not_a_row_projection(self) -> None:
+        """A RETURN of bare variables is a graph envelope: it has no row keys, so naming a variable
+        twice drops nothing and is not refused."""
+        self._build()
+        search = Search(
+            search_type="gryphon",
+            root="node",
+            name="dup-envelope",
+            definition={"query": 'MATCH (a:grid_fixtures__node) WHERE a.name = "a1" RETURN a, a'},
+        )
+        result = execute_search(search, inputs={})
+        assert [n["name"] for n in result["nodes"]] == ["a1"]
+        assert result["rows"] == []
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestGryphonIntegerEntityIdNotRefused(_MinMaxFixture):
+    """An integer compared with `entity_id` must be refused, not coerced (unified-systems-com/tap#1552).
+
+    Today Django's `UUIDField.to_python` turns `5` into `UUID(int=5)`: the query runs and answers
+    zero rows. Registered, not fixed; strict, so this flips red the day the refusal lands.
+    """
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="unified-systems-com/tap#1552: an integer against entity_id is coerced to UUID(int=n), not refused",
+    )
+    @pytest.mark.spec("req-grid-search-results-3")
+    @pytest.mark.parametrize(
+        ("query", "inputs"),
+        [
+            ("MATCH (a:grid_fixtures__node) WHERE a.entity_id = $id RETURN a.name AS n", {"id": 5}),
+            ("MATCH (a:grid_fixtures__node) WHERE a.entity_id = 5 RETURN a.name AS n", {}),
+            ("MATCH (a:grid_fixtures__node) WHERE a.entity_id IN [$id] RETURN a.name AS n", {"id": 5}),
+        ],
+    )
+    def test_integer_entity_id_is_refused(self, query: str, inputs: dict[str, Any]) -> None:
+        self._build()
+        # Any refusal flips this: a message-match here would keep the xfail quietly "expected"
+        # if the fix words its refusal differently. The fix asserts its own message.
+        with pytest.raises(SearchExecutionError):
+            self._rows(query, inputs)

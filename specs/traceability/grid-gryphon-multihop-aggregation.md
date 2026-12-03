@@ -23,4 +23,4 @@
 | `req-grid-gryphon-optional-match` | Implemented | Implemented | `_execute_optional_match` | — |
 | `req-grid-gryphon-order-by` | Implemented | Implemented | `_resolve_order_cols` | — |
 | `req-grid-gryphon-order-by-envelope` | Implemented | Implemented | `_apply_order_limit_typescan_envelope` | — |
-| `req-grid-gryphon-rows` | Implemented | Implemented | `_compute_rows` | — |
+| `req-grid-gryphon-rows` | Implemented | Verified | `_compute_rows` | `req-grid-gryphon-rows-2` |

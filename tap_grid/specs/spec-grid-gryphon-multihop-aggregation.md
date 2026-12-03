@@ -250,7 +250,7 @@ The decision to *not* populate `rows` for non-aggregating queries in v1 is inten
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-grid-gryphon-rows-1 | Envelope Key Added | Implemented | The result envelope contains a `rows` field alongside `nodes`, `edges`, `info`, `warnings`. | |
-| req-grid-gryphon-rows-2 | Always Present | Implemented | `rows` is always present in the envelope, even when the value is `[]`. | |
+| req-grid-gryphon-rows-2 | Always Present | Implemented | `rows` is always present in the envelope, even when the value is `[]`. | HISTORY (2026-12-03): this row read Implemented while `_execute_ast` added `rows` only when it had rows or an aggregate, so an empty non-aggregate projection and every graph envelope through that path came back without the key; the chain-projection and OPTIONAL MATCH paths already carried `[]`. Now set once in `tap_grid/gryphon/executor.py::_execute_gryphon_raw_impl`, above the dispatch fork. Pinned by `test_rows_is_present_on_every_envelope_even_when_empty` in `tap_grid/tests/test_gryphon.py`. |
 | req-grid-gryphon-rows-3 | Aggregating Queries Populate `rows` | Implemented | Queries with any aggregate in RETURN populate `rows` with one object per GROUP BY key. | |
 | req-grid-gryphon-rows-4 | Entity Reference By ID | Implemented | Whole-entity RETURN items referenced in aggregate queries appear in `rows` as `entity_id` values, with full entity records in `nodes`. | |
 | req-grid-gryphon-rows-5 | Primitive Row Values | Implemented | Row object values are primitives only — no nested objects, no arrays — in v1. | |

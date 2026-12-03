@@ -45,6 +45,7 @@ from tap_grid.gryphon.ast_nodes import (
     TemporalOffset,
     WhereClause,
     WildcardStep,
+    return_item_key,
 )
 
 _GRAMMAR_PATH = os.path.join(os.path.dirname(__file__), "grammar.lark")
@@ -158,6 +159,7 @@ class _ASTTransformer(Transformer):
             lookup_clauses=tuple(lookup_clauses),
         )
         _validate_lookups(ast)
+        _validate_return_keys(ret)
         return ast
 
     def clause(self, inner: Any) -> Any:
@@ -589,6 +591,36 @@ def _match_variables(ast: GryphonAST) -> set[str]:
             names.update(bound for n in pattern.nodes if (bound := n.variable or n.label))
             names.update(e.variable for e in pattern.edges if e.variable)
     return names
+
+
+def _validate_return_keys(ret: ReturnClause) -> None:
+    """Refuse a row projection whose RETURN items resolve to the same output key.
+
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@cdd0dbb15501/63197dc0200e (enforcement) —
+        the duplicate-output-key refusal (row-materialization-15) has its one structural home here.
+
+    A row is a dict keyed by output key, so two items sharing one would collapse to
+    whichever came last and silently drop the other column — accept-and-drop, which
+    apply-or-reject (GRY-ARCH-3) forbids. An implicit key (the last dot-step name of an
+    unaliased path) counts the same as an explicit `AS` alias: `RETURN a.name, b.name`
+    is a collision too. Checked here, at parse, because every row shape — type-scan,
+    edge-chain, OPTIONAL MATCH — is parsed through this one place before dispatch
+    (`req-grid-traversal-exec-row-materialization-15`). A RETURN of bare variables only
+    is a graph envelope, which has no row keys, so it is not checked.
+    """
+    items = ret.items or ()
+    if all(isinstance(it, ReturnItem) and not it.path.steps for it in items):
+        return
+    seen: set[str] = set()
+    for item in items:
+        key = return_item_key(item)
+        if key in seen:
+            raise GryphonParseError(
+                f"RETURN names the output column '{key}' more than once; a row keeps one value per column, "
+                f"so all but the last would be silently dropped. Give each item its own name with AS, "
+                f"e.g. `RETURN ... AS {key}, ... AS {key}_2`."
+            )
+        seen.add(key)
 
 
 def _validate_lookups(ast: GryphonAST) -> None:
