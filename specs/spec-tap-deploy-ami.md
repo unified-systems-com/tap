@@ -96,9 +96,9 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | :---: | --- | --- |
 | 1. | Apply To Signed-In | A customer goes from one pipeline run of `terraform apply` to a signed-in first admin on a TLS hostname, with no default credential anywhere and nothing reachable on port 22 from outside unless they declared SSH. |
 | 2. | Every Choice Declared | Every operational choice is a field in one validated declaration; a missing or invalid one stops the box loudly. |
-| 3. | Recoverable By Construction | The installation survives the loss of its instance, a bad update, or a lost region, through tested backups whose restore is proven on a schedule. |
+| 3. | Recoverable From A Bad Update | A failed update rolls back to the previous release from its pre-update dump and snapshot, and a snapshot restore is proven once by test. Surviving the loss of the instance or a region, and restores proven on a schedule, are future capabilities (Issue# 1526 - tap, Issue# 1525 - tap). |
 | 4. | Two Layers, Both Updatable | TAP (core and plugins) and the host (Amazon Linux, kernel, engine) each update deterministically, in place, from the pipeline, with a snapshot before and a stated way back. |
-| 5. | Legible To Standard Tooling | Logs, metrics, health and alarms arrive in formats CloudWatch, OpenTelemetry and SIEMs consume, and an agent can read them without holding authority. |
+| 5. | Legible To Standard Tooling | Health is a CLI verdict (`manage.py health`) the pipeline and an operator read over the declared channel. Logs, metrics, alarms and SIEM delivery are future capabilities (Issue# 1521 - tap, Issue# 1523 - tap, Issue# 1524 - tap). |
 | 6. | Driven From A Pipeline | Every change to a box, from first apply to a TAP update, is a reviewed pipeline run from git, with no laptop step and no stored AWS key. |
 
 ## Requirements
@@ -118,7 +118,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | req-tap-ami-declaration | [The Box Declaration](#the-box-declaration) | Proposed | The environment repository's variables, rendered to one JSON document, JSON-Schema-validated, every choice explicit; the box refuses to serve without it |
 | req-tap-ami-data-volume | [The Data Volume](#the-data-volume) | Proposed | Fixed layout on a separate encrypted EBS volume; refuse to start on the root volume |
 | req-tap-ami-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity minted by the initializer |
-| req-tap-ami-first-admin | [The First Admin Link Never Reaches A Log](#the-first-admin-link-never-reaches-a-log) | Proposed | `TAP_FIRST_ADMIN_LINK=none`; an allow-listed operation writes the link to Secrets Manager, never to a log or the pipeline's output |
+| req-tap-ami-first-admin | [The First Admin Comes From The Identity Provider](#the-first-admin-comes-from-the-identity-provider) | Proposed | `TAP_FIRST_ADMIN_LINK=none`; the first admin comes from the IdP; break-glass is `enroll_admin` in a native Session Manager shell |
 | req-tap-ami-idp | [Identity Provider At First Boot](#identity-provider-at-first-boot) | Proposed | The record's `auth` section declares an `openid_connect` provider; the box boots ready to sign in through it; proved on Okta first |
 | req-tap-ami-access | [Declared Access Channels](#declared-access-channels) | Proposed | `access.channels` from `ssm`, `ssh`, `teleport`, no default; all are SSH with short-lived keys; nothing on 22 from outside unless `ssh` is declared |
 | req-tap-ami-iam | [Narrow Roles](#narrow-roles) | Proposed | Instance profile, pipeline plan and apply roles, break-glass, app secrets, restore-test and agent roles, each scoped by tag |
@@ -243,7 +243,7 @@ no choice beyond that commit and the declaration it hands the playbook. Anyone w
 `ec2:DescribeInstanceAttribute`, and any process on the host that can reach IMDS, can read user-data,
 so nothing in it may be secret.
 
-**User-data never changes the instance after launch (Codex review, 2026-12-03).** With the AWS provider,
+**User-data never changes the instance after launch.** With the AWS provider,
 changing an instance's `user_data` stops and starts it, or replaces it when `user_data_replace_on_change`
 is set, before any play runs. That would bypass the ordered update every play performs. So the instance
 resource carries `lifecycle { ignore_changes = [user_data] }` and never sets
@@ -282,12 +282,16 @@ playbook in the deploy repository, run two ways (ruled 2026-12-03):
   so a re-run converges the box to what the environment repository says rather than drifting it.
 
 **One play at a time on the host.** Every play, first-boot `ansible-pull` included, takes an exclusive
-host-side lock (`flock` on a file on the data volume) before its first task and holds it to the end. A
+host-side execution lock before its first task and holds it for the whole operation. The lock file lives
+on the root filesystem (`/var/lock/tap-deploy.lock`), outside every mount the play manages: preparing
+the data volume is itself a task, so a lock on the data volume could be taken on the root filesystem by
+one run and on the mounted volume by another, and the two would not exclude each other. The installation
+lock TAP's initializer takes in the database is separate and keeps its own purpose. A
 pushed play that finds first boot still running waits for it; it never runs beside it. This is the host
 half of the pipeline's one-operation rule ([`req-tap-ami-pipeline`](#driven-by-a-pipeline)): Ansible does
 no coordination between concurrent invocations of its own.
 
-**Convergence is proved by running, not by simulating (Codex review, 2026-12-03).** Check mode is a
+**Convergence is proved by running, not by simulating.** Check mode is a
 simulation, and a module that does not support it reports nothing, so `--check --diff` cannot show that a
 second run changes nothing. The evidence is a real second execution at the same commit, after which the
 installation identity (grid id), the schema version, the container start times (no restart) and the
@@ -317,7 +321,7 @@ recovery ([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue#
 | req-tap-ami-host-config-1 | Pinned Bootstrap | Proposed | User-data names one deploy-repository commit and installs `ansible-core` by version and hash; a branch or tag in its place is refused. | |
 | req-tap-ami-host-config-2 | Converges | Proposed | A second real run of the playbook at the same commit reports no change, and the grid id, schema version, container start times and queue job activity are the same before and after it. | Not check mode: a real execution |
 | req-tap-ami-host-config-3 | One OS Role | Proposed | Every task that differs between AL2023 and AL2027 lives in the OS role, and the rest of the playbook runs unchanged on both. | A test over the playbook |
-| req-tap-ami-host-config-4 | One Play On The Host | Proposed | A play pushed while first-boot `ansible-pull` (or another play) holds the host lock waits for it and does not run any task until the lock is released. | |
+| req-tap-ami-host-config-4 | One Play On The Host | Proposed | A play pushed while first-boot `ansible-pull` (or another play) holds the execution lock waits for it and does not run any task until the lock is released; the lock file is on the root filesystem, outside every mount the play manages, and is held from before the first task (data-volume preparation included) to the end of the operation. | |
 | req-tap-ami-host-config-5 | Interrupted Run Recovers | Proposed | Killing the runner, dropping the connection, and rebooting the host, each at the named boundaries of an update (after the dump, after the image pull, mid-migration, after the health gate), leaves a box the next play completes or rolls back to a healthy release, with the journal recording which. | `rescue`/`always` alone do not satisfy this |
 
 ### Driven By A Pipeline
@@ -327,8 +331,9 @@ RID: `req-tap-ami-pipeline`
 Status: `Proposed`
 
 Every operation on a deployment is a subcommand of one CLI in the deploy repository: `deploy plan`,
-`apply`, `update-tap`, `update-db`, `update-host`, `replace`, `enroll-admin`, `backup`, `restore-test` and `drift`, plus the
-read-only `status` and `preflight`. A GitHub Actions workflow and a Jenkinsfile are thin wrappers that
+`apply`, `update-tap`, `update-db`, `update-host`, `backup` and `drift`, plus the read-only `status`
+and `preflight`. `replace` and `restore-test` are not available until instance replacement and restore
+testing ship (Issue# 1526 - tap, Issue# 1525 - tap); the CLI refuses them, naming the issue. A GitHub Actions workflow and a Jenkinsfile are thin wrappers that
 call it and hold no logic, so a deployment is CI-agnostic. The GitHub Actions reference ships first and
 is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
 
@@ -338,13 +343,35 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
 - **Gates.** `plan` runs on every pull request to the environment repository and posts its plan; `apply`
   and every state-changing operation run only after a required reviewer approves (a GitHub environment,
   or a Jenkins `input` step), and the plan that was reviewed is the one applied.
-- **One mutating operation per installation (Codex review, 2026-12-03).** Terraform's state lock is
-  released before the plays run, so it cannot stop a second run changing the account while the first
-  migrates TAP or restores a volume. Every state-changing subcommand (`apply`, `update-tap`,
-  `update-host`, `update-db`, the replacement run and `restore-test`) runs in one CI concurrency group
-  per installation (GitHub Actions `concurrency` with `cancel-in-progress: false`, or a Jenkins lockable
-  resource), so a newer run **queues** behind an active one and never cancels it. The host lock
+- **What a pull-request plan may run.** A pull request's Terraform configuration runs with the plan
+  role's credentials, so the plan is a trust boundary. Plans run only for branches in the environment
+  repository itself, never for pull requests from forks. The root configuration commits its provider
+  lock file (`.terraform.lock.hcl`) and calls the deploy module pinned to a release. A policy check in
+  the environment repository's CI fails the pull request before the plan if the configuration uses an
+  `external` data source or a `local-exec` provisioner. The plan role can read what `terraform plan`
+  reads: the state (which holds no secret value, [`req-tap-ami-provision`](#provisioned-by-terraform)),
+  and describe and list access to the deployment's resources; it cannot call `GetSecretValue`, write
+  state, or change anything.
+- **One mutating operation per installation.** Terraform's state lock is released before the plays run,
+  so it cannot stop a second run changing the account while the first migrates TAP or restores a
+  volume. Every state-changing subcommand (`apply`, `update-tap`, `update-host`, `update-db`, `backup`)
+  runs in one CI concurrency group per installation: GitHub Actions `concurrency` with
+  `cancel-in-progress: false` and `queue: max` (GitHub, May 2026: up to 100 queued runs per group;
+  without `queue: max` a group keeps only one pending run and a third arrival cancels the second), or a
+  Jenkins lockable resource. A newer run **queues** behind an active one and never cancels it. When a
+  queued run starts, it re-checks its preconditions (the environment commit, record digest, image
+  references and target installation still match what was approved, and the installation's current
+  release is the one the approval assumed) and refuses if any has gone stale, rather than applying an
+  obsolete operation. The host's execution lock
   ([`req-tap-ami-host-config`](#configured-on-the-host-by-ansible)) is the second line.
+- **The pipeline is a privileged host administrator.** Once the apply role holds a session on the box,
+  it can do anything there: Ansible needs root and runs arbitrary modules, so no per-command allowlist
+  on the host constrains it, and this spec does not claim one. What protects that authority is around
+  the session, not inside it: OIDC federation with no stored key, the protected environment with
+  required reviewers, approval bound to every input (below), keys valid for 60 seconds, and one
+  operation at a time. A deployment that needs finer limits on what automation may do on the host uses
+  the `teleport` channel and Teleport's role-based access control
+  ([`req-tap-ami-access`](#declared-access-channels)).
 - **Approval binds every input.** What the reviewer approves is not only a Terraform plan. The approval
   record names the environment commit, the deploy-code commit, the digest of the rendered Ansible inputs
   (the declaration and play variables), the boot record's digest, the image references and the target
@@ -353,8 +380,9 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   `--check` mode, and fails loudly when the account or the box differs from git.
 - **Testing the deploy code.** The deploy repository's own CI lints every pull request (`terraform
   validate`, tflint, trivy, ansible-lint) and, on each release tag, runs the sandbox end-to-end:
-  apply, wait for health, check the first-admin path and that no secret is in state, user-data or
-  the run's logs, run an update, destroy. It runs on AL2027 and AL2023.
+  apply, wait for health (`manage.py health --set readiness` over the channel), check the first admin
+  signs in through the test IdP and that no secret is in state, user-data or the run's logs, run an
+  update, destroy. It runs on AL2027 and AL2023.
 
 Secret values never pass through the pipeline: it creates empty entries, an operator fills them, and
 TAP reads them into memory ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)).
@@ -367,7 +395,9 @@ TAP reads them into memory ([`req-tap-ami-secrets`](#secrets-from-secrets-manage
 | req-tap-ami-pipeline-2 | No Stored Key | Proposed | The reference pipeline holds no AWS access key, and its roles trust only the declared OIDC subject. | |
 | req-tap-ami-pipeline-3 | Reviewed Plan Applied | Proposed | `apply` refuses a plan file other than the one the approved review produced, and any run refuses when its environment commit, deploy commit, rendered-inputs digest, record digest, image references or target installation differ from the approval record. | |
 | req-tap-ami-pipeline-4 | Drift Fails Loud | Proposed | A manual change to a security group, or to a file the playbook owns, makes the next scheduled drift run fail, naming it. | |
-| req-tap-ami-pipeline-6 | One Operation Queues | Proposed | Two state-changing runs started against one installation run one after the other: the second waits until the first finishes, and neither is cancelled. | |
+| req-tap-ami-pipeline-6 | One Operation Queues | Proposed | Three state-changing runs started against one installation run one after another: each waits for the one before it, none is cancelled, and a queued run whose approved preconditions no longer match when it starts refuses, naming what changed. | `queue: max` |
+| req-tap-ami-pipeline-7 | Pull-Request Plans Bounded | Proposed | A pull request from a fork gets no credentialed plan; a configuration using an `external` data source or a `local-exec` provisioner fails the policy check before the plan; and the plan role is refused `GetSecretValue`, state writes and every mutating call. | |
+| req-tap-ami-pipeline-8 | Privilege Stated | Proposed | The spec and the deploy repository's README state that the apply role is a privileged host administrator once it holds a session, and the role's trust policy accepts only the protected environment's OIDC subject. | |
 | req-tap-ami-pipeline-5 | Sandbox End To End | Proposed | Each deploy release tag runs the sandbox end-to-end on AL2027 and AL2023, and a release is not published without both passing. | X2 is the first run of the update half |
 
 ### Three Repositories
@@ -742,7 +772,7 @@ which would orphan every passkey). A box with no applied copy is **undeclared**:
 container and waits ([`req-tap-ami-shape-4`](#one-box-one-installation)).
 
 The declaration holds choices, never secret values. It names where each secret lives. Its schema
-requires every field below, and none has a default:
+requires every field in the first table, and none has a default:
 
 | Field | What it decides | Requirement |
 | --- | --- | --- |
@@ -754,15 +784,23 @@ requires every field below, and none has a default:
 | `access` | The access channels and each one's settings | [`req-tap-ami-access`](#declared-access-channels) |
 | `hostname` | The hostname users reach, which also fixes the passkey relying-party ID | [`req-tap-ami-tls`](#tls-modes) |
 | `tls` | The TLS mode and its parameters | [`req-tap-ami-tls`](#tls-modes) |
-| `logs` | The log driver and destination | [`req-tap-ami-logs`](#structured-logs-leave-the-box) (deferred, Issue# 1521 - tap) |
 | `backup` | Dump cadence and local retention; snapshot cadence, retention, copies and Vault Lock mode | [`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots) |
-| `restore_test` | Cadence and where the scratch box runs | [`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap) |
-| `egress` | Fixed in the first pass: outbound TCP 443 only, to any destination; per-plugin declared egress and strict mode are deferred (Issue# 1528 - tap) | [`req-tap-ami-network`](#ingress-and-egress) |
 | `kms` | `aws-managed` or `customer` (and the key's ARN when the customer supplies one); no default | [`req-tap-ami-kms`](#encryption-keys-are-declared) |
 | `imds` | Whether containers may reach the instance metadata service | [`req-tap-ami-imds`](#imdsv2-only-hop-limit-declared) |
 | `fips` | Whether the host runs in FIPS mode | [`req-tap-ami-fips`](#fips-on-the-box) |
 | `updates` | The host patch window, the reboot policy and live patching | [`req-tap-ami-os-update`](#updating-the-host) |
-| `first_admin` | The email the first enrolment link is minted for | [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log) |
+
+Fields that belong to deferred requirements are **not accepted** in the first pass: the schema refuses
+them, naming the issue, rather than requiring them. They arrive with their feature:
+
+| Field | Arrives with |
+| --- | --- |
+| `logs` | Structured logs leaving the box (Issue# 1521 - tap) |
+| `restore_test` | Scheduled restore testing (Issue# 1525 - tap) |
+| `egress` | Per-plugin declared egress and strict mode (Issue# 1528 - tap); until then egress is fixed at outbound TCP 443 |
+
+The first admin is not a declaration field: it comes from the boot record's `auth` section
+([`req-tap-ami-idp`](#identity-provider-at-first-boot)).
 
 TAP's boot record (`boot/*.boot.json`, [`req-boot-profile`](spec-tap-boot-v0.md)) stays the one place
 TAP's instance configuration lives. The declaration is about the box around TAP: it names the record
@@ -783,6 +821,7 @@ fields it can apply live, and records it as applied.
 | req-tap-ami-declaration-3 | No Secret Values | Proposed | Validation rejects a declaration containing a value the credential-pattern scanner flags. | The scanner `req-tap-backup-secrets-6` uses |
 | req-tap-ami-declaration-4 | Fallback Is Loud | Retired | Retired 2026-12-03: the box never reads a parameter at start, so there is nothing to fall back from. | |
 | req-tap-ami-declaration-5 | Difference Before Apply | Proposed | The plan for a declaration change prints the field-level difference, and which fields need a restart, before anything changes. | |
+| req-tap-ami-declaration-7 | Deferred Fields Refused | Proposed | A declaration carrying `logs`, `restore_test` or `egress` is refused before `plan`, naming the issue the field arrives with. | |
 | req-tap-ami-declaration-6 | Pending Not Adopted | Proposed | A change merged to the environment repository, followed by a reboot with no pipeline run, leaves the box running the last applied declaration. | |
 
 ### The Data Volume
@@ -863,7 +902,7 @@ the update journal on the data volume:
    `installation/` (`tap/initialize.py`). Boot then runs under the installation lock.
 9. **Issue no first-admin link.** With an identity provider declared, the first admin signs in through
    it ([`req-tap-ami-idp`](#identity-provider-at-first-boot)); without one, the link is minted on request,
-   as [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log).
+   as [`req-tap-ami-first-admin`](#the-first-admin-comes-from-the-identity-provider).
 
 The instance id is never the trigger for minting. A replacement instance given the same data volume
 finds an activated installation and mints nothing
@@ -881,63 +920,46 @@ finds an activated installation and mints nothing
 | req-tap-ami-first-boot-6 | Credentials Before Fetch | Proposed | On a box whose record lives in a private repository, the journal shows the container-credentials service started before the record fetch, and the fetch succeeds with no token written to disk. | |
 | req-tap-ami-first-boot-7 | Does Useful Work And Survives A Reboot | Proposed | After first boot, a collector that needs no customer credentials collects a small source, the result shows on a page, the host is rebooted, and afterwards the grid id and the collected result are unchanged. | Part of X1 (ruled 2026-12-03) |
 
-### The First Admin Link Never Reaches A Log
+### The First Admin Comes From The Identity Provider
 ----
 RID: `req-tap-ami-first-admin`
 
 Status: `Proposed`
 
 Today the initializer's Finish prints a one-time admin enrolment link to stdout on first activation,
-valid for an hour (`tap/initialize.py`, `[i1a6]`). The reference compose tells the user to read it with
-`docker compose logs web`. On a laptop that is fine. On the box, stdout is shipped to CloudWatch Logs
-or a SIEM ([`req-tap-ami-logs`](#structured-logs-leave-the-box) (deferred, Issue# 1521 - tap)), so the link, which is a bearer
-credential for the first admin, would be copied into systems many people read.
+valid for an hour (`tap/initialize.py`, `[i1a6]`). On a laptop that is fine. On the box, stdout is a log
+other people read, so the link, a bearer credential for the first admin, must not be printed there.
 
-On the box the initializer issues **no** link on its own: the box declares `TAP_FIRST_ADMIN_LINK=none`
-(Issue# 1486 - tap). The first admin's link is minted by the allow-listed
-`TAP-EnrollFirstAdmin` operation (`deploy enroll-admin`), a play that runs `manage.py enroll_admin
---email <declared first_admin> --if-admin-exists refuse --print-token` inside `web`, captures that
-command's output inside the play with Ansible's `no_log` (never passing it to the pipeline's output or to
-any log), and writes the link into one Secrets Manager secret,
-`tap/<installation>/first-admin-link`, encrypted with the declared key. The secret's resource
-policy lets only the operator role read it ([`req-tap-ami-iam`](#narrow-roles)).
+On the box the initializer issues **no** link: the box declares `TAP_FIRST_ADMIN_LINK=none`
+(Issue# 1486 - tap). The first admin comes from the identity provider
+instead ([`req-tap-ami-idp`](#identity-provider-at-first-boot)): the record's `initial_admins`, or a
+`group_roles` mapping to `tap_admin`, makes the right person an admin on their first sign-in, and a group
+mapping counts as a declared admin path for TAP's last-admin rule (Issue# 1514 - tap). There is no
+first-admin secret, no enrolment play and no Secrets Manager grant for one (ruled 2026-12-03).
 
-The link never appears in the operation's output. A pipeline run's log is kept and readable by anyone
-with read access to the repository's runs, and Ansible prints a task's result unless told not to. So the
-play prints only the secret's name, and the operator reads the link with `GetSecretValue`. The box deletes the secret, with no recovery window, when the invitation is used or
-expires, whichever comes first. The link still expires as it does today. The instance profile gets
-create, put and delete rights on that one secret name and nothing else in Secrets Manager.
+**Break-glass.** When the identity provider is broken or misconfigured, an operator opens a native Session
+Manager shell (the break-glass path, [`req-tap-ami-access`](#declared-access-channels)), runs
+`manage.py enroll_admin --if-admin-exists add --print-token` inside `web`, and uses the link at once. The
+link is single-use and short-lived. It does appear in that session's recorded transcript, which is
+accepted: by the time anyone could read the transcript, the link is used or expired. Further admins are
+invited inside TAP by an admin.
 
-**First admin only.** The document mints the *first* admin, and nothing after. Today `enroll_admin`
-only warns when an active human admin already exists and mints anyway
-(`tap_auth/management/commands/enroll_admin.py:241-263`), which on a laptop is a deliberate
-additional-admin mint by whoever holds `manage.py`. On the box that would let the operator role, an
-infrastructure role, mint application administrators at will. So `TAP-EnrollFirstAdmin` refuses once
-any active human admin exists, before minting anything: it passes `--if-admin-exists refuse`, which
-core now requires every mint to declare (`req-tap-auth-passkey-genesis-5`, Issue# 1484 - tap). Further admins are invited inside TAP by an
-admin. Recovering a box whose every admin is lost is a break-glass act: the break-glass operator's logged
-shell session ([`req-tap-ami-access`](#declared-access-channels)) runs `enroll_admin --if-admin-exists add` itself,
-since an admin whose passkey is lost is still an active admin.
-
-This needs two changes in core: a declared way to tell the initializer not to issue the link
-(`TAP_FIRST_ADMIN_LINK`, required on every host, in review as Issue# 1486 - tap), and an
-`enroll_admin` mode that refuses, rather than warns, when an active human admin exists, which the
-operation always uses (built: `--if-admin-exists refuse`, `req-tap-auth-passkey-genesis-5`).
-
-The passkey that the first admin enrols is bound to the declared `hostname` as its relying-party ID.
-Changing the hostname later orphans every passkey, so the declaration's `hostname` is a field the box
-refuses to change once a passkey exists ([`req-tap-ami-declaration`](#the-box-declaration)).
+A passkey enrolled on the box, through break-glass or later by an admin, is bound to the declared
+`hostname` as its relying-party ID, and the IdP's redirect URI is registered for it too. Changing the hostname later orphans every passkey, so the
+declaration's `hostname` is a field the box refuses to change once a passkey exists
+([`req-tap-ami-declaration`](#the-box-declaration)).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-first-admin-1 | Not In The Log | Proposed | After first boot, no enrolment token appears in the container log, the journal, or any shipped log destination. | Search for the token's shape |
-| req-tap-ami-first-admin-2 | Minted On Request | Proposed | Running `TAP-EnrollFirstAdmin` returns one link, for the declared email, and the link enrols a passkey on the declared hostname. | |
-| req-tap-ami-first-admin-3 | Not In The Pipeline's Output | Proposed | After `TAP-EnrollFirstAdmin` runs, the pipeline run's log, at any verbosity, contains no part of the link. | Run once with `-vvv` |
-| req-tap-ami-first-admin-5 | Secret Removed | Proposed | Once the invitation is used, or its expiry passes, the `first-admin-link` secret no longer exists. | |
-| req-tap-ami-first-admin-6 | Read By Operator Only | Proposed | A principal other than the operator role is refused `GetSecretValue` on the `first-admin-link` secret. | Policy simulator |
-| req-tap-ami-first-admin-7 | First Admin Only | Proposed | Once an active human admin exists, `TAP-EnrollFirstAdmin` refuses before minting, no `first-admin-link` secret is created, and the refusal names the break-glass recovery path. | |
+| req-tap-ami-first-admin-1 | Not In The Log | Proposed | After first boot, no enrolment token appears in the container log or the journal. | Search for the token's shape |
+| req-tap-ami-first-admin-2 | Minted On Request | Retired | Retired 2026-12-03: the first admin comes from the IdP; `TAP-EnrollFirstAdmin` is removed. | |
+| req-tap-ami-first-admin-3 | Not In The Pipeline's Output | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`. | |
+| req-tap-ami-first-admin-5 | Secret Removed | Retired | Retired 2026-12-03: there is no `first-admin-link` secret. | |
+| req-tap-ami-first-admin-6 | Read By Operator Only | Retired | Retired 2026-12-03: there is no `first-admin-link` secret. | |
+| req-tap-ami-first-admin-7 | First Admin Only | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`; break-glass uses `--if-admin-exists add` deliberately. | |
+| req-tap-ami-first-admin-8 | Break-Glass Works | Proposed | With the IdP made unreachable, an operator in a native Session Manager shell mints a link with `enroll_admin --if-admin-exists add --print-token`, enrols a passkey on the declared hostname, and lands as an admin; a second use of the same link is refused. | |
 | req-tap-ami-first-admin-4 | Hostname Locked | Proposed | An apply refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
 
 ### Identity Provider At First Boot
@@ -957,12 +979,13 @@ stock OpenID Connect app, configured, not TAP code (Issue# 1513 - tap). Its entr
   `group_roles` is set (Issue# 1514 - tap);
 - `required_groups` (a login needs at least one) and `group_roles` (IdP group to human-assignable TAP
   roles, re-evaluated at every login, so a group removal removes the role at the next sign-in);
-- `initial_admins`, add-only, as the first-admin and break-glass path.
+- `initial_admins`, add-only, as the first-admin path
+  ([`req-tap-ami-first-admin`](#the-first-admin-comes-from-the-identity-provider)).
 
 The client credential is a Secrets Manager pointer in the record's `secrets` section
 ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)), filled by the operator. The
 Terraform module outputs the exact redirect URI to register at the IdP, derived from the declared
-`hostname`, and the IdP's host joins the declared egress allow-list
+`hostname`, and the box reaches the IdP over the first pass's outbound 443
 ([`req-tap-ami-network`](#ingress-and-egress)). The provider's boot self-test runs with
 `critical_for_boot`, so a misconfigured IdP stops boot rather than the first login.
 
@@ -1008,9 +1031,8 @@ each a play in the playbook behind one CLI subcommand
 
 | Operation | CLI | Does | Changes state |
 | --- | --- | --- | --- |
-| `TAP-Status` | `deploy status` | Declaration validity, running release, container states, `manage.py health --set readiness --json`, last backup and restore test | No |
+| `TAP-Status` | `deploy status` | Declaration validity, running release, container states, `manage.py health --set readiness --json`, last backup | No |
 | `TAP-Preflight` | `deploy preflight` | The boot record's collector and secret preflight | No |
-| `TAP-EnrollFirstAdmin` | `deploy enroll-admin` | [`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log) | Mints one invitation, only while no admin exists |
 | `TAP-Apply` | `deploy apply` | Apply a reviewed declaration change ([`req-tap-ami-declaration`](#the-box-declaration)) | Yes |
 | `TAP-BackupNow` | `deploy backup` | [`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots) | Writes a dump and starts a snapshot |
 | `TAP-Update` | `deploy update-tap` | [`req-tap-ami-app-update`](#updating-tap-on-the-box) | Yes |
@@ -1019,14 +1041,18 @@ each a play in the playbook behind one CLI subcommand
 | `TAP-GrowVolume` | `deploy grow-volume` | [`req-tap-ami-sizing`](#sizing-and-vertical-scaling): grow the data volume's filesystem after an EBS resize | Yes |
 | `TAP-InstallCertificate` | `deploy install-certificate` | [`req-tap-ami-tls`](#tls-modes) | Yes |
 | `TAP-Restart` | `deploy restart` | Restart the stack through its systemd unit | Yes |
-| `TAP-Replace` | `deploy replace` | [`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap): move the installation to a new instance through reviewed applies | Yes |
-| `TAP-RestoreTest` | `deploy restore-test` | [`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap): restore into a scratch box and record the result | Creates and destroys a scratch box; never touches the installation |
 
 Each operation's parameters are typed and pattern-checked by the CLI before a play runs; none accepts
-a free-form command. The table is the complete set: a requirement that needs another operation adds it
-here. State-changing operations run only behind the pipeline's approval gate.
+a free-form command. The table is the complete first-pass set: a requirement that needs another
+operation adds it here. `TAP-Replace` and `TAP-RestoreTest` arrive with instance replacement and
+restore testing (Issue# 1526 - tap, Issue# 1525 - tap); until then the CLI refuses them, naming the
+issue. State-changing operations run only behind the pipeline's approval gate.
 
-**What is recorded, honestly (Codex review; ruled 2026-12-03).** Session Manager cannot transcribe an
+This table bounds what the pipeline *asks* the box to do. It does not bound what the apply role *can* do
+once it holds a session: that role is a privileged host administrator, and its protections are the ones
+[`req-tap-ami-pipeline`](#driven-by-a-pipeline) names, around the session rather than inside it.
+
+**What is recorded, honestly (ruled 2026-12-03).** Session Manager cannot transcribe an
 SSH session tunnelled through it: it carries encrypted bytes. So the `ssm` channel's guarantee for
 automation is narrower: Session Manager records each session's start, end and principal, and the play's
 own output is kept in the pipeline run's log. No transcript of the SSH payload is promised.
@@ -1064,11 +1090,11 @@ tags and its installation's resources:
 
 | Principal | Holds | Never holds |
 | --- | --- | --- |
-| **Instance profile** | SSM core where the `ssm` channel is declared; write to its own log groups; `kms:GenerateDataKey`/`Decrypt` on the declared key where `kms: customer`; ECR pull on the release's repositories when `image_registry` is ECR, or `GetSecretValue` on the one registry-credential name otherwise; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record; create, put and delete on the one `first-admin-link` secret ([`req-tap-ami-first-admin`](#the-first-admin-link-never-reaches-a-log)) | `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` or any backup API, IAM, `GetSecretValue` on anything else |
+| **Instance profile** | SSM core where the `ssm` channel is declared; write to its own log groups; `kms:GenerateDataKey`/`Decrypt` on the declared key where `kms: customer`; ECR pull on the release's repositories when `image_registry` is ECR, or `GetSecretValue` on the one registry-credential name otherwise; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record | `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` or any backup API, IAM, `GetSecretValue` on anything else |
 | **Pipeline plan role** | Read everything the module manages, for `plan` and `drift`; trusted only by the declared OIDC subject | Any write |
-| **Pipeline apply role** | Create and change the module's resources; `ssm:StartSession` with `AWS-StartSSHSession` and `ec2-instance-connect:SendSSHPublicKey` on instances tagged with this installation; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
+| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-ami-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; `ssm:StartSession` with `AWS-StartSSHSession` and `ec2-instance-connect:SendSSHPublicKey` on instances tagged with this installation; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
 | **Break-glass role** | Start a session to the box over a declared channel, which carries `sudo`; assumed only through a separate, logged path the customer controls | Anything else; it is not used for routine operation |
-| **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write and the `first-admin-link` secret |
+| **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-ami-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write |
 | **Restore-test profile** | The scratch box's instance profile ([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
 
 Snapshot rights sit with AWS Backup's own service role, not the instance, so a compromised `web`
@@ -1150,6 +1176,10 @@ AWS Backup vault, the session logs and the box's own Secrets Manager entries.
 - `customer`: one customer-managed key per installation, created by the module or named by ARN,
   with the narrow key policy below. Cross-account snapshot copies need it.
 
+That limit is validated, not just documented: the CLI refuses, before `plan`, a declaration that pairs
+`kms: aws-managed` with a cross-account snapshot copy in `backup`, naming the remedy (declare
+`kms: customer`, or drop the cross-account copy).
+
 The stock image's own snapshot is AWS's and holds nothing of the customer's; the module encrypts the
 root volume at launch with the declared key.
 
@@ -1158,6 +1188,7 @@ root volume at launch with the declared key.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ami-kms-1 | Everything Keyed | Proposed | After apply, every EBS volume, snapshot, secret and vault the module made reports the declared key: an AWS-managed key for `aws-managed`, the installation's key for `customer`; a declaration without `kms` is refused. | AWS Config rule or a CI check |
+| req-tap-ami-kms-3 | Unsharable Key Refused Early | Proposed | A declaration with `kms: aws-managed` and a cross-account snapshot copy is refused by the CLI before `plan`, and the refusal names `kms: customer` as the remedy. | |
 | req-tap-ami-kms-2 | Key Policy Narrow | Proposed | With `kms: customer`, the key policy lets the instance profile use the key only through EBS, SSM and Secrets Manager, by `kms:ViaService`. | |
 
 ### Ingress And Egress
@@ -1500,7 +1531,7 @@ timer, so the dump and the snapshot run in one known order. See Conflicts.
 | req-tap-ami-backup-1 | Snapshot Restores | Proposed | A new box given a volume made from a data-volume snapshot taken under write load starts, Postgres recovers, the grid id matches, and every entity-type row total lies between the totals committed just before the snapshot was requested and just after it was created. | Bracketed, since a crash-consistent snapshot is not a transaction boundary |
 | req-tap-ami-backup-2 | Dump Kept With Digest | Proposed | Each scheduled dump lands in `box/backups/` with its `.digest`, `verify --expected-digest` on it passes, and only the declared number are kept. | |
 | req-tap-ami-backup-3 | No Secrets In The Dump | Proposed | A scheduled dump contains no secret value; the backup spec's leak gate runs on it. | `req-tap-backup-secrets-1` |
-| req-tap-ami-backup-4 | Failure Is Loud | Proposed | A failed or missing scheduled snapshot or dump puts its alarm in ALARM within one declared period. | |
+| req-tap-ami-backup-4 | Failure Is Loud | Backlog | Deferred 2026-12-03 with health metrics and alarms; see Issue# 1524 - tap. In the first pass, `deploy status` reports the last dump and snapshot and their outcome. | |
 | req-tap-ami-backup-5 | Files Carried | Proposed | A box restored from Layer 2 alone serves every file entity's bytes. | Depends on the backup spec adding the members |
 | req-tap-ami-backup-6 | No Overwrite | Retired | Retired 2026-12-03 with the S3 bucket; `-7` and `-8` replace it. | |
 | req-tap-ami-backup-7 | Dump In Every Snapshot | Proposed | The newest recovery point's volume holds the newest dump that completed before it was taken, and that dump verifies against its `.digest`. | |
@@ -1581,7 +1612,7 @@ artifacts:
 - the deploy release (a commit of the deploy repository) tested with it, and the host components
   that release pins: the Compose plugin, `aws-secrets-source` and the Amazon Linux release versions.
 
-**What identifies a running box (Codex review, 2026-12-03).** A box's **release identity** is four
+**What identifies a running box.** A box's **release identity** is four
 things together: the image digests, the boot record's digest, the deploy-code commit and the environment
 commit. A core bump changes the first; a plugin bump changes the record, and so the second; a playbook
 fix changes the third; a declaration change changes the fourth. Update compatibility (required stops,
@@ -1598,8 +1629,7 @@ Each product release publishes a **release manifest**, a JSON document with its 
 - the Postgres major version `tap-db` runs ([`req-tap-ami-pg-major`](#postgres-major-upgrades));
 - whether the release carries schema migrations, and the oldest release it may be upgraded from
   (a required stop, so a box cannot skip a release whose migrations a later one assumes);
-- the box's egress list and each plugin's declared destinations
-  ([`req-tap-ami-network`](#ingress-and-egress));
+- each plugin's declared outbound destinations, once plugins declare them (Issue# 1528 - tap);
 - links to the image SBOMs, the host SBOM and the crypto inventory.
 
 A **release index** in the deploy repository lists each manifest digest with the Amazon Linux release
@@ -1632,15 +1662,17 @@ never a person typing commands, and every step is written to the update journal 
 before and after it runs, the way the initializer records its phases
 ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)).
 
-**The journal outlives a rollback.** A rollback that applied a migration replaces the data volume
-from the pre-update snapshot, which erases every journal entry written after it, including the
-record that the migration ran and that the rollback began. So the play also writes each entry to a
-mirror on the root volume, which a rollback never replaces, before the step it records runs, and prints
-it to the pipeline run's log. A re-run reads the root-volume mirror first. It records `rollback-started`
-there before replacing the volume and `rollback-complete` after the previous release passes its gate,
-and then rewrites the volume's journal from the mirror. A re-run that finds `rollback-started` without
-`rollback-complete` finishes the rollback; it never retries the update. If the instance itself is lost
-mid-rollback, the pipeline run's log is the record the operator recovers from.
+**The journal's authority is off the box.** A rollback that applied a migration replaces the data
+volume from the pre-update snapshot, which erases every journal entry written after it. And anything on
+the box can be rewritten by whatever ran on it, so a host-side copy cannot be what a rollback trusts. The
+authority is the pipeline's own run record: before each step runs, the play writes the journal entry to
+the pipeline run (an entry in the run's log and a run artifact the CI system keeps, which the box cannot
+alter), and only then to the data volume and to an advisory mirror on the root volume. A re-run first
+fetches the previous run's journal artifact for this installation. It uses the box's copies only where
+they agree with it; any disagreement (a `rollback-complete` the pipeline never recorded, a missing
+`rollback-started`) stops the run and asks a human, naming both records. A re-run whose authoritative
+journal shows `rollback-started` without `rollback-complete` finishes the rollback; it never retries the
+update.
 
 Updating TAP is replacing its `web` container in place; the host is only where it runs, and is
 patched on its own ([`req-tap-ami-os-update`](#updating-the-host)). Replacing the instance is not an
@@ -1650,11 +1682,18 @@ New images always come from the declared registry by digest
 ([`req-tap-ami-registry`](#images-from-a-declared-registry)); a box that cannot reach a public registry
 uses the customer's mirror. The same holds for `db` updates. The run:
 
+An update is also how a **boot-record bump** reaches the box: a change to the environment repository's
+`boot_record` (a new commit and digest, with no new image) runs the same operation. Its activation point
+is fixed: steps 1 to 4 as below (the new record is fetched and verified in step 2 and kept beside the
+running one, never replacing it), then step 5 re-boots TAP on the new record, which installs its plugin
+set; the gate and queue release follow unchanged. Until step 5, the box runs the previous record.
+
 1. **Verify** the target manifest's attestation and signer, the required-stop rule, and that the
    running `tap-db` is inside the target's supported range. Refuse on any failure, before any state
    changes, naming the stop or the `tap-db` update to take first.
 2. **Fetch** the images by digest from the declared registry, and check each digest after pulling.
-   Nothing is retagged.
+   Nothing is retagged. For a record bump, fetch the new record, verify its digest and keep it beside the
+   running one.
 3. **Stop the app containers** (`web` today). Downtime starts here and the edge serves a maintenance
    page. `db` stays up. The Steady Queue supervisor runs only in app containers, so from here no
    request and no background job writes.
@@ -1678,11 +1717,17 @@ uses the customer's mirror. The same holds for `db` updates. The run:
 
 **Rollback** depends on whether the schema moved, which the journal knows:
 
-- **No migration applied**: start the app containers on the previous digest, staged and gated the
-  same way. Nothing else changes.
+- **No migration applied**: start the app containers on the previous release identity, staged and gated
+  the same way: the previous image digests **and** the previous boot record and its plugin set (the kept
+  copy from before the update), so a failed record-only bump runs the old record and plugins again, not
+  only the old image.
 - **A migration applied**: TAP does not promise that older code runs against a newer schema, and its
   migrations are forward-only. The run stops the stack, replaces the data volume with one made from
-  step 4's snapshot, and starts the previous release. Because `web` stopped before the backups were
+  step 4's snapshot, and starts the previous release. The replacement goes through Terraform, never out
+  of band: the module keeps data volumes in a map keyed by generation, and the rollback run adds a new
+  generation created from the step-4 snapshot, points the attachment at it by changing the active key,
+  and applies; the previous generation's volume stays in the map, detached, until a later reviewed
+  cleanup removes it. So the next plan after a rollback proposes no destroy or replace. Because `web` stopped before the backups were
   taken, nothing was written after the snapshot, so an immediate rollback loses nothing. A rollback after the box has served
   users on the new release loses what they wrote, and the run says so and waits for a reviewer's approval.
 
@@ -1704,7 +1749,10 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-ami-app-update-8 | Road Required | Retired | Retired 2026-12-03 with `updates.tap_road`; `req-tap-ami-registry-1` requires the registry instead. | |
 | req-tap-ami-app-update-11 | Queue Up Before Recorded | Proposed | An app update, a database update or a replacement whose scheduler or `default` worker fails to start after stage 3 is never recorded as running and is rolled back; a successful one's journal shows both registered before it was recorded. | Seed a worker that exits at start, once per operation |
 | req-tap-ami-app-update-10 | Failed Gate Ran No Job | Proposed | A release that fails its gate, with jobs pending in the queue and a schedule due, ran no scheduler tick and no `default`-queue job before its rollback, and its journal shows stage 3 never fired. | Seed a pending job and a due schedule |
-| req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, and the volume's journal afterwards records the failed update and the rollback. | |
+| req-tap-ami-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
+| req-tap-ami-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
+| req-tap-ami-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record and the previous plugin set again, with the same image digests throughout. | |
+| req-tap-ami-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
 
 ### Updating The Database Container
 ----
@@ -1942,32 +1990,31 @@ RID: `req-tap-ami-failure-model`
 
 Status: `Proposed`
 
-One box has no redundancy, and the usage instructions say so plainly. Each failure has a named recovery, and
-each recovery's objectives are **stated from the declared cadences and measured restore times**, not
-promised in the abstract:
+One box has no redundancy, and the usage instructions say so plainly. The first pass promises only the
+recoveries this build demonstrates; the rest are named as future capabilities so nobody mistakes them
+for ones it has:
 
-| Failure | Recovery | Data lost (RPO) | Time to serve (RTO) |
-| --- | --- | --- | --- |
-| A TAP process dies | Restart policy and the systemd unit | None | Process restart |
-| The instance is impaired | EC2 status-check alarm: recover or reboot | None | Instance recovery |
-| A bad update | Rollback ([`req-tap-ami-app-update`](#updating-tap-on-the-box)) | None if rolled back at once | Measured per release |
-| The data volume is lost or corrupt | New volume from the latest snapshot | Since the last Layer 1 snapshot | Measured restore time |
-| The Availability Zone is lost | Replacement box in another zone from the latest snapshot ([`req-tap-ami-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap) with a volume from snapshot) | Since the last Layer 1 snapshot | Measured |
-| The region is lost | Replacement box in the copy region | Since the last copied recovery point | Measured |
-| The account is compromised | Restore from the cross-account, locked copy | Since the last cross-account copy | Measured |
-| Bad data enters the grid | Clone from an earlier recovery point and compare; GRIFT history on the live grid | Choice of point | Measured |
+| Failure | Recovery in the first pass | Data lost (RPO) |
+| --- | --- | --- |
+| A TAP process dies | Restart policy and the systemd unit | None |
+| The instance is impaired | EC2's automatic recovery or reboot | None |
+| A bad update | Rollback ([`req-tap-ami-app-update`](#updating-tap-on-the-box)) | None if rolled back at once |
+| The data volume is lost or corrupt | A new volume from the latest snapshot, through Terraform, as the update rollback does; the one-time snapshot-restore test ([`req-tap-ami-backup`](#a-local-dump-and-locked-snapshots)) is the proof | Since the last snapshot |
 
-The usage instructions state the RPO and RTO for each row for each preset, derived from
-the declared cadence and the restore-test record's measured durations
-([`req-tap-ami-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)). The targets George wants to promise
-are [open decision D14](#open-decisions).
+Future capabilities, not promised by this pass: recovery in another Availability Zone or region and from
+the cross-account copy (with instance replacement, Issue# 1526 - tap); restore times measured on a
+schedule, from which RTOs could be stated (Issue# 1525 - tap); an alarm when a backup fails
+(Issue# 1524 - tap); and cloning from an earlier recovery point to compare bad data. No RTO is stated
+until a scheduled restore measures one. The targets George wants to promise are
+[open decision D14](#open-decisions).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ami-failure-model-1 | Objectives From Evidence | Proposed | Every RTO the usage instructions state cites a restore-test or replacement run that measured it. | |
-| req-tap-ami-failure-model-2 | Zone Recovery Drilled | Proposed | The other-zone recovery run is exercised in the sandbox per deploy release and passes. | |
+| req-tap-ami-failure-model-1 | Objectives From Evidence | Backlog | Deferred 2026-12-03: RTOs need measured restore times from scheduled restore testing; see Issue# 1525 - tap. | |
+| req-tap-ami-failure-model-2 | Zone Recovery Drilled | Backlog | Deferred 2026-12-03 with instance replacement; see Issue# 1526 - tap. | |
+| req-tap-ami-failure-model-3 | Promises Match The Build | Proposed | The usage instructions list only the first-pass recoveries above as available, name the rest as future, and state no RTO. | |
 
 ### Support Bundles
 ----
@@ -2288,7 +2335,7 @@ negligible apart from bridge NAT is treated as a hypothesis to measure (D11), no
 | [`req-tap-backup-restore`](spec-tap-backup.md#restore) version gate | A forward Postgres major move by dump and restore without `--force` | **Conflict.** The gate refuses any Postgres major mismatch. A `pg_dump` archive loads into a newer major; the gate should allow forward moves of the database member |
 | [`req-tap-backup-tiers`](spec-tap-backup.md#three-tiers-one-name-each) | Layer 1 is the frozen-containers tier, for one box | **Overlap.** The backup spec leaves that tier to a later spec; this spec specifies it for the AMI only |
 | [`spec-tap-logging.md`](spec-tap-logging.md) | A declared lever that makes the `console` handler render JSON | **Extension.** The spec plans JSON as a second formatter on a structured sink; the box needs it on the console stream the engine captures |
-| [`tap/initialize.py`](../tap/initialize.py) and [`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation) | A declared way to issue no first-admin link | **Extension, in review.** `TAP_FIRST_ADMIN_LINK` (`print`, `owner`, `none`), required on every host (Issue# 1486 - tap) |
+| [`tap/initialize.py`](../tap/initialize.py) and [`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation) | A declared way to issue no first-admin link | **Extension, in review.** `TAP_FIRST_ADMIN_LINK` (`print`, `owner`, `none`), required on every host (Issue# 1486 - tap); the box declares `none` and takes its first admin from the IdP |
 | [`tap/boot_pointer.py`](../tap/boot_pointer.py) and [`req-boot-bootstrap-stage0`](spec-tap-boot-bootstrap.md) | Stage-0 resolving a private repository's token from a pointer envelope, in memory | **Extension.** Today stage-0 reads a credential only from a `*.secret.json` file, which would put the token on disk |
 | [`req-tap-plugin-depres-bootstrap`](spec-tap-plugin-dependency-resolution.md) | `aws-secrets-source` installed pre-boot by the host, pinned and hash-checked | **Consistent.** Its Decision B already allows a pre-boot install instead of a bake |
 | [`docker/entrypoint.sh`](../docker/entrypoint.sh) and the Steady Queue configuration (`tap/serving.py`, `QUEUE_THREADS`) | The queue starting in stages, with a `preflight` queue for self-tests and a stage-3 trigger | **Extension.** Today the whole supervisor starts before boot; the stages keep boot's preflight working and hold real jobs until a host-chosen moment |
