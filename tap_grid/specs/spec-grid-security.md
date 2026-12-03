@@ -26,6 +26,7 @@ The first requirement in this specification addresses third-party vendored compo
 | req-grid-flip-write-batch.sec | [Domain Writes Must Use Batch Context](#domain-writes-must-use-batch-context) | Backlog | All domain object mutations must occur within an active batch context for auditability |
 | req-grid-db-permission-flaw.sec | [Database Permission Errors Emit A Flaw](#database-permission-errors-emit-a-flaw) | Implemented | Any PostgreSQL permission-denied (SQLSTATE 42501) on any Django connection emits a `security` Flaw at a single connection-layer chokepoint; generalizes the read-only write-block guard and forward-proofs least-privilege DB roles |
 | req-grid-db-role-concurrency.sec | [Cluster-Global Role Provisioning Is Concurrency-Safe](#cluster-global-role-provisioning-is-concurrency-safe) | Implemented | Provisioners of cluster-global PostgreSQL objects (roles/databases/tablespaces) reconcile in a savepoint and retry on `tuple concurrently updated` — parallel test workers and concurrent instance boots on a shared cluster collide otherwise; advisory locks (per-database) can't serialize it |
+| req-grid-history-read-capability.sec | [History Reads On The Search Connection Need Their Own Capability](#history-reads-on-the-search-connection-need-their-own-capability) | Approved for Development | `grid.read_history`, on top of `grid.read`, is required for any history-table read on the search connection (Gryphon, module Searches, `timeline()`); held by tap_viewer, tap_cares.emitter and admin; other connections unchanged |
 | req-grid-table-classification.sec | [Grid Table Classification Is Declared Once And Derived Everywhere](#grid-table-classification-is-declared-once-and-derived-everywhere) | Verified | Every security consumer of "which tables are grid tables" derives from one model-declared classification (`GRID_TABLE_ROLE`); spine is core-only, a BaseModel can never claim it, and the DB grant reconciles against tables that actually exist |
 
 ---
@@ -452,9 +453,11 @@ direction (unreadable, never over-exposed) — the same reason Alembic filters a
 **The consumer relationship, pinned.** The ORM read backstop guards every classified table,
 `Entity` included, plus the simple_history table of each classified model: a graph row's history
 is graph data, and the `Historical*` models carry no classification of their own. The search role
-is granted the classified tables only; it reads no history. The resulting relationship,
-**grant set == read-guarded set − history tables**, is pinned by a guard test so an edit to either
-consumer that breaks it fails loudly. Until Issue# 963 - tap, `Entity` was exempt from the read
+is granted the same set, history tables included (widened 2026-12-03, Q163a; until then it was
+granted the classified tables only). The resulting relationship, **grant set == read-guarded set**,
+is pinned by a guard test so an edit to either consumer that breaks it fails loudly. Who may read
+history on the search connection is decided in code by `grid.read_history`
+(`req-grid-history-read-capability.sec`), not by a missing grant. Until Issue# 963 - tap, `Entity` was exempt from the read
 backstop on the ground that the Entity API carried its own gate. That API was removed in
 Issue# 957 - tap, and a full-suite run with the spine guarded broke no production path, so the
 exemption was dropped.
@@ -474,7 +477,7 @@ auto-grant future non-grid tables — fail-open).
 | req-grid-table-classification.sec-2 | One Derivation, Every Consumer | Implemented | The read backstop, the search-role grant, and any future table-scope consumer derive their sets from the single shared module (`tap_grid/grid_tables.py`); none holds its own list or re-types a table name. | Kills the #1 audit finding. |
 | req-grid-table-classification.sec-3 | A BaseModel Can Never Claim Spine | Implemented | `BaseModel.__init_subclass__` rejects any `GRID_TABLE_ROLE` declaration in a subclass body (including redundant `"domain"`) with `ImproperlyConfigured` at class-definition time. | Declare-vs-decide; self-exemption closed at the chokepoint. |
 | req-grid-table-classification.sec-4 | Explicit Classification Is Core-Only | Implemented | The derivation honors an explicit `GRID_TABLE_ROLE` only on `tap_grid`-owned models; any other declarer (incl. non-BaseModel plugin models) is a fail-closed error + `security` Flaw at derivation time. | Closes the door `__init_subclass__` cannot see. |
-| req-grid-table-classification.sec-5 | Consumer Relationship Pinned | Implemented | A guard test pins grant set == read-guarded set − history tables (the read guard covers every classified table, `Entity` included, and each classified model's simple_history table; the search role is granted the classified tables only), and that the spine set is exactly {`Entity`, `EntityType`} — changing either is a deliberate, reviewed spec+test change. | The relationship stays visible, never drifts silently. The `Entity` read-guard exemption ended with Issue# 963 - tap. |
+| req-grid-table-classification.sec-5 | Consumer Relationship Pinned | Approved for Development | A guard test pins grant set == read-guarded set (the read guard covers every classified table, `Entity` included, and each classified model's simple_history table, and the search role is granted all of them; history reads on the search connection are gated by `req-grid-history-read-capability.sec`), and that the spine set is exactly {`Entity`, `EntityType`} — changing either is a deliberate, reviewed spec+test change. | The relationship stays visible, never drifts silently. The `Entity` read-guard exemption ended with Issue# 963 - tap. Was Implemented as grant == read-guarded set − history tables; widened 2026-12-03 (Q163a). |
 | req-grid-table-classification.sec-6 | Grant Reconciles Against Existing Tables | Implemented | Provisioning grants only classified tables that exist in the database; a classified-but-absent table is skipped with a loud WARNING naming it, never an abort and never a silent drop. | Fail-safe direction: not-granted = unreadable. |
 
 #### Future
@@ -483,6 +486,41 @@ auto-grant future non-grid tables — fail-open).
   classification (searchable ⊆ domain), it does not replace it.
 - A dedicated `grid` PostgreSQL schema (the deferred DB-native alternative above) would let
   `ALTER DEFAULT PRIVILEGES` cover future tables at creation time; revisit on demand.
+
+---
+
+### History Reads On The Search Connection Need Their Own Capability
+----
+RID: `req-grid-history-read-capability.sec`
+
+Status: `Approved for Development`
+Tags: `Security`
+
+A row's history holds every value the row has ever had, including values later corrected or removed. Reading it is a separate grant: `grid.read_history`, held in addition to `grid.read`. It binds where people and Searches read the grid, which is the `search_readonly` connection. Every Gryphon query, every module Search and `timeline()` (`req-grid-history-timeline`) run there.
+
+#### Status Details
+
+Approved 2026-12-03 (regscale session, Q130, Q131a/c/d, Q163a/b). Before this, the search role was granted no history table at all, so a module Search could not read the history `timeline()` returns. One search role is kept, rather than a second role for history, so that a future Gryphon construct over history (Issue# 1384 - tap) reads the match and the history in one query and one snapshot. The search role is widened to the history tables (`req-grid-table-classification.sec-5`, `req-grid-search-readonly-role.sec-2`), and this capability takes over the separation that the missing grant used to give.
+
+#### Implementation
+
+1. **The capability.** `grid.read_history` is declared in `tap_auth/tap_auth.capabilities.json` at risk `low`, the same as `grid.read`: it shows past values of rows the holder can already read. Its constant is `READ_HISTORY_CAPABILITY` in `tap_auth/capabilities.py`.
+2. **Who holds it.** `tap_viewer`, so a signed-in reader can export history such as a VDR's PAIN reductions; `tap_cares.emitter`, so an emitter can send history it gathers; and `tap_admin` through `"*"`. No other role holds it. `tap_bootloader`, `tap_cares.collector` and `tap_cares.scheduler` do not.
+3. **Where it binds.** The ORM read backstop's statement wrapper (`req-tap-auth-orm-read-backstop`, `tap_grid/read_guard.py`) on the `search_readonly` connection refuses a statement that reads any table in `grid_tables.history_tables()` unless the bound caller holds both `grid.read` and `grid.read_history`. The refusal is the backstop's existing one: `unguarded_operation` naming the table and the missing capability, with its `security` Flaw.
+4. **Where it does not bind.** On every other connection the backstop keeps requiring `grid.read` alone for history tables. Core bookkeeping reads history there and must keep doing so under the service roles. Examples are the run-configuration revision pin (`tap_cares/run_record.py`), the emitter's armed revision (`tap_cares/emission.py`), schedule consistency (`tap_cares/schedule_consistency.py`) and the upgrade fixture (`tap_boot/upgrade_fixture.py`). A plugin's own code outside a Search can read history on the default connection under `grid.read`. That is the existing trust boundary between reviewed plugins inside TAP, not a gap this requirement closes.
+5. **`timeline()` checks first.** `timeline()` checks `grid.read_history` on the bound caller before it reads, and raises `PermissionDenied` naming the capability. A missing capability is then reported as itself, not as a refused SQL statement.
+6. **Gryphon unchanged.** Gryphon's compiler emits SQL only against model and spine tables. Widening the grant gives no Gryphon query a history table until a construct that reads history is specified (Issue# 1384 - tap), and that construct calls `timeline()`.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-history-read-capability.sec-1 | Declared | Proposed | `grid.read_history` is a defined capability at risk `low`, named by a constant in `tap_auth/capabilities.py`. | |
+| req-grid-history-read-capability.sec-2 | Held Exactly | Proposed | `tap_viewer` and `tap_cares.emitter` list it, `tap_admin` holds it through `"*"`, and no other role holds it. | |
+| req-grid-history-read-capability.sec-3 | Search Connection Refuses Without It | Proposed | On `search_readonly`, a caller holding `grid.read` but not `grid.read_history` is refused a read of a history table with `unguarded_operation` naming the capability, and a caller holding both reads it. | |
+| req-grid-history-read-capability.sec-4 | Other Connections Unchanged | Proposed | On the default connection a caller holding `grid.read` and not `grid.read_history` (the collector and scheduler roles) still reads history tables, and the run-configuration revision pin works under them. | |
+| req-grid-history-read-capability.sec-5 | Timeline Checks First | Proposed | `timeline()` called by a caller without `grid.read_history` raises `PermissionDenied` naming it, before any history statement is issued. | |
+| req-grid-history-read-capability.sec-6 | Gryphon Reads No History | Proposed | No Gryphon query compiled from the current grammar touches a history table. | |
 
 ---
 
