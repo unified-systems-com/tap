@@ -673,6 +673,105 @@ class TestGryphonEnvelopePaths:
 
 
 @pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+class TestGryphonReturnProjectionBoundaryEveryShape:
+    """req-grid-traversal-exec-row-materialization-16 on every row shape (unified-systems-com/tap#1558).
+
+    The v1 RETURN projection is narrower than WHERE: the `data` lane admits dot-steps only and
+    a spine field (including the JSON-typed `dimensions`) is not walked into. Type-scan always
+    refused the wider paths; the edge-chain and OPTIONAL MATCH tails resolved RETURN through the
+    permissive WHERE resolvers and accepted them. Owner ruling Q11a (2026-12-03): refuse on every
+    shape. The refusal fires in the projection loop, before any SQL is issued.
+    """
+
+    CHAIN = "MATCH (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) "
+    # (shape id, query template, variable the path is rooted on)
+    SHAPES = [
+        ("type-scan", "MATCH (f:grid_fixtures__leaf) RETURN {p} AS v", "f"),
+        ("type-scan-aggregate", "MATCH (f:grid_fixtures__leaf) RETURN {p} AS v, COUNT(f) AS n", "f"),
+        ("edge-chain-near", CHAIN + "RETURN {p} AS v", "f"),
+        ("edge-chain-far", CHAIN + "RETURN {p} AS v", "a"),
+        ("edge-chain-aggregate-group-key", CHAIN + "RETURN {p} AS v, COUNT(a) AS n", "f"),
+        (
+            "optional-match-mandatory-group-key",
+            "MATCH (f:grid_fixtures__leaf) OPTIONAL MATCH (f)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) "
+            "RETURN {p} AS v, COUNT(a) AS n",
+            "f",
+        ),
+    ]
+    REFUSED_PATHS = ['{x}.data.tags["k"]', '{x}.dimensions["zone"]', "{x}.dimensions.zone"]
+
+    def _build(self) -> None:
+        """One leaf -> node link, each carrying a distinct `tags.k` (no dimensions are needed: refusals run no SQL)."""
+        import uuid
+
+        from tap_plugin.grid_fixtures.models import PgLeaf, PgNode
+
+        from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+        from tap_grid.models import Edge
+
+        ambient = get_caller_context()
+        assert ambient is not None
+        set_caller_context(CallerContext(user=ambient.user, batch_id=str(uuid.uuid4())))
+        leaf = Entity.objects.create(entity_type="grid_fixtures__leaf", name="f1")
+        PgLeaf.objects.create(entity=leaf, name="f1", tags={"k": "leaf-k"})
+        node = Entity.objects.create(entity_type="grid_fixtures__node", name="a1")
+        PgNode.objects.create(entity=node, name="a1", tags={"k": "node-k"})
+        Edge.objects.create(
+            entity=Entity.objects.create(entity_type="edge"),
+            from_entity=leaf,
+            to_entity=node,
+            edge_type="PG_LINKS__grid_fixtures",
+        )
+
+    @staticmethod
+    def _run(query: str) -> list[dict[str, Any]]:
+        search = Search(search_type="gryphon", root="node", name="ret-boundary", definition={"query": query})
+        rows: list[dict[str, Any]] = execute_search(search, inputs={})["rows"]
+        return rows
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-16")
+    @pytest.mark.parametrize("path", REFUSED_PATHS)
+    @pytest.mark.parametrize(("shape", "template", "var"), SHAPES, ids=[s[0] for s in SHAPES])
+    def test_wider_than_v1_return_path_is_refused_before_sql(
+        self, shape: str, template: str, var: str, path: str
+    ) -> None:
+        from tap_grid.gryphon import executor
+
+        self._build()
+        query = template.format(p=path.format(x=var))
+        issued: list[str] = []
+        real_materialize = executor.materialize_rows
+
+        def spy(plan: Any) -> Any:
+            issued.append(str(plan.queryset.query))
+            return real_materialize(plan)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(executor, "materialize_rows", spy)
+            with pytest.raises(SearchExecutionError, match=r"dot-steps|walked into"):
+                self._run(query)
+        assert issued == [], f"{shape}: the refusal must fire before the row query is built and run"
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-16")
+    @pytest.mark.parametrize(("shape", "template", "var"), SHAPES, ids=[s[0] for s in SHAPES])
+    def test_display_lane_names_the_extended_layer_on_every_shape(self, shape: str, template: str, var: str) -> None:
+        """The one gate gives every shape the RETURN-context display message, not the WHERE one."""
+        self._build()
+        with pytest.raises(SearchExecutionError, match=r"`extended` return layer"):
+            self._run(template.format(p=f"{var}.display.tap_viz.shape"))
+
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-16")
+    @pytest.mark.parametrize(("shape", "template", "var"), SHAPES, ids=[s[0] for s in SHAPES])
+    def test_dotted_data_path_is_accepted_on_every_shape(self, shape: str, template: str, var: str) -> None:
+        """Positive control: the v1 spelling `x.data.tags.k` projects on every shape."""
+        self._build()
+        rows = self._run(template.format(p=f"{var}.data.tags.k"))
+        expected = "node-k" if var == "a" else "leaf-k"
+        assert rows, f"{shape}: no rows"
+        assert {r["v"] for r in rows} == {expected}, rows
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
 class TestGryphonTypeScanWhere:
     """Type-scan WHERE filtering — bug fix from samsite landing investigation.
 

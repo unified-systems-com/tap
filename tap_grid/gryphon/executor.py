@@ -1048,7 +1048,7 @@ def _execute_type_scan(
 ) -> dict[str, Any]:
     """Execute a node-only MATCH pattern — scan all entities of the given type.
 
-    TAP-IMPLEMENTS: req-grid-traversal-lang-patterns@34302e62ead9/99f5eb183fec (derivation) — the
+    TAP-IMPLEMENTS: req-grid-traversal-lang-patterns@34302e62ead9/82ba9bb3c6a1 (derivation) — the
         labelled node/edge pattern shape executes here.
 
     Applies a global WHERE clause filtered to predicates that reference the
@@ -1168,21 +1168,8 @@ def _execute_type_scan(
             continue
         if not item.path.steps or not isinstance(item.path.steps[0], DotStep):
             continue
-        if item.path.steps[0].name == _DISPLAY_LANE_PREFIX:
-            # RETURN-projection context: the workaround is the extended layer,
-            # which computes display values. `_typescan_orm_path` also rejects
-            # display, but with the WHERE-context message (no extended hint,
-            # since filtering on computed values has no workaround), so the
-            # projection path names its own workaround here
-            # (req-grid-traversal-lang-envelope-paths-3).
-            raise SearchExecutionError(
-                "Cannot use the `display` lane in RETURN paths today — display "
-                "values are computed for rendering, not stored. For display data "
-                "use the `extended` return layer."
-            )
-        # Keep RETURN projection at its v1 boundary — the shared resolver is more
-        # permissive than a v1 projection should be (bracket keys, multi-step
-        # spine walks), so reject those here rather than silently widen.
+        # The shared v1 RETURN-projection gate (display lane, bracket keys,
+        # spine walks), the same call every row tail makes.
         _reject_non_projectable_return_path(item.path)
         internal = f"_ts_col_{idx}"
         annotations[internal] = F(_typescan_orm_path(item.path, qs.model))
@@ -1234,7 +1221,7 @@ def _typescan_aggregate_rows(
 ) -> list[dict[str, Any]]:
     """Aggregate a node-only type scan: ``MATCH (a:T) RETURN MAX(a.data.x) AS m, COUNT(a) AS n``.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-nodeonly-agg@ba484de43853/00f5546e7367 (derivation) — COUNT / MIN / MAX over a node-only scan lower here
+    TAP-IMPLEMENTS: req-grid-gryphon-nodeonly-agg@ba484de43853/c1ea4e3da85d (derivation) — COUNT / MIN / MAX over a node-only scan lower here
 
     Rung 1, the same mechanism the edge-chain path uses: non-aggregate RETURN items are the
     GROUP BY keys, the aggregates are ``Count`` / ``Min`` / ``Max`` over annotated columns, and
@@ -1304,12 +1291,6 @@ def _typescan_aggregate_rows(
         if not item.path.steps or not isinstance(item.path.steps[0], DotStep):
             raise SearchExecutionError(
                 f"Aggregate RETURN groups by a field path, e.g. {var}.data.<field>; a bare '{var}' cannot be a group key."
-            )
-        if item.path.steps[0].name == _DISPLAY_LANE_PREFIX:
-            raise SearchExecutionError(
-                "Cannot use the `display` lane in RETURN paths today — display "
-                "values are computed for rendering, not stored. For display data "
-                "use the `extended` return layer."
             )
         _reject_non_projectable_return_path(item.path)
         internal = f"_ts_col_{idx}"
@@ -1654,23 +1635,38 @@ def _typescan_orm_path(field_path: FieldPath, model_cls: type | None) -> str:
 def _reject_non_projectable_return_path(field_path: FieldPath) -> None:
     """Enforce the v1 RETURN-projection boundary — deliberately stricter than WHERE.
 
-    RETURN projection and WHERE now share `_typescan_orm_path`, which is
-    intentionally permissive: it accepts bracket-key steps and multi-step walks
-    into JSON-typed spine fields (e.g. `dimensions`), both valid in a WHERE
-    predicate. RETURN projection is narrower in v1
-    (`req-grid-traversal-lang-envelope-paths`): the `data` lane admits dot-steps
-    only, and a spine field cannot be walked into. This guard reproduces the
-    pre-unification `_resolve_envelope_path` acceptance set so collapsing the row
-    tails onto the shared resolver does not *silently widen* what RETURN accepts.
-    Widening RETURN to match WHERE is a deliberate future feature, not a side
-    effect of the unification. Call it before resolving a projection item through
-    `_typescan_orm_path`. (The `display` lane is rejected earlier in the
-    projection loop, with the extended-layer hint.)
+    The ONE gate for a RETURN field-path projection: every row tail (type-scan
+    plain and aggregate, edge-chain ``_compute_rows``, ``_execute_optional_match``)
+    calls it on each non-aggregate RETURN item before resolving the path, so a
+    new row tail has one call to make and the boundary cannot hold on one shape
+    and not another (`req-grid-traversal-exec-row-materialization-16`,
+    unified-systems-com/tap#1558, owner ruling Q11a 2026-12-03). MIN / MAX
+    arguments are not projections and are not gated here.
+
+    The resolvers RETURN shares with WHERE (`_typescan_orm_path`,
+    `_resolve_orm_path`) are intentionally permissive: they accept bracket-key
+    steps and multi-step walks into JSON-typed spine fields (e.g. `dimensions`),
+    both valid in a WHERE predicate. RETURN projection is narrower in v1
+    (`req-grid-traversal-lang-envelope-paths`): the path starts with a dot-step,
+    the `display` lane is refused with the extended-layer hint
+    (`req-grid-traversal-lang-envelope-paths-3`), the `data` lane admits
+    dot-steps only, and a spine field cannot be walked into. Widening RETURN to
+    match WHERE is a deliberate future feature, not a side effect of sharing a
+    resolver.
     """
     steps = field_path.steps
     if not steps or not isinstance(steps[0], DotStep):
-        return  # the caller (projection loop) already ensures a leading dot-step
+        raise SearchExecutionError("RETURN field paths must start with a dot-step.")
     first = steps[0].name
+    if first == _DISPLAY_LANE_PREFIX:
+        # RETURN-projection context: the workaround is the extended layer, which
+        # computes display values. The shared resolvers reject display with the
+        # WHERE-context message, so the projection names its own workaround here.
+        raise SearchExecutionError(
+            "Cannot use the `display` lane in RETURN paths today — display "
+            "values are computed for rendering, not stored. For display data "
+            "use the `extended` return layer."
+        )
     if first == _DATA_LANE_PREFIX:
         rest = steps[1:]
         if not rest:
@@ -1680,8 +1676,6 @@ def _reject_non_projectable_return_path(field_path: FieldPath) -> None:
         for step in rest:
             if not isinstance(step, DotStep):
                 raise SearchExecutionError("Inside the `data` lane only dot-steps are supported in v1.")
-        return
-    if first == _DISPLAY_LANE_PREFIX:
         return
     # Spine field (or `entity_id`): single-step only in a RETURN projection.
     if len(steps) > 1:
@@ -4072,7 +4066,7 @@ def _json_null_collapsed(annotations: dict[str, Any], group_internals: list[str]
 def materialize_rows(plan: MaterializationPlan) -> list[dict[str, Any]]:
     """The shared Layer-B row backend: a resolved plan -> the ``rows`` list.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@634a49eedbe9/7c14471245c6 (derivation) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@fe81bd776cc8/7c14471245c6 (derivation) —
         the requirement exists to forbid per-dispatch row tails; this function is the one
         backend every shape reaches, so a fifth row tail is a defect by construction.
 
@@ -4337,10 +4331,10 @@ def _compute_rows(
 ) -> list[dict[str, Any]]:
     """Execute the queryset and produce row dicts honoring RETURN aliases and aggregates.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-count@3d4f1458fd64/62224c5293d5 (derivation) — COUNT
+    TAP-IMPLEMENTS: req-grid-gryphon-count@3d4f1458fd64/317d524cd381 (derivation) — COUNT
         aggregation and its implicit GROUP BY key set compute here.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-rows@db21f00fe1de/62224c5293d5 (derivation) — the envelope's
+    TAP-IMPLEMENTS: req-grid-gryphon-rows@db21f00fe1de/317d524cd381 (derivation) — the envelope's
         rows field is populated here.
 
     All RETURN columns are first annotated as F-aliases on the queryset, then
@@ -4393,8 +4387,9 @@ def _compute_rows(
         fp: FieldPath = fi.path
         if fp.variable not in bindings:
             raise SearchExecutionError(f"Unknown variable '{fp.variable}' in RETURN.")
-        if not fp.steps or not isinstance(fp.steps[0], DotStep):
-            raise SearchExecutionError("RETURN field paths must start with a dot-step.")
+        # The shared v1 RETURN-projection gate: `_resolve_orm_path` is the WHERE
+        # resolver and accepts bracket keys and spine walks (tap#1558).
+        _reject_non_projectable_return_path(fp)
         orm_path = _resolve_orm_path(bindings[fp.variable], fp)
         # The explicit AS alias, else the shared default key — the same key the parser's
         # duplicate-key refusal checked (req-grid-traversal-exec-row-materialization-15).
@@ -4805,7 +4800,7 @@ def _execute_optional_match(
 ) -> dict[str, Any]:
     """Execute a MATCH + OPTIONAL MATCH query — left-outer-join semantics.
 
-    TAP-IMPLEMENTS: req-grid-gryphon-optional-match@15c86aacbfad/c698d3c040f1 (derivation) —
+    TAP-IMPLEMENTS: req-grid-gryphon-optional-match@15c86aacbfad/c33fa6b11c77 (derivation) —
         OPTIONAL MATCH left-join semantics execute here.
 
     v0 scope: exactly one node-only mandatory MATCH (a labelled type scan
@@ -5025,6 +5020,9 @@ def _execute_optional_match(
                     "OPTIONAL MATCH v0: RETURN field paths must reference the MATCH variable; the "
                     "optional variable can only be COUNTed."
                 )
+            # The shared v1 RETURN-projection gate, before the permissive type-scan
+            # resolver (tap#1558); also gives display its extended-layer hint.
+            _reject_non_projectable_return_path(fp)
             internal = f"_om_col_{idx}"
             group_annotations[internal] = _path_ref(_typescan_orm_path(fp, model_cls))
             group_pairs.append((internal, _return_item_key(item)))
