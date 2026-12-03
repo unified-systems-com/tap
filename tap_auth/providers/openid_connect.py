@@ -79,7 +79,7 @@ def _truthy(value: Any) -> bool:
 class OpenIdConnectProvider:
     """openid_connect provider implementation (see module docstring).
 
-    TAP-IMPLEMENTS: req-tap-auth-google-oidc@7849dec98e39/81aa09e4d7a1 (enforcement) — the declared issuer,
+    TAP-IMPLEMENTS: req-tap-auth-google-oidc@45150367a38f/18b393a242a4 (enforcement) — the declared issuer,
         declared domain source and PKCE on allauth's stock openid_connect app.
     """
 
@@ -93,6 +93,8 @@ class OpenIdConnectProvider:
         url = str(config.config.get("server_url") or "").strip().rstrip("/")
         if not url:
             raise ProviderError(f"provider {config.id}: server_url (the OIDC issuer) is required")
+        if not url.startswith("https://"):
+            raise ProviderError(f"provider {config.id}: server_url must be an https:// issuer, got {url!r}")
         return url
 
     def _domain_source(self, config: ProviderConfig) -> str | None:
@@ -193,6 +195,12 @@ class OpenIdConnectProvider:
                     off,
                     "server_url (the OIDC issuer) is required — there is no default IdP. "
                     "Google is https://accounts.google.com; Okta is https://<org>.okta.com.",
+                )
+            )
+        elif not server_url.startswith("https://"):
+            results.append(
+                _result(
+                    "server_url", SelfTestStatus.FAIL, off, f"server_url must be an https:// issuer, got {server_url!r}"
                 )
             )
         else:
@@ -333,7 +341,10 @@ class OpenIdConnectProvider:
             )
 
         required_groups = {str(g).strip() for g in (config.config.get("required_groups") or []) if str(g).strip()}
-        if required_groups:
+        # The gate runs whenever it is DECLARED. A declared list whose entries are all blank
+        # names no group anyone can be in, so it denies everyone rather than vanishing.
+        gate_declared = bool(config.config.get("required_groups"))
+        if gate_declared:
             member_of = self.groups(config, claims)
             if not member_of & required_groups:
                 return AccessDecision(
@@ -359,7 +370,7 @@ class OpenIdConnectProvider:
             matched_domain=matched,
             verified_email=email,
             matched_rule="required_groups"
-            if required_groups
+            if gate_declared
             else ("allowed_emails" if allowed_emails else "allowed_domains"),
         )
 
@@ -421,7 +432,18 @@ class OpenIdConnectProvider:
         missing = [k for k in _REQUIRED_DISCOVERY_KEYS if k not in doc]
         if missing:
             return _result("discovery", SelfTestStatus.FAIL, live_phase, f"discovery doc missing keys: {missing}")
-        return _result("discovery", SelfTestStatus.PASS, live_phase, f"issuer {doc.get('issuer')} reachable")
+        # Exact comparison (OpenID Connect Discovery 1.0, section 4.3): a trailing slash is a
+        # different issuer identifier. The slash is stripped only to build the request URL.
+        declared = str(config.config.get("server_url") or "").strip()
+        reported = str(doc.get("issuer") or "")
+        if reported != declared:
+            return _result(
+                "discovery",
+                SelfTestStatus.FAIL,
+                live_phase,
+                f"discovery at {url} reports issuer {doc.get('issuer')!r}, not the declared {declared!r}",
+            )
+        return _result("discovery", SelfTestStatus.PASS, live_phase, f"issuer {declared} reachable and matches")
 
     def build_allauth_settings(self, config: ProviderConfig, secrets: Mapping[str, str]) -> dict[str, Any]:
         if not secrets.get("client_id") or not secrets.get("client_secret"):

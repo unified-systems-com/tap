@@ -366,6 +366,10 @@ class IdpGroupGrant(models.Model):
     take it away. If the mapping indicates a role the user already holds from elsewhere, no row
     is written — the mapping did not grant it.
 
+    Removing the membership by any other route (an administrator, a script) deletes its rows
+    (``tap_auth.signals``), so a role later restored by hand carries no IdP provenance and the
+    mapping can never take it away.
+
     Plain auth-infrastructure model, off the Entity spine like ``ExternalIdentity``.
     """
 
@@ -393,7 +397,11 @@ class IdpGroupGrant(models.Model):
     class Meta:
         db_table = "tap_idp_group_grant"
         constraints = [
-            models.UniqueConstraint(fields=["user", "group"], name="tap_idp_group_grant_user_group_unique"),
+            # Per provider: two providers' mappings can both hold one membership, and it is
+            # removed only when the last of them stops indicating it.
+            models.UniqueConstraint(
+                fields=["user", "group", "provider_id"], name="tap_idp_group_grant_user_group_provider_unique"
+            ),
         ]
 
     def __str__(self) -> str:
