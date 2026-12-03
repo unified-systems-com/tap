@@ -14,7 +14,13 @@ from django.contrib.auth.models import Group
 from django.test import RequestFactory
 
 from tap_auth.adapter import TapSocialAccountAdapter
-from tap_auth.boot import AuthBootError, _declares_admin_path, _validate_group_roles, validate_auth_section
+from tap_auth.boot import (
+    AuthBootError,
+    _declares_admin_path,
+    _sweep_stale_idp_grants,
+    _validate_group_roles,
+    validate_auth_section,
+)
 from tap_auth.models import IdpGroupGrant
 from tap_auth.providers import ProviderConfig, SelfTestStatus, get_provider
 from tap_auth.providers.openid_connect import OpenIdConnectProvider
@@ -253,6 +259,34 @@ class TestGroupRoles:
         adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user, provider_id=other))
         assert _roles(user) == set()
 
+    @pytest.mark.spec("req-tap-auth-idp-groups-7")
+    def test_boot_sweeps_the_grants_of_a_removed_provider(self, settings: Any, role_groups: None) -> None:
+        other = "acme-okta-2"
+        settings.TAP_AUTH_PROVIDERS = [_provider(), _provider(id=other)]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        adapter = TapSocialAccountAdapter()
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user))
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=["tap-admins"]), user, provider_id=other))
+        # The record drops the second provider; no callback for it can ever arrive again.
+        _sweep_stale_idp_grants(_section(_provider()), echo=lambda _m: None)
+        assert set(IdpGroupGrant.objects.values_list("provider_id", flat=True)) == {PROVIDER_ID}
+        # The surviving provider stops indicating the role: nothing else pins it now.
+        adapter.pre_social_login(_request(), _sociallogin(_claims(groups=[]), user))
+        assert _roles(user) == set()
+
+    @pytest.mark.spec("req-tap-auth-idp-groups-7")
+    def test_boot_sweep_keeps_a_declared_role_and_drops_an_unmapped_one(self, settings: Any, role_groups: None) -> None:
+        settings.TAP_AUTH_PROVIDERS = [_provider()]
+        user = get_user_model().objects.create_user(username="pat", email="pat@acme.com")
+        TapSocialAccountAdapter().pre_social_login(
+            _request(), _sociallogin(_claims(groups=["tap-admins", "tap-viewers"]), user)
+        )
+        section = _section(_provider(group_roles={"tap-others": ["tap_viewer"]}))  # tap_admin left the mapping
+        section["initial_admins"] = ["pat@acme.com"]  # ... but configuration declares it
+        _sweep_stale_idp_grants(section, echo=lambda _m: None)
+        assert _roles(user) == {"tap_admin", "tap_viewer"}
+        assert list(IdpGroupGrant.objects.values_list("group__name", flat=True)) == ["tap_viewer"]
+
     def test_a_provider_without_group_roles_reconciles_nothing(self, settings: Any, role_groups: None) -> None:
         raw = _provider()
         raw.pop("group_roles")
@@ -349,7 +383,17 @@ class TestDeclaration:
         resp = mock.Mock(status_code=200, json=mock.Mock(return_value=doc))
         with mock.patch.object(requests, "get", return_value=resp):
             result = OpenIdConnectProvider()._discovery_check(cfg, live=True)
-        assert result.status is SelfTestStatus.FAIL and "evil.okta.com" in result.message
-        doc["issuer"] = "https://acme.okta.com/"
+        assert result.status is SelfTestStatus.FAIL
+        assert result.message.endswith(
+            "reports issuer 'https://evil.okta.com', not the declared 'https://acme.okta.com'"
+        )
+        doc["issuer"] = "https://acme.okta.com/"  # a trailing slash is a different issuer identifier
+        with mock.patch.object(requests, "get", return_value=resp):
+            assert OpenIdConnectProvider()._discovery_check(cfg, live=True).status is SelfTestStatus.FAIL
+        doc["issuer"] = "https://acme.okta.com"
         with mock.patch.object(requests, "get", return_value=resp):
             assert OpenIdConnectProvider()._discovery_check(cfg, live=True).status is SelfTestStatus.PASS
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-10")
+    def test_an_authorization_server_issuer_with_a_path_validates(self) -> None:
+        validate_auth_section(_section(_provider(server_url="https://acme.okta.com/oauth2/default")))

@@ -79,7 +79,7 @@ def _truthy(value: Any) -> bool:
 class OpenIdConnectProvider:
     """openid_connect provider implementation (see module docstring).
 
-    TAP-IMPLEMENTS: req-tap-auth-google-oidc@0b14795f4316/7f1da32dc6dd (enforcement) — the declared issuer,
+    TAP-IMPLEMENTS: req-tap-auth-google-oidc@45150367a38f/18b393a242a4 (enforcement) — the declared issuer,
         declared domain source and PKCE on allauth's stock openid_connect app.
     """
 
@@ -432,8 +432,10 @@ class OpenIdConnectProvider:
         missing = [k for k in _REQUIRED_DISCOVERY_KEYS if k not in doc]
         if missing:
             return _result("discovery", SelfTestStatus.FAIL, live_phase, f"discovery doc missing keys: {missing}")
-        declared = self._server_url(config)
-        reported = str(doc.get("issuer") or "").rstrip("/")
+        # Exact comparison (OpenID Connect Discovery 1.0, section 4.3): a trailing slash is a
+        # different issuer identifier. The slash is stripped only to build the request URL.
+        declared = str(config.config.get("server_url") or "").strip()
+        reported = str(doc.get("issuer") or "")
         if reported != declared:
             return _result(
                 "discovery",

@@ -230,12 +230,68 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
         if fails:
             logger.warning("[3b6d] non-critical provider %s self-test FAILED: %s", config.id, [r.check for r in fails])
 
+    _sweep_stale_idp_grants(section, echo=echo)
+
     _enforce_last_admin_invariant(
         allow_lockout=bool(section.get("allow_admin_lockout", False)),
         declared_admin_path=_declares_admin_path(section),
         echo=echo,
     )
     echo("Auth phase: auth section applied (providers validated, last-admin invariant enforced).")
+
+
+def _sweep_stale_idp_grants(section: dict[str, Any], *, echo: Echo) -> None:
+    """Drop IdP-granted roles no login can refresh any more (req-tap-auth-idp-groups).
+
+    A login refreshes only its own provider's grants, so a provider removed from the record
+    (no callback reaches TAP for it), or a role no longer anywhere in a provider's
+    ``group_roles``, would otherwise leave its provenance pinning the role for good. Every
+    boot sweeps those rows under the same rule as a login: a role configuration declares
+    for the user stays, a role another provider's row still records stays, and anything
+    else is removed. Runs before the last-admin invariant, which then judges the result.
+    """
+    from tap_auth.idp_grants import KEPT_DECLARED, REVOKED, drop_grant, user_grants_locked
+    from tap_auth.models import IdpGroupGrant
+
+    mappable: dict[str, set[str]] = {}
+    for provider in section.get("providers") or []:
+        if not isinstance(provider, dict) or not provider.get("id"):
+            continue
+        mapping = provider.get("group_roles")
+        roles = mappable.setdefault(str(provider["id"]), set())
+        if isinstance(mapping, dict):
+            for granted in mapping.values():
+                if isinstance(granted, list):
+                    roles.update(str(r) for r in granted)
+
+    declared: dict[str, set[str]] = {}
+    for email in section.get("initial_admins") or []:
+        declared.setdefault(str(email).lower(), set()).add(_ADMIN_ROLE)
+    grants = section.get("initial_grants")
+    if isinstance(grants, dict):
+        for email, roles_for in grants.items():
+            if isinstance(roles_for, list):
+                declared.setdefault(str(email).lower(), set()).update(str(r) for r in roles_for)
+
+    stale = [
+        g
+        for g in IdpGroupGrant.objects.select_related("user", "group").order_by("pk")
+        if g.group.name not in mappable.get(g.provider_id, set())
+    ]
+    for grant in stale:
+        user, role, provider_id = grant.user, grant.group.name, grant.provider_id
+        with user_grants_locked(user):
+            outcome = drop_grant(grant, declared=declared.get((user.email or "").lower(), set()))
+        if outcome == REVOKED:
+            logger.warning(
+                "[c335] idp group role revoked at boot: provider=%s user=%s role=%s (provider or mapping gone)",
+                provider_id,
+                user.pk,
+                role,
+            )
+            echo(f"  [auth] revoked {role} from user {user.pk}: provider {provider_id} no longer maps it")
+        elif outcome == KEPT_DECLARED:
+            echo(f"  [auth] kept {role} for user {user.pk}: provider {provider_id} gone, role declared by config")
 
 
 def _declares_admin_path(section: dict[str, Any]) -> bool:

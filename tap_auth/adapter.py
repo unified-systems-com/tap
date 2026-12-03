@@ -51,6 +51,7 @@ from django.shortcuts import render
 from django.utils import timezone
 
 from tap_auth.errors import DomainNotAllowed
+from tap_auth.idp_grants import KEPT_DECLARED, REVOKED, drop_grant, user_grants_locked
 from tap_auth.models import ExternalIdentity, ExternalIdentityStatus, IdpGroupGrant, UserKind
 from tap_auth.providers import AccessDecision, get_provider, get_provider_config
 from tap_auth.providers.base import VERIFIED_EMAILS_CLAIM, ProfileSnapshot
@@ -360,7 +361,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
     def _reconcile_group_roles(self, sociallogin: SocialLogin, user: Any) -> None:
         """Reconcile the provider's IdP group mapping for this login (req-tap-auth-idp-groups).
 
-        TAP-IMPLEMENTS: req-tap-auth-idp-groups@fff9fbb966b4/2a4f8880f806 (enforcement) — mapped roles added
+        TAP-IMPLEMENTS: req-tap-auth-idp-groups@8fe9fe1adf34/11cf49f5ae4d (enforcement) — mapped roles added
             and removed on every login, removal bounded by recorded provenance.
 
         Desired = the human-assignable roles ``group_roles`` maps the token's groups to.
@@ -400,6 +401,11 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 continue
             desired.add(role)
 
+        with user_grants_locked(user):
+            self._grant_desired(user, provider_id, desired)
+            self._revoke_unmapped(sociallogin, user, desired)
+
+    def _grant_desired(self, user: Any, provider_id: str, desired: set[str]) -> None:
         for role in sorted(desired):
             group = Group.objects.filter(name=role).first()
             if group is None:
@@ -414,8 +420,6 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
                 # provider indicates it too, so it shares the provenance.
                 IdpGroupGrant.objects.get_or_create(user=user, group=group, provider_id=provider_id)
 
-        self._revoke_unmapped(sociallogin, user, desired)
-
     def _revoke_mapped_roles_on_denial(self, sociallogin: SocialLogin) -> None:
         """Revoke every role this provider's mapping granted a RETURNING user who is now refused.
 
@@ -423,34 +427,32 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
         grants. Runs before ``_deny`` raises (req-tap-auth-idp-groups)."""
         user = getattr(sociallogin, "user", None)
         if sociallogin.is_existing and getattr(user, "pk", None):
-            self._revoke_unmapped(sociallogin, user, desired=set())
+            with user_grants_locked(user):
+                self._revoke_unmapped(sociallogin, user, desired=set())
 
     def _revoke_unmapped(self, sociallogin: SocialLogin, user: Any, desired: set[str]) -> None:
         """Remove the roles this provider's mapping granted that are no longer ``desired``."""
         provider_id = sociallogin.account.provider
         declared = self._declared_roles(sociallogin, user)
         for grant in IdpGroupGrant.objects.filter(user=user, provider_id=provider_id).select_related("group"):
-            group = grant.group
-            if group.name in desired:
+            role = grant.group.name
+            if role in desired:
                 continue
-            grant.delete()
-            if group.name in declared:
+            outcome = drop_grant(grant, declared=declared)
+            if outcome == KEPT_DECLARED:
                 logger.info(
                     "[c334] idp mapping no longer indicates role=%s for user=%s, but configuration declares it: "
                     "provenance dropped, membership kept",
-                    group.name,
+                    role,
                     user.pk,
                 )
-                continue
-            if IdpGroupGrant.objects.filter(user=user, group=group).exists():
-                continue  # another provider's mapping still holds it
-            user.groups.remove(group)
-            logger.warning(
-                "[c333] idp group role revoked: provider=%s user=%s role=%s (no longer indicated by the mapping)",
-                provider_id,
-                user.pk,
-                group.name,
-            )
+            elif outcome == REVOKED:
+                logger.warning(
+                    "[c333] idp group role revoked: provider=%s user=%s role=%s (no longer indicated by the mapping)",
+                    provider_id,
+                    user.pk,
+                    role,
+                )
 
     def _declared_roles(self, sociallogin: SocialLogin, user: Any) -> set[str]:
         """Roles configuration declares for this user: ``TAP_AUTH_INITIAL_GRANTS`` by verified
