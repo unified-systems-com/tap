@@ -119,8 +119,10 @@ class CollectionContext(RunContext):
     def write_identity_scope(self) -> Any:
         """The scope in which a batch this run opens is recorded as this collector's.
 
-        Core enters it around `run` and around each GRIFT import. A context built with no registry
-        key (a test's bare context) has no collector to name, and its writes are the acting user's.
+        Entered around each GRIFT import and nowhere else: rule 1 names a collector write as a batch
+        the run imports through `submit_grift`, and any other write the run makes is the acting
+        user's. A context built with no registry key (a test's bare context) has no collector to
+        name, and its import is the acting user's too.
         """
         import contextlib
 

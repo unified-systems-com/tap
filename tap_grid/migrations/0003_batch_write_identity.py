@@ -4,6 +4,8 @@ from typing import Any
 
 from django.db import migrations, models
 
+from tap.migration_transforms import Transform
+
 
 def forwards(apps: Any, schema_editor: Any) -> None:
     """Record batch at version 3 (req-grid-entity-model-version rule 18). The step changes no row."""
@@ -17,6 +19,21 @@ class Migration(migrations.Migration):
     dependencies = [
         ("tap_grid", "0002_identity_lock"),
     ]
+
+    # The version step rewrites two catalog values, and says so for the upgrade harness
+    # (req-boot-upgrade-parity-3). No batch row changes: the step is the identity.
+    tap_transforms = (
+        Transform(
+            table="tap_entity_type",
+            columns=("model_version",),
+            reason="batch moves to model version 3 with the write_identity column (req-grift-yield rule 1, tap#1173)",
+        ),
+        Transform(
+            table="tap_natural_key_recipe",
+            columns=("synced_at",),
+            reason="applying a version re-runs the type's stored-key catch-up, which restamps its recipe row (tap#1173)",
+        ),
+    )
 
     operations = [
         migrations.AddField(
@@ -39,5 +56,7 @@ class Migration(migrations.Migration):
                 null=True,
             ),
         ),
-        migrations.RunPython(forwards, migrations.RunPython.noop),
+        # Irreversible, as the other steps that raise an applied version are: reversing would drop the
+        # column and leave the catalog saying batch is at version 3 (req-grid-entity-model-version rule 3).
+        migrations.RunPython(forwards),
     ]

@@ -17,12 +17,15 @@ from tap_cares.registry import reconcile_collector_nodes, register_collector
 from tap_cares.services import run_collection
 from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
 from tap_grid.batch import produced_batches
+from tap_grid.caller_context import CallerContext
 from tap_grid.models import Batch
+from tap_grid.services import create_node
 from tap_grid.tests.test_grift import _batch_container, _minimal_doc
 
 SCOPE = "tap_cares.tests.fakes"
 WEB = {"tap.graph": "web"}
 SUBMITTED: list[str] = []
+DIRECT: list[str] = []
 
 
 class SubmitsOneBatch(NotConfigurable, CollectorBase):
@@ -35,6 +38,15 @@ class SubmitsOneBatch(NotConfigurable, CollectorBase):
             "node": {"name": "P", "slug": "identity-p", "description": "", "view": "tap_web/panel_error.html"},
         }
         ctx.submit_grift(_minimal_doc([_batch_container(batch_id, nodes=[node])]))
+        # A service call of the collector's own, outside `submit_grift`, in a batch it names.
+        direct = CallerContext(batch_id=str(uuid.uuid7()), batch_name="collector direct write")
+        DIRECT.append(str(direct.batch_id))
+        made = create_node(
+            "panel",
+            {"name": "D", "slug": "identity-d", "description": "", "view": "tap_web/panel_error.html"},
+            caller_context=direct,
+        )
+        assert made.success, made.errors
 
 
 @pytest.mark.django_db(transaction=True)
@@ -42,6 +54,7 @@ class TestACollectorRunsBatchIsTheCollectors:
     @pytest.mark.spec("req-grift-yield-13")
     def test_the_imported_batch_names_the_plugin_and_the_collector(self) -> None:
         SUBMITTED.clear()
+        DIRECT.clear()
         register_collector(key="identity", cls=SubmitsOneBatch, scope=SCOPE, name="Identity", description="fixture")
         reconcile_collector_nodes()
         seed_test_configurations()
@@ -51,6 +64,10 @@ class TestACollectorRunsBatchIsTheCollectors:
         assert job.status == "complete", job.status
         imported = cast("Batch", Batch.all_objects.get(entity_id=SUBMITTED[0]))
         assert imported.write_identity == {"kind": "collector", "plugin": SCOPE, "collector": "identity"}
+        # Rule 1 names only the imported batch as the collector's: a service call the collector's code
+        # makes outside `submit_grift` is the acting user's, here the collector program actor.
+        direct = cast("Batch", Batch.all_objects.get(entity_id=DIRECT[0]))
+        assert direct.write_identity == {"kind": "user", "user": str(get_builtin_actor(COLLECTOR).pk)}
         # The run's own bookkeeping batch is core's write, made as the collector program actor.
         assert produced_batches(job.entity_id)
         lifecycle = Batch.all_objects.filter(source__startswith="tap_cares").exclude(entity_id=SUBMITTED[0])
