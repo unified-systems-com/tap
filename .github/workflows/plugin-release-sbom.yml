@@ -54,6 +54,15 @@ on:
         required: false
         type: string
         default: ""
+      github_release:
+        description: >-
+          Also publish the gated, attested wheel, its SBOMs and a SHA256SUMS as a GitHub
+          release at the calling tag (req-cicd-release-artifacts-4). Opt-in: a caller whose
+          artifact is installed straight from GitHub (aws-secrets-source, by URL with
+          --require-hashes) turns it on; plugins, released through their own lanes, leave it off.
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -317,3 +326,38 @@ jobs:
         with:
           subject-path: ${{ steps.bind.outputs.wheel }}
           sbom-path: ${{ steps.bind.outputs.spdx }}
+
+  # Opt-in (req-cicd-release-artifacts-4): publish what was gated AND attested, nothing else. Runs
+  # only after `attest` succeeds, re-checks the wheel against the digest `release-sbom` recorded,
+  # and is the only job holding contents: write. First-party steps and the runner's `gh` only.
+  publish-release:
+    if: inputs.github_release
+    needs: [release-sbom, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Receive the gated wheel + SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.release-sbom.outputs.artifact }}
+          path: dist
+      - name: Re-check the wheel and publish the release (fail-closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          WHEEL: ${{ needs.release-sbom.outputs.wheel }}
+          WHEEL_SHA256: ${{ needs.release-sbom.outputs.wheel_sha256 }}
+        run: |
+          set -euo pipefail
+          [ "${GITHUB_REF_TYPE}" = tag ] || { echo "::error::a GitHub release is published only at a tag ref, not ${GITHUB_REF_TYPE}"; exit 1; }
+          count="$(find dist -maxdepth 1 -name '*.whl' | wc -l)"
+          [ "$count" -eq 1 ] || { echo "::error::expected exactly 1 wheel, found ${count}"; exit 1; }
+          actual="$(sha256sum "dist/${WHEEL}" | cut -d' ' -f1)"
+          [ "$actual" = "$WHEEL_SHA256" ] || { echo "::error::wheel sha256 ${actual} != gated ${WHEEL_SHA256} — refusing to publish"; exit 1; }
+          printf '%s  %s\n' "$WHEEL_SHA256" "$WHEEL" > dist/SHA256SUMS
+          gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" \
+            --notes "Wheel, CycloneDX and SPDX SBOMs, and SHA256SUMS for ${TAG}. Verify: gh attestation verify ${WHEEL} --owner ${GITHUB_REPOSITORY_OWNER}" \
+            "dist/${WHEEL}" dist/sbom/*.cdx.json dist/sbom/*.spdx.json dist/SHA256SUMS

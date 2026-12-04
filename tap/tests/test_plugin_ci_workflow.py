@@ -34,6 +34,7 @@ PLUGIN_CI = WORKFLOWS / "plugin-ci.yml"
 PLUGIN_NIGHTLY = WORKFLOWS / "plugin-nightly.yml"
 OWNER_ISSUE = WORKFLOWS / "owner-issue.yml"
 RELEASE_TAGS = WORKFLOWS / "publish-release-tags.yml"
+PLUGIN_RELEASE_SBOM = WORKFLOWS / "plugin-release-sbom.yml"
 ACTIONS = REPO_ROOT / ".github" / "actions"
 WEB_IMAGE_ACTION = ACTIONS / "ci-web-image" / "action.yml"
 
@@ -1441,3 +1442,29 @@ def test_output_after_the_marker_cannot_break_the_pipe(tmp_path: Path) -> None:
     code, output, step_out, _ = _run_makemigrations(tmp_path, STUB_LABELS="grid_fixtures", STUB_TRAILING_LINES="200000")
     assert code == 0, output
     assert step_out == "labels=grid_fixtures\n"
+
+
+# --- the opt-in GitHub release (req-cicd-release-artifacts-4, aws-box Q92a) -------------------------
+
+
+@pytest.mark.spec("req-cicd-release-artifacts-4")
+def test_the_github_release_is_opt_in_and_publishes_only_what_was_attested() -> None:
+    lane = _load(PLUGIN_RELEASE_SBOM)
+    raw: dict[Any, Any] = lane
+    triggers: dict[str, Any] = raw["on"] if "on" in raw else raw[True]  # PyYAML reads a bare `on:` as True
+    inputs = triggers["workflow_call"]["inputs"]
+    assert inputs["github_release"]["type"] == "boolean"
+    assert inputs["github_release"]["default"] is False, "plugins must not start publishing GitHub releases"
+    job = lane["jobs"]["publish-release"]
+    assert job["if"] == "inputs.github_release"
+    assert set(job["needs"]) == {"release-sbom", "attest"}, "publish only after the attestations exist"
+    assert _grants(job["permissions"]) == {"contents": "write"}
+    for name, other in lane["jobs"].items():
+        if name != "publish-release":
+            assert _grants(other.get("permissions", {})).get("contents", "none") != "write", name
+    uses = [step["uses"].split("@")[0] for step in _steps(job) if "uses" in step]
+    assert uses == ["actions/download-artifact"], "first-party steps only"
+    run = next(step["run"] for step in _steps(job) if "run" in step)
+    assert '[ "$actual" = "$WHEEL_SHA256" ]' in run, "the wheel is re-checked against the gated digest"
+    assert '[ "${GITHUB_REF_TYPE}" = tag ]' in run, "a release only at a tag ref"
+    assert 'gh release create "$TAG"' in run and "--verify-tag" in run
