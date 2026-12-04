@@ -96,9 +96,14 @@ DATABASES[SEARCH_READONLY] = {  # noqa: F405
     "PASSWORD": DATABASES["default"]["PASSWORD"],  # noqa: F405
 }
 
+from tap import serving  # noqa: E402
+
 TASKS = {
     "default": {
         "BACKEND": "django.tasks.backends.immediate.ImmediateBackend",
+        # The same queue table production serves (tap.serving.QUEUE_THREADS), so a task routed
+        # to the preflight queue is valid here too.
+        "QUEUES": list(serving.QUEUE_THREADS),
     },
 }
 

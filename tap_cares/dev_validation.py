@@ -31,11 +31,13 @@ import logging
 import os
 import time
 
+from tap import serving
+
 logger = logging.getLogger(__name__)
 
 # Queues the drain services: collector jobs land on "default"; the scheduler
 # promotes recurring work onto "scheduler".
-DRAIN_QUEUES = ["default", "scheduler"]
+DRAIN_QUEUES = list(serving.QUEUE_THREADS)  # every queue a worker serves, preflight included
 
 
 class DrainTimeout(Exception):

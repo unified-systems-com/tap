@@ -77,7 +77,7 @@ services:
     command:
       - "postgres"
       - "-c"
-      - "max_connections=150"
+      - "max_connections=162"
       - "-c"
       - "max_locks_per_transaction=512"
       - "-c"

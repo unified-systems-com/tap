@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5e7fffe0ecb2 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/9b95bb67ac63 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/5e7fffe0ecb2 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/9b95bb67ac63 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -164,8 +164,29 @@ def _check_boot_invocation_context() -> None:
     )
 
 
-def run_boot(profile: BootProfile | None, *, echo: Echo | None = None, record: NullBootRecord | None = None) -> None:
+#: What a boot does with its enabled fire-collector steps (req-tap-aws-runtime-8, Q76a):
+#: `run` fires them in order (every host but the single box); `defer` runs everything else,
+#: the collector preflight included, and records each fire step as deferred, because on the box
+#: the default worker is not up until stage 3; `only` fires just the fire steps, which the box's
+#: host runs once stage 3 is confirmed.
+COLLECTIONS_RUN = "run"
+COLLECTIONS_DEFER = "defer"
+COLLECTIONS_ONLY = "only"
+COLLECTIONS_MODES = (COLLECTIONS_RUN, COLLECTIONS_DEFER, COLLECTIONS_ONLY)
+
+
+def run_boot(
+    profile: BootProfile | None,
+    *,
+    echo: Echo | None = None,
+    record: NullBootRecord | None = None,
+    collections: str = COLLECTIONS_RUN,
+) -> None:
     """Stand the instance up: auth phase, then (if the profile has steps) population.
+
+    ``collections`` is one of `COLLECTIONS_MODES`; `only` re-runs the pre-write gates, requires
+    stage 3, re-runs the collector preflight and fires just the profile's enabled fire-collector
+    steps (see `_run_deferred_collections`).
 
     `profile` is None for an auth-only standup (an intentional `--allow-empty`
     run, req-boot-profile-4). Raises `BootError` on any phase failure, after
@@ -178,8 +199,13 @@ def run_boot(profile: BootProfile | None, *, echo: Echo | None = None, record: N
     still leaves its evidence.
     """
     _check_boot_invocation_context()
+    if collections not in COLLECTIONS_MODES:
+        raise BootError(f"collections must be one of {', '.join(COLLECTIONS_MODES)}; got {collections!r}")
     say = echo or _SILENT
     rec = record if record is not None else NullBootRecord()
+    if collections == COLLECTIONS_ONLY:
+        _run_deferred_collections(profile, say=say, rec=rec)
+        return
     profile_label = profile.profile_id if profile else "(none — auth only)"
     logger.info("[c13a] boot starting: profile=%s", profile_label)
     say(f"Boot starting (profile: {profile_label}).")
@@ -245,7 +271,7 @@ def run_boot(profile: BootProfile | None, *, echo: Echo | None = None, record: N
         # population write (req-boot-phases-3: no boot write is User=None).
         bootloader = get_builtin_actor(BOOTLOADER)
         with acting_as(bootloader), rec.phase("population"):
-            _phase_population(profile, bootloader, say, rec)
+            _phase_population(profile, bootloader, say, rec, defer_collections=collections == COLLECTIONS_DEFER)
 
         # The pages exist now: verify the operator's landing decision against them
         # (req-boot-web-section-4). A wrong declaration aborts; undeclared logs.
@@ -384,9 +410,7 @@ def _phase_auth(profile: BootProfile | None, say: Echo) -> None:
             # `not settings.DEBUG` would have kept the coupling this change removes one
             # line away from the code that removes it — and Django's test runner flips
             # DEBUG at runtime, so the two could disagree.
-            apply_auth_boot_section(
-                profile.auth or {}, deploy=settings.DEPLOY_POSTURE_ENFORCED, echo=say
-            )
+            apply_auth_boot_section(profile.auth or {}, deploy=settings.DEPLOY_POSTURE_ENFORCED, echo=say)
         except AuthBootError as exc:
             raise BootError(f"auth section: {exc}") from exc
 
@@ -501,7 +525,89 @@ def _reconcile_collectors(say: Echo) -> None:
     reconcile_emitter_nodes()
 
 
-def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: NullBootRecord) -> None:
+def _run_deferred_collections(profile: BootProfile | None, *, say: Echo, rec: NullBootRecord) -> None:
+    """Fire the profile's enabled fire-collector steps, and nothing else (Q76a).
+
+    The second half of a `defer` boot: the box's host runs it once stage 3 is confirmed, so the
+    default worker exists and a collection can finish. Honours the profile's `on_failure`.
+
+    It grants nothing a full `run` boot would not, and it re-checks rather than trusts the first
+    half: the same pre-write gates every boot runs (posture, plugin data, the file store, the
+    typed tables' spine columns) run again, stage 3 must be confirmed for this launch (`tap_cares.queue_stages`), and the
+    collector preflight runs again, so a collector that is not ready now is skipped (or, under
+    `on_failure=abort`, stops the boot) exactly as a `run` boot would skip it.
+    """
+    if profile is None:
+        raise BootError("boot --collections only needs a profile")
+    from tap_cares.queue_stages import stage3_missing
+
+    try:
+        with rec.phase("posture"):
+            _phase_posture(say)
+        with rec.phase("plugin_data"):
+            _phase_plugin_data(say)
+        with rec.phase("files"):
+            _phase_files(say)
+        with rec.phase("spine_columns"):
+            _phase_spine_columns(say)
+        missing = stage3_missing()
+        if missing:
+            raise BootError(
+                f"boot --collections only needs stage 3 confirmed; missing: {', '.join(missing)}",
+                detail={"stage3_missing": missing},
+            )
+        plan = _resolve_steps(profile, say)
+        bootloader = get_builtin_actor(BOOTLOADER)
+        failures: list[str] = []
+        with acting_as(bootloader), rec.phase("collections"):
+            _reconcile_collectors(say)  # idempotent; the collectors' grid nodes exist before any fire
+            unready_keys = _preflight_collectors(profile, plan, say, rec)
+            for step in plan:
+                if not isinstance(step, FireCollectorStep):
+                    continue
+                label = _step_label(step)
+                if step.key in unready_keys:
+                    logger.warning(
+                        "[cfae] boot --collections only skipping fire-collector %s: preflight failed", step.key
+                    )
+                    say(f"  [fire-collector] {step.key} SKIPPED — preflight failed.")
+                    rec.record_step(
+                        {"type": "fire-collector", "key": step.key, "status": "skipped", "note": "preflight failed"}
+                    )
+                    failures.append(label)
+                    continue
+                t0 = time.monotonic()
+                ok, detail = _apply_step(step, bootloader, say, exclude=set())
+                detail["status"] = "ok" if ok else "failed"
+                detail["duration_seconds"] = round(time.monotonic() - t0, 3)
+                rec.record_step(detail)
+                if ok:
+                    continue
+                failures.append(label)
+                if profile.on_failure == "abort":
+                    raise BootError(
+                        f"Deferred collection failed: {label}; on_failure=abort — stopping.",
+                        detail={"failed_step": label, "failing_checks": detail.get("failing_checks", [])},
+                    )
+        if failures:
+            raise BootError(
+                f"Deferred collections completed with {len(failures)} failed step(s): {', '.join(failures)}.",
+                detail={"failed_steps": failures},
+            )
+    except BootError as exc:
+        rec.finish_aborted("collections", str(exc), data=exc.detail)
+        raise
+    except Exception as exc:
+        # As in run_boot: the evidence must exist precisely when things broke.
+        rec.finish_aborted("collections", str(exc))
+        raise
+    say("Deferred collections complete.")
+    rec.finish_ok()
+
+
+def _phase_population(
+    profile: BootProfile, bootloader: object, say: Echo, rec: NullBootRecord, *, defer_collections: bool = False
+) -> None:
     """population phase: pre-resolve (no mutation), reconcile, preflight, apply ordered steps."""
     # Pre-resolution happens FIRST, against in-memory registries only — so an
     # unknown plugin slug / collector key / bundle name aborts before ANY grid
@@ -540,10 +646,16 @@ def _phase_population(profile: BootProfile, bootloader: object, say: Echo, rec: 
             )
             failures.append(label)
             continue
+        if isinstance(step, FireCollectorStep) and defer_collections:
+            say(f"  [fire-collector] {step.key} DEFERRED — fires after stage 3 (boot --collections only).")
+            rec.record_step({"type": "fire-collector", "key": step.key, "status": "deferred"})
+            continue
         if isinstance(step, SeedPluginStep):
             slug = _seed_slug(step)
             if step.bundle is not None and (slug, step.bundle) in seeded_early:
-                say(f"  [seed-plugin] {step.plugin}/{step.bundle}: seeded with the run configurations, before preflight.")
+                say(
+                    f"  [seed-plugin] {step.plugin}/{step.bundle}: seeded with the run configurations, before preflight."
+                )
                 rec.record_step(
                     {
                         "type": "seed-plugin",

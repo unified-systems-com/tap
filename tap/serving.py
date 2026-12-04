@@ -495,7 +495,27 @@ CONTAINER_STOP_GRACE_SECONDS = 30
 #: when it builds `STEADY_QUEUE`, so the queue configuration and the budget derived from
 #: it are one fact. (This module is settings-free, so the budget cannot read the Django
 #: setting; the dependency therefore runs the other way.)
-QUEUE_THREADS: dict[str, int] = {"scheduler": 1, "default": 3}
+QUEUE_THREADS: dict[str, int] = {"preflight": 1, "scheduler": 1, "default": 3}
+
+#: The queue collector `self_test_only` runs go to (req-tap-aws-runtime-8). Its worker is the
+#: only one running in stage 2, so a self-test can complete while no real job can run.
+PREFLIGHT_QUEUE = "preflight"
+
+#: Which supervisor a `manage.py steady_queue` process is: `preflight` (stage 2: the preflight
+#: worker only, no dispatcher, no recurring scheduler) or `full` (stage 3: the scheduler and
+#: default workers, the dispatcher and the recurring scheduler). Read by settings.STEADY_QUEUE.
+QUEUE_SUPERVISOR_ENV = "TAP_QUEUE_SUPERVISOR"
+QUEUE_SUPERVISOR_PREFLIGHT = "preflight"
+QUEUE_SUPERVISOR_FULL = "full"
+
+#: Who fires stage 3: `entrypoint` (development hosts and Codespaces: the container fires it
+#: itself) or `host` (the single box: the host fires it after the start's health gate).
+#: Required; the entrypoint refuses to start without it.
+QUEUE_STAGE3_TRIGGER_ENV = "TAP_QUEUE_STAGE3_TRIGGER"
+QUEUE_STAGE3_TRIGGERS = ("entrypoint", "host")
+
+#: The file whose appearance starts stage 3, on a tmpfs the container owns.
+QUEUE_STAGE3_FLAG = "/run/tap-queue/stage3"
 
 #: The steady_queue dispatcher polls the ready set on its own connection.
 QUEUE_DISPATCHERS = 1
@@ -505,7 +525,8 @@ QUEUE_DISPATCHERS = 1
 #: what made the 2026-09-15 exhaustion take out the collector pipeline as well as the web
 #: UI: the heartbeat could not write, the worker went stale, and the job it had claimed sat
 #: RUNNING for 19 hours.
-QUEUE_PROCESSES = 1 + len(QUEUE_THREADS)
+QUEUE_SUPERVISORS = 2  # stage 2's preflight supervisor and stage 3's full one
+QUEUE_PROCESSES = QUEUE_SUPERVISORS + len(QUEUE_THREADS)
 
 #: A rolling restart runs old and new workers at once, so peak demand is briefly twice the
 #: steady state. The budget is sized for the peak; a ceiling that only covers steady state
