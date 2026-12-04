@@ -260,7 +260,7 @@ Status: `Proposed`
 
 The task body runs as the `tap_cares.action` program actor, whoever triggered the run, on the job's lifecycle batch. In order:
 
-0. **Claim.** Under the job's row lock, exit if the job is no longer `running` or `task_started_at` is already set; otherwise write `task_started_at` and `deadline_at`. The queue can hand one task to a second worker, and admission's idempotency key does not cover that: this claim is what makes one job execute once.
+0. **Claim.** Under the job's row lock, exit if the job is no longer `running` or `task_started_at` is already set, and close the job `cancelled` if it carries a cancel request (`req-tap-cares-cancel-queued` in `spec-tap-cares-run-cancel.md`); otherwise write `task_started_at` and `deadline_at`. The queue can hand one task to a second worker, and admission's idempotency key does not cover that: this claim is what makes one job execute once.
 1. **Snapshot.** Read the configuration under its row lock, migrate it if its schema version is behind, validate it, and record the revision and the code identity on the job (`req-tap-cares-runconfig-delivery`). Release the lock before any plugin code.
 2. **Readiness.** If the configuration, its envelope or the action class does not resolve or validate, close `failed` with `conclusion_reason = misconfigured`. No plugin code has run.
 3. **Self-test.** If the action supplies a self-test, call it. If it reports the action not runnable, close `failed` with `not_ready`. A `self_test_only` run ends here, `complete`.
@@ -298,6 +298,7 @@ Status: `Proposed`
 | `ctx.files` | The file store's gateway bound to this run: create, update and hold. Each call announces its effect first (below), and the batch the holding helper mints carries the same reserved keys |
 | `ctx.record_effect(kind, reference="")` | Announces a mutation the action is about to make by any other means: a service-layer verb, an outbound request |
 | `ctx.previous_run()` | The previous complete `ActionJob` of this configuration and credential, or `None` (`req-tap-cares-action-series`) |
+| `ctx.check_cancel()`, `ctx.cancel_event` | The explicit checkpoint, and the in-memory event a component's own threads may read (`spec-tap-cares-run-cancel.md`) |
 | `ctx.job_entity_id`, `ctx.batch_id` | The run's job and its lifecycle batch, for calls into other core services |
 
 **Reads go through the grid's own read path.** An action reads with Gryphon and the Search service as the action actor. The context adds no read API.
@@ -413,7 +414,7 @@ RID: `req-tap-cares-action-series`
 
 Status: `Proposed`
 
-Many actions continue from where the last run ended: a report covers the period since the last report, a sync considers what changed since the last sync. The series is the configuration's, as it is for a collector (`req-tap-cares-runconfig-series`). `ctx.previous_run()` returns the most recently finished `ActionJob` of the same configuration with `status = complete` and `conclusion = complete`, that ran at or after the configuration's most recent change of `secret_ref`, other than this run, and `None` when there is none. The boundary is the revision that last changed `secret_ref`: a run recorded at an earlier revision is never returned, even when a later revision names the same envelope again. A changed `secret_ref` therefore starts a new series every time, including a change back to an earlier value: an action never continues from a cursor or a period boundary that another account's run left. A `self_test_only` run is never a previous run.
+Many actions continue from where the last run ended: a report covers the period since the last report, a sync considers what changed since the last sync. The series is the configuration's, as it is for a collector (`req-tap-cares-runconfig-series`). `ctx.previous_run()` returns the most recently finished `ActionJob` of the same configuration with `status = complete` and `conclusion = complete`, that ran at or after the configuration's most recent change of `secret_ref`, other than this run, and `None` when there is none. The lookup is evaluated as of the revision this run pinned at its start (`req-tap-cares-action-execution`), never from the configuration's live history: a run still in flight when the configuration is pointed at another envelope keeps its own series and is never handed a run of the new one. The boundary is the revision that last changed `secret_ref`: a run recorded at an earlier revision is never returned, even when a later revision names the same envelope again. A changed `secret_ref` therefore starts a new series every time, including a change back to an earlier value: an action never continues from a cursor or a period boundary that another account's run left. A `self_test_only` run is never a previous run.
 
 Core carries nothing else between runs. An action that needs more (a cursor, a period boundary) reads it from what the previous run wrote to the grid: its report, or its run-minted nodes found by its `run_id`. Two configurations of one action are two series, and neither reads the other's.
 
@@ -424,6 +425,7 @@ Core carries nothing else between runs. An action that needs more (a cursor, a p
 | req-tap-cares-action-series-1 | Previous Run Of The Same Configuration | Proposed | With two configurations of one action, `ctx.previous_run()` returns the latest complete run of the run's own configuration, never the other's, and `None` on a first run. | |
 | req-tap-cares-action-series-2 | Only Complete Runs | Proposed | A run that ended `failed`, `abandoned` or concluded `partial`, and a `self_test_only` run, is never returned. | |
 | req-tap-cares-action-series-3 | New Credential, New Series | Proposed | After a revision changes a configuration's `secret_ref`, the next run's `ctx.previous_run()` is `None`, although earlier complete runs of that configuration exist; this holds when the change restores a `secret_ref` an earlier revision named (A, then B, then A again). | `req-tap-cares-runconfig-series-3`. Stricter than the collector lookup, which matches on the ref alone. |
+| req-tap-cares-action-series-4 | Bound To The Run's Own Revision | Proposed | With a run in flight under one `secret_ref`, a revision changes the configuration's `secret_ref` and a second run completes under it; the first run's `ctx.previous_run()` still returns only runs of its own series. | |
 
 ## Scheduling
 ----

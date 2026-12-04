@@ -63,6 +63,8 @@ For a target `Action` the scheduler invokes `tap_cares.services.run_action(actio
 
 Pointing a schedule at an emitter, and changing when it fires, is gated: writing a `SCHEDULED_TARGET` edge whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type) (creating a schedule or retargeting one), or changing `cron`, `enabled` or `max_active_runs` on a schedule whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type), is refused for an actor without the capability `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Collector targets are not gated by it.
 
+A run closed `cancelled` is terminal and holds no slot; a run with a cancel request that has not yet closed is still `running` and holds its slot (`req-tap-cares-cancel-unconfirmed` in `spec-tap-cares-run-cancel.md`).
+
 An emitter schedule's overlap count holds the slot of a run abandoned at its deadline until its owner job is terminal in steady_queue: the count is that schedule's `EmissionJob`s that are `running`, plus those closed `abandoned` with `failure_kind = deadline_exceeded` whose steady_queue task has not finished (owner ruling 2026-11-25). A hung emitter therefore cannot stack concurrent sends behind a schedule.
 
 ### Acceptance Criteria
