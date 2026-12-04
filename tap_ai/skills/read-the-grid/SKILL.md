@@ -1,7 +1,7 @@
 ---
 name: read-the-grid
 description: Read a running TAP grid through the supported agent tools — `manage.py agent_tools` inside the stack — instead of `manage.py shell` scripts, raw SQL or `acting_as` to the superuser. Use whenever you need to know what a live grid holds — a query, a stored Search, the schema, how a collector or emitter run went, the loaded plugins — while building or debugging in a session. NOT for database administration (locks, plans, test databases), which stays a developer's job, and NOT for writes (phase 1 is read only).
-allowed-tools: Read Bash(scripts/dc exec -T web uv run --no-sync python manage.py agent_tools *)
+allowed-tools: Read
 ---
 
 # Read the grid through the agent tools
@@ -19,9 +19,10 @@ what it is for, not what the database enforces. No row, byte, rate or time bound
 (the owner has not set `TAP_AI_BOUNDS`), and `grid.search.run` runs a Search unpaginated, so a large
 answer comes back whole. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
 
-The `allowed-tools` line above admits only this skill's `manage.py agent_tools` command. It is a
-convenience allowlist, not a sandbox: Django's own `--settings` and `--pythonpath` options load other
-code, so do not pass them.
+This skill grants no shell command in `allowed-tools`, so every `scripts/dc exec` below goes
+through the host's normal approval. A wildcard over `manage.py agent_tools` would also match
+Django's own `--settings` and `--pythonpath` options, which load other code, and a wildcard cannot
+exclude them. Do not pass them.
 
 ## Best practices for TAP
 

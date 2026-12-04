@@ -16,7 +16,7 @@ The call path, in order:
 6. the result is validated against the tool's output schema (a violation is a server error);
 7. one log record is written, whatever happened (req-tap-ai-audit-1).
 
-TAP-IMPLEMENTS: req-tap-ai-registry@dc0d146e28fd/7cdbf3cee423 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@3720c2b915aa/11d3d615bce4 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -161,16 +161,23 @@ def list_tools(caller: CallerContext) -> list[Tool]:
     return [tool for tool in all_tools() if policy.can(caller, tool.capability)]
 
 
-def get_tool(name: str) -> Tool:
+def get_tool(name: str, caller: CallerContext | None = None) -> Tool:
     """The tool named ``name``.
+
+    The ``unknown_tool`` error lists, as ``known``, the tools ``caller`` may list, so a guessed bad
+    name reveals nothing the capability-filtered listing hides (req-tap-ai-registry-3). With no
+    caller there is no listing to give, so ``known`` is omitted.
 
     Raises:
         ToolError: ``unknown_tool``.
     """
-    try:
-        return _REGISTRY[name]
-    except KeyError:
-        raise ToolError(ErrorCode.UNKNOWN_TOOL, f"no tool named {name!r}", known=sorted(_REGISTRY)) from None
+    tool = _REGISTRY.get(name) if isinstance(name, str) else None
+    if tool is not None:
+        return tool
+    details: dict[str, Any] = {}
+    if caller is not None:
+        details["known"] = [t.name for t in list_tools(caller)]
+    raise ToolError(ErrorCode.UNKNOWN_TOOL, f"no tool named {name!r}", **details)
 
 
 def _authorize(caller: CallerContext, tool: Tool) -> None:
@@ -222,14 +229,28 @@ def encode(payload: Any) -> str:
 
     Compact, keys sorted, ASCII-only (``ensure_ascii``), so its length in characters is its length in
     UTF-8 bytes. An adapter writes this string as the whole response, so the size the bound admitted
-    is the size the caller receives.
+    is the size the caller receives. Strict: ``allow_nan=False``, so it never emits ``NaN`` or
+    ``Infinity``, which are not JSON.
+
+    Raises:
+        ValueError: The payload holds a non-finite float.
     """
-    return json.dumps(payload, default=str, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+    return json.dumps(payload, default=str, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False)
 
 
 def encoded_size(payload: Any) -> int:
     """The size in bytes of :func:`encode`'s output."""
     return len(encode(payload).encode("utf-8"))
+
+
+def _input_size(inputs: Any) -> int:
+    """The input's encoded size for the record; 0 when absent or not encodable (it is refused later)."""
+    if inputs is None:
+        return 0
+    try:
+        return encoded_size(inputs)
+    except ValueError:
+        return 0
 
 
 def logged_name(name: Any) -> str:
@@ -253,7 +274,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/80b8f07a17c1 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/a4a5ad6c88a4 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -277,7 +298,7 @@ def call(
         actor_id=getattr(user, "pk", None),
         delegator=delegator,
         client=client,
-        input_bytes=encoded_size(inputs) if inputs is not None else 0,
+        input_bytes=_input_size(inputs),
         rows=None,
         output_bytes=None,
         duration_ms=0,
@@ -287,8 +308,15 @@ def call(
     try:
         if user is None:
             raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
-        tool = get_tool(name)
+        tool = get_tool(name, caller)
         _authorize(caller, tool)
+        try:
+            encode(inputs)
+        except ValueError:
+            raise ToolError(
+                ErrorCode.INVALID_INPUT,
+                "the input holds a non-finite number (NaN or Infinity), which JSON cannot carry",
+            ) from None
         try:
             jsonschema.Draft202012Validator(tool.input_schema).validate(inputs)
         except jsonschema.ValidationError as exc:
@@ -310,7 +338,15 @@ def call(
         finally:
             set_caller_context(previous)
 
-        output_bytes = encoded_size(result.output)
+        try:
+            output_bytes = encoded_size(result.output)
+        except ValueError:
+            # A non-finite float: strict JSON cannot carry it, so it is a server bug, never an output.
+            raise ToolError(
+                ErrorCode.OUTPUT_SCHEMA_VIOLATION,
+                f"{tool.name} produced a non-finite number (NaN or Infinity), which JSON cannot carry; this "
+                "is a server bug, and no result is returned",
+            ) from None
         record.rows = result.rows
         record.output_bytes = output_bytes
         _check_bounds(tool, result, output_bytes)

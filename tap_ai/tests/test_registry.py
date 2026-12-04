@@ -219,6 +219,50 @@ class TestCallPath:
         assert info.value.code is ErrorCode.UNKNOWN_TOOL
 
     @pytest.mark.spec("req-tap-ai-registry-3")
+    def test_unknown_tool_names_only_what_the_caller_may_list(
+        self, detached: None, viewer: CallerContext, nobody: CallerContext
+    ) -> None:
+        """req-tap-ai-registry-3: the unknown_tool error's ``known`` is the caller's own listing, so a
+        guessed bad name does not reveal tools the capability-filtered list hides."""
+        registry.register(_echo_tool())
+        registry.register(_echo_tool(name="test.discover", capability="grid.discover"))
+        for caller, expected in ((nobody, []), (viewer, ["test.echo"])):
+            with pytest.raises(ToolError) as info:
+                registry.call("no.such.tool", {}, caller=caller, adapter="cli")
+            assert info.value.code is ErrorCode.UNKNOWN_TOOL
+            assert info.value.details["known"] == expected == [t.name for t in registry.list_tools(caller)]
+            assert "test.discover" not in json.dumps(info.value.as_dict())
+        with pytest.raises(ToolError) as info:
+            registry.get_tool("no.such.tool")
+        assert "known" not in info.value.details
+
+    def test_non_finite_number_in_output_is_a_server_error(self, detached: None, admin: CallerContext) -> None:
+        """JSON has no NaN: an output holding one is refused as a server error, never emitted as invalid JSON."""
+        out = dict(_ECHO_OUT, properties={**_ECHO_OUT["properties"], "echo": {"description": "Anything."}})  # type: ignore[dict-item]
+        registry.register(
+            _echo_tool(output_schema=out, fn=lambda i: ToolResult(output={"echo": float("nan"), "items": []}))
+        )
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
+        with pytest.raises(ValueError):
+            registry.encode({"x": float("inf")})
+
+    def test_non_finite_number_in_input_is_invalid_input(self, detached: None, admin: CallerContext) -> None:
+        """An in-process caller that hands the registry a NaN is refused as invalid_input, and still logged once."""
+        free = {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Text to echo."},
+                "params": {"type": "object", "description": "Free-form, like grid.query's params."},
+            },
+        }
+        registry.register(_echo_tool(input_schema=free))
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x", "params": {"n": float("nan")}}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.INVALID_INPUT
+
+    @pytest.mark.spec("req-tap-ai-registry-3")
     def test_inactive_actor_lists_nothing_and_is_refused(self, detached: None, admin: CallerContext) -> None:
         """An inactive user sees no tool (``policy.can`` denies it) and a call is refused as ``inactive_actor``."""
         registry.register(_echo_tool())

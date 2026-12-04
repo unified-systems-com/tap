@@ -110,6 +110,49 @@ class TestCli:
         assert not [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
 
     @pytest.mark.spec("req-tap-ai-audit-1")
+    @pytest.mark.spec("req-tap-ai-cli-3")
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param('{"query": "q", "params": {"n": ' + "1" * 5000 + "}}", id="int-over-digit-limit"),
+            pytest.param("[" * 200_000 + "]" * 200_000, id="nested-past-recursion-limit"),
+            pytest.param('{"query": "q", "params": {"n": NaN}}', id="NaN"),
+            pytest.param('{"query": "q", "params": {"n": Infinity}}', id="Infinity"),
+            pytest.param('{"query": "q", "params": {"n": -Infinity}}', id="-Infinity"),
+            pytest.param('{"query": "q", "params": {"n": 1e999}}', id="float-overflow"),
+        ],
+    )
+    def test_decoder_failures_are_invalid_input(
+        self, admin_id: str, text: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every input the decoder refuses, or that JSON cannot carry, is one strict JSON invalid_input error,
+        exit 2, and exactly one record."""
+        import logging
+
+        from tap_ai import audit
+
+        path = tmp_path / "in.json"
+        path.write_text(text)
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        out = io.StringIO()
+        code = 0
+        try:
+            call_command(
+                "agent_tools", "--user-id", admin_id, "call", "grid.query", "--input-file", str(path), stdout=out
+            )
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+
+        def _strict(token: str) -> None:
+            raise ValueError(f"non-strict JSON constant {token}")
+
+        err = json.loads(out.getvalue(), parse_constant=_strict)
+        assert code == 2 and err["error"]["code"] == "invalid_input"
+        records = [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
+        assert len(records) == 1
+        assert records[0].message_data["error_code"] == "invalid_input"  # type: ignore[attr-defined]
+
+    @pytest.mark.spec("req-tap-ai-audit-1")
     def test_non_utf8_input_file_is_invalid_input(
         self, admin_id: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -159,6 +202,18 @@ class TestCli:
         settings.TAP_AI_BOUNDS = {"bytes_per_response": size - 1}
         code, err = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
         assert code == 1 and err["error"]["code"] == "result_too_large" and err["error"]["produced"] == size
+
+    @pytest.mark.spec("req-tap-ai-registry-3")
+    def test_unknown_tool_does_not_name_hidden_tools(self) -> None:
+        """A user with no role lists nothing, and an unknown name in call or describe names nothing either."""
+        nobody = get_user_model().objects.create_user(username="ai-cli-nobody", password="x")
+        code, listed = _run("--user-id", str(nobody.pk), "list")
+        assert code == 0 and listed["tools"] == []
+        for args in (("call", "no.such.tool"), ("describe", "no.such.tool")):
+            code, err = _run("--user-id", str(nobody.pk), *args)
+            assert code == 1 and err["error"]["code"] == "unknown_tool"
+            assert err["error"]["known"] == []
+            assert not any(t.name in json.dumps(err) for t in registry.all_tools())
 
     def test_inactive_user_lists_and_describes_nothing(self, admin_id: str) -> None:
         """An inactive user's listing is empty and describe refuses, because ``policy.can`` denies it;

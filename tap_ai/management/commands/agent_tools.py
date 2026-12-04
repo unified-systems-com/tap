@@ -20,13 +20,14 @@ Stdout carries exactly one JSON document: the tool output, the listing, or an er
 (``registry.encode``) with no trailing newline, so it is byte for byte what the byte bound measured.
 A failure exits non-zero (req-tap-ai-cli-3).
 
-TAP-IMPLEMENTS: req-tap-ai-cli@f6fe96d6b2dd/ca1547bc33c5 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-cli@50d4e3e8ebce/695c93d3e2bc (surface) —
     the CLI door: list, describe and call as an explicitly named actor, one JSON document on stdout.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -45,6 +46,19 @@ ADAPTER = "cli"
 # command itself caught (no actor, unreadable input).
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
+
+
+def _refuse_constant(token: str) -> Any:
+    """``NaN``, ``Infinity`` and ``-Infinity`` are not JSON; Python's decoder accepts them unless told not to."""
+    raise ValueError(f"{token} is not a JSON number")
+
+
+def _finite_float(text: str) -> float:
+    """A JSON number literal as a float, refusing one that overflows to infinity (``1e999``)."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("a number overflows to infinity, which JSON cannot carry")
+    return value
 
 
 class _Usage(Exception):
@@ -138,7 +152,7 @@ class Command(BaseCommand):
     @staticmethod
     def _describe(caller: CallerContext, name: str) -> dict[str, Any]:
         """One tool's declaration, if the caller may call it; a tool it may not is refused, not shown."""
-        tool = registry.get_tool(name)
+        tool = registry.get_tool(name, caller)
         if tool not in registry.list_tools(caller):
             raise ToolError(
                 ErrorCode.CAPABILITY_DENIED,
@@ -163,9 +177,14 @@ class Command(BaseCommand):
         else:
             text = options.get("input") or "{}"
         try:
-            return json.loads(text)
+            return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
         except json.JSONDecodeError as exc:
             raise _Usage(ErrorCode.INVALID_INPUT.value, f"the input is not valid JSON: {exc}") from exc
+        except RecursionError:
+            raise _Usage(ErrorCode.INVALID_INPUT.value, "the input is nested too deeply to decode") from None
+        except ValueError as exc:
+            # A non-finite number (refused below), or an integer past the interpreter's digit limit.
+            raise _Usage(ErrorCode.INVALID_INPUT.value, f"the input is not strict JSON: {exc}") from None
 
     @staticmethod
     def _input_size(options: dict[str, Any]) -> int:
