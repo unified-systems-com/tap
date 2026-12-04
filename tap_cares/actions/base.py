@@ -46,7 +46,9 @@ __all__ = ["NO_SECRETS", "NO_SELF_TEST", "ActionBase", "ActionConfig"]
 class ActionConfig:
     """What one action run is given: its ids, its pinned configuration and its envelope's data.
 
-    Frozen so the action cannot change it mid-run (req-tap-cares-action-class-4). ``secret_data`` is
+    Frozen at the attribute level: the action cannot rebind a field mid-run
+    (req-tap-cares-action-class-4). ``settings`` and ``secret_data`` are plain dicts, this run's own
+    copies; changing one changes nothing stored and nothing another run sees. ``secret_data`` is
     the envelope data the run resolved and validated before any plugin code ran; it is ``{}`` when
     the configuration names no envelope, and it is never persisted.
     """

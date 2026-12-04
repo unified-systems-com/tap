@@ -345,11 +345,11 @@ def test_the_capability_is_declared_low_risk() -> None:
 
 
 @pytest.mark.spec("req-grid-history-read-capability.sec-2")
-def test_it_is_held_by_exactly_viewer_emitter_and_admin() -> None:
+def test_it_is_held_by_exactly_viewer_emitter_action_and_admin() -> None:
     holders = {key for key in roles.ROLES if caps.READ_HISTORY_CAPABILITY in roles.role_capabilities(key)}
-    assert holders == {"tap_viewer", "tap_cares.emitter", "tap_admin"}
+    assert holders == {"tap_viewer", "tap_cares.emitter", "tap_cares.action", "tap_admin"}
     listed = {key for key, spec in roles.ROLES.items() if not spec.is_wildcard and key in holders}
-    assert listed == {"tap_viewer", "tap_cares.emitter"}
+    assert listed == {"tap_viewer", "tap_cares.emitter", "tap_cares.action"}
     assert roles.ROLES["tap_admin"].is_wildcard
 
 

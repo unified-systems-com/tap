@@ -137,6 +137,8 @@ def seed_problems(
     from tap_cares.run_configuration import check_declaration
 
     plugins = list(plugins)
+    if registered is not None:
+        registered = set(registered)  # read once: a caller may pass a one-shot iterable
     keys = (
         set(registered)
         if registered is not None

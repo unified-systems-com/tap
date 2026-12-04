@@ -867,3 +867,11 @@ def test_the_form_refuses_a_key_two_kinds_hold(actions: None):
         with pytest.raises(LookupError) as raised:
             _declaration_of(CONF)
     assert "more than one kind" in str(raised.value)
+
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-action-4")
+def test_the_seed_guard_reads_a_one_shot_registered_iterable_once(actions: None, tmp_path: Path):
+    fixed = str(uuid.uuid7())
+    plugin = _plugin(tmp_path, nodes=[_seed_node(fixed)], edges=[_seed_configures(fixed, FIXED)])
+    assert seed_problems([plugin], registered=iter([FIXED])) == seed_problems([plugin], registered=[FIXED])

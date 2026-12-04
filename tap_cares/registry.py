@@ -477,6 +477,15 @@ def action_has_self_test(cls: type) -> bool:
     return getattr(cls.self_test, "__func__", None) is not ActionBase.self_test.__func__  # type: ignore[attr-defined]
 
 
+def _takes_one_argument(bound: Any) -> bool:
+    """True when the bound callable can be called with exactly one positional argument."""
+    try:
+        inspect.signature(bound).bind(object())
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def action_class_problems(cls: type) -> list[str]:
     """Every reason registration refuses `cls` as an action (req-tap-cares-action-class-1, -2).
 
@@ -491,6 +500,9 @@ def action_class_problems(cls: type) -> list[str]:
     if not (isinstance(cls, type) and issubclass(cls, ActionBase)):
         return [f"{cls!r} must be a subclass of ActionBase"]
     problems: list[str] = []
+    if inspect.isabstract(cls):
+        missing = ", ".join(sorted(cls.__abstractmethods__))
+        problems.append(f"it is abstract ({missing} is not implemented); an action implements act(self, ctx)")
     own = cls.__dict__.get("ACTION_VERSION")
     if "ACTION_VERSION" not in cls.__dict__:
         problems.append("ACTION_VERSION is not declared in the class's own body")
@@ -514,6 +526,8 @@ def action_class_problems(cls: type) -> list[str]:
             f"self_test is {static_self_test!r}; it must be a classmethod self_test(cls, config), "
             "or be left out with SELF_TEST = NO_SELF_TEST declared"
         )
+    elif action_has_self_test(cls) and not _takes_one_argument(cls.self_test):
+        problems.append("self_test must take exactly one argument beside cls, the run's config: self_test(cls, config)")
     elif action_has_self_test(cls) and declared_none:
         problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
     elif not action_has_self_test(cls) and not declared_none:

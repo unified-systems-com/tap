@@ -158,6 +158,38 @@ class TestSelfTestForm:
         assert any("it must be a classmethod self_test(cls, config)" in p for p in action_class_problems(cls))
 
 
+class TestRunnableShape:
+    @pytest.mark.spec("req-tap-cares-action-class-1")
+    def test_a_class_that_does_not_implement_act_is_refused(self):
+        class NoAct(FakeActionDeclarations, ActionBase):
+            ACTION_VERSION: ClassVar[int] = 1
+            RUN_CONFIGURATION = NOT_CONFIGURABLE
+
+        assert any("it is abstract (act is not implemented)" in p for p in action_class_problems(NoAct))
+        with isolated_registry(action_registry), pytest.raises(ImproperlyConfigured):
+            register_action("noact", NoAct, scope="action_tests_shape", name="NoAct", description="d")  # type: ignore[type-abstract]
+        assert "action_tests_shape:noact" not in action_registry.keys()
+
+    @pytest.mark.spec("req-tap-cares-action-class-1")
+    def test_a_self_test_that_takes_no_config_is_refused(self):
+        class NoConfig(ActionBase):
+            ACTION_VERSION: ClassVar[int] = 1
+            DEADLINE: ClassVar[timedelta] = timedelta(minutes=1)
+            RUN_CONFIGURATION = NOT_CONFIGURABLE
+            SECRETS: ClassVar[Any] = NO_SECRETS
+            OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+            OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+            @classmethod
+            def self_test(cls) -> Any:  # type: ignore[override]
+                return None
+
+            def act(self, ctx: Any) -> None:
+                return None
+
+        assert any("self_test(cls, config)" in p for p in action_class_problems(NoConfig))
+
+
 class TestOneKeyOneComponent:
     @pytest.mark.spec("req-tap-cares-action-node-4")
     def test_an_action_cannot_take_a_key_a_collector_holds(self):

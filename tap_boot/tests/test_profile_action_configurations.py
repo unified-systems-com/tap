@@ -139,6 +139,17 @@ class TestOfflinePreflight:
         [problem] = _configuration_problems(_profile(_entry(FIXED, settings={})))
         assert "NOT_CONFIGURABLE" in problem
 
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_a_key_two_kinds_hold_is_refused_offline(self, actions: None):
+        """Preflight agrees with the apply step: neither picks one of two components sharing a key."""
+        from tap_cares.registry import collector_registry
+        from tap_cares.tests.fakes import HappyCollector
+
+        with isolated_registry(collector_registry):
+            collector_registry.register("conf", HappyCollector, scope=ACTION_SCOPE)
+            [problem] = _configuration_problems(_profile(_entry()))
+        assert "more than one kind" in problem and "collector, action" in problem
+
     def test_an_unknown_component_type_is_refused_not_read_as_an_emitter(self, actions: None):
         with pytest.raises(BootError, match="is not collector, emitter or action"):
             _configuration_problems(_profile(_entry(component_type="receiver")))

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b6246041a503 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/d704e5193554 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/b6246041a503 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/d704e5193554 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -1081,6 +1081,23 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
                 f"{entry.label}: component type {entry.component_type!r} is not collector, emitter or action "
                 "(req-tap-cares-runconfig-boot-1)"
             )
+        held_by = [
+            kind
+            for kind, candidate in (
+                ("collector", collector_registry),
+                ("emitter", emitter_registry),
+                ("action", action_registry),
+            )
+            if entry.component in candidate.keys()
+        ]
+        if len(held_by) > 1:
+            # The configuration service finds a component by its key alone and refuses one that
+            # more than one kind holds; say so here, offline, rather than fail at apply.
+            problems.append(
+                f"{entry.label}: {entry.component!r} is registered as more than one kind "
+                f"({', '.join(held_by)}); a registry key names one component (req-tap-cares-action-node-4)"
+            )
+            continue
         if entry.component not in registry.keys():
             problems.append(
                 f"{entry.label}: no {entry.component_type} is registered as {entry.component!r} "
