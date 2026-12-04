@@ -1,14 +1,13 @@
 """A batch's write identity is recorded by core when the batch opens (``req-grift-yield`` rule 1).
 
-Only the recording is built and tested here; yielding, and refusing a write that joins a batch
+The guard that pins who may enter the collector scope is with the other trust-scope guard, in
+``test_dimension_migration.py`` (``TestTheTrustHatchHasOneCaller``). Only the recording is built and tested here; yielding, and refusing a write that joins a batch
 under another identity, are not. GRIFT imports use ``tap_web`` panels, as the other import suites do.
 """
 
 from __future__ import annotations
 
-import re
 import uuid
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -169,29 +168,3 @@ class TestResolution:
         assert not same_source(None, None)
         assert not same_source({"kind": "none"}, {"kind": "none"})
         assert not same_source(a, None)
-
-
-class TestTheCollectorScopeHasOneCaller:
-    """Only the collector runner may open a batch as a collector; a second caller must be deliberate."""
-
-    ALLOWED = {"tap_cares/run_context.py", "tap_grid/write_identity.py"}
-
-    @RECORDED
-    def test_only_the_runner_enters_the_scope(self) -> None:
-        import tap_grid
-
-        root = Path(tap_grid.__file__).resolve().parent.parent
-        pattern = re.compile(r"\b(collector_write_scope|_COLLECTOR_RUN)\b")
-        hits = set()
-        apps = ("tap_grid", "tap_web", "tap_viz", "tap_api", "tap_boot", "tap_cares", "tap_plugins", "tap", "tap_auth")
-        for app in apps:
-            base = root / app
-            if not base.is_dir():
-                continue
-            for path in base.rglob("*.py"):
-                if "/tests/" in str(path):
-                    continue
-                if pattern.search(path.read_text(encoding="utf-8")):
-                    hits.add(str(path.relative_to(root)))
-        strays = sorted(hits - self.ALLOWED)
-        assert not strays, f"the collector write scope is named outside its owners: {strays}"
