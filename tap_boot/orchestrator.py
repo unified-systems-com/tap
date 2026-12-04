@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/89bfc197415d (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/9b95bb67ac63 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/89bfc197415d (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/9b95bb67ac63 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -532,8 +532,8 @@ def _run_deferred_collections(profile: BootProfile | None, *, say: Echo, rec: Nu
     default worker exists and a collection can finish. Honours the profile's `on_failure`.
 
     It grants nothing a full `run` boot would not, and it re-checks rather than trusts the first
-    half: the same pre-write gates every boot runs (posture, plugin data, the file store) run
-    again, stage 3 must be confirmed for this launch (`tap_cares.queue_stages`), and the
+    half: the same pre-write gates every boot runs (posture, plugin data, the file store, the
+    typed tables' spine columns) run again, stage 3 must be confirmed for this launch (`tap_cares.queue_stages`), and the
     collector preflight runs again, so a collector that is not ready now is skipped (or, under
     `on_failure=abort`, stops the boot) exactly as a `run` boot would skip it.
     """
@@ -548,6 +548,8 @@ def _run_deferred_collections(profile: BootProfile | None, *, say: Echo, rec: Nu
             _phase_plugin_data(say)
         with rec.phase("files"):
             _phase_files(say)
+        with rec.phase("spine_columns"):
+            _phase_spine_columns(say)
         missing = stage3_missing()
         if missing:
             raise BootError(
@@ -594,6 +596,10 @@ def _run_deferred_collections(profile: BootProfile | None, *, say: Echo, rec: Nu
             )
     except BootError as exc:
         rec.finish_aborted("collections", str(exc), data=exc.detail)
+        raise
+    except Exception as exc:
+        # As in run_boot: the evidence must exist precisely when things broke.
+        rec.finish_aborted("collections", str(exc))
         raise
     say("Deferred collections complete.")
     rec.finish_ok()

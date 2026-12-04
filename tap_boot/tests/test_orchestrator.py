@@ -871,6 +871,47 @@ def test_collections_only_runs_the_posture_gate_first(monkeypatch):
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-aws-runtime-8")
+def test_collections_only_runs_the_typed_table_gate(monkeypatch):
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch)
+
+    def missing_columns(say):
+        raise BootError("typed table lacks its spine columns")
+
+    monkeypatch.setattr("tap_boot.orchestrator._phase_spine_columns", missing_columns)
+    with pytest.raises(BootError, match="spine columns"):
+        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+    assert calls == []
+
+
+@pytest.mark.django_db
+def test_collections_only_finalizes_its_record_on_an_unexpected_error(monkeypatch):
+    from tap_boot.record import NullBootRecord
+
+    class Recorder(NullBootRecord):
+        aborted: tuple[str, str] | None = None
+
+        def finish_aborted(self, domain, reason, *, data=None):
+            Recorder.aborted = (domain, reason)
+
+    _stage3(monkeypatch)
+
+    def broken(say):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr("tap_boot.orchestrator._reconcile_collectors", broken)
+    with pytest.raises(RuntimeError):
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+            collections="only",
+            record=Recorder(),
+        )
+    assert Recorder.aborted == ("collections", "database went away")
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
 @pytest.mark.parametrize("on_failure", ["abort", "continue"])
 def test_collections_only_never_fires_a_collector_that_is_not_ready_now(monkeypatch, on_failure):
     fake_fire, calls = _mode_aware_fire(self_test_ok=False)

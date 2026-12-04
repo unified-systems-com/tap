@@ -716,7 +716,7 @@ So the box boots in two halves: before the gate, `manage.py boot --collections d
 phase, the collector preflight included, and records each fire step as deferred; once stage 3 is
 confirmed, the host runs `manage.py boot --collections only`, which fires just those steps. The
 second half re-checks rather than trusts the first: it runs the same pre-write gates every boot
-runs (posture, plugin data, the file store), refuses unless stage 3 is confirmed for this launch,
+runs (posture, plugin data, the file store, the typed tables' columns), refuses unless stage 3 is confirmed for this launch,
 and runs the collector preflight again, skipping a collector that is not ready now, so it can do
 nothing a full boot could not. Stage 3 counts as confirmed only for queue processes on this host
 that registered after this launch's stage-3 flag was written; the flag sits on the container's own
