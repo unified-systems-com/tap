@@ -179,7 +179,7 @@ def search_role_granted_models() -> set[type[models.Model]]:
 def search_role_grant_tables() -> set[str]:
     """Tables the read-only search role may ``SELECT``: the granted models' tables and their history.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@e5ef81d2f38a/358ed44fcafa (derivation) — the widened grant,
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@98e55ca7fd95/358ed44fcafa (derivation) — the widened grant,
         stated per granted model so a narrower grant narrows its history with it.
 
     Invariant (pinned by test, req-grid-table-classification.sec-5): equals the granted model

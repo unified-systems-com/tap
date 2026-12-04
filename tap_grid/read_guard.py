@@ -240,12 +240,21 @@ def _guarded_regex() -> re.Pattern[str]:
 
 _history_regex_cache: re.Pattern[str] | None = None
 
+# PostgreSQL's Unicode-escaped identifier form (``U&"..."``) can spell any table name without
+# the name's own characters appearing in the text. Django never emits it, so on the search
+# connection a statement using it is treated as naming a history table.
+_UNICODE_IDENTIFIER = re.compile(r'U&"', re.IGNORECASE)
+_ESCAPED_IDENTIFIER = "<unicode-escaped identifier>"
+
 
 def _history_regex() -> re.Pattern[str]:
-    """Compiled alternation matching a quoted history-table identifier in SQL.
+    """Compiled alternation matching a history-table name in SQL, quoted or not, in any case.
 
     From ``tap_grid.grid_tables.history_tables`` (every classified model's history table),
-    cached like :func:`_guarded_regex`.
+    cached like :func:`_guarded_regex`. The name must stand alone as an identifier (not part
+    of a longer one); a quote is optional, because PostgreSQL folds an unquoted name to lower
+    case and resolves it to the same table. Matching more than the table (a name inside a
+    string literal) over-refuses, which is the safe direction.
     """
     global _history_regex_cache
     if _history_regex_cache is not None:
@@ -254,8 +263,13 @@ def _history_regex() -> re.Pattern[str]:
     from tap_grid.grid_tables import history_tables
 
     tables = sorted(history_tables())
+    alternation = "|".join(re.escape(t) for t in tables)
     # An install with no history table matches nothing (the empty alternation would match "").
-    _history_regex_cache = re.compile(f'"({"|".join(re.escape(t) for t in tables)})"' if tables else r"(?!)")
+    _history_regex_cache = (
+        re.compile(rf"(?<![A-Za-z0-9_$])({alternation})(?![A-Za-z0-9_$])", re.IGNORECASE)
+        if tables
+        else re.compile(r"(?!)")
+    )
     return _history_regex_cache
 
 
@@ -265,16 +279,22 @@ def _is_read(sql: str) -> bool:
 
 
 def _history_tables_in(sql: str) -> list[str]:
-    """The history tables a read statement names, sorted; empty for a write or no history table."""
-    if not _is_read(sql):
-        return []
-    return sorted(set(_history_regex().findall(sql)))
+    """The history tables a statement names, sorted; empty when it names none.
+
+    Any statement, whatever its leading keyword: on the read-only search connection a write
+    cannot succeed anyway, and a verb filter is one more thing a comment or a parenthesis can
+    sidestep. A Unicode-escaped identifier counts as naming one (see ``_UNICODE_IDENTIFIER``).
+    """
+    found = {name.lower() for name in _history_regex().findall(sql)}
+    if _UNICODE_IDENTIFIER.search(sql):
+        found.add(_ESCAPED_IDENTIFIER)
+    return sorted(found)
 
 
 def enforce_search_history_read(sql: str) -> None:
     """Refuse a history-table read on the search connection unless the caller holds ``grid.read_history``.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@e5ef81d2f38a/1c025d1a2665 (enforcement) — the check that binds
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@98e55ca7fd95/1c025d1a2665 (enforcement) — the check that binds
         the capability where Searches run, with no bypass and no context-less exemption.
 
     Called by the statement wrapper for every statement on ``search_readonly``. The bypass

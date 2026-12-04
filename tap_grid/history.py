@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextvars
 import datetime as dt
 import decimal
+import json
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -437,6 +438,11 @@ def _json_ready(value: Any) -> Any:
     return value
 
 
+def _differs(a: Any, b: Any) -> bool:
+    """Two JSON-ready values differ as JSON, not as Python: ``true`` and ``1`` are different values."""
+    return json.dumps(a, sort_keys=True) != json.dumps(b, sort_keys=True)
+
+
 def _own_fields(model_cls: type) -> list[Any]:
     """The type's own concrete fields, in field order: not the pk, the spine link or BaseModel's bookkeeping."""
     from tap_grid.models import BaseModel
@@ -489,7 +495,7 @@ def _subject(subject: Any) -> tuple[type, str]:
 def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
     """One node's or edge's versions, in the order TAP wrote them (req-grid-history-timeline).
 
-    TAP-IMPLEMENTS: req-grid-history-timeline@ad6516cb1b21/074541a9731c (derivation) — the single history-read path a
+    TAP-IMPLEMENTS: req-grid-history-timeline@ad6516cb1b21/9daa35b00328 (derivation) — the single history-read path a
         module Search calls and a later Gryphon construct would wrap.
 
     Args:
@@ -531,7 +537,7 @@ def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
     was_retired = False
     for position, row in enumerate(recorded, start=1):
         values = {name: row["values"][name] for name in names}
-        changed = names[:] if previous is None else [n for n in names if values[n] != previous[n]]
+        changed = names[:] if previous is None else [n for n in names if _differs(values[n], previous[n])]
         retired_now = row["spine_deleted_at"] is not None
         if row["history_type"] == _HISTORY_CREATE:
             change = CHANGE_CREATED

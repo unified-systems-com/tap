@@ -135,6 +135,17 @@ class TestTimeline:
         assert second.values["severity_score"] == 5 and second.values["is_open"] is True
         assert second.changed == ["severity_score", "is_open"]
 
+    @pytest.mark.spec("req-grid-history-timeline-2")
+    @pytest.mark.spec("req-grid-history-timeline-4")
+    def test_a_json_type_change_is_a_change(self) -> None:
+        """``1`` and ``true`` are equal in Python and different in JSON: the change is kept."""
+        entity_id = _create("typed", tags={"a": 1})
+        _patch(entity_id, tags={"a": True}, description="and something else")
+        first, second = timeline(entity_id).entries
+        assert (first.values["tags"], second.values["tags"]) == ({"a": 1}, {"a": True})
+        assert "tags" in second.changed
+        assert [e.version for e in timeline(entity_id, fields=["tags"]).entries] == [1, 2]
+
     @pytest.mark.spec("req-grid-history-timeline-3")
     def test_time_actor_batch_and_event_time(self) -> None:
         entity_id = _create("stamped")
@@ -355,6 +366,43 @@ class TestSearchConnection:
         assert Search.objects.using(SEARCH_READONLY).count() >= 0
         as_actor("sc-historian", caps.READ_CAPABILITY, caps.READ_HISTORY_CAPABILITY)
         assert Search.history.using(SEARCH_READONLY).count() >= 0
+
+    @pytest.mark.spec("req-grid-history-read-capability.sec-3")
+    @pytest.mark.spec("req-grid-history-read-capability.sec-7")
+    def test_every_spelling_of_a_history_table_is_caught(self, as_actor: Any) -> None:
+        """Unquoted, upper-case, schema-qualified, comment-led and Unicode-escaped spellings are refused.
+
+        The statements go through the search connection's wrapper with a stub executor, so nothing
+        reaches PostgreSQL: the wrapper either refuses the statement or hands it to ``execute``.
+        """
+        table = Edge.history.model._meta.db_table
+        spellings = [
+            f'SELECT 1 FROM "{table}"',
+            f"SELECT 1 FROM {table}",
+            f"select 1 from {table.upper()}",
+            f"SELECT 1 FROM public.{table}",
+            f"/* lead */ SELECT 1 FROM {table}",
+            f"(SELECT 1 FROM {table})",
+            f"TABLE {table}",
+            'SELECT 1 FROM U&"tap\\0068istorical"',
+        ]
+        context = {"connection": connections[SEARCH_READONLY]}
+        executed: list[str] = []
+
+        def execute(sql: str, *_: Any) -> None:
+            executed.append(sql)
+
+        as_actor("sp-reader", caps.READ_CAPABILITY)
+        for statement in spellings:
+            with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+                read_guard._read_sql_wrapper(execute, statement, None, False, context)
+        assert executed == []
+        # A longer identifier that merely contains the name is not the table.
+        read_guard._read_sql_wrapper(execute, f"SELECT 1 FROM {table}_archive", None, False, context)
+        as_actor("sp-historian", caps.READ_CAPABILITY, caps.READ_HISTORY_CAPABILITY)
+        for statement in spellings:
+            read_guard._read_sql_wrapper(execute, statement, None, False, context)
+        assert len(executed) == len(spellings) + 1
 
     @pytest.mark.spec("req-grid-history-read-capability.sec-4")
     def test_other_connections_keep_grid_read_alone(self, as_actor: Any) -> None:
