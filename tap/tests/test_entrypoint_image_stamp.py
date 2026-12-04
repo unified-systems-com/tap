@@ -392,6 +392,17 @@ def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty(tmp_pat
         finally:
             cache.chmod(0o755)
     assert state(tmp_path / "absent") == 2
+    # A listing that fails for a reason the mode bits do not show is the third state too: with a
+    # find that reports failure and prints nothing, the answer is never "empty".
+    refusing = tmp_path / "refusing"
+    refusing.mkdir()
+    (refusing / "find").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (refusing / "find").chmod(0o755)
+    refused = subprocess.run(
+        ["bash", "-c", 'PATH="$3:$PATH"; source "$1"; tap_cache_is_empty "$2"', "_", str(fn), str(cache), str(refusing)],
+        check=False,
+    )
+    assert refused.returncode == 2
     # The seed step asks this function, and stops the start on the third state.
     assert 'tap_cache_is_empty "${UV_CACHE_DIR}" || _tap_cache_state=$?' in text
     assert re.search(r'if \[\[ "\$\{_tap_cache_state\}" -eq 2 \]\]; then\n  emit_abort cache-clear [^\n]*\n  exit 1\n', text)

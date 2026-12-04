@@ -187,17 +187,14 @@ TAP_LEFT_BEHIND
 #   0 when the cache holds nothing, or only what a clear set aside (.tap-left-behind). That
 #   directory is not cache content: uv reads its own named buckets and nothing else at the
 #   cache's top level, so the seed may be copied in beside it. 1 when it holds anything else.
-#   2 when it cannot be listed, which is not the same as empty: entries are counted one by one
-#   and only after the directory is known to be readable.
+#   2 when it cannot be listed, which is not the same as empty. find does the listing because
+#   its exit code says whether the read worked: a shell pattern gives no matches both for an
+#   empty directory and for one it was refused, and mode bits do not show a refusal by label.
 tap_cache_is_empty() {
-  local dir="$1" entry
-  [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || return 2
-  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-    [[ -e "$entry" || -L "$entry" ]] || continue
-    [[ "$entry" == "$dir/.tap-left-behind" ]] && continue
-    return 1
-  done
-  return 0
+  local dir="$1" listing
+  [[ -d "$dir" ]] || return 2
+  listing="$(find "$dir" -mindepth 1 -maxdepth 1 ! -name '.tap-left-behind' 2>/dev/null)" || return 2
+  [[ -z "$listing" ]]
 }
 
 # Build temp directory inside the uv cache volume (Issue# 1626 - tap). A build backend may write
