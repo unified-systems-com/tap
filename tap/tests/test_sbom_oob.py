@@ -32,13 +32,17 @@ def _check(tmp_path: Path, dockerfile_text: str) -> list[str]:
 
 @pytest.mark.spec("req-cicd-sbom-12-1")
 def test_real_dockerfiles_reconcile_against_real_manifests() -> None:
-    """The live gate: every COPY --from site in BOTH shipped Dockerfiles is
+    """The live gate: every COPY --from site in EVERY shipped Dockerfile is
     declared in its supplemental manifest or explicitly sbom-allow annotated."""
     for dockerfile, supplemental in [
         (_REPO_ROOT / "Dockerfile", _REPO_ROOT / "docker" / "sbom-supplemental.json"),
         (
             _REPO_ROOT / "docker" / "postgres" / "Dockerfile",
             _REPO_ROOT / "docker" / "postgres" / "sbom-supplemental.json",
+        ),
+        (
+            _REPO_ROOT / "docker" / "nginx" / "Dockerfile",
+            _REPO_ROOT / "docker" / "nginx" / "sbom-supplemental.json",
         ),
     ]:
         problems = oob.check_dockerfile_sites(dockerfile, oob._gen.load_supplemental(supplemental))

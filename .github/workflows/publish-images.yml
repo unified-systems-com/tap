@@ -1,4 +1,4 @@
-# Publish the built tap-web / tap-db images to GHCR on every main push
+# Publish the built tap-web / tap-db / tap-nginx images to GHCR on every main push
 # (req-cicd-build-once-artifact — registry decision: GHCR for the public dev/CI
 # artifact; ECR Public remains the base-image mirror).
 #
@@ -82,8 +82,75 @@ env:
   TAG_LATEST: ${{ inputs.ref == '' }}
 
 jobs:
+  # Which images THIS commit builds, decided once from its own tree and read by every job below.
+  # tap-web and tap-db are required of every commit. tap-nginx (the TLS edge, req-tap-aws-tls-edge)
+  # is built only when the commit's tree contains docker/nginx/Dockerfile: a backfill of a commit
+  # from before the edge existed (workflow_dispatch `ref`, run by THIS workflow file against an
+  # older tree) would otherwise fail the tap-nginx build legs, and because every later job `needs`
+  # all build legs, that would stop tap-web and tap-db from publishing too (PR# 1637 - tap review).
+  # Nothing else is conditional: an image that is planned is built, attested and SBOM-gated exactly
+  # as before.
+  plan:
+    name: plan the images this commit builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+      build: ${{ steps.plan.outputs.build }}
+      sbom: ${{ steps.plan.outputs.sbom }}
+    steps:
+      - name: Validate backfill ref
+        if: inputs.ref != ''
+        run: |
+          if ! [[ "$BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::ref input must be a full 40-hex commit SHA (got: ${BUILD_SHA})"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false  # the plan reads the tree, nothing more
+      # The one table of what each image is built from. Emits three JSON values: the image list
+      # (manifest, attest-sbom, promote-latest, scan), the build legs (image x arch, with runner and
+      # Dockerfile) and the SBOM legs (with supplemental). No jq: plain string assembly over values
+      # this step writes itself, so tap/tests/test_tap_nginx_image.py runs the body as committed.
+      - name: Which images this tree builds
+        id: plan
+        run: |
+          set -euo pipefail
+          images=""; build=""; sbom=""
+          # image dockerfile supplemental rule
+          while read -r image dockerfile supplemental rule; do
+            if [ ! -f "$dockerfile" ]; then
+              if [ "$rule" = required ]; then
+                echo "::error::${image}: ${dockerfile} is missing from this tree"
+                exit 1
+              fi
+              echo "::notice::${image} is not built for this commit: its tree has no ${dockerfile} (it predates the image)"
+              continue
+            fi
+            images="${images:+$images,}\"${image}\""
+            sbom="${sbom:+$sbom,}{\"image\":\"${image}\",\"supplemental\":\"${supplemental}\",\"dockerfile\":\"${dockerfile}\"}"
+            for leg in amd64:ubuntu-latest arm64:ubuntu-24.04-arm; do
+              build="${build:+$build,}{\"image\":\"${image}\",\"arch\":\"${leg%%:*}\",\"runner\":\"${leg#*:}\",\"dockerfile\":\"${dockerfile}\"}"
+            done
+          done <<'TABLE'
+          tap-web Dockerfile docker/sbom-supplemental.json required
+          tap-db docker/postgres/Dockerfile docker/postgres/sbom-supplemental.json required
+          tap-nginx docker/nginx/Dockerfile docker/nginx/sbom-supplemental.json if-present
+          TABLE
+          {
+            echo "images=[${images}]"
+            echo "build=[${build}]"
+            echo "sbom=[${sbom}]"
+          } >> "$GITHUB_OUTPUT"
+          echo "images: [${images}]"
+
   build:
     name: build ${{ matrix.image }} (${{ matrix.arch }})
+    needs: plan
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -91,18 +158,9 @@ jobs:
       packages: write
     strategy:
       fail-fast: false
+      # From the plan: one leg per planned image per arch, each with its runner and Dockerfile.
       matrix:
-        image: [tap-web, tap-db]
-        arch: [amd64, arm64]
-        include:
-          - image: tap-web
-            dockerfile: Dockerfile
-          - image: tap-db
-            dockerfile: docker/postgres/Dockerfile
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ fromJSON(needs.plan.outputs.build) }}
     steps:
       - name: Validate backfill ref
         if: inputs.ref != ''
@@ -163,7 +221,7 @@ jobs:
 
   manifest:
     name: manifest + attest ${{ matrix.image }}
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -173,7 +231,7 @@ jobs:
       attestations: write
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
     # No checkout: this job reads no repo files. The SBOM lane (which does) moved to the
     # read-only `sbom` job and the first-party-only `attest-sbom` job below (tap#507).
     steps:
@@ -251,24 +309,17 @@ jobs:
   # ---------------------------------------------------------------------------
   sbom:
     name: sbom ${{ matrix.image }}
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
     strategy:
+      # From the plan. The supplemental declares identity and rationale; the Dockerfile declares
+      # version and digest, and generate.py joins them (req-cicd-sbom-3-4, tap#225). Both travel
+      # together or a copied-image component has no version at all.
       matrix:
-        image: [tap-web, tap-db]
-        include:
-          # The supplemental declares identity and rationale; the Dockerfile declares
-          # version and digest, and generate.py joins them (req-cicd-sbom-3-4, tap#225).
-          # Both travel together or a copied-image component has no version at all.
-          - image: tap-web
-            supplemental: docker/sbom-supplemental.json
-            dockerfile: Dockerfile
-          - image: tap-db
-            supplemental: docker/postgres/sbom-supplemental.json
-            dockerfile: docker/postgres/Dockerfile
+        include: ${{ fromJSON(needs.plan.outputs.sbom) }}
     steps:
       # Tree needed for the SBOM lane (scripts/sbom + supplemental manifests + schemas).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -294,7 +345,7 @@ jobs:
       # restated a version the lock owns (it had drifted to 4.23.0 vs 4.26.0) and
       # verified no bytes (tap#507, SonarCloud S8541). No Actions cache: this lane
       # feeds a signing job, so it restores nothing another run wrote.
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
       - name: Sync the SBOM tooling's locked dependency group
@@ -349,7 +400,7 @@ jobs:
     name: attest sbom ${{ matrix.image }}
     # manifest: the per-arch digests are verified as the tagged index's exact children.
     # sbom: every gate passed. Either failing means nothing below is signed.
-    needs: [manifest, sbom]
+    needs: [plan, manifest, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -358,7 +409,7 @@ jobs:
       packages: write   # push-to-registry: the attestation is stored beside the image
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
     # First-party steps only (actions/*): no checkout, no third-party action, so the
     # signing token is never reachable by code outside GitHub's own namespace.
     steps:
@@ -460,7 +511,7 @@ jobs:
   # cannot see `env`).
   promote-latest:
     name: promote latest ${{ matrix.image }}
-    needs: [manifest, attest-sbom]
+    needs: [plan, manifest, attest-sbom]
     if: ${{ inputs.ref == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -469,7 +520,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
     # First-party steps only: `docker login` in a run step instead of the third-party
     # login action, so nothing outside GitHub's namespace shares this job's
     # packages:write (req-cicd-runner-least-privilege-3).
@@ -512,7 +563,7 @@ jobs:
   # :latest, which a backfill run does not move.
   scan:
     name: trivy scan ${{ matrix.image }}
-    needs: manifest
+    needs: [plan, manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -521,7 +572,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db]
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7   # for .trivyignore
         with:

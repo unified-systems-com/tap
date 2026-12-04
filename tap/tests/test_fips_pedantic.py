@@ -2,7 +2,7 @@
 
 From the 3.5 line on, the module enforces the per-check switches `fipsinstall` writes, and a
 plain `fipsinstall` writes them all off: on the 3.5.8 spike, SHA-1 signatures the 3.0.22 module
-refused were ALLOWED until `-pedantic` was added. These tests pin the flag in both images and
+refused were ALLOWED until `-pedantic` was added. These tests pin the flag in every image and
 prove the effect where it matters, in a process running in FIPS mode.
 
 The signing probe runs in a fresh subprocess on purpose. A correctly refused fetch leaves the
@@ -30,7 +30,11 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOCKERFILES = (REPO_ROOT / "Dockerfile", REPO_ROOT / "docker" / "postgres" / "Dockerfile")
+DOCKERFILES = (
+    REPO_ROOT / "Dockerfile",
+    REPO_ROOT / "docker" / "postgres" / "Dockerfile",
+    REPO_ROOT / "docker" / "nginx" / "Dockerfile",
+)
 
 # Exit codes: 0 = refused (as required), 1 = SHA-1 signing ALLOWED, 3 = positive control failed.
 PROBE = """

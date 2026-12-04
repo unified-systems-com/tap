@@ -41,8 +41,10 @@
 # WHICH IMAGES, declared by the caller (`images`): both, for a stack to boot; one, for a scan that
 # runs per image (trivy-nightly, publish-images `scan`, publish-release-tags `release-cve-scan`,
 # tap#1424). A scanner then reads the `image@digest` this action verified and pulled, never a tag.
+# `tap-nginx` (the edge, req-tap-aws-tls-edge) is accepted only alone: no stack boots it here, and
+# only the per-image scans pull it.
 name: ci-release-images
-description: "Resolve the supported tap release (or main's published tip, or a named main commit) and pull its tap-web and/or tap-db images by verified digest."
+description: "Resolve the supported tap release (or main's published tip, or a named main commit) and pull its tap-web and/or tap-db images (or, alone, tap-nginx) by verified digest."
 
 inputs:
   from:
@@ -53,7 +55,7 @@ inputs:
     required: false
     default: ""
   images:
-    description: "'tap-web tap-db', 'tap-web' or 'tap-db': which to verify and pull. Required: the caller declares which."
+    description: "'tap-web tap-db', 'tap-web', 'tap-db' or 'tap-nginx': which to verify and pull. Required: the caller declares which."
     required: true
   github-token:
     description: "Any token: the releases, the packages and their attestations are public; gh only needs one to start."
@@ -91,8 +93,8 @@ runs:
       run: |
         set -uo pipefail
         case "$IMAGES" in
-          "tap-web tap-db"|tap-web|tap-db) ;;
-          *) echo "::error::ci-release-images: images must be 'tap-web tap-db', 'tap-web' or 'tap-db', got '$IMAGES'"; exit 1 ;;
+          "tap-web tap-db"|tap-web|tap-db|tap-nginx) ;;
+          *) echo "::error::ci-release-images: images must be 'tap-web tap-db', 'tap-web', 'tap-db' or 'tap-nginx', got '$IMAGES'"; exit 1 ;;
         esac
         if [ "$FROM" = commit ] && ! printf '%s' "$COMMIT_IN" | grep -Eqx '[0-9a-f]{40}'; then
           echo "::error::ci-release-images: from: commit needs a full 40-hex commit SHA, got '$COMMIT_IN'"
@@ -180,7 +182,7 @@ runs:
       run: |
         set -uo pipefail
         pulled=""
-        # IMAGES was checked against the three allowed values in the resolve step.
+        # IMAGES was checked against the four allowed values in the resolve step.
         for name in $IMAGES; do
           image="ghcr.io/unified-systems-com/$name"
           ref="$image:${TAG#v}"

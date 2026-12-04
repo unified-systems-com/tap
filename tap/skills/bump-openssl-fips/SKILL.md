@@ -134,9 +134,9 @@ A bump that lands in some files and not others is the failure this skill exists 
 | `docker/build-openssl-fips.sh` | `OSSL_VERSION`, `OSSL_SHA256`, `OSSL_SIGNING_PRIMARY` if the signer changed, and `OSSL_CMVP_VALIDATED` if the target is certified |
 | `docker/openssl-release-keys.asc` | replace **only if** the signer changed — and update its provenance header (retrieval command, date, keyserver) |
 | `docker/sbom-supplemental.json` | `version`, `source`, `purl` (twice — coordinate **and** the encoded `download_url`), `cpe` |
-| `docker/postgres/sbom-supplemental.json` | the same fields — **both images build the same provider** |
+| `docker/postgres/sbom-supplemental.json`, `docker/nginx/sbom-supplemental.json` | the same fields — **all three images build the same provider** |
 | `README.md` | the derived status clause (`tap.fips_pins.Pins.status_clause()`, verbatim — the guard checks it) |
-| `specs/spec-fips.md`, `specs/spec-cicd-hardening.md`, `Dockerfile`, `docker/postgres/Dockerfile` | any prose naming the version or a certificate (the guard covers the Dockerfiles, README and supplementals) |
+| `specs/spec-fips.md`, `specs/spec-cicd-hardening.md`, `Dockerfile`, `docker/postgres/Dockerfile`, `docker/nginx/Dockerfile` | any prose naming the version or a certificate (the guard covers the Dockerfiles, README and supplementals) |
 | `docs/misc/doc-fips-assessment-record.md` | the decision entry naming the CVE triage and the decider (D17 pattern) |
 
 `grep -rn "<old-version>" docker/ specs/ README.md` before committing, then `scripts/dc exec web uv run pytest tap/tests/test_fips_pins.py tap/tests/test_guards.py -k fips` — the guard is the list of what is still stale. Prose mentions are commentary; the pins and
