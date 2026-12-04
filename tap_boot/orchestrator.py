@@ -1056,19 +1056,31 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
 def _configuration_problems(profile: BootProfile) -> list[str]:
     """Every problem with the profile's enabled configurations, checked offline (req-tap-cares-runconfig-boot-1).
 
-    The component must be a registered, configurable collector or emitter of the type the entry
-    names; the settings must pass its CONFIG_SCHEMA; and a named secret must be loaded, of a kind
-    both the profile declares and the component accepts. Each problem names the entry and field.
+    The component must be a registered, configurable collector, emitter or action of the type the
+    entry names (req-tap-cares-runconfig-action); the settings must pass its CONFIG_SCHEMA; and a
+    named secret must be loaded, of a kind both the profile declares and the component accepts. Each
+    problem names the entry and field.
     """
     from tap_cares.exceptions import SecretError
-    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration, validation_errors
     from tap_cares.secrets import SecretRef, resolve_secret
 
     declared_kinds = {entry.ref: entry.kind for entry in profile.required_secrets}
     problems: list[str] = []
     for entry in profile.enabled_configurations:
-        registry = collector_registry if entry.component_type == "collector" else emitter_registry
+        registry: Any
+        if entry.component_type == "collector":
+            registry = collector_registry
+        elif entry.component_type == "emitter":
+            registry = emitter_registry
+        elif entry.component_type == "action":
+            registry = action_registry
+        else:
+            raise BootError(
+                f"{entry.label}: component type {entry.component_type!r} is not collector, emitter or action "
+                "(req-tap-cares-runconfig-boot-1)"
+            )
         if entry.component not in registry.keys():
             problems.append(
                 f"{entry.label}: no {entry.component_type} is registered as {entry.component!r} "

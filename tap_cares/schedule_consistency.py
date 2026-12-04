@@ -4,7 +4,9 @@
 check holds the same rule for the generic paths (the CRUD API, GRIFT): creating a schedule, writing
 its `SCHEDULED_TARGET` edge (a retarget included), or changing its `cron_expression` or
 `max_active_runs` needs `cares.manage_schedules`; changing `enabled` needs `cares.toggle_schedules`.
-No new capability gates collector schedules (owner ruling 2026-11-25). A schedule whose target
+No new capability gates collector schedules (owner ruling 2026-11-25), and an action's schedule is
+gated exactly as a collector's is (req-tap-cares-action-capabilities-2): `cares.schedule_emitters`
+is neither needed nor sufficient for it. A schedule whose target
 configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's
 target type) needs `cares.schedule_emitters` for all of those writes, enabling included
 (req-tap-cares-v0-emitter-22): an emitter's schedule decides when data leaves the box. A plugin's own seed
@@ -40,7 +42,7 @@ def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
     if not schedule_ids:
         return []
     if seeding_plugin() is not None:
-        # A plugin seed may schedule a collector; it never schedules an emitter, so an install never
+        # A plugin seed may schedule a collector or an action; it never schedules an emitter, so an install never
         # schedules a send (req-tap-cares-runconfig-seed-guard-1, req-tap-cares-v0-emitter-4; PR# 1401 - tap
         # review). An emitter schedule is an operator write under cares.schedule_emitters.
         return [
@@ -136,6 +138,8 @@ def schedule_capability(target: Any, collector_capability: str) -> str:
     """The capability a schedule write needs: `cares.schedule_emitters` for an emitter's configuration.
 
     `target` is a run configuration's id, or a `Schedule` (judged by the configuration it targets).
+    Only an emitter's configuration takes the emitter gate; a collector's and an action's take
+    `collector_capability` (req-tap-cares-action-capabilities-2).
     """
     from tap_cares.models import Schedule
 

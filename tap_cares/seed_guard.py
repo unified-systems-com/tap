@@ -4,18 +4,23 @@ One check, two callers: the `schedule-grift-targets` guard at authoring time, ov
 plugin's bundles, and boot preflight, over the plugins a profile seeds, before any grid write.
 
 - seed-guard-5: every seeded `CONFIGURES` edge names its component by natural key
-  (`to_key` `{"entity_type": "collector", "key": {"collector_registry": ...}}`, or
-  `{"entity_type": "emitter", "key": {"emitter_registry": ...}}`), and that key is a registered
-  collector or emitter.
+  (`to_key` `{"entity_type": "collector", "key": {"collector_registry": ...}}`,
+  `{"entity_type": "emitter", "key": {"emitter_registry": ...}}`, or
+  `{"entity_type": "action", "key": {"action_registry": ...}}`), and that key is a registered
+  collector, emitter or action. An edge naming its component by entity id is refused
+  (req-tap-cares-action-node-3 for an action, whose id is assigned and differs on every grid).
 - Seeding never arms (req-tap-cares-runconfig-emitter-arming-3): a seeded configuration that
   carries an arming field is refused.
-- seed-guard-2: a `NOT_CONFIGURABLE` collector has exactly one seeded `not_configurable`
-  configuration; a configurable collector has none (its configurations are an operator's).
+- seed-guard-2: a `NOT_CONFIGURABLE` collector, emitter or action has exactly one seeded
+  `not_configurable` configuration; a configurable one has none (its configurations are an
+  operator's). req-tap-cares-runconfig-action-4 states it for an action.
 - seed-guard-1: every bundle `SCHEDULED_TARGET` resolves to a seeded run configuration (or a boot
-  profile entry's id, passed in) that configures a registered collector or emitter.
+  profile entry's id, passed in) that configures a registered collector or action
+  (req-tap-cares-action-schedule-3). A bundle schedule on an emitter's configuration is refused:
+  that refusal is the emitter's alone and does not extend to an action's.
 
 A component whose class declares neither choice is not judged here: refusing undeclared classes is
-registration's rule (req-tap-cares-runconfig-schema-4), switched on in the release PR. A collector
+registration's rule (req-tap-cares-runconfig-schema-4), switched on in the release PR. A component
 registered by no installed plugin is not judged either.
 """
 
@@ -37,7 +42,8 @@ ARMING_FIELDS = (
     "armed_version",
     "armed_secret_ref",
 )
-_REGISTRY_FIELD = {"collector": "collector_registry", "emitter": "emitter_registry"}
+# The natural-key field a seeded CONFIGURES edge names its component by, per component kind.
+_REGISTRY_FIELD = {"collector": "collector_registry", "emitter": "emitter_registry", "action": "action_registry"}
 
 
 @dataclass
@@ -127,12 +133,14 @@ def seed_problems(
     from django.core.exceptions import ImproperlyConfigured
 
     from tap_cares.exceptions import TapCaresError
-    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
     plugins = list(plugins)
     keys = (
-        set(registered) if registered is not None else set(collector_registry.keys()) | set(emitter_registry.keys())
+        set(registered)
+        if registered is not None
+        else set(collector_registry.keys()) | set(emitter_registry.keys()) | set(action_registry.keys())
     )
     slugs = {c.manifest.slug for c in plugins if getattr(c, "manifest", None) is not None}
     # Judged for seeds (-2): only the components these plugins register. A profile that seeds one
@@ -146,7 +154,7 @@ def seed_problems(
             "arms, an operator arms with arm_emitter (req-tap-cares-runconfig-emitter-arming-3)"
         )
 
-    seeded_for: dict[str, list[str]] = {}  # registry key -> config ids its seeds configure
+    seeded_for: dict[tuple[str, str], list[str]] = {}  # (kind, registry key) -> config ids its seeds configure
     emitter_configs: set[str] = set()  # seeded configurations that CONFIGURE an emitter
     target_of: dict[str, str] = {}
     for config_id, endpoint, where in picture.configures:
@@ -157,9 +165,10 @@ def seed_problems(
         if not key:
             problems.append(
                 f"{where}: a seeded CONFIGURES edge names its component by {endpoint!r}; it must name it by natural "
-                'key, {"entity_type": "collector", "key": {"collector_registry": "<scope>:<key>"}} or '
-                '{"entity_type": "emitter", "key": {"emitter_registry": "<scope>:<key>"}} '
-                "(req-tap-cares-runconfig-seed-guard-5)"
+                'key, {"entity_type": "collector", "key": {"collector_registry": "<scope>:<key>"}}, '
+                '{"entity_type": "emitter", "key": {"emitter_registry": "<scope>:<key>"}} or '
+                '{"entity_type": "action", "key": {"action_registry": "<scope>:<key>"}} '
+                "(req-tap-cares-runconfig-seed-guard-5, req-tap-cares-action-node-3)"
             )
             continue
         if key not in keys:
@@ -168,32 +177,41 @@ def seed_problems(
                 "(req-tap-cares-runconfig-seed-guard-5)"
             )
             continue
-        seeded_for.setdefault(key, []).append(config_id)
+        seeded_for.setdefault((str(kind), key), []).append(config_id)
         target_of[config_id] = key
         if kind == "emitter":
             emitter_configs.add(config_id)
 
+    # Each kind is judged from its own registry and the seeds that name that kind: a key is never
+    # read from another kind's registry. A key no registry in this process holds (one passed in
+    # `registered`) has no declaration to read and is not judged.
     for key in sorted(owned):
-        try:
-            registry = emitter_registry if key in emitter_registry.keys() else collector_registry
-            declaration = check_declaration(registry.get(key))
-        except (ImproperlyConfigured, LookupError, TapCaresError):
-            continue  # undeclared or unreadable: registration's rule, enforced in the release PR
-        seeded = seeded_for.get(key, [])
-        if declaration.configurable and seeded:
-            problems.append(
-                f"{key} is configurable, and plugin bundles seed {len(seeded)} configuration(s) for it "
-                f"({', '.join(seeded)}); a configurable component's configurations are an operator's "
-                "(req-tap-cares-runconfig-seed-guard-2)"
-            )
-        if not declaration.configurable:
-            fixed = [c for c in seeded if picture.configurations.get(c, ("", ""))[0] == "not_configurable"]
-            if len(fixed) != 1 or len(seeded) != 1:
+        for kind, registry in (
+            ("collector", collector_registry),
+            ("emitter", emitter_registry),
+            ("action", action_registry),
+        ):
+            if key not in registry.keys():
+                continue
+            try:
+                declaration = check_declaration(registry.get(key))
+            except (ImproperlyConfigured, LookupError, TapCaresError):
+                continue  # undeclared or unreadable: registration's rule, enforced in the release PR
+            seeded = seeded_for.get((kind, key), [])
+            if declaration.configurable and seeded:
                 problems.append(
-                    f"{key} is NOT_CONFIGURABLE and its plugin must seed exactly one not_configurable "
-                    f"configuration for it; the bundles seed {len(seeded)} ({', '.join(seeded) or 'none'}) "
+                    f"{key} is configurable, and plugin bundles seed {len(seeded)} configuration(s) for it "
+                    f"({', '.join(seeded)}); a configurable component's configurations are an operator's "
                     "(req-tap-cares-runconfig-seed-guard-2)"
                 )
+            if not declaration.configurable:
+                fixed = [c for c in seeded if picture.configurations.get(c, ("", ""))[0] == "not_configurable"]
+                if len(fixed) != 1 or len(seeded) != 1:
+                    problems.append(
+                        f"{key} is NOT_CONFIGURABLE and its plugin must seed exactly one not_configurable "
+                        f"configuration for it; the bundles seed {len(seeded)} ({', '.join(seeded) or 'none'}) "
+                        "(req-tap-cares-runconfig-seed-guard-2)"
+                    )
 
     known = set(picture.configurations) | {str(c) for c in profile_configurations}
     for target, where in picture.schedule_targets:
@@ -210,6 +228,6 @@ def seed_problems(
         elif target in picture.configurations and target not in target_of:
             problems.append(
                 f"{where}: SCHEDULED_TARGET {target} is a seeded configuration with no CONFIGURES edge to a "
-                "registered collector (req-tap-cares-runconfig-seed-guard-1)"
+                "registered collector or action (req-tap-cares-runconfig-seed-guard-1)"
             )
     return problems

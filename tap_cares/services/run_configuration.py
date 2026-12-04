@@ -23,7 +23,7 @@ import uuid
 from typing import Any, cast
 
 from tap_auth.enforcement import requires_capability
-from tap_cares.models import Collector, Emitter, RunConfiguration
+from tap_cares.models import Action, Collector, Emitter, RunConfiguration
 from tap_grid.caller_context import CallerContext
 from tap_grid.service_types import WriteOperation
 
@@ -39,16 +39,25 @@ class RunConfigurationRefused(Exception):
         super().__init__("; ".join(f"{f}: {m}" if f else m for f, m in errors) or "refused")
 
 
-def _component(registry_key: str) -> Collector | Emitter:
-    """The collector or emitter registered as `registry_key`."""
+def _component(registry_key: str) -> Collector | Emitter | Action:
+    """The collector, emitter or action registered as `registry_key` (req-tap-cares-runconfig-action).
+
+    Each kind is looked up by its own registry field, in that order; a key no kind holds is refused.
+    """
     component = cast(
-        "Collector | Emitter | None",
+        "Collector | Emitter | Action | None",
         Collector.objects.filter(collector_registry=registry_key).first()
-        or Emitter.objects.filter(emitter_registry=registry_key).first(),
+        or Emitter.objects.filter(emitter_registry=registry_key).first()
+        or Action.objects.filter(action_registry=registry_key).first(),
     )
     if component is None:
         raise RunConfigurationRefused(
-            [("component", f"no collector or emitter is registered as {registry_key!r}; name it by its registry key")]
+            [
+                (
+                    "component",
+                    f"no collector, emitter or action is registered as {registry_key!r}; name it by its registry key",
+                )
+            ]
         )
     return component
 

@@ -339,7 +339,8 @@ def _create_schedule(
 def _schedule_gate(caller_context: CallerContext | None, target: Any, collector_capability: str, operation: str) -> Any:
     """Authorize the caller for this schedule write, and scope the body to that decision, as
     `@requires_capability` does: `cares.schedule_emitters` when the target configuration configures
-    an emitter, otherwise `collector_capability` (req-tap-cares-v0-emitter-22)."""
+    an emitter, otherwise `collector_capability`, which gates a collector's schedule and an action's
+    alike (req-tap-cares-v0-emitter-22, req-tap-cares-action-capabilities-2)."""
     from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
     from tap_auth.capabilities import READ_CAPABILITY
     from tap_auth.enforcement import _resolve_caller_context

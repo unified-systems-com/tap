@@ -138,8 +138,8 @@ class FireCollectorStep:
 class ProfileConfiguration:
     """One entry of the profile's `configurations` section (req-tap-cares-runconfig-boot).
 
-    A run configuration of a configurable collector or emitter, applied by `entity_id` at every
-    boot. `component_type` is "collector" or "emitter", `component` its registry key.
+    A run configuration of a configurable collector, emitter or action, applied by `entity_id` at
+    every boot. `component_type` is "collector", "emitter" or "action", `component` its registry key.
     """
 
     entity_id: str
@@ -260,6 +260,25 @@ def load_profile(profile_id: str) -> BootProfile:
     return _parse(profile_id, data)
 
 
+_COMPONENT_KEYS = ("collector", "emitter", "action")
+
+
+def _component_key(profile_id: str, entry: dict[str, Any]) -> str:
+    """Which of `collector`, `emitter` or `action` a configurations entry names its component with.
+
+    The schema requires exactly one (req-tap-cares-runconfig-boot, req-tap-cares-runconfig-action); an
+    entry that reaches here with none or several is refused, never read as one of the kinds.
+    """
+    named = [key for key in _COMPONENT_KEYS if key in entry]
+    if len(named) != 1:
+        raise BootProfileError(
+            f"Boot profile '{profile_id}': configurations entry {entry.get('entity_id')!r} names its component "
+            f"with {', '.join(named) or 'none'} of collector, emitter, action; it names exactly one "
+            "(req-tap-cares-runconfig-boot)."
+        )
+    return named[0]
+
+
 def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
     population = data.get("population") or {}
     steps: list[PopulationStep] = []
@@ -300,8 +319,8 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
         configurations=tuple(
             ProfileConfiguration(
                 entity_id=e["entity_id"],
-                component_type="collector" if "collector" in e else "emitter",
-                component=e["collector"] if "collector" in e else e["emitter"],
+                component_type=_component_key(profile_id, e),
+                component=e[_component_key(profile_id, e)],
                 name=e["name"],
                 settings=dict(e["settings"]),
                 enabled=e["enabled"],

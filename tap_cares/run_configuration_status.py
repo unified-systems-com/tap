@@ -41,6 +41,8 @@ from django.db.models import Count, F, IntegerField, OuterRef, Q, QuerySet, Subq
 from django.db.models.functions import Coalesce
 
 from tap_cares.models import (
+    ActionJob,
+    ActionRunMode,
     CollectionJob,
     CollectionJobRunMode,
     EmissionJob,
@@ -53,6 +55,7 @@ from tap_cares.runs import RunConclusion, RunStatus
 
 COLLECTOR = "collector"
 EMITTER = "emitter"
+ACTION = "action"
 
 # A success is a run that finished its code and concluded `complete`; a run that concluded `partial`
 # or `failed`, or closed `failed` or `abandoned`, is not one, and counts toward the streak
@@ -66,6 +69,7 @@ _NOT_SUCCESS = Q(status__in=(RunStatus.FAILED.value, RunStatus.ABANDONED.value))
 _KINDS: dict[str, tuple[type[Any], Q, Q, str]] = {
     COLLECTOR: (CollectionJob, _SUCCESS, _NOT_SUCCESS, CollectionJobRunMode.SELF_TEST_ONLY.value),
     EMITTER: (EmissionJob, _SUCCESS, _NOT_SUCCESS, EmissionRunMode.SELF_TEST_ONLY.value),
+    ACTION: (ActionJob, _SUCCESS, _NOT_SUCCESS, ActionRunMode.SELF_TEST_ONLY.value),
 }
 
 
@@ -229,12 +233,19 @@ def run_status_of(
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
-    out; its state (`judge_state`) says why.
+    out; its state (`judge_state`) says why. One whose edge ends at a type that is no component kind
+    is refused: it is never read as another kind's.
     """
     config_ids = _ids(configurations)
     kinds = _kinds_of(config_ids)
+    unknown = sorted({kind for kind in kinds.values() if kind not in (COLLECTOR, EMITTER, ACTION)})
+    if unknown:
+        raise ValueError(
+            f"a run configuration CONFIGURES a {', '.join(unknown)}, which is not a collector, an emitter or "
+            "an action; its run status cannot be read"
+        )
     out: dict[uuid.UUID, RunStatusSummary] = {}
-    for kind in (COLLECTOR, EMITTER):
+    for kind in (COLLECTOR, EMITTER, ACTION):
         wanted = [i for i in config_ids if kinds.get(i) == kind]
         if wanted:
             out.update(_status_for_kind(kind, wanted))
@@ -244,15 +255,25 @@ def run_status_of(
 def runs_of(configuration: RunConfiguration) -> QuerySet[Any]:
     """Every job of `configuration`, newest first, refusals included (req-tap-cares-runconfig-web-1).
 
-    A `CollectionJob` or `EmissionJob` queryset by the component's kind. Each row's
+    A `CollectionJob`, `EmissionJob` or `ActionJob` queryset by the component's kind. Each row's
     `run_configuration_history_id` and `run_configuration_version` are the revision the run used;
     both are null on a start refused at a limit, which never bound one. Unpaged: the caller pages.
     """
     kind = _kinds_of([configuration.entity_id]).get(configuration.entity_id)
     if kind is None:
-        # A configuration whose edge is gone may still have jobs of either kind: read both models'.
-        kind = (
-            EMITTER if EmissionJob.objects.filter(run_configuration_id=configuration.entity_id).exists() else COLLECTOR
+        # A configuration whose edge is gone may still have jobs of any kind: the kind is the one
+        # whose job model holds a job of it. With no job anywhere there is no kind to tell and
+        # nothing to list, so the answer is an empty set (of collection jobs, the first model read).
+        for candidate in (COLLECTOR, EMITTER, ACTION):
+            if _KINDS[candidate][0].objects.filter(run_configuration_id=configuration.entity_id).exists():
+                kind = candidate
+                break
+        else:
+            return cast("QuerySet[Any]", CollectionJob.objects.none())
+    if kind not in _KINDS:
+        raise ValueError(
+            f"run configuration {configuration.entity_id} CONFIGURES a {kind}, which is not a collector, an "
+            "emitter or an action; its runs cannot be listed"
         )
     model = _KINDS[kind][0]
     return cast(
@@ -296,7 +317,7 @@ def state_of(configuration: RunConfiguration) -> ConfigurationState:
     settings = stored
     current: int | None = None
     if component is None:
-        problems.append(("", "it configures no single live collector or emitter"))
+        problems.append(("", "it configures no single live collector, emitter or action"))
     elif declaration is None:
         problems.append(("", component.problem))
     else:
@@ -365,30 +386,57 @@ def blocker_of(configuration: RunConfiguration) -> AdmissionRefusal | None:
 
     Advisory and lock-free: the same judgement `run_collection` and `run_emission` make under their
     admission locks (`tap_cares.run_record.judge_admission`), read as the rows stand.
+
+    An action has no admission yet (`run_action` is not built), so nothing can start one and no
+    `ActionJob` can occupy a slot. While that holds the answer for an action is None, read from the
+    `ActionJob` rows themselves; the moment a running `ActionJob` of the action exists, this refuses
+    to judge rather than apply a collector's or an emitter's rule to it.
     """
-    from tap_cares.models import Collector, Emitter
+    from tap_cares.models import Action, Collector, Emitter
     from tap_cares.run_configuration_consistency import component_of
-    from tap_cares.run_record import RunConfigurationSelectionError, judge_admission
+    from tap_cares.run_record import (
+        RunConfigurationSelectionError,
+        configurations_of,
+        judge_admission,
+        occupying_statuses,
+    )
 
     component = component_of(configuration)
     if component is None:
         raise RunConfigurationSelectionError(
-            f"run configuration {configuration.entity_id} configures no single live collector or emitter"
+            f"run configuration {configuration.entity_id} configures no single live collector, emitter or action"
         )
-    model = Emitter if component.entity_type == EMITTER else Collector
-    row = model.objects.get(entity_id=component.entity_id)
-    return judge_admission(row, configuration)
+    if component.entity_type == COLLECTOR:
+        return judge_admission(Collector.objects.get(entity_id=component.entity_id), configuration)
+    if component.entity_type == EMITTER:
+        return judge_admission(Emitter.objects.get(entity_id=component.entity_id), configuration)
+    if component.entity_type == ACTION:
+        action = Action.objects.get(entity_id=component.entity_id)
+        siblings = [c.entity_id for c in configurations_of(action)]
+        occupied = ActionJob.objects.filter(
+            run_configuration_id__in=siblings, status__in=occupying_statuses()
+        ).exists()
+        if occupied:
+            raise NotImplementedError(
+                f"{component.registry_key} has a running ActionJob, and admission for actions is not built; "
+                "whether a start would be refused cannot be judged here (req-tap-cares-runconfig-action)"
+            )
+        return None
+    raise ValueError(
+        f"run configuration {configuration.entity_id} CONFIGURES a {component.entity_type}, which is not a "
+        "collector, an emitter or an action"
+    )
 
 
 def resolve_schedule_target(schedule: Any) -> tuple[RunConfiguration | None, Any, str]:
-    """The run configuration a schedule targets and the collector or emitter it configures, or why not.
+    """The run configuration a schedule targets and the collector, emitter or action it configures, or why not.
 
     `(configuration, component, "")` when the schedule resolves; otherwise `(configuration or None,
     None, problem)`, the problem naming what is wrong. v0 requires exactly one SCHEDULED_TARGET edge
     (req-tap-cares-scheduler-edges-2); a removed or non-configuration target is never retargeted
     (req-tap-cares-runconfig-mode-switch-3). The scheduler raises the problem; a page shows it.
     """
-    from tap_cares.models import Collector, Emitter
+    from tap_cares.models import Action, Collector, Emitter
     from tap_cares.run_configuration_consistency import component_of
     from tap_grid.models import Edge
 
@@ -427,13 +475,22 @@ def resolve_schedule_target(schedule: Any) -> tuple[RunConfiguration | None, Any
     component = component_of(config)
     found: Any = None
     if component is not None:
-        model = Emitter if component.entity_type == EMITTER else Collector
-        found = model.objects.filter(entity_id=component.entity_id).first()
+        if component.entity_type == COLLECTOR:
+            found = Collector.objects.filter(entity_id=component.entity_id).first()
+        elif component.entity_type == EMITTER:
+            found = Emitter.objects.filter(entity_id=component.entity_id).first()
+        elif component.entity_type == ACTION:
+            found = Action.objects.filter(entity_id=component.entity_id).first()
+        else:
+            raise ValueError(
+                f"Schedule {schedule.entity_id}'s run configuration {target} CONFIGURES a {component.entity_type}, "
+                "which is not a collector, an emitter or an action"
+            )
     if found is None:
         return (
             config,
             None,
-            f"Schedule {schedule.entity_id}'s run configuration {target} configures no collector or emitter "
+            f"Schedule {schedule.entity_id}'s run configuration {target} configures no collector, emitter or action "
             "(req-tap-cares-runconfig-mode-switch-3)",
         )
     return config, found, ""
@@ -462,12 +519,22 @@ def active_runs_of(schedule: Any) -> int:
     """How many runs this schedule triggered still occupy a slot (req-tap-cares-scheduler-concurrency-2).
 
     Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or -TRIGGERED_EMISSION->
-    EmissionJob) and counts the runs that occupy capacity by the same occupancy predicates admission
-    reads (req-tap-cares-runconfig-concurrency-6): a non-terminal collection job, and a running
-    emission or one abandoned for its deadline whose task still runs (req-tap-cares-run-mopup-4).
-    The scheduler's overlap check and the pages both read this one count.
+    EmissionJob, or -TRIGGERED_ACTION-> ActionJob) and counts the runs that occupy capacity by the
+    same occupancy predicates admission reads (req-tap-cares-runconfig-concurrency-6): a non-terminal
+    collection job, and a running emission or one abandoned for its deadline whose task still runs
+    (req-tap-cares-run-mopup-4). The scheduler's overlap check and the pages both read this one count.
+
+    An action's runs are counted from `ActionJob` rows a `TRIGGERED_ACTION` edge reaches that are
+    non-terminal and not a self-test. No scheduler path writes that edge yet, so the count is zero
+    until `run_action` and its dispatch are built; that build owns the action's full occupancy
+    predicate (a job abandoned for its deadline whose task still runs) and replaces this read.
     """
-    from tap_cares.run_record import live_emission_jobs, occupying_collection_jobs
+    from tap_cares.run_record import (
+        SELF_TEST_ONLY,
+        live_emission_jobs,
+        occupying_collection_jobs,
+        occupying_statuses,
+    )
     from tap_grid.models import Edge
 
     fire_ids = Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
@@ -475,8 +542,15 @@ def active_runs_of(schedule: Any) -> int:
     ).values_list("to_entity_id", flat=True)
     ids = list(
         Edge.objects.filter(  # type: ignore[misc]
-            from_entity_id__in=list(fire_ids), edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION")
+            from_entity_id__in=list(fire_ids),
+            edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION", "TRIGGERED_ACTION"),
         ).values_list("to_entity_id", flat=True)
     )
     collections = occupying_collection_jobs().filter(entity_id__in=ids).count()
-    return int(collections) + int(live_emission_jobs().filter(entity_id__in=ids).count())
+    emissions = live_emission_jobs().filter(entity_id__in=ids).count()
+    actions = (
+        ActionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses())  # type: ignore[misc]
+        .exclude(run_mode=SELF_TEST_ONLY)
+        .count()
+    )
+    return int(collections) + int(emissions) + int(actions)
