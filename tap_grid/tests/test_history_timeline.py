@@ -439,15 +439,41 @@ class TestSearchConnection:
         read_guard._read_sql_wrapper(execute, composed, None, False, context)
         assert executed == ['SELECT 1 FROM "tap_entity"']
 
-        class Shifty:
-            def as_string(self, _conn: Any) -> str:
+        class Shifty(sql.SQL):
+            def as_string(self, context: Any = None) -> str:
                 raise RuntimeError("no")
 
+        class NotText(sql.SQL):
+            def as_string(self, context: Any = None) -> Any:
+                return b"SELECT 1"
+
         with pytest.raises(TypeError, match="cannot render"):
-            read_guard._read_sql_wrapper(execute, Shifty(), None, False, context)
+            read_guard._read_sql_wrapper(execute, Shifty("SELECT 1"), None, False, context)
+        with pytest.raises(TypeError, match="cannot render"):
+            read_guard._read_sql_wrapper(execute, NotText("SELECT 1"), None, False, context)
         with pytest.raises(TypeError, match="cannot inspect"):
             read_guard._read_sql_wrapper(execute, object(), None, False, context)
         assert len(executed) == 1
+
+    @pytest.mark.spec("req-grid-history-read-capability.sec-3")
+    def test_an_object_that_is_not_composable_is_refused_uncalled(self, as_actor: Any) -> None:
+        """Only psycopg's own composed statements are rendered: a stranger's ``as_string`` is
+        never called inside the check, and the statement never executes."""
+        context = {"connection": connections[SEARCH_READONLY]}
+        executed: list[Any] = []
+        calls: list[Any] = []
+
+        class Lookalike:
+            def as_string(self, context: Any = None) -> str:
+                calls.append(context)
+                return "SELECT 1"
+
+        as_actor("lk-reader", caps.READ_CAPABILITY)
+        assert Search.objects.using(SEARCH_READONLY).count() >= 0  # opens the connection
+        with pytest.raises(TypeError, match="cannot inspect"):
+            read_guard._read_sql_wrapper(lambda *a: executed.append(a), Lookalike(), None, False, context)
+        assert calls == []
+        assert executed == []
 
     def test_a_str_subclass_cannot_show_the_check_other_text(self, as_actor: Any) -> None:
         """A str subclass whose __str__ lies is checked, and executed, as the data it carries."""
