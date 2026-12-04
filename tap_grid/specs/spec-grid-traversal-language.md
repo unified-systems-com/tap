@@ -82,16 +82,19 @@ The v1 gryphon language supports these top-level clauses:
 - `WHERE` — predicate clause over bound variables
 - `RETURN` — projection clause
 
-Multiple `MATCH` clauses are allowed and are compositional: bindings from earlier `MATCH` clauses
-are in scope for later ones, exactly as in Cypher.
+Multiple `MATCH` clauses are allowed, but unlike Cypher they do not chain: each clause runs as an
+independent scan and the results are a union, deduplicated by entity id (shape-5). A variable
+bound in two clauses is refused (shape-8), and a union returns a graph only, with no row projection,
+ORDER BY or LIMIT (shape-12). To join, put the whole path in one `MATCH`. (Corrected 2026-12-03:
+this paragraph used to say bindings carry forward as in Cypher, which Gryphon never did.)
 
 The first version is intentionally read-only. It does not include write clauses such as `CREATE`,
 `MERGE`, `SET`, or `DELETE`. These are rejected at parse time rather than at runtime.
 
 ```text
-MATCH p = (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
+MATCH (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
 WHERE port.name = $port_name
-RETURN p, host.entity_id, host.name
+RETURN port, iface, host
 ```
 
 ```text
@@ -115,6 +118,7 @@ RETURN hub, edge, neighbor
 | req-grid-traversal-lang-shape-9 | Repeated Variable Within One Pattern Is A Join | In Development | A variable occurring at two or more positions of a SINGLE pattern denotes ONE entity (or, for an edge variable, one `Edge` row) and MUST be unified: every repeat position emits an identity equality against the variable's first position, folded into the same `.filter()` as the structural hop filters so it compiles to a column-to-column comparison over the joins already present — no extra scan, no correlated subquery. `MATCH (p)-[:X]->(o)<-[:Y]-(p)` therefore returns the intersection, and `(a)-[e]->(a)` a self-loop. A name used for BOTH a node and an edge position is rejected (no Entity is an `Edge` row, so there is no join to apply); `OPTIONAL MATCH` reusing its mandatory variable as the optional node is likewise rejected, since that executor is not the chain lowering and cannot unify. The node/edge clash is refused inside `OPTIONAL MATCH` too (mandatory node, optional edge, optional node), through the same helper `_node_edge_name_clash`, so the rule cannot hold at one site and not the other. | **Closes tap#743**, reported 2026-09-22. Before this row the lowering named each position independently (`_compute_hop_paths`) and `_build_var_bindings` kept only the FIRST occurrence of a name (`if ... not in bindings`), so a repeat position contributed no binding and — the defect — **no constraint**: the query was accepted and answered a superset the size of the second position's fan-out. The reporter read it as the closing `(p)` binding FRESH (a cross product); the lowering shows it was not a second binding but no binding at all. Same wrong row count, different mechanism, and the difference is why the fix is an equality in `_build_chain_queryset` rather than a rename in the binder. Why this one survived while shape-8 and the comma-join fence caught their cases: it is the ONLY variable reuse the linear chain lowering can actually express, so it fell through guards written for the reuses it cannot. `tap_grid/gryphon/executor.py::_repeated_variable_equality_filters`; tests `TestGryphonInPatternVariableReuse` in `tap_grid/tests/test_gryphon.py` and `TestInPatternVariableReuseIsAJoin` + the four `*-reused-in-pattern` / `self-loop` / `share-a-name` effect cases in `tap_grid/tests/test_gryphon_construct_effect.py`. Distinct from shape-7: this is unification INSIDE one pattern, not composition ACROSS clauses — the chain is still linear. OPTIONAL clash (Issue# 1124 - tap): the optional builder's binding dict let an edge variable overwrite a node binding, and compared the edge variable with nothing; pinned by `test_optional_match_node_and_edge_sharing_a_name_is_rejected` in `tap_grid/tests/test_gryphon_construct_effect.py`. |
 | req-grid-traversal-lang-shape-10 | Unbound WHERE Variable Rejected | Implemented | In a query with no `OPTIONAL MATCH`, a `WHERE` leaf (comparison, `IN`, `IS NULL`, observation or temporal, under any `AND` / `OR` / `NOT`) that names a variable NO mandatory `MATCH` clause binds is rejected with `SearchExecutionError` naming the variable and the bound ones, above the dispatch fork. Only NAMED node and edge variables bind: an unnamed labelled node is not addressable by its label. In a multi-`MATCH` union a leaf that ANOTHER clause binds keeps its per-clause scoping (shape-5); `OPTIONAL MATCH` and `NOT EXISTS` keep theirs. | tap#1072 (one `MATCH`, PR#1080) and tap#1084 (a leaf no clause of a union binds). Before this, `_filter_predicate_for_bindings` dropped the leaf, so a mistyped variable turned the filter into no filter and the query returned every row the pattern matches (accept-and-drop, GRY-ARCH-3). `tap_grid/gryphon/executor.py::_reject_unbound_where_variables`; tests `TestWhereOnAnUnboundVariable` (including `test_a_union_refuses_a_leaf_that_no_clause_binds`) in `tap_grid/tests/test_gryphon_construct_effect.py`. |
 | req-grid-traversal-lang-shape-11 | Unbound RETURN Variable Rejected | Implemented | In a query with no `OPTIONAL MATCH`, a `RETURN` item (bare variable or field path) that names a variable NO mandatory `MATCH` clause binds is rejected with `SearchExecutionError` naming the variable and the bound ones, above the dispatch fork. Aggregate arguments and the chain road already refused this. | tap#1079. Before this the node-only type-scan projection skipped such an item, so `MATCH (a:batch) RETURN b.name AS x` was accepted with the column missing (accept-and-drop, GRY-ARCH-3). `tap_grid/gryphon/executor.py::_reject_unbound_return_variables`; tests `TestReturnOnAnUnboundVariable` in `tap_grid/tests/test_gryphon_construct_effect.py`. |
+| req-grid-traversal-lang-shape-12 | Union Is Graph-Only | Implemented | A `RETURN` naming any field path or aggregate over more than one mandatory `MATCH` clause is rejected with `SearchExecutionError`, above the dispatch fork and before any SQL runs, on every shape. The message keeps the "exactly one top-level MATCH" wording and names the remedy: run one query per `MATCH` clause, or `RETURN` only bare variables to get the union as a graph. A union with `RETURN` omitted or a bare-variable `RETURN` is unchanged (shape-5). `ORDER BY` / `LIMIT` over a union are refused in every `RETURN` form, with a message that opens with the remedy ("Run one query per MATCH clause to use ORDER BY / LIMIT"). | HISTORY (2026-12-03, owner ruling Q13a, tap#1565): shape-5 defines the union for nodes and edges only, and no requirement defined `rows` over one. Until then a node-only type-scan union ran the row projection once per clause: each clause projected only its own columns (ragged rows, and one empty `{}` row per entity of a clause projecting none), applied the whole `LIMIT` itself (`LIMIT 1` over three clauses returned three rows, against `req-grid-gryphon-limit-2`), and `ORDER BY` was refused with a false "not a RETURN output" message. Aggregates and every other path already refused, with messages naming no remedy, and the `ORDER BY` / `LIMIT` envelope refusal advised writing a row projection for a union. Null-filled shared columns across clauses would invent a value for "another clause's row" and are Future, reopened with a real query. `tap_grid/gryphon/executor.py::_reject_row_projection_over_union`; tests `TestGryphonUnionRowProjection` in `tap_grid/tests/test_gryphon.py` and `test_a_union_row_projection_is_refused` in `tap_grid/tests/test_gryphon_construct_effect.py`. |
 
 #### Multiple WHERE / RETURN / ORDER BY / LIMIT — Rejected At Parse Time
 
@@ -165,6 +169,11 @@ per-label `MATCH`es onto one envelope — wants exactly a union; under Cypher it
 six-way cross product that goes blank whenever any label has zero rows. And composition
 alone would unblock none of the audit's candidate queries: the seven that need a join
 all also need variable-length paths (tap#259).
+
+**A union is graph-only** (`req-grid-traversal-lang-shape-12`, 2026-12-03, owner ruling
+Q13a, tap#1565). Its clauses bind different variables and share no columns, so a row projection
+(field paths or aggregates) over several `MATCH` clauses is refused with a named remedy: run one
+query per clause, or `RETURN` only bare variables to get the union as a graph.
 
 What made union dangerous was never the union — it was that the Cypher reader's join
 was *typeable* and answered silently. So the ruling comes with a fence
@@ -1325,9 +1334,9 @@ are provided by the search service or another TAP-controlled caller and validate
 input schema when one is declared on the Search object.
 
 ```text
-MATCH p = (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
+MATCH (port:port)-[:ON_INTERFACE]->(iface:interface)-[:ON_HOST]->(host:host)
 WHERE port.name = $port_name
-RETURN p, host
+RETURN port, iface, host
 ```
 
 #### Acceptance Criteria
@@ -1350,8 +1359,9 @@ RID: `req-grid-traversal-lang-returns`
 Status: `Implemented`
 
 gryphon supports projection of matched bindings. The default result packaging is a graph envelope
-of matched nodes and edges. Including an explicit `RETURN` clause signals that the caller wants
-row projection rather than a graph envelope.
+of matched nodes and edges. An explicit `RETURN` of field projections or aggregates signals that
+the caller wants row projection; an explicit `RETURN` of bare variables still asks for a graph
+envelope, of the named variables only (returns-2).
 
 #### Implementation
 
@@ -1359,20 +1369,27 @@ row projection rather than a graph envelope.
 All matched node and edge variables are included. This is the standard result for graph panels,
 neighborhood lookups, and any consumer that drives Cytoscape or a graph visualization.
 
-**Explicit RETURN:** Signals row projection mode. `RETURN` may reference:
+**Explicit RETURN:** `RETURN` may reference:
 
 - node variables
 - edge variables
-- path variables
+- path variables (they parse, but a path binding `p = (...)` is refused before dispatch until path
+  variables are supported)
 - field projections: `host.name`, `host.entity_id`
 - aliased return expressions: `host.name AS accepted_name`
+
+A RETURN is one of two kinds, decided by its items. **Bare variables only** (`RETURN host`,
+`RETURN port, host`) asks for a graph envelope of the named variables. **Field projections and
+aggregates only** asks for row projection. A RETURN that mixes the two kinds is refused (returns-7):
+a whole variable has no defined place in a row. To get both, project the variable's id as a column
+(`host.entity_id AS host_id`) or run the bare-variable RETURN as a separate query.
 
 ```text
 RETURN host
 ```
 
 ```text
-RETURN p, host.entity_id, host.name
+RETURN host.entity_id AS host_id, host.name
 ```
 
 ```text
@@ -1388,11 +1405,12 @@ wire format.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-grid-traversal-lang-returns-1 | Omitted Return Is Graph Envelope | Implemented | When `RETURN` is omitted, TAP returns a graph envelope of all matched nodes and edges. | |
-| req-grid-traversal-lang-returns-2 | Explicit Return Signals Row Projection | Implemented | Including `RETURN` signals that the caller wants projected row results rather than a full graph envelope. | |
+| req-grid-traversal-lang-returns-2 | Explicit Return Signals Row Projection | Implemented | A `RETURN` whose items are field projections or aggregates signals that the caller wants projected row results rather than a full graph envelope. A `RETURN` of bare variables only is a graph envelope restricted to the named variables (`req-grid-gryphon-multihop-envelope`); a `RETURN` mixing the two kinds is refused (returns-7). | HISTORY (2026-12-03, owner ruling Q12a, tap#1562): until then this row said any explicit `RETURN` signals row projection, which disagreed with the implemented bare-variable graph envelope and left a mixed RETURN undefined. |
 | req-grid-traversal-lang-returns-3 | Supports Variable Returns | Implemented | `RETURN` may include node, edge, and path variables. | |
 | req-grid-traversal-lang-returns-4 | Supports Field Projection | Implemented | `RETURN` may include specific fields from bound variables. | |
 | req-grid-traversal-lang-returns-5 | Supports Named Return Aliases | Implemented | `RETURN` may rename returned values using `AS`. | |
 | req-grid-traversal-lang-returns-6 | Packaging Remains Tap-Controlled | Implemented | Traversal text does not redefine TAP's canonical execution packaging contract. | |
+| req-grid-traversal-lang-returns-7 | Mixed Return Refused | Implemented | A `RETURN` naming at least one bare variable and at least one field projection or aggregate is refused at parse (`GryphonParseError`, surfaced as `SearchExecutionError`) before any SQL runs, on every dispatch shape (type-scan, labelless scan, multi-`MATCH` union, edge chain, multi-hop, `OPTIONAL MATCH`, aggregates). The message names the variable and the remedy: project its id as a column (`<var>.entity_id AS <var>_id`) or run `RETURN <var>` as a separate query. An aggregate over a bare variable (`COUNT(a)`) is an aggregate, not a bare item. A `RETURN` of bare variables only, duplicates included (`RETURN a, a`), is unchanged. | HISTORY (2026-12-03, owner ruling Q12a, tap#1562): until then the node-only type scan skipped the bare item and answered the other columns alone, and a multi-`MATCH` union of type scans emitted one empty row per entity of the bare clause (silent drops, `GRY-ARCH-3`); every other shape refused with an internal message naming no remedy. Returning both rows and the referenced entities (`req-grid-gryphon-rows-4`) is Future. The parser (`_validate_return_kind`) is the single structural home. Pinned by `TestGryphonMixedReturn` in `tap_grid/tests/test_gryphon.py`. |
 
 #### Future
 Aggregation and ordering within `RETURN` should be considered only after base traversal

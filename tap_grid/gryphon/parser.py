@@ -159,6 +159,7 @@ class _ASTTransformer(Transformer):
             lookup_clauses=tuple(lookup_clauses),
         )
         _validate_lookups(ast)
+        _validate_return_kind(ret, path_vars=frozenset(mc.path_var for mc in match_clauses if mc.path_var))
         _validate_return_keys(ret)
         return ast
 
@@ -593,10 +594,60 @@ def _match_variables(ast: GryphonAST) -> set[str]:
     return names
 
 
+def _validate_return_kind(ret: ReturnClause, *, path_vars: frozenset[str] = frozenset()) -> None:
+    """Refuse a RETURN that mixes bare variables with field paths or aggregates.
+
+    TAP-IMPLEMENTS: req-grid-traversal-lang-returns@69b6e2e9edfc/e485669c7983 (enforcement) —
+        the mixed-RETURN refusal (returns-7) has its one structural home here, above every dispatch shape.
+
+    A result is either a graph envelope (every item a bare variable) or rows (field paths
+    and aggregates). A bare item beside a field path has no defined place in a row: the
+    type-scan projection skipped it and answered the other columns alone, a multi-MATCH
+    union emitted one empty row per entity of the bare clause, and every other shape
+    refused with an internal message naming no remedy (unified-systems-com/tap#1562).
+    Owner ruling Q12a (2026-12-03): refuse. Checked here, at parse, because every shape
+    (type-scan, labelless scan, multi-MATCH union, edge chain, multi-hop, OPTIONAL MATCH,
+    aggregates) is parsed through this one place before dispatch, so no SQL runs. An
+    aggregate over a bare variable (`COUNT(a)`) is an aggregate, not a bare item. A RETURN
+    of bare variables only, duplicates included (`RETURN a, a`), is unchanged.
+
+    A path variable (`p` in `MATCH p = (...)`) gets a different remedy: a path binding is
+    refused before dispatch until path variables are supported, so neither `p.entity_id`
+    nor `RETURN p` would run. The message points at the pattern's named nodes and edges.
+    """
+    items = ret.items or ()
+    bare = [it.path.variable for it in items if isinstance(it, ReturnItem) and not it.path.steps]
+    if not bare or len(bare) == len(items):
+        return
+    names = list(dict.fromkeys(bare))
+    first = names[0]
+    which = (
+        f"the whole variable '{first}'"
+        if len(names) == 1
+        else "the whole variables " + ", ".join(f"'{n}'" for n in names)
+    )
+    if first in path_vars:
+        remedy = (
+            f"'{first}' is a path variable, and a path binding (`{first} = (...)`) is not supported yet, so "
+            f"neither its id nor `RETURN {first}` can run: drop the binding and RETURN or project a named "
+            f"node or edge of the pattern instead."
+        )
+    else:
+        remedy = (
+            f"Project its id as a column (`{first}.entity_id AS {first}_id`), or run `RETURN {first}` as a "
+            f"separate query."
+        )
+    raise GryphonParseError(
+        f"RETURN mixes {which} with field paths or aggregates. A result is either a graph (bare variables "
+        f"only) or rows (field paths and aggregates), so a whole variable cannot be a row column, and it "
+        f"cannot be a group key. {remedy}"
+    )
+
+
 def _validate_return_keys(ret: ReturnClause) -> None:
     """Refuse a row projection whose RETURN items resolve to the same output key.
 
-    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@634a49eedbe9/63197dc0200e (enforcement) —
+    TAP-IMPLEMENTS: req-grid-traversal-exec-row-materialization@bfa115ead1de/63197dc0200e (enforcement) —
         the duplicate-output-key refusal (row-materialization-15) has its one structural home here.
 
     A row is a dict keyed by output key, so two items sharing one would collapse to

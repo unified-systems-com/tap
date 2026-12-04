@@ -533,6 +533,29 @@ class TestTemporalOffsetLookup(_TemporalFixture):
 class TestTemporalOffsetRefusals(_TemporalFixture):
     """Every shape or value the leaf cannot be applied to is refused loudly, never dropped."""
 
+    @pytest.mark.spec("req-grid-traversal-exec-row-materialization-16")
+    @pytest.mark.parametrize("path", ['a.data.tags["k"]', 'a.dimensions["zone"]', "a.dimensions.zone", 'a["name"]'])
+    def test_refused_return_path_runs_no_lookup_read(self, path: str) -> None:
+        """A refused RETURN path is refused before the LOOKUP is resolved: no query reaches the read alias.
+
+        The projection gate ran in the row tails, after `_prepare_temporal` had read the
+        LOOKUP row, so the refusal came after one SELECT.
+        """
+        from django.db import connections
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.gryphon.executor import READONLY_DB_ALIAS
+
+        self._build()
+        accepted = HOP + LOOKUP_GOLD + f"WHERE {DUE} RETURN a.name AS n"
+        with CaptureQueriesContext(connections[READONLY_DB_ALIAS]) as control:
+            assert self._names(accepted) == ["overdue"]
+        assert control.captured_queries, "the accepted LOOKUP query must read, or the empty capture proves nothing"
+        with CaptureQueriesContext(connections[READONLY_DB_ALIAS]) as captured:
+            with pytest.raises(SearchExecutionError, match=r"dot-step|walked into"):
+                execute_gryphon_raw(HOP + LOOKUP_GOLD + f"WHERE {DUE} RETURN {path} AS v", {}, clock=lambda: NOW)
+        assert captured.captured_queries == [], [q["sql"] for q in captured.captured_queries]
+
     @pytest.mark.spec("req-grid-traversal-lang-temporal-offset-16")
     @pytest.mark.parametrize(
         ("query", "match"),
@@ -564,7 +587,8 @@ class TestTemporalOffsetRefusals(_TemporalFixture):
                 "node-only",
             ),
             (
-                HOP + "MATCH (g:grid_fixtures__hub) WHERE a.data.observed_at + hours(1) < now() RETURN a.name AS n",
+                # A bare RETURN: a row projection over two clauses is refused first (shape-12, tap#1565).
+                HOP + "MATCH (g:grid_fixtures__hub) WHERE a.data.observed_at + hours(1) < now() RETURN a, g",
                 "more than one MATCH",
             ),
             (
@@ -581,7 +605,8 @@ class TestTemporalOffsetRefusals(_TemporalFixture):
     @pytest.mark.spec("req-grid-traversal-lang-temporal-offset-23")
     def test_a_second_match_clause_is_refused(self):
         self._build()
-        query = HOP + "MATCH (g:grid_fixtures__hub) WHERE a.data.observed_at + hours(1) < now() RETURN a.name AS n"
+        # A bare RETURN: a row projection over two clauses is refused first (shape-12, tap#1565).
+        query = HOP + "MATCH (g:grid_fixtures__hub) WHERE a.data.observed_at + hours(1) < now() RETURN a, g"
         with pytest.raises(SearchExecutionError, match="more than one MATCH"):
             execute_gryphon_raw(query, {}, clock=lambda: NOW)
 

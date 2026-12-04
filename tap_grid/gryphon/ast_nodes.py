@@ -585,7 +585,7 @@ class GryphonAST:
     def required_params(self) -> frozenset[str]:
         """Return the set of $var names referenced anywhere in this AST.
 
-        TAP-IMPLEMENTS: req-grid-traversal-lang-params@c0bba69be7b8/3a5cf7cbfac9 (derivation) — the
+        TAP-IMPLEMENTS: req-grid-traversal-lang-params@d9b6310847fa/3a5cf7cbfac9 (derivation) — the
         one derivation of which $var parameters a query requires.
 
         .. tap:capability:: Gryphon query parameters
