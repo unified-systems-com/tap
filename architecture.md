@@ -75,7 +75,7 @@ The Django apps, by what each one owns rather than by build order.
 | `tap_web` | Pages, panels, templates and assets — the expressive dashboard and UI substrate that plugins extend, plus the auth templates. |
 | `tap_viz` | Visualization: graph-native panels rendered with Cytoscape inside the page/panel system. |
 | `tap_health` | A deliberately small, dependency-free pair that exercises the *real* assembled instance, closing the class of failure where an instance boots "successfully" and is still subtly broken. |
-| `tap_ai` | TAP's AI integration mechanism (`tap_ai/specs/spec-tap-ai-v0.md`). Owns the agent tool registry, its read tools (Gryphon query and dialect help, stored Searches, schema, run inspection, loaded plugins), the in-container `manage.py agent_tools` CLI and the per-call log. AI protocol integrations such as MCP are plugins on the registry. Calls each owning app's gated service layer; owns no authentication (`tap_auth`) and no data. |
+| `tap_ai` | TAP's AI integration mechanism (`tap_ai/specs/spec-tap-ai-v0.md`). Owns the agent tool registry, its read tools (Gryphon query and dialect help, stored Searches, schema, run inspection, history timeline, loaded plugins), the in-container `manage.py agent_tools` CLI and the per-call log. AI protocol integrations such as MCP are plugins on the registry. Calls each owning app's gated service layer; owns no authentication (`tap_auth`) and no data. |
 | `tap` | The project core: settings, logging conventions, serving (the boundary between the deployed artifact and the network), runtime secrets resolution, and the cross-cutting guards. |
 
 One thing that looks like an app and is not: `tap_secrets/` in a worktree is a **symlink to the host

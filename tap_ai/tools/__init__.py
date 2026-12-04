@@ -17,9 +17,9 @@ def register_all() -> None:
     global _registered
     if _registered:
         return
-    from tap_ai.tools import dialect, grid, plugins, runs, searches
+    from tap_ai.tools import dialect, grid, history, plugins, runs, searches
 
-    for module in (grid, dialect, searches, runs, plugins):
+    for module in (grid, dialect, searches, history, runs, plugins):
         for tool in module.TOOLS:
             registry.register(tool)
     _registered = True

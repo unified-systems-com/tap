@@ -8,7 +8,7 @@ from django.apps import AppConfig
 class TapAiConfig(AppConfig):
     """The core app that owns the agent tool registry, its tools and its adapters.
 
-    TAP-IMPLEMENTS: req-tap-ai-app@93a6ceb7bb12/e3bbde33b4d1 (surface) —
+    TAP-IMPLEMENTS: req-tap-ai-app@652d43836bfb/e3bbde33b4d1 (surface) —
         the installed core app; its ready() is where the registry and the phase 1 tools come up.
     """
 
