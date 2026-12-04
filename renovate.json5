@@ -107,6 +107,13 @@
         "libpq-18",
         "krb5-libs",
         "libldap-2.7",
+        // Not part of the OpenSSL closure; watched so an exact pin cannot fall behind unseen
+        // (tap#1643). `py3-pip-wheel` is a hard dependency of python-3.14-base that TAP never
+        // runs, pinned after a CVE in it blocked a release. `nodejs-24` and `npm` are the
+        // js-vendor build stage's toolchain and do not reach the final image.
+        "py3-pip-wheel",
+        "nodejs-24",
+        "npm",
       ],
       registryUrls: ["https://packages.wolfi.dev/os?arch=x86_64"],
       groupName: "pinned apk packages (security-relevant, reviewed individually)",
@@ -119,6 +126,16 @@
     {
       matchManagers: ["pep621"],
       groupName: "python dependencies (uv.lock)",
+    },
+    {
+      // The Python line is a decision, not a routine bump: the images install Wolfi's
+      // `python-3.14` packages by exact pin (Dockerfile), so a `requires-python` moved to the
+      // next minor cannot build until those pins move with it. Left on, Renovate folds that
+      // move into the routine python-dependencies PR (tap#1647 proposed 3.14 -> 3.15 beside
+      // three tool bumps). Move the line by hand, with the image pins, when it is decided.
+      matchManagers: ["pep621"],
+      matchDepTypes: ["requires-python"],
+      enabled: false,
     },
     {
       // The four vendored browser libs (package-lock.json, js-vendor stage). Their
