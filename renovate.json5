@@ -122,6 +122,16 @@
       groupName: "python dependencies (uv.lock)",
     },
     {
+      // The Python line is a decision, not a routine bump: the images install Wolfi's
+      // `python-3.14` packages by exact pin (Dockerfile), so a `requires-python` moved to the
+      // next minor cannot build until those pins move with it. Left on, Renovate folds that
+      // move into the routine python-dependencies PR (tap#1647 proposed 3.14 -> 3.15 beside
+      // three tool bumps). Move the line by hand, with the image pins, when it is decided.
+      matchManagers: ["pep621"],
+      matchDepTypes: ["requires-python"],
+      enabled: false,
+    },
+    {
       // The four vendored browser libs (package-lock.json, js-vendor stage). Their
       // bytes never live in git, so the lockfile IS the declared closure and the
       // SBOM seam (req-cicd-sbom-13) — an unwatched lockfile silently freezes both.
