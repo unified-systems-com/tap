@@ -135,3 +135,25 @@ def test_the_record_is_readable_by_the_developer_not_only_the_container(tmp_path
     record.finish_ok()
     for path in (record.path, tmp_path / "logs" / "boot" / "latest.boot-record.json"):
         assert stat.S_IMODE(path.stat().st_mode) == 0o644, path
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_the_record_names_its_half_and_launch_and_is_read_back_before_the_next(tmp_path, monkeypatch):
+    """`boot --collections only` reads the defer half's record (Q78a, Issue# 1593 - tap)."""
+    from tap_boot.record import read_latest
+
+    launch = tmp_path / "launch"
+    launch.write_text("launch-7\n")
+    monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(launch))
+    assert read_latest(base_dir=tmp_path) is None
+    record = BootRecord("test", base_dir=tmp_path, collections="defer")
+    record.finish_ok()
+    data = _validate(record)
+    assert (data["collections"], data["launch_id"]) == ("defer", "launch-7")
+    assert read_latest(base_dir=tmp_path) == data
+
+
+def test_outside_a_staged_container_the_launch_is_null(tmp_path, monkeypatch):
+    monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(tmp_path / "absent"))
+    record = BootRecord("test", base_dir=tmp_path)
+    assert _validate(record)["launch_id"] is None

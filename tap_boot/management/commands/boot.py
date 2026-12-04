@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/184073462e69 (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/57370b185c6f (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -30,9 +30,16 @@ from django.core.management.base import BaseCommand, CommandError
 
 from tap.logging import abort
 from tap_auth.sync import AuthSyncError
-from tap_boot.orchestrator import COLLECTIONS_MODES, COLLECTIONS_RUN, BootError, check_profile, run_boot
+from tap_boot.orchestrator import (
+    COLLECTIONS_MODES,
+    COLLECTIONS_ONLY,
+    COLLECTIONS_RUN,
+    BootError,
+    check_profile,
+    run_boot,
+)
 from tap_boot.profile import BootProfileError, load_profile
-from tap_boot.record import maybe_boot_record
+from tap_boot.record import maybe_boot_record, read_latest
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +109,18 @@ class Command(BaseCommand):
 
         # The durable per-run boot record (req-boot-obs-record): run_boot finalizes
         # it on both the success and abort paths.
-        record = maybe_boot_record(profile.profile_id if profile else None)
+        # `--collections only` checks the record written before it (Q78a); creating this run's
+        # record rewrites `latest`, so read it first.
+        prior = read_latest() if options["collections"] == COLLECTIONS_ONLY else None
+        record = maybe_boot_record(profile.profile_id if profile else None, collections=options["collections"])
         try:
-            run_boot(profile, echo=self.stdout.write, record=record, collections=options["collections"])
+            run_boot(
+                profile,
+                echo=self.stdout.write,
+                record=record,
+                collections=options["collections"],
+                prior_record=prior,
+            )
         except (BootError, AuthSyncError) as exc:
             # The ABORT signal's structured data carries the failing step + its
             # failing self-test checks (req-boot-obs-abort-detail-2); the rendered

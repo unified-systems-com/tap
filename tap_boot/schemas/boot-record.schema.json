@@ -24,6 +24,15 @@
       "description": "Boot profile id applied by this run (boot/<id>.boot.json), or null for an intentional auth-only --allow-empty standup.",
       "type": ["string", "null"]
     },
+    "collections": {
+      "description": "The --collections mode of this run (run, defer or only); null when not recorded (Issue# 1593 - tap).",
+      "type": ["string", "null"],
+      "enum": ["run", "defer", "only", null]
+    },
+    "launch_id": {
+      "description": "The container launch this run happened in (the entrypoint's /run/tap-queue/launch), or null outside a staged container. boot --collections only requires an ok defer record carrying the current launch id (Issue# 1593 - tap).",
+      "type": ["string", "null"]
+    },
     "started_at": {
       "description": "UTC ISO-8601 instant the run started.",
       "type": "string"

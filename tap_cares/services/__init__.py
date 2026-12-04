@@ -706,7 +706,10 @@ def run_collection(
             lifecycle_batch_entity_id = str(lifecycle_batch.entity_id)
             ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id)
 
-            refusal = check_admission(collector, configuration)
+            # A self-test takes no slot and is never refused (-concurrency-13, aws-box Q77a).
+            refusal = (
+                None if run_mode == CollectionJobRunMode.SELF_TEST_ONLY else check_admission(collector, configuration)
+            )
             job_id = uuid.uuid7()
             payload: dict[str, Any] = {
                 "name": f"{collector_label} {now.isoformat()}",

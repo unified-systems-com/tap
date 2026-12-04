@@ -38,7 +38,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BootRecord", "NullBootRecord", "maybe_boot_record"]
+__all__ = ["BootRecord", "NullBootRecord", "maybe_boot_record", "read_latest"]
 
 RECORD_VERSION = 1
 LATEST_BASENAME = "latest.boot-record.json"
@@ -76,8 +76,12 @@ class NullBootRecord:
 class BootRecord(NullBootRecord):
     """Incremental writer for one boot run's record (req-boot-obs-record-1/-2)."""
 
-    def __init__(self, profile_id: str | None, *, base_dir: Path | str | None = None) -> None:
+    def __init__(
+        self, profile_id: str | None, *, base_dir: Path | str | None = None, collections: str | None = None
+    ) -> None:
         from django.conf import settings
+
+        from tap_cares.queue_stages import current_launch_id
 
         self.run_id = str(uuid.uuid7())
         base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
@@ -90,6 +94,10 @@ class BootRecord(NullBootRecord):
             "run_id": self.run_id,
             "grid_id": getattr(settings, "TAP_GRID_ID", "") or "",
             "profile": profile_id,
+            # Which half of a split boot this was (`boot --collections`), and the container launch it
+            # ran in: `--collections only` requires an `ok` defer record from this launch (Issue# 1593 - tap).
+            "collections": collections,
+            "launch_id": current_launch_id(),
             "started_at": _now(),
             "finished_at": None,
             "outcome": "running",
@@ -169,7 +177,21 @@ class BootRecord(NullBootRecord):
             logger.warning("[cbe0] boot record disabled for this run: cannot write %s", self.path, exc_info=True)
 
 
-def maybe_boot_record(profile_id: str | None) -> BootRecord | NullBootRecord:
+def read_latest(base_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """The most recent boot record (`logs/boot/latest.boot-record.json`), or None if absent or unreadable.
+
+    Read BEFORE a new run's record is created: creating one rewrites `latest`."""
+    from django.conf import settings
+
+    base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
+    try:
+        doc = json.loads((base / "logs" / "boot" / LATEST_BASENAME).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def maybe_boot_record(profile_id: str | None, *, collections: str | None = None) -> BootRecord | NullBootRecord:
     """A real record in normal operation; a no-op one under the test runner.
 
     The test suite drives `run_boot` directly and repeatedly against the mounted
@@ -181,4 +203,4 @@ def maybe_boot_record(profile_id: str | None) -> BootRecord | NullBootRecord:
 
     if getattr(settings, "TAP_TEST_MODE", False):
         return NullBootRecord()
-    return BootRecord(profile_id)
+    return BootRecord(profile_id, collections=collections)

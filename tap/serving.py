@@ -517,6 +517,11 @@ QUEUE_STAGE3_TRIGGERS = ("entrypoint", "host")
 #: The file whose appearance starts stage 3, on a tmpfs the container owns.
 QUEUE_STAGE3_FLAG = "/run/tap-queue/stage3"
 
+#: This launch's id, written by the entrypoint on the same tmpfs at every container start. A boot
+#: record carries it, so `boot --collections only` can tell a first half run in this launch from
+#: one left by an earlier launch (req-tap-aws-runtime-8, Issue# 1593 - tap).
+QUEUE_LAUNCH_FILE = "/run/tap-queue/launch"
+
 #: The steady_queue dispatcher polls the ready set on its own connection.
 QUEUE_DISPATCHERS = 1
 

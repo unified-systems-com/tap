@@ -259,6 +259,21 @@ def occupying_statuses() -> tuple[str, ...]:
     return (RunStatus.RUNNING.value,)
 
 
+#: The run mode that never occupies capacity and is never refused (-concurrency-13): a readiness
+#: probe, not the configuration's work. Collection and emission jobs store the same value.
+SELF_TEST_ONLY = "self_test_only"
+
+
+def occupying_collection_jobs() -> Any:
+    """Collection jobs that occupy capacity (-concurrency-6): non-terminal, and not a self-test
+    (-concurrency-13). Admission and the scheduler's overlap count both read this."""
+    from tap_cares.models import CollectionJob
+
+    # django-stubs resolves a chained call against the BaseModel spine, not the typed table's columns.
+    live = CollectionJob.objects.filter(status__in=occupying_statuses())
+    return live.exclude(run_mode=SELF_TEST_ONLY)  # type: ignore[misc]  # django-stubs: BaseModel manager
+
+
 def live_emission_jobs() -> Any:
     """Emission jobs that occupy capacity (req-tap-cares-runconfig-concurrency-6, req-tap-cares-run-mopup-4).
 
@@ -270,10 +285,11 @@ def live_emission_jobs() -> Any:
     from tap_cares.models import EmissionJob
     from tap_cares.runs import ClosedBy, RunStatus
 
-    running = EmissionJob.objects.filter(status=RunStatus.RUNNING.value)
+    work = EmissionJob.objects.exclude(run_mode=SELF_TEST_ONLY)  # a self-test takes no slot (-concurrency-13)
+    running = work.filter(status=RunStatus.RUNNING.value)  # type: ignore[misc]  # django-stubs: BaseModel manager
     held = [
         job.entity_id
-        for job in EmissionJob.objects.filter(
+        for job in work.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
             status=RunStatus.ABANDONED.value, closed_by=ClosedBy.MOP_UP.value, failure_kind="deadline_exceeded"
         )
         if task_still_executing(job)
@@ -346,7 +362,7 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
     is what a page shows ("at limit, blocked by run X", req-tap-cares-runconfig-web): advisory,
     since a run may start or end before the next kickoff takes the locks and judges again.
     """
-    from tap_cares.models import CollectionJob, RunConfiguration
+    from tap_cares.models import RunConfiguration
     from tap_cares.run_configuration_consistency import component_of
 
     fresh = cast("RunConfiguration", RunConfiguration.objects.get(entity_id=configuration.entity_id))
@@ -361,7 +377,7 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
     if component is not None and component.entity_type == "emitter":
         live = live_emission_jobs()
     else:
-        live = CollectionJob.objects.filter(status__in=occupying_statuses())
+        live = occupying_collection_jobs()
     within = list(
         live.filter(run_configuration_id=fresh.entity_id).order_by("enqueued_at").values_list("entity_id", flat=True)
     )
