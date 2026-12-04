@@ -928,6 +928,34 @@ def test_hatch_build_hooks_or_target_dependencies_keep_isolation(
     assert preboot._build_isolation_args(src, "widget") == []
 
 
+# Verbatim stderr of `uv pip install --offline` (uv 0.13.12, in the session container) for the two
+# cache misses pre-boot meets: a registry package it has not cached, and a git commit it has not
+# fetched. If a uv upgrade rewords these, this test fails rather than a dev boot.
+_UV_REGISTRY_MISS = """error: No solution found when resolving dependencies
+  cause: Because toolz==0.11.0 needs to be downloaded from a registry and you require toolz==0.11.0, \
+we can conclude that your requirements are unsatisfiable.
+
+hint: Packages were unavailable because the network was disabled. When the network is disabled, \
+registry packages may only be read from the cache.
+"""
+_UV_GIT_MISS = """   Updating https://github.com/unified-systems-com/grid-fixtures-tap (0000000000000000000000000000000000000001)
+error: Git operation failed
+  cause: failed to fetch into: <cache>/git-v2/db/<hash>
+  cause: failed to fetch commit `0000000000000000000000000000000000000001`
+  cause: Remote Git fetches are not allowed because network connectivity is disabled (i.e., with `--offline`)
+"""
+
+
+@pytest.mark.parametrize("stderr", [_UV_REGISTRY_MISS, _UV_GIT_MISS, _UV_REGISTRY_MISS.upper()])
+def test_real_uv_cache_miss_output_is_retried_online(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    """uv's own cache-miss output, registry and git, takes the online retry; so does a change of case."""
+    ran = _install_with(monkeypatch, tmp_path, [_Result(1, stderr), _Result(0)])
+
+    assert [a[3] == "--offline" for a in ran] == [True, False]
+
+
 def test_a_wheelhouse_install_gets_one_offline_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Air-gapped by design: --offline as well as --no-index, and no online retry on any failure."""
     monkeypatch.setattr(preboot, "_verify_wheelhouse_digest", lambda entry: None)
@@ -938,7 +966,7 @@ def test_a_wheelhouse_install_gets_one_offline_attempt(tmp_path: Path, monkeypat
 
     def _run(args: list[str], cred: object) -> _Result:
         ran.append(args)
-        return _Result(1, "network was disabled")
+        return _Result(1, _UV_REGISTRY_MISS)  # a real cache miss: elsewhere it would be retried online
 
     monkeypatch.setattr(preboot, "_run_install", _run)
 
