@@ -412,11 +412,42 @@ class TestSearchConnection:
         as_actor("cp-reader", caps.READ_CAPABILITY)
         assert Search.objects.using(SEARCH_READONLY).count() >= 0  # opens the connection
         with connections[SEARCH_READONLY].cursor() as cursor:
-            cursor.execute(sql.SQL("SELECT {}").format(sql.Literal(1)))
+            cursor.execute(sql.SQL("SELECT {}").format(sql.Literal(1)))  # nosemgrep - psycopg composition, no input
             assert cursor.fetchone() == (1,)
             history = sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(Edge.history.model._meta.db_table))
             with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
-                cursor.execute(history)
+                cursor.execute(history)  # nosemgrep - psycopg.sql.Identifier of a model-derived name
+
+    @pytest.mark.spec("req-grid-history-read-capability.sec-3")
+    def test_what_is_checked_is_what_runs(self, as_actor: Any) -> None:
+        """Bytes are decoded, a composed statement is rendered once and that text executes, and an
+        unreadable statement is refused rather than passed through."""
+        from psycopg import sql
+
+        context = {"connection": connections[SEARCH_READONLY]}
+        executed: list[Any] = []
+
+        def execute(statement: Any, *_: Any) -> None:
+            executed.append(statement)
+
+        table = Edge.history.model._meta.db_table
+        as_actor("ck-reader", caps.READ_CAPABILITY)
+        assert Search.objects.using(SEARCH_READONLY).count() >= 0  # opens the connection
+        with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+            read_guard._read_sql_wrapper(execute, f"SELECT 1 FROM {table}".encode(), None, False, context)
+        composed = sql.SQL("SELECT 1 FROM {}").format(sql.Identifier("tap_entity"))
+        read_guard._read_sql_wrapper(execute, composed, None, False, context)
+        assert executed == ['SELECT 1 FROM "tap_entity"']
+
+        class Shifty:
+            def as_string(self, _conn: Any) -> str:
+                raise RuntimeError("no")
+
+        with pytest.raises(TypeError, match="cannot render"):
+            read_guard._read_sql_wrapper(execute, Shifty(), None, False, context)
+        with pytest.raises(TypeError, match="cannot inspect"):
+            read_guard._read_sql_wrapper(execute, object(), None, False, context)
+        assert len(executed) == 1
 
     @pytest.mark.spec("req-grid-history-read-capability.sec-4")
     def test_other_connections_keep_grid_read_alone(self, as_actor: Any) -> None:

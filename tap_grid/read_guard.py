@@ -337,27 +337,32 @@ def _is_guarded_read(sql: str) -> bool:
 
 
 def _statement_text(sql: Any, connection: Any) -> str:
-    """The statement as text, for inspection only: what is executed is always the original.
+    """The statement as the one text that is both inspected and executed.
 
-    Django hands a wrapper whatever the caller passed, which may be a ``psycopg.sql.Composable``
-    rather than a string. Such a statement is rendered against the driver connection; one that
-    cannot be rendered is inspected through ``str()``, whose output names the identifiers it holds.
+    Django hands a wrapper whatever the caller passed. A ``str`` is used as is; ``bytes`` are
+    decoded with the driver connection's encoding; a ``psycopg.sql.Composable`` is rendered
+    against the driver connection, once. The wrapper then executes this same text, so what was
+    checked is what runs. Anything else, or a render that fails, raises ``TypeError``: a
+    statement the guards cannot read is refused, never passed through unchecked.
     """
     if isinstance(sql, str):
         return sql
-    as_string = getattr(sql, "as_string", None)
     raw = getattr(connection, "connection", None)
+    if isinstance(sql, (bytes, bytearray, memoryview)):
+        encoding = getattr(getattr(raw, "info", None), "encoding", None) or "utf-8"
+        return bytes(sql).decode(encoding)
+    as_string = getattr(sql, "as_string", None)
     if as_string is not None and raw is not None:
         try:
             return str(as_string(raw))
-        except Exception:  # noqa: BLE001 - inspection only; fall back to the repr below
-            pass
-    return str(sql)
+        except Exception as exc:
+            raise TypeError(f"read guard cannot render a {type(sql).__name__} statement for inspection") from exc
+    raise TypeError(f"read guard cannot inspect a statement of type {type(sql).__name__}")
 
 
 def _read_sql_wrapper(
     execute: Any,
-    sql: str,
+    sql: Any,
     params: Any,
     many: bool,  # noqa: FBT001
     context: Any,
@@ -383,7 +388,7 @@ def _read_sql_wrapper(
         ctx = get_caller_context()
         if ctx is not None and not _actor_may_read(ctx) and _is_guarded_read(text):
             enforce_managed_read("orm sql read")
-    return execute(sql, params, many, context)
+    return execute(text, params, many, context)
 
 
 def install_read_sql_guard(connection: Any, **_kwargs: Any) -> None:
