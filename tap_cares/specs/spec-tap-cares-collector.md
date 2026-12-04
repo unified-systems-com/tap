@@ -1085,6 +1085,7 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
    - Every document gets an outcome, in input order:
      - `committed`, with its `GriftImportResult`;
      - `committed_unreported`: the worker died, and its batch is in the grid (see below);
+     - `skipped`: the batch was already in the grid, so the import wrote nothing;
      - `rejected`, with its errors;
      - `crashed`: the worker died, and its batch is not in the grid;
      - `not_attempted`.
