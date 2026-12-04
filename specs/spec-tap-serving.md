@@ -1623,9 +1623,11 @@ route. No TAP route reads an uploaded file today.
 Non-file fields are untouched: a form POST, the login POST, and a multipart form with no file part
 behave as before.
 
-**Left open, deliberately.** The gate bounds file parts only. A request body made of non-file
-fields is bounded by Django's `DATA_UPLOAD_MAX_MEMORY_SIZE` default; a whole-body ceiling at a
-proxy in front of the artifact belongs to the deployment and is not set here. A Django Ninja route
+**Left open, deliberately.** The gate bounds file parts only. Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`
+default limits the non-file field data it keeps, not the total bytes it reads from a multipart
+body, so neither the gate nor that setting is a whole-request size limit. A whole-body ceiling
+belongs to a proxy in front of the artifact (the single box's edge sets one,
+[`req-tap-aws-tls-edge`](spec-tap-deploy-aws.md#the-tls-edge-tap-nginx)) and is not set here. A Django Ninja route
 resolves to Ninja's dispatcher rather than the operation function, so an upload operation on the API
 would need its opt-in carried to the dispatcher; none exists.
 

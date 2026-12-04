@@ -92,6 +92,19 @@ def test_anonymous_file_part_refused_before_login(upload_tmp: Path) -> None:
     assert list(upload_tmp.iterdir()) == []
 
 
+@pytest.mark.spec("req-tap-serving-upload-gate-1")
+@pytest.mark.urls(__name__)
+def test_anonymous_file_part_refused_on_an_opted_in_route(upload_tmp: Path) -> None:
+    """The opt-in alone admits nothing: with no signed-in session the part is refused (PR 1653 review)."""
+    OPEN_VIEW_RAN.clear()
+    with mock.patch.object(TemporaryFileUploadHandler, "new_file", autospec=True) as stored:
+        response = _client().post("/upload-gate-test/open/", _with_file(CEILING))
+    assert response.status_code == 400
+    assert not stored.called, "Django's temp-file handler saw the part"
+    assert OPEN_VIEW_RAN == [], "the opted-in view ran for an anonymous request"
+    assert list(upload_tmp.iterdir()) == []
+
+
 @pytest.mark.spec("req-tap-serving-upload-gate-2")
 @pytest.mark.urls(__name__)
 def test_signed_in_without_opt_in_refused(upload_tmp: Path, user) -> None:
