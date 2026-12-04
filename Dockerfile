@@ -164,13 +164,13 @@ WORKDIR /app
 # changes the line and so busts the cache; bump it when the release CVE gate names it again.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    python-3.14=3.14.10_git20261125-r0 \
-    python-3.14-base=3.14.10_git20261125-r0 \
+    python-3.14=3.14.10_git20261202-r0 \
+    python-3.14-base=3.14.10_git20261202-r0 \
     py3-pip-wheel=26.2.2-r2 \
     git \
     bash \
-    postgresql-18-client=18.7-r0 \
-    libpq-18=18.7-r0 \
+    postgresql-18-client=18.7-r2 \
+    libpq-18=18.7-r2 \
     krb5-libs=1.22.3-r0 \
     libldap-2.7=2.7.2-r1 \
     curl \
@@ -180,8 +180,8 @@ RUN for i in 1 2 3; do \
     rust \
     openssl-4.0-dev=4.0.4-r0 \
     pkgconf \
-    python-3.14-dev=3.14.10_git20261125-r0 \
-    postgresql-18-dev=18.7-r0 \
+    python-3.14-dev=3.14.10_git20261202-r0 \
+    postgresql-18-dev=18.7-r2 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
