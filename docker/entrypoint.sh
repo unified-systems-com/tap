@@ -548,11 +548,50 @@ echo "==> Persistent DB connections: TAP_DB_CONN_MAX_AGE=${TAP_DB_CONN_MAX_AGE} 
 # execution (req-tap-cares-task-backend-queue-isolation). Trap kills it on
 # exit. Steady Queue does NOT auto-reload; restart the container if you
 # edit task or scheduler code (req-tap-cares-task-backend-deployment-3).
-echo "==> Starting Steady Queue supervisor..."
-uv run python manage.py steady_queue &
+#
+# STAGED START (req-tap-aws-runtime-8, tap#1488). Two supervisors, one per stage:
+#   stage 2: TAP_QUEUE_SUPERVISOR=preflight runs only the `preflight` worker, where collector
+#            self-tests go, with no dispatcher and no recurring scheduler, so no scheduled or
+#            default-queue job can run while a self-test still can.
+#   stage 3: TAP_QUEUE_SUPERVISOR=full runs the scheduler and default workers, the dispatcher
+#            and the recurring scheduler. It starts when the stage-3 flag appears.
+# TAP_QUEUE_STAGE3_TRIGGER says who creates the flag, and there is no default:
+#   entrypoint  development hosts and Codespaces: fired right here, before any boot, because a
+#               boot's fire-collector steps wait on the default worker.
+#   host        the single box: the host runs `manage.py queue_stage fire` after its health
+#               gate passes, then polls `manage.py queue_stage confirm`.
+STAGE3_FLAG="/run/tap-queue/stage3"
+case "${TAP_QUEUE_STAGE3_TRIGGER:-}" in
+    entrypoint|host) ;;
+    *)
+        emit_abort queue "TAP_QUEUE_STAGE3_TRIGGER must be 'entrypoint' or 'host' (got '${TAP_QUEUE_STAGE3_TRIGGER:-}')"
+        exit 1
+        ;;
+esac
+if [ ! -d "$(dirname "$STAGE3_FLAG")" ]; then
+    emit_abort queue "$(dirname "$STAGE3_FLAG") is missing; the container needs its tmpfs mount for the staged queue start"
+    exit 1
+fi
+rm -f "$STAGE3_FLAG"
+
+echo "==> Starting Steady Queue stage 2 (preflight worker only)..."
+TAP_QUEUE_SUPERVISOR=preflight uv run python manage.py steady_queue &
 STEADY_QUEUE_PID=$!
 
-trap "kill ${STEADY_QUEUE_PID} 2>/dev/null || true" EXIT
+# Stage 3 waits for the flag. The watcher polls once a second: that is how long a fired stage 3
+# can sit before its supervisor starts, nothing more.
+(
+    until [ -e "$STAGE3_FLAG" ]; do sleep 1; done
+    echo "==> Stage 3 fired: starting the scheduler, default worker and dispatcher..."
+    exec env TAP_QUEUE_SUPERVISOR=full uv run python manage.py steady_queue
+) &
+STEADY_QUEUE_FULL_PID=$!
+
+trap "kill ${STEADY_QUEUE_PID} ${STEADY_QUEUE_FULL_PID} 2>/dev/null || true" EXIT
+
+if [ "$TAP_QUEUE_STAGE3_TRIGGER" = "entrypoint" ]; then
+    : > "$STAGE3_FLAG"
+fi
 
 # ---------------------------------------------------------------------------
 # Boot orchestration — CODESPACES ONLY (req-boot-*, spec-tap-boot-v0.md).

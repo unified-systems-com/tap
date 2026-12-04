@@ -1065,7 +1065,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 TASKS = {
     "default": {
         "BACKEND": "steady_queue.backend.SteadyQueueBackend",
-        "QUEUES": ["default", "scheduler"],
+        # Every queue a worker serves, from the one queue table (tap.serving.QUEUE_THREADS).
+        "QUEUES": list(serving.QUEUE_THREADS),
         "OPTIONS": {},
     },
 }
@@ -1093,8 +1094,28 @@ from steady_queue.configuration import Configuration  # noqa: E402
 # connection budget (req-tap-serving-connection-budget-3) — one fact, two readers. Raising
 # `threads` for a queue therefore raises the derived ceiling with it instead of silently
 # overdrawing a budget computed from the old value.
+# The queue starts in stages (req-tap-aws-runtime-8): the entrypoint runs one supervisor per
+# stage, each told which it is through TAP_QUEUE_SUPERVISOR. `preflight` runs only the preflight
+# worker, with no dispatcher and no recurring scheduler, so no scheduled or default-queue work
+# can run; `full` runs everything else. Unset (any process that is not a staged supervisor),
+# the whole set is configured, as before staging.
+_queue_supervisor = os.environ.get(serving.QUEUE_SUPERVISOR_ENV, "").strip()
+if _queue_supervisor not in ("", serving.QUEUE_SUPERVISOR_PREFLIGHT, serving.QUEUE_SUPERVISOR_FULL):
+    raise ImproperlyConfigured(
+        f"{serving.QUEUE_SUPERVISOR_ENV} must be '{serving.QUEUE_SUPERVISOR_PREFLIGHT}' or "
+        f"'{serving.QUEUE_SUPERVISOR_FULL}'; got {_queue_supervisor!r}"
+    )
+_queue_workers = {
+    queue: threads
+    for queue, threads in serving.QUEUE_THREADS.items()
+    if _queue_supervisor == ""
+    or (_queue_supervisor == serving.QUEUE_SUPERVISOR_PREFLIGHT) == (queue == serving.PREFLIGHT_QUEUE)
+}
+_preflight_only = _queue_supervisor == serving.QUEUE_SUPERVISOR_PREFLIGHT
 STEADY_QUEUE = Configuration.Options(
-    dispatchers=[
+    dispatchers=[]
+    if _preflight_only
+    else [
         Configuration.Dispatcher(
             polling_interval=timedelta(seconds=1),
             batch_size=500,
@@ -1107,6 +1128,8 @@ STEADY_QUEUE = Configuration.Options(
             threads=threads,
             polling_interval=timedelta(seconds=0.1),
         )
-        for queue, threads in serving.QUEUE_THREADS.items()
+        for queue, threads in _queue_workers.items()
     ],
+    only_work=_preflight_only,
+    skip_recurring=_preflight_only,
 )

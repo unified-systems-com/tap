@@ -24,6 +24,7 @@ from typing import Any, cast
 
 from django.db import transaction
 
+from tap import serving
 from tap.secret_masker import mask, safe_exception_text
 from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, requires_capability
@@ -227,7 +228,7 @@ def self_test_collector(
         counts[check.status.value] = counts.get(check.status.value, 0) + 1
     log = logger.info if result.runnable else logger.warning
     log(
-        "[fa20] collector_self_test collector=%s registry=%s status=%s " "pass=%s warn=%s fail=%s skip=%s summary=%s",
+        "[fa20] collector_self_test collector=%s registry=%s status=%s pass=%s warn=%s fail=%s skip=%s summary=%s",
         collector.entity_id,
         collector.collector_registry,
         result.status.value,
@@ -566,7 +567,9 @@ def _job_for_key(run_configuration_id: Any, idempotency_key: str) -> CollectionJ
     """The run a manual Run request with this key already opened, if any (-concurrency-8)."""
     return cast(
         "CollectionJob | None",
-        CollectionJob.objects.filter(run_configuration_id=run_configuration_id, idempotency_key=idempotency_key).first(),
+        CollectionJob.objects.filter(
+            run_configuration_id=run_configuration_id, idempotency_key=idempotency_key
+        ).first(),
     )
 
 
@@ -662,7 +665,7 @@ def run_collection(
 
     if run_mode not in CollectionJobRunMode.values:
         raise ValueError(
-            f"run_collection: invalid run_mode {run_mode!r}; " f"expected one of {CollectionJobRunMode.values}."
+            f"run_collection: invalid run_mode {run_mode!r}; expected one of {CollectionJobRunMode.values}."
         )
     # Normalize enum-member or string input to the canonical stored string,
     # mirroring how `status` is persisted as its `.value`.
@@ -672,7 +675,7 @@ def run_collection(
     if run_mode == CollectionJobRunMode.SELF_TEST_ONLY:
         description = f"Self-test-only run of {collector_label!r} enqueued at {now.isoformat()}."
     elif manual_run and manual_run_source:
-        description = f"Manual run of {collector_label!r} triggered from " f"{manual_run_source} at {now.isoformat()}."
+        description = f"Manual run of {collector_label!r} triggered from {manual_run_source} at {now.isoformat()}."
     elif manual_run:
         description = f"Manual run of {collector_label!r} at {now.isoformat()}."
     else:
@@ -753,8 +756,7 @@ def run_collection(
             job_create = _create_node_internal("collection_job", payload, caller_context=ctx, entity_id=job_id)
             if not job_create.success:
                 raise RuntimeError(
-                    f"run_collection: CollectionJob create failed: "
-                    f"{[(e.code, e.message) for e in job_create.errors]}"
+                    f"run_collection: CollectionJob create failed: {[(e.code, e.message) for e in job_create.errors]}"
                 )
             job = CollectionJob.objects.get(entity_id=job_create.entity_id)
             _create_edge_internal(
@@ -767,7 +769,14 @@ def run_collection(
             if refusal is not None:
                 _seal_lifecycle_batch(lifecycle_batch_entity_id, job_entity_id)
             else:
-                task_result = run_collector.enqueue(str(collector.entity_id), job_entity_id, lifecycle_batch_entity_id)
+                # A self-test goes to the preflight queue, whose worker runs from stage 2, so
+                # boot's preflight has a worker while no real job can run (req-tap-aws-runtime-8).
+                collector_task = (
+                    run_collector.using(queue_name=serving.PREFLIGHT_QUEUE)
+                    if run_mode == CollectionJobRunMode.SELF_TEST_ONLY
+                    else run_collector
+                )
+                task_result = collector_task.enqueue(str(collector.entity_id), job_entity_id, lifecycle_batch_entity_id)
                 if task_result.id:
                     # Correlation metadata only; nothing depends on it (the task body never reads
                     # it), so a failure here is logged and the admission still commits.

@@ -304,6 +304,8 @@ services:
     # See specs/spec-tap-serving.md req-tap-serving-server-5 and tap#504.
     tmpfs:
       - /run/tap-gunicorn:size=4m,mode=1777
+      # The staged queue start's stage-3 flag (req-tap-aws-runtime-8). One empty file.
+      - /run/tap-queue:size=64k,mode=1777
 
     # Use the bind-mounted entrypoint so dev-time changes to startup plumbing
     # (including background workers) do not require rebuilding the image.
@@ -394,6 +396,9 @@ services:
       # lies to every caller that asks.
       TAP_SECURE_PROXY_SSL_HEADER: "${TAP_SECURE_PROXY_SSL_HEADER:-}"
       TAP_TRUSTED_PROXY_IPS: "${TAP_TRUSTED_PROXY_IPS:-}"
+      # Who fires stage 3 of the queue start (req-tap-aws-runtime-8): development stacks fire it
+      # in the entrypoint; the single box's compose declares `host`.
+      TAP_QUEUE_STAGE3_TRIGGER: entrypoint
 
       # The account that owns this instance, as JSON — {"login": ..., "user_id": ...} —
       # for a provider declaring `owner_only` (req-tap-auth-github-oauth). DERIVED by the

@@ -701,12 +701,21 @@ host, and only the trigger for the last one differs:
    a self-test authenticates to its source and lands no data. The scheduler and the `default` queue
    stay held, so jobs already waiting in the queue stay where they are.
 3. **Full queue.** The scheduler and the `default` worker start. On a development host or a
-   Codespace the entrypoint fires this itself once boot has finished. On the box the host fires it,
+   Codespace (`TAP_QUEUE_STAGE3_TRIGGER=entrypoint`) the entrypoint fires it itself, before any
+   boot runs, because a boot's `fire-collector` steps wait on the `default` worker. On the box
+   (`host`) the host fires it (`manage.py queue_stage fire`),
    and only after the start's health gate passes. **Firing stage 3 on the box includes confirming
    it**: within the gate's declared time, the scheduler and the `default` worker must be registered
    with Steady Queue and heartbeating. Every operation that fires stage 3 (app update, database
    update, replacement) treats a stage 3 that does not come up as a failed gate, and records
    nothing as running until it is confirmed.
+
+**The box's boot-time collections run after stage 3 (ruled 2026-12-03, Q76a).** A boot's
+`fire-collector` steps wait on the `default` worker, which on the box starts only after the gate.
+So the box boots in two halves: before the gate, `manage.py boot --collections defer` runs every
+phase, the collector preflight included, and records each fire step as deferred; once stage 3 is
+confirmed, the host runs `manage.py boot --collections only`, which fires just those steps. Every
+other host keeps `--collections run` (the default), and fires stage 3 before boot (Q76b).
 
 **Restore-test mode runs no queue process at all**, not even the preflight lane
 ([`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): a self-test executes restored
@@ -716,10 +725,13 @@ runs there with its collector preflight declared off and no `fire-collector` ste
 So a release that fails its gate has run no scheduler tick and no `default`-queue job before a
 rollback: no collection landed and nothing was emitted under it. Its only outbound contact is each
 collector's self-test, which authenticates to the source, performs no collection and records only
-its own result (`req-tap-cares-collector-self-test-16`). As built, the entrypoint starts the whole supervisor before
-gunicorn and before boot (`docker/entrypoint.sh:492-494`), so that boot's collector preflight has a
-worker (`docker/entrypoint.sh:455-464`). The stages need a core change: the stage lever, the
-`preflight` queue, and a stage-3 trigger the host can fire into a running container. It is a
+its own result (`req-tap-cares-collector-self-test-16`). Built in tap#1488: the entrypoint runs
+two Steady Queue supervisors. Stage 2's (`TAP_QUEUE_SUPERVISOR=preflight`) runs only the
+`preflight` worker, with no dispatcher and no recurring scheduler. Stage 3's (`full`) starts when
+the stage-3 flag appears on the container's `/run/tap-queue` tmpfs: `manage.py queue_stage fire`
+writes it, and `manage.py queue_stage confirm` is the host's single check that the scheduler and
+`default` workers, the dispatcher and the recurring scheduler are registered and alive (by Steady
+Queue's own alive threshold). The host polls that check within its gate. It is a
 contract row ([`req-tap-aws-contract`](#the-deployment-contract)), not a check for this deployment. The
 `preflight` worker is one more queue process, so the derived connection budget
 ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) counts it. After `tap#632`, stage 3 is starting the
@@ -754,7 +766,7 @@ the crypto inventory records it as out of boundary for that reason.
 | req-tap-aws-runtime-5 | Database Unpublished | Proposed | No port of `db` is reachable from outside the engine's network namespace. | |
 | req-tap-aws-runtime-6 | Compose Pinned And Offline | Proposed | The box carries one Compose plugin version, checked against its published checksum at install and listed in the host SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
 | req-tap-aws-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no play stops or starts an app container by service name or leaves one running while another is stopped, except that the queue-running containers start at stage 3 of the staged queue start. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
-| req-tap-aws-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires after boot with no host action. | Seed a pending job before start |
+| req-tap-aws-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires in the entrypoint, before boot, with no host action; on the box a `--collections defer` boot runs the preflight and fires no collection, and `--collections only` after stage 3 fires them. | Seed a pending job before start. Core mechanism built (tap#1488); the box's proof is the proving run |
 
 ### The Box Declaration
 ----

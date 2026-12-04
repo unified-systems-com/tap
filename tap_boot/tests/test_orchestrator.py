@@ -26,6 +26,7 @@ def _stated(document: dict[str, Any]) -> dict[str, Any]:
     document["metadata"] = build_header(document, unversioned=True)
     return document
 
+
 # A real registered collector key, fired with no credentials in these tests by mocking
 # the fire op. These are boot-ORCHESTRATOR tests (FireCollectorStep mechanics), not
 # domain tests, so the key points at the NEUTRAL grid_fixtures canary collector — the
@@ -519,23 +520,35 @@ class TestCoreVocabulary:
 
         run_boot(None)
         node_id = str(uuid.uuid7())
-        doc = _stated({
-            "metadata": {},
-            "_reserved": {},
-            "batches": [
-                {
-                    "batch_entity": {"entity_id": str(uuid.uuid7()), "entity_type": "batch", "name": "plugin seed", "dimensions": {}},
-                    "batch_node": {"source": "plugins.example", "name": "plugin seed", "description": "d"},
-                    "nodes": [
-                        {
-                            "entity": {"entity_id": node_id, "entity_type": "dimension", "name": "tap.test.plugin-key", "dimensions": {"tap.meta": "dimension"}},
-                            "node": {"name": "tap.test.plugin-key", "description": "d"},
-                        }
-                    ],
-                    "edges": [],
-                }
-            ],
-        })
+        doc = _stated(
+            {
+                "metadata": {},
+                "_reserved": {},
+                "batches": [
+                    {
+                        "batch_entity": {
+                            "entity_id": str(uuid.uuid7()),
+                            "entity_type": "batch",
+                            "name": "plugin seed",
+                            "dimensions": {},
+                        },
+                        "batch_node": {"source": "plugins.example", "name": "plugin seed", "description": "d"},
+                        "nodes": [
+                            {
+                                "entity": {
+                                    "entity_id": node_id,
+                                    "entity_type": "dimension",
+                                    "name": "tap.test.plugin-key",
+                                    "dimensions": {"tap.meta": "dimension"},
+                                },
+                                "node": {"name": "tap.test.plugin-key", "description": "d"},
+                            }
+                        ],
+                        "edges": [],
+                    }
+                ],
+            }
+        )
         result = grift_import(doc)
         assert result.success, [(i.code, i.path, i.message) for i in result.errors]
 
@@ -629,7 +642,8 @@ class TestPluginDimensionVocabulary:
         assert self._fixture_rows() == ["tap.fixture"]
 
     @pytest.mark.parametrize(
-        "breakage", ["unreadable", "an-edge", "another-type", "a-bad-node", "a-retirement", "batches-not-a-list", "a-core-id"]
+        "breakage",
+        ["unreadable", "an-edge", "another-type", "a-bad-node", "a-retirement", "batches-not-a-list", "a-core-id"],
     )
     def test_a_failing_bundle_aborts_the_boot_naming_it(
         self, installed: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, breakage: str
@@ -677,8 +691,6 @@ class TestPluginDimensionVocabulary:
             assert list(names) in ([], ["tap.meta"])
 
 
-
-
 def test_seed_guard_judges_each_plugin_once_on_the_bundles_its_steps_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two steps seeding one plugin are one plugin to the guard (req-tap-cares-runconfig-seed-guard-3).
 
@@ -722,7 +734,9 @@ def _plugin_with_a_configuration_bundle(tmp_path: Path) -> Any:
         doc = {"batches": [{"nodes": nodes, "edges": []}]}
         (tmp_path / f"{name}.grift.json").write_text(json.dumps(doc))
     grift = [SimpleNamespace(name=n, path=f"{n}.grift.json") for n in ("rest", "run_configuration")]
-    return SimpleNamespace(slug="cfgfirst", manifest=SimpleNamespace(slug="cfgfirst", plugin_root=tmp_path, grift=grift))
+    return SimpleNamespace(
+        slug="cfgfirst", manifest=SimpleNamespace(slug="cfgfirst", plugin_root=tmp_path, grift=grift)
+    )
 
 
 def _seed_order_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Any]:
@@ -797,3 +811,39 @@ def test_a_named_configuration_step_is_not_seeded_twice(monkeypatch, tmp_path):
         )
     )
     assert events == [("seed", "run_configuration", []), ("seed", "rest", ["run_configuration"])]
+
+
+# --------------------------------------------------------------------------- #
+# Deferred collections (Q76a): the box fires its collections after stage 3
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_deferred_boot_preflights_but_fires_no_collection(monkeypatch):
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="defer")
+    assert [c["run_mode"] for c in calls] == ["self_test_only"], "the preflight runs, the collection waits"
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_collections_only_fires_just_the_collections(monkeypatch):
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+    assert [c["run_mode"] for c in calls] == ["full"]
+
+
+@pytest.mark.django_db
+def test_a_failed_deferred_collection_aborts_under_abort(monkeypatch):
+    fake_fire, _calls = _mode_aware_fire(full_ok=False)
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    with pytest.raises(BootError, match="Deferred collection failed"):
+        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+
+
+def test_an_unknown_collections_mode_is_refused():
+    with pytest.raises(BootError, match="collections must be one of"):
+        run_boot(None, collections="later")
