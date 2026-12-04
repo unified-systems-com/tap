@@ -212,6 +212,29 @@ def test_service_denial_maps_to_capability_denied(viewer: CallerContext, monkeyp
     monkeypatch.setattr(policy, "can", lambda caller, cap: cap != caps.READ_CAPABILITY and real(caller, cap))
     err = _refusal({"subject": str(entity_id)}, viewer)
     assert (err.code, err.details["capability"]) == (ErrorCode.CAPABILITY_DENIED, caps.READ_CAPABILITY)
+    assert err.message == (
+        f"a history timeline needs both {caps.READ_HISTORY_CAPABILITY} and {caps.READ_CAPABILITY}; "
+        f"the caller lacks {caps.READ_CAPABILITY}"
+    )
+
+
+@pytest.mark.spec("req-tap-ai-history-4")
+@pytest.mark.parametrize("fault", [KeyError("internal"), IndexError("internal")])
+def test_an_internal_lookup_fault_is_not_reported_as_missing(
+    viewer: CallerContext, monkeypatch: pytest.MonkeyPatch, fault: Exception
+) -> None:
+    """KeyError and IndexError are LookupErrors, but a fault inside the read is execution_failed, not not_found."""
+    import tap_grid.history as history
+
+    entity_id = _create("internal-fault")
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise fault
+
+    monkeypatch.setattr(history, "timeline", broken)
+    err = _refusal({"subject": str(entity_id)}, viewer)
+    assert err.code == ErrorCode.EXECUTION_FAILED
+    assert "internal" not in err.message
 
 
 @pytest.mark.spec("req-tap-ai-bounds-3")

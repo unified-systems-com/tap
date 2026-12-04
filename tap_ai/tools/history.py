@@ -5,7 +5,7 @@ and ``grid.read`` on the bound caller before any read and reads on the read-only
 projects its ``Timeline`` into JSON and derives nothing from it. History is not part of Gryphon, so this
 is the one way an agent reads a row's past versions.
 
-TAP-IMPLEMENTS: req-tap-ai-history@2319a58041d0/365550355d6f (surface) —
+TAP-IMPLEMENTS: req-tap-ai-history@2319a58041d0/184fbed33709 (surface) —
     grid.history.timeline's declaration and body: the timeline() entries as JSON, failures mapped to typed codes.
 """
 
@@ -112,7 +112,8 @@ def _timeline(inputs: dict[str, Any]) -> ToolResult:
         capability = _missing_capability()
         raise ToolError(
             ErrorCode.CAPABILITY_DENIED,
-            f"a history timeline needs {capability or READ_HISTORY_CAPABILITY} and {READ_CAPABILITY}",
+            f"a history timeline needs both {READ_HISTORY_CAPABILITY} and {READ_CAPABILITY}; "
+            f"the caller lacks {capability or READ_HISTORY_CAPABILITY}",
             capability=capability,
         ) from exc
     except HistoryNotTracked as exc:
@@ -121,6 +122,12 @@ def _timeline(inputs: dict[str, Any]) -> ToolResult:
             ErrorCode.INVALID_INPUT,
             f"{entity_type} does not track history (it declares TRACK_HISTORY = False), so it has no timeline",
             entity_type=entity_type,
+        ) from None
+    except KeyError, IndexError:
+        # LookupError subclasses that mean a fault inside the read, not a missing subject.
+        raise ToolError(
+            ErrorCode.EXECUTION_FAILED,
+            "reading the subject's history failed; nothing is returned",
         ) from None
     except LookupError:
         raise ToolError(
