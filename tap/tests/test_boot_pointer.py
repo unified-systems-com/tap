@@ -8,8 +8,10 @@ no network. Pure stdlib + git; no Django, no DB.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -420,3 +422,97 @@ def test_an_empty_or_failed_store_fetch_never_falls_back_to_inline_data(tmp_path
         assert "ghp_stale_inline" not in str(exc.value) and "signed-request-detail" not in str(exc.value)
     finally:
         secret_sources._reset_for_testing()
+
+
+# --------------------------------------------------------------------------- #
+# tap#1576: follow-ups from the PR 1575 review
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Path, monkeypatch) -> None:
+    hostile = {
+        "GIT_CONFIG_PARAMETERS": "'url.https://evil.example/.insteadof'='https://github.com/'",
+        "GIT_CONFIG_KEY_1": "http.proxy",
+        "GIT_CONFIG_VALUE_1": "http://evil.example:3128",
+        "GIT_TEMPLATE_DIR": "/tmp/evil-template",
+        "GIT_SSL_NO_VERIFY": "1",
+        "GIT_SSL_CAINFO": "/tmp/evil-ca.pem",
+        "https_proxy": "http://evil.example:3128",
+        "HTTPS_PROXY": "http://evil.example:3128",
+        "ALL_PROXY": "http://evil.example:3128",
+        "XDG_CONFIG_HOME": "/tmp/evil-xdg",
+    }
+    for key, value in hostile.items():
+        monkeypatch.setenv(key, value)
+    seen: list[dict[str, str]] = []
+
+    def fake_git(args: list[str], env: dict[str, str]) -> Any:
+        seen.append(env)
+        raise BootPointerError("stop after the first git call")
+
+    monkeypatch.setattr(boot_pointer, "_git", fake_git)
+    with pytest.raises(BootPointerError, match="stop after"):
+        boot_pointer.standalone_fetch("https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o")
+    env = seen[0]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("http.followRedirects", "false")
+    assert not set(hostile) & set(env), "no caller variable outside the allowlist reaches git"
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-8")
+def test_standalone_fetch_refuses_an_object_that_is_not_a_commit(tmp_path: Path) -> None:
+    repo, _sha = _make_plain_repo(tmp_path, {"sandbox.boot.json": _RECORD})
+    tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], cwd=repo, check=True, capture_output=True, text=True)
+    with pytest.raises(BootPointerError, match="not a commit"):
+        boot_pointer.standalone_fetch(
+            f"file://{repo}", "sandbox.boot.json", tree.stdout.strip(), canonical_digest_bytes(_RECORD), tmp_path / "o"
+        )
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_a_caller_git_template_cannot_rewrite_the_fetch(tmp_path: Path, monkeypatch) -> None:
+    """Issue# 1576 - tap: a template's `url.*.insteadOf` would otherwise land in the scratch repo."""
+    repo, sha = _make_plain_repo(tmp_path / "real", {"sandbox.boot.json": _RECORD})
+    decoy, _decoy_sha = _make_plain_repo(tmp_path / "decoy", {"sandbox.boot.json": _RECORD.replace(b"{", b"{ ", 1)})
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "config").write_text(f'[url "file://{decoy}"]\n\tinsteadOf = file://{repo}\n')
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(template))
+    staged = boot_pointer.standalone_fetch(
+        f"file://{repo}", "sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "o"
+    )
+    assert staged.read_bytes() == _RECORD
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_a_callers_global_git_config_cannot_rewrite_the_fetch(tmp_path: Path, monkeypatch) -> None:
+    """Issue# 1576 - tap: HOME is inherited, so git must really ignore its ~/.gitconfig and XDG config."""
+    repo, sha = _make_plain_repo(tmp_path / "real", {"sandbox.boot.json": _RECORD})
+    decoy, _decoy_sha = _make_plain_repo(tmp_path / "decoy", {"sandbox.boot.json": _RECORD.replace(b"{", b"{ ", 1)})
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    rewrite = f'[url "file://{decoy}"]\n\tinsteadOf = file://{repo}\n'
+    (home / ".gitconfig").write_text(rewrite)
+    (home / ".config" / "git" / "config").write_text(rewrite)
+    monkeypatch.setenv("HOME", str(home))
+    staged = boot_pointer.standalone_fetch(
+        f"file://{repo}", "sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "o"
+    )
+    assert staged.read_bytes() == _RECORD
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+@pytest.mark.parametrize("version", ["git version 2.30.9", "git version 1.8.3.1", "not git at all"])
+def test_a_git_too_old_for_the_hardening_is_refused_before_any_fetch(tmp_path: Path, monkeypatch, version: str) -> None:
+    """Issue# 1576 - tap: git before 2.31 silently ignores GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT."""
+    calls: list[list[str]] = []
+
+    def fake_git(args: list[str], env: dict[str, str]) -> Any:
+        calls.append(args)
+        return subprocess.CompletedProcess(["git", *args], 0, stdout=version.encode(), stderr=b"")
+
+    monkeypatch.setattr(boot_pointer, "_git", fake_git)
+    with pytest.raises(BootPointerError, match="needs git 2.31 or newer"):
+        boot_pointer.standalone_fetch("https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o")
+    assert calls == [["version"]], "nothing past the version check runs"

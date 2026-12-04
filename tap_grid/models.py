@@ -969,13 +969,37 @@ _KEYS_DERIVED: contextvars.ContextVar[bool] = contextvars.ContextVar("tap_grid_k
 
 def _copy_keys_to_spine(objs: Iterable[Any], using: str | None = None) -> None:
     """Re-derive each row's natural key and write it to its spine row, where it differs (``-19``),
-    in the database the row came from (``using``, else the row's own)."""
+    in the database the row came from (``using``, else the row's own).
+
+    The stored keys are read once per database and compared in memory, so only a row whose key
+    differs costs a statement (req-grid-service-batch-setbased rule 18). A row is skipped only when
+    the read found it holding the derived key; one the read did not return under the id given (an
+    id not yet coerced to the column's type, say) still gets the conditional write it always got.
+
+    Skipping on the read is safe because a spine key is derived from the typed row alone, and every
+    caller has written or locked that typed row in this transaction before calling: no other
+    transaction can move its constituting columns, and so its key, until this one ends.
+    """
+    derived: dict[str, dict[Any, Any]] = {}
     for obj in objs:
         entity_id = getattr(obj, "entity_id", None)
         if entity_id is not None:
-            key = obj.derive_natural_key()
             alias = using or obj._state.db or "default"
-            Entity.objects.using(alias).filter(pk=entity_id).exclude(natural_key=key).update(natural_key=key)
+            derived.setdefault(alias, {})[entity_id] = obj.derive_natural_key()
+    from tap_grid.set_lookup import MAX_BIND_PARAMETERS
+
+    for alias, keys in derived.items():
+        spine = Entity.objects.using(alias)
+        ids = list(keys)
+        stored: dict[Any, Any] = {}
+        # One statement per chunk under the backend's bind-parameter bound, as the set lookups read.
+        for start in range(0, len(ids), MAX_BIND_PARAMETERS):
+            chunk = ids[start : start + MAX_BIND_PARAMETERS]
+            stored.update(spine.filter(pk__in=chunk).values_list("pk", "natural_key"))
+        for entity_id, key in keys.items():
+            if entity_id in stored and stored[entity_id] == key:
+                continue
+            spine.filter(pk=entity_id).exclude(natural_key=key).update(natural_key=key)
 
 
 class BaseModelQuerySet(_GuardedWriteQuerySet["BaseModel"]):

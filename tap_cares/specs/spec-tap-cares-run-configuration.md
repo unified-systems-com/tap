@@ -643,7 +643,7 @@ Where collectors and emitters differ, an action follows the collector:
 
 - **No arming.** The arming fields on a configuration stay empty for an action, and no run of an action reads them (`req-tap-cares-runconfig-emitter-arming`).
 - **Schedules.** A schedule on an action's configuration is gated by `cares.manage_schedules` and `cares.toggle_schedules`, and a plugin bundle may seed one; the seed guard's refusal of a bundle schedule that targets an emitter's configuration does not extend to an action's (`req-tap-cares-runconfig-seed-guard-1`, owner ruling 2026-12-04).
-- **Seeds.** A plugin bundle or a boot profile may seed a configuration of a configurable action, as of a configurable collector (`req-tap-cares-runconfig-boot`).
+- **Seeds.** A boot profile may seed a configuration of a configurable action, as of a configurable collector (`req-tap-cares-runconfig-boot`). A plugin bundle may not: a configurable component's configurations are an operator's, and the seed guard refuses a bundle that seeds one (`req-tap-cares-runconfig-seed-guard-2`). A bundle seeds only the one configuration of a not-configurable action.
 - **Capability.** Running an action's configuration needs `cares.run_actions`; writing it needs `cares.configure` (`req-tap-cares-runconfig-capabilities`).
 
 ### Acceptance Criteria
@@ -653,7 +653,7 @@ Where collectors and emitters differ, an action follows the collector:
 | req-tap-cares-runconfig-action-1 | Configured Like A Collector | Proposed | A configurable action's configuration is created, validated at save, migrated, selected and delivered by the same code paths and with the same refusals as a collector's; a not-configurable action has exactly its one seeded configuration. | |
 | req-tap-cares-runconfig-action-2 | Recorded Like A Collector | Proposed | After an action run, its `ActionJob` yields the four parts, and each batch it imported through its context, and its lifecycle batch, carries `metadata.run_configuration` and `metadata.action`; a document that sets `metadata.action` itself is refused. | |
 | req-tap-cares-runconfig-action-3 | Never Armed | Proposed | No write path sets an arming field on a configuration that `CONFIGURES` an `Action`, and `arm_emitter` refuses one. | |
-| req-tap-cares-runconfig-action-4 | Seed Guard Accepts Actions | Proposed | The `schedule-grift-targets` guard and boot preflight accept a seeded configuration that `CONFIGURES` a registered action, and a bundle schedule that targets it; they refuse a `NOT_CONFIGURABLE` action with no seeded configuration or with two. | |
+| req-tap-cares-runconfig-action-4 | Seed Guard Accepts Actions | Proposed | The `schedule-grift-targets` guard and boot preflight accept a seeded configuration that `CONFIGURES` a registered action, and a bundle schedule that targets it; they refuse a `NOT_CONFIGURABLE` action with no seeded configuration or with two, and a configurable action with any bundle-seeded configuration. | |
 
 ## Deferred Configuration Work
 ----

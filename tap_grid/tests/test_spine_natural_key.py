@@ -293,6 +293,100 @@ class TestTheWritePaths:
         assert Panel.objects.get(entity_id=panel.entity_id).slug == "bulk-existing"
         assert Entity.objects.get(pk=panel.entity_id).natural_key == "bulk-existing"
 
+    @pytest.mark.spec("req-grid-service-batch-setbased-20")
+    def test_bulk_key_maintenance_does_not_grow_with_the_rows(self) -> None:
+        """Rows whose spine keys are already right cost the same statements for 3 rows as for 12."""
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.write_guard import unguarded_write
+
+        def statements(count: int, tag: str) -> int:
+            panels = [_panel(f"{tag}-{index}") for index in range(count)]
+            for panel in panels:
+                panel.name = f"{tag} renamed"
+            with unguarded_write(), CaptureQueriesContext(connection) as captured:
+                # slug is a constituting column: naming it makes bulk_update maintain the keys,
+                # and no slug moved, so every stored key is already right.
+                Panel.objects.bulk_update(panels, ["slug", "name"])
+            assert all(Entity.objects.get(pk=p.entity_id).natural_key == p.slug for p in panels)
+            return len(captured)
+
+        assert statements(3, "few") == statements(12, "many")
+
+    def test_bulk_key_maintenance_still_corrects_a_differing_key(self) -> None:
+        """Among rows that are right, the one whose key moved is written, and only that one."""
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.write_guard import unguarded_write
+
+        same = _panel("bulk-same")
+        moved = _panel("bulk-moves")
+        moved.slug = "bulk-moved"
+        with unguarded_write(), CaptureQueriesContext(connection) as captured:
+            Panel.objects.bulk_update([same, moved], ["slug"])
+        assert Entity.objects.get(pk=same.entity_id).natural_key == "bulk-same"
+        assert Entity.objects.get(pk=moved.entity_id).natural_key == "bulk-moved"
+        spine_writes = [q["sql"] for q in captured if q["sql"].startswith(f'UPDATE "{Entity._meta.db_table}"')]
+        assert len(spine_writes) == 1, spine_writes
+
+    def test_bulk_key_maintenance_needs_no_read_capability_of_the_caller(self) -> None:
+        """The spine read is the grid's own maintenance: a caller with no ``grid.read`` still completes."""
+        from tap_auth.models import User
+        from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+        from tap_grid.read_guard import unguarded_read
+        from tap_grid.write_guard import unguarded_write
+
+        same = _panel("no-read-same")
+        moved = _panel("no-read-moves")
+        moved.slug = "no-read-moved"
+        before = get_caller_context()
+        set_caller_context(CallerContext(user=User.objects.create_user(username="key-nocap", password="x")))
+        try:
+            with unguarded_write():
+                Panel.objects.bulk_update([same, moved], ["slug"])
+        finally:
+            set_caller_context(before)
+        with unguarded_read():
+            assert Entity.objects.get(pk=same.entity_id).natural_key == "no-read-same"
+            assert Entity.objects.get(pk=moved.entity_id).natural_key == "no-read-moved"
+
+    def test_key_maintenance_reads_in_chunks_under_the_bind_parameter_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """More rows than one statement may bind are read in chunks, and each still gets its key."""
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid import set_lookup
+        from tap_grid.models import _copy_keys_to_spine
+        from tap_grid.read_guard import unguarded_read
+        from tap_grid.write_guard import unguarded_write
+
+        panels = [_panel(f"chunked-{index}") for index in range(5)]
+        with unguarded_write():
+            Entity.objects.filter(pk=panels[4].entity_id).update(natural_key="stale")
+        monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", 2)
+        with unguarded_write(), unguarded_read(), CaptureQueriesContext(connection) as captured:
+            _copy_keys_to_spine(panels)
+        reads = [q["sql"] for q in captured if q["sql"].startswith("SELECT")]
+        assert len(reads) == 3, reads
+        assert all(Entity.objects.get(pk=p.entity_id).natural_key == p.slug for p in panels)
+
+    def test_key_maintenance_writes_a_row_given_under_an_uncoerced_id(self) -> None:
+        """An id the read does not return as given (a string for a UUID column) is still written."""
+        from tap_grid.models import _copy_keys_to_spine
+        from tap_grid.read_guard import unguarded_read
+        from tap_grid.write_guard import unguarded_write
+
+        panel = _panel("id-as-text")
+        with unguarded_write():
+            Entity.objects.filter(pk=panel.entity_id).update(natural_key="stale")
+        row = SimpleNamespace(
+            entity_id=str(panel.entity_id), derive_natural_key=lambda: "id-as-text", _state=SimpleNamespace(db=None)
+        )
+        with unguarded_write(), unguarded_read():
+            _copy_keys_to_spine([row])
+        assert Entity.objects.get(pk=panel.entity_id).natural_key == "id-as-text"
+
     def test_a_tombstone_keeps_its_key(self) -> None:
         """-25 (anchore b): retirement never nulls the key; the indexes are not partial."""
         panel = _panel("retired-one")
