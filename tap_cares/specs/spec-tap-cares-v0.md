@@ -29,8 +29,8 @@ tap-cares also acts as a future skill-tree anchor. As each subsystem stabilizes,
 | req-tap-cares-v0-collector | [Collectors](#collectors) | Proposed | Pull data from external or local sources into structured collection results |
 | req-tap-cares-v0-receiver | [Receivers](#receivers) | Proposed | Open an inbound surface and accept pushed data |
 | req-tap-cares-v0-emitter | [Emitters](#emitters) | Proposed | Send data outward: on-grid `Emitter`, mandatory deadline, destination in the emitter's own secret, `EmissionJob` run record with an attempt record per request, dry run, operator arming of the emitter's code; no core transport |
-| req-tap-cares-v0-action | [Actions](#actions) | Proposed | Generate and track proposed or executable responses to processed data |
-| req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector and emitter capability nodes via the scheduler spec |
+| req-tap-cares-v0-action | [Actions](#actions) | Proposed | Run a unit of work against the grid; specified in `spec-tap-cares-action.md` |
+| req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector, emitter and action capability nodes via the scheduler spec |
 | req-tap-cares-v0-secrets | [Secrets](#secrets) | Implemented | Mounted `*.secret.json` files resolved through tap-cares runtime registry |
 | req-tap-cares-v0-merge | [Grid Merge Contract](#grid-merge-contract) | Proposed | Normalize collected or received data into GRIFT batches for service-layer grid writes |
 | req-tap-cares-v0-run-record | [Run Records And Observability](#run-records-and-observability) | Proposed | On-grid execution records for debugging, audit, and UI/API visibility |
@@ -50,7 +50,7 @@ tap-cares owns the runtime patterns for:
 - collecting data from external or local sources
 - receiving inbound data pushed to TAP
 - emitting data or notifications from TAP
-- producing actions from processed data
+- running actions against the grid
 - scheduling recurring operation execution
 - normalizing collected or received data into TAP graph mutations
 - recording execution state and failures on the grid with enough detail to diagnose problems
@@ -138,7 +138,7 @@ An emitter sends data, notifications, or artifacts out of TAP through an explici
 
 Emitters are side-effecting by default. They declare a deadline, an authored version and the secret they need; they support dry run; and they record each request before they make it.
 
-Emitter execution should be reachable from explicit user intent, an approved action, or a schedule. The system should make it easy to see on the grid what was sent, where it was sent, and why. v0 builds the explicit-intent and schedule paths; the approved-action path waits on `req-tap-cares-v0-action`.
+Emitter execution should be reachable from explicit user intent or a schedule. The system should make it easy to see on the grid what was sent, where it was sent, and why. v0 builds both paths. Starting an emitter from another component's run waits on the chains between components (`req-tap-cares-action-backlog` in `spec-tap-cares-action.md`).
 
 An emitter sends data off the box, so this is security-critical work (`spec-security-posture.md`). v0 secures it with **operator approval and a record**, not with an enforced network boundary. What that leaves open is stated as an accepted risk below (`req-sec-honest-risk`), and the enforcement work is Backlog (Issue# 1369 - tap).
 
@@ -302,7 +302,7 @@ v0 has **no per-delivery approval**. Approval is **arming**:
 - **Arming is per run configuration** (`req-tap-cares-runconfig-emitter-arming`, which amends this list): `arm_emitter` takes a run configuration, and besides `EMITTER_VERSION` and `source_hash` it binds the configuration's revision and its secret ref; a change to any of the four makes runs `arm_stale`. The rest of this list stands with "emitter" read as "the emitter's run configuration".
 - `manage.py arm_emitter <scope:key> --on|--off --as <username>` is the one writer of `send_authority` and the `armed_*` fields. It is gated by the capability `cares.arm_emitters` (an operator act that no program actor holds), and it writes on a batch of its own whose metadata is the audit record (operator, shell OS user, emitter, before, after). This mirrors `arm_reconcile` (`req-tap-cares-collector-model-12`). Arming `--on` computes the class's `source_hash` (`req-tap-cares-collector-version` rule 4) and binds the current **`EMITTER_VERSION`** and that **`source_hash`**. What arming approves is: **this code may send**. Where it sends is the emitter's own responsibility (Issue# 1369 - tap). The arming record keeps both values, so a re-arm can show what changed. Arming is refused when the source hash cannot be computed, since an empty hash approves nothing.
 - At each run, the arming is checked against the present: an `EMITTER_VERSION` that differs from `armed_emitter_version`, or a `source_hash` that differs from `armed_source_hash` (or could not be computed), makes every run a dry run with `dry_run_reason = arm_stale` until an operator re-arms. Any change to either counts.
-- A `Schedule` targeting an armed emitter is the standing policy that authorizes its scheduled sends ("an approved scheduler policy", `req-tap-cares-v0-action`).
+- A `Schedule` targeting an armed emitter is the standing policy that authorizes its scheduled sends.
 - `manage.py run_emitter <scope:key> [--configuration <entity id>] [--send] --as <username>` is the explicit-intent door. It is gated by `cares.run_emitters`, **defaults to a dry run**, and sends only with `--send` on an armed, non-stale emitter. It sets `manual_run_source = "shell"`.
 
 Proposed → approved → executed action workflows, Administrivia buttons, and an API trigger are Backlog.
@@ -367,24 +367,18 @@ RID: `req-tap-cares-v0-action`
 
 Status: `Proposed`
 
-Actions are responses generated from processed data. They may represent alerts, notifications, remediation suggestions, follow-up collection, or an emitter invocation.
+An action is a unit of work that runs against the grid: the third schedulable component, beside the collector and the emitter. It is specified in `spec-tap-cares-action.md`, and this requirement only points there.
 
-v0 actions should be explicit and inspectable. They may be proposed by processing logic, but autonomous side effects remain out of scope unless a human or an approved scheduler policy has authorized execution.
-
-Actions should preserve the distinction between:
-
-- a finding or condition observed in the grid
-- a proposed response to that condition
-- an approved or executed response
-- the side effects produced by execution
+**What this requirement used to say (replaced 2026-12-04, owner ruling).** It described an action as a response proposed from processed data (an alert, a remediation suggestion, a follow-on collection) and tracked through proposed, approved and executed states. That was the first form of the same idea: follow-on and preparation steps attached to a collection. The steps are now standalone actions, and the attachment becomes edges between CARES components on the grid, specified separately (`req-tap-cares-action-backlog`). Nothing was built on the earlier text. Its three criteria are kept below as `Deprecated` so their ids are not reused.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-v0-action-1 | Proposed Actions | Proposed | Processing can create proposed actions without executing side effects. | |
-| req-tap-cares-v0-action-2 | Execution State | Proposed | Actions track state such as proposed, approved, executed, failed, skipped, or canceled. | |
-| req-tap-cares-v0-action-3 | Side-Effect Boundary | Proposed | Action execution that emits data or mutates the grid records the responsible trigger and run context on the grid. | |
+| req-tap-cares-v0-action-1 | Proposed Actions | Deprecated | Processing can create proposed actions without executing side effects. | Replaced by `spec-tap-cares-action.md`. |
+| req-tap-cares-v0-action-2 | Execution State | Deprecated | Actions track state such as proposed, approved, executed, failed, skipped, or canceled. | Replaced by `spec-tap-cares-action.md`; an action run's states are the run convention's. |
+| req-tap-cares-v0-action-3 | Side-Effect Boundary | Deprecated | Action execution that emits data or mutates the grid records the responsible trigger and run context on the grid. | Replaced by `req-tap-cares-action-job` and `req-tap-cares-action-context`. |
+| req-tap-cares-v0-action-4 | Specified In The Action Spec | Proposed | Actions are specified in `spec-tap-cares-action.md`; this spec states no further requirement on them. | |
 
 ## Scheduler
 ----
@@ -399,19 +393,19 @@ The scheduler is specified in `spec-tap-cares-scheduler.md`.
 v0 scheduler scope is intentionally narrow:
 
 - Huey evaluates schedules once per minute.
-- Schedules target `Collector` or `Emitter` nodes (emitters per `req-tap-cares-v0-emitter`).
+- Schedules target `Collector`, `Emitter` or `Action` nodes (emitters per `req-tap-cares-v0-emitter`, actions per `spec-tap-cares-action.md`).
 - Schedule cadence is a five-field UTC cron expression.
 - Missed scheduled slots are counted on the next observed fire through `ScheduleFire.missed_count`; they are not backfilled.
 - Schedule overlap is controlled by per-schedule `max_active_runs`.
-- Scheduled collection invokes `run_collection(...)` and scheduled emission invokes `run_emission(...)`; the scheduler does not create jobs or enqueue tasks directly.
+- Scheduled collection invokes `run_collection(...)`, scheduled emission invokes `run_emission(...)` and a scheduled action invokes `run_action(...)`; the scheduler does not create jobs or enqueue tasks directly.
 
-Schedules should reference collector or emitter capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
+Schedules should reference collector, emitter or action capability nodes rather than importing implementation functions directly. Pointing a schedule at an emitter requires `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Schedule state, fire history, missed counts, and links to collection jobs live on the TAP grid rather than in Huey.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-v0-scheduler-1 | Collector Or Emitter Target | Proposed | v0 schedules execute `Collector` or `Emitter` nodes by stable grid identity. | See `spec-tap-cares-scheduler.md`. |
+| req-tap-cares-v0-scheduler-1 | Collector, Emitter Or Action Target | Proposed | v0 schedules execute `Collector`, `Emitter` or `Action` nodes by stable grid identity. | See `spec-tap-cares-scheduler.md`. |
 | req-tap-cares-v0-scheduler-2 | Durable Schedule | Proposed | Enabled state, UTC cron expression, processed-slot cursor, and max active run limit are stored durably. | |
 | req-tap-cares-v0-scheduler-3 | Durable Fire History | Proposed | Each evaluated due slot creates a `ScheduleFire` recording triggered, skipped, or failed scheduler decision state. | |
 | req-tap-cares-v0-scheduler-4 | No Catch-Up Execution | Proposed | Missed slots are counted but not backfilled. | |
