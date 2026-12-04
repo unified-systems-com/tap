@@ -40,6 +40,7 @@ Status messages and richer event records remain backlog (`req-tap-cares-collecto
 | req-tap-cares-collector-task-execution | [Collector Task Execution](#collector-task-execution) | Refactoring | Django Tasks worker-process execution boundary; tasks fire only via `run_collection` |
 | req-tap-cares-collector-read-boundary | [Collector Read Boundary](#collector-read-boundary) | Refactoring | Collector modules read through approved search/read surfaces and only submit result mutations through GRIFT import |
 | req-tap-cares-collector-grift-import | [Collector GRIFT Import Surface](#collector-grift-import-surface) | Refactoring | Collector result grid mutations route through the GRIFT importer; batch tracking accumulates on the collector instance |
+| req-tap-cares-collector-parallel | [Parallel Work In A Run](#parallel-work-in-a-run) | Approved for Development | Fetch on the component's own threads, never touching the grid; import through `ctx.submit_grift_batches`, one phase of independent documents on core-owned worker processes, one outcome per document in input order; `import_workers` declared, admission counts it |
 | req-tap-cares-collector-job-model | [CollectionJob Model](#collectionjob-model) | Refactoring | INTERNAL_ONLY execution record carrying `RunMixin` (`req-tap-cares-run-collection-job`) and its sealed run report (`req-tap-cares-run-report`); `self_test` kept typed; produced batches via `PRODUCED_BATCH` edges; `summary` and `results` moved into the report |
 | req-tap-cares-collector-job-sole-writer | [CollectionJob Sole-Writer Invariant](#collectionjob-sole-writer-invariant) | Proposed | Only `run_collection`, the task body and the run mop-up's abandon write to CollectionJob; helpers accumulate in-memory |
 | req-tap-cares-collector-job-reaper | [CollectionJob Stale-Run Reaper](#collectionjob-stale-run-reaper) | Implemented | The derive steps that say a running job's task is dead, so a dead worker cannot block a schedule forever. Since `req-tap-cares-run-collection-job-3` the run mop-up (`req-tap-cares-run-mopup`) is the one sweep that closes the job `abandoned`; the reaper writes nothing of its own |
@@ -1042,6 +1043,142 @@ Future strict isolation may replace the in-process call with a TAP API result-su
 | req-tap-cares-collector-grift-import-11 | Uniform Base-Owned Error Contract | In Development | The structured error (code `GRIFT_BATCH_REJECTED`, `message_data` shape, base-class log-site token) and `GriftRejectedError` live on `CollectorBase`, identical for every collector. The task body's existing failure-mode handling turns the raise into the standard `FAILED` patch. | One source of truth vs. N drifting copies. |
 | req-tap-cares-collector-grift-import-13 | Only Landed Batches Are Claimed | Implemented | `submit_grift` claims `imported` only for a batch whose `landed` is true (`GriftImportedBatch.landed`, the same test the import's own `batches_imported` count uses). A batch the import executed and rolled back is never claimed, so the close never tries to link it and the report never calls it imported. Its skip events, which rolled back with it, are not reported either. | tenable job 28, 2026-12-03. |
 | req-tap-cares-collector-grift-import-12 | Eyes-Open Existing-Collector Rollout | In Development | When the `abort` default lands, every existing collector (notably KSI, `req-tap-cares-collector-packaging`) is run once; any newly-red run was already silently rejecting and is reconciled deliberately, not treated as a regression. | Surfacing latent silent data loss is the goal. |
+
+## Parallel Work In A Run
+----
+RID: `req-tap-cares-collector-parallel`
+
+Status: `Approved for Development`
+
+A run has two kinds of work that can go in parallel. It **fetches** from a vendor, and it **imports** what it fetched into the grid. They need different tools, and they have different owners.
+
+Fetch waits on the network and on the vendor's limits. Threads suit it, and the plugin owns it, because the plugin owns its transport: core ships no transports (ruled 2026-11-25; stated in `specs/spec-tap-deploy-aws.md`).
+
+Import is mostly Python running on the CPU. Measured on a synthetic tenable run (make-it-fast T22, 2026-12-04):
+- 7.7 ms per envelope, linear in batch size;
+- about 60% Python CPU and 40% database round trips;
+- about 11.5 SQL statements per envelope;
+- about 300 MB resident per Django process.
+
+On the standard build of Python 3.14, threads cannot run Python on more than one core, so threads would overlap only the database waiting. Import therefore runs on worker processes, and core owns them. Core keeps the executor private, so a later move to threads on a free-threaded build changes no plugin.
+
+The run context (`ctx.report`, the produced batches, `confirm_account`, `collector_derivation_scope`) is not safe for concurrent callers. About 25 context variables carry the actor, the write scope and derivation trust, and a new thread on a standard build does not inherit them. So a plugin never calls the grid from a thread or process it made. Parallel import goes through the one call below.
+
+Ruled by George, make-it-fast Q143 and Q144, 2026-12-04, after review by the tenable, anchore and qualys sessions.
+
+### The core call
+
+```python
+results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
+# documents: an iterable of single-batch GRIFT documents the caller declares independent
+# results:  one GriftBatchOutcome per input document, in input order
+```
+
+1. **One call is one phase.**
+   - Every document in a call is independent of every other: no document's refs or key endpoints depend on another document in the same call.
+   - Ordered work is separate calls, in the plugin's order. For example: inventory, then shared reference records, then independent slices, then the run node or seal.
+   - Core never splits a document, never infers independence, and never learns what a slice means. A batch split that carries a dependency stays in separate calls. An example is node batches followed by edge batches that name those nodes by key.
+2. **Lazy input, bounded in flight.**
+   - `documents` is consumed lazily. Core takes the next document only when a worker is free, so at most one document per worker is in flight and the parent never holds the whole run.
+   - The window is derived from the worker count, so it is not a further setting.
+3. **The call returns only when nothing is in flight.**
+   - Every document gets an outcome, in input order:
+     - `committed`, with its `GriftImportResult`;
+     - `rejected`, with its errors;
+     - `crashed`: the worker died, and its open transaction rolled back;
+     - `not_attempted`.
+   - A document that was in flight when another failed reports its real outcome. So counts and diagnostics do not depend on timing, and a caller can gate a later phase (a seal, a watermark) on every document of this one committing.
+4. **The report is the same at every worker count.**
+   - Outcomes fold into the run report in input order, never completion order.
+   - Produced batches and `GRIFT_BATCH_REJECTED` diagnostics are folded the same way.
+   - The rules for a scope's `partial` or `failed` status are unchanged.
+   - The only thing that changes with the worker count is time.
+5. **Rejection.**
+   - `on_rejection` applies per document, with the meaning `submit_grift` gives it (`req-tap-cares-collector-grift-import-9` to `-13`).
+   - With `abort`, a rejection stops dispatch. Documents already in flight finish and report their outcomes. The rest are `not_attempted`. Then the call raises `GriftRejectedError`, carrying the outcomes.
+   - There is no automatic retry of a rejected or crashed document (Q144e). A re-run of the run is the retry. Identity locks are claimed in one canonical order, so a deadlock between batches is a defect to see, not to retry.
+6. **One batch stays one transaction.**
+   - Each document is imported by `grift_import` exactly as `submit_grift` imports it today, in its own transaction, with identity claims in canonical order (`_take_identity_locks`, Issue# 943 - tap).
+   - Two documents that do share rows wait for each other. They never interleave.
+7. **Workers.**
+   - Workers are processes started with `spawn` or `forkserver`, never `fork`, because the queue worker that runs the run is multithreaded.
+   - Each worker runs `django.setup()` once and holds one database connection.
+   - The pool lives for the run and is reused by every call the run makes, so start-up is paid once.
+8. **Context crosses explicitly.** Core builds a serialisable descriptor from the run's own context, and the worker re-enters it before each import. The descriptor carries:
+   - the bound collector actor;
+   - the collector write scope;
+   - the derivation scope;
+   - the batch stamp (run configuration and collector version);
+   - the run's redaction values.
+
+   The worker entry point takes nothing else, and no plugin code runs in a worker.
+9. **Deadlines and aborts can kill.** At the run's deadline, or on an abort, core terminates the workers. Postgres rolls back each killed worker's open transaction, so a kill never leaves part of a batch.
+10. **Inline mode.**
+    - With `import_workers = 1`, the call runs in the run's own process and thread, with no pool, through the same code.
+    - A core test pins that a phase submitted this way produces the same report, batches and stamps as calling `submit_grift` on each document in turn.
+    - Plugin test suites use it. A spawned worker cannot see a transactional test database's uncommitted rows.
+
+### What a component declares
+
+11. **`import_workers`.** (It joins the `RunConfiguration` field table in `spec-tap-cares-run-configuration.md` in the change that adds it to the model.)
+    - A core `RunConfiguration` field (Q144b).
+    - Required, with no default, on every configuration whose component declares `PARALLEL_IMPORT = True`. `submit_grift_batches` refuses to run without it.
+    - Its description states the cost: about 300 MB resident and one database connection per worker.
+12. **Fetch concurrency, per vendor surface.**
+    - A required plugin setting with no default, like tenable's `detail_concurrency`.
+    - 1 is a valid value and states its reason. qualys is serial on purpose: Qualys allows 2 concurrent calls per API per subscription, and every integration on that subscription shares them.
+    - Where a vendor shares its limits across an account, the setting is the share TAP may use. Core never raises it.
+13. **Its failure unit and phase order.** The component's own spec says how it partitions batches and in what order its phases run.
+
+### What a component never does
+
+14. Call the ORM, `ctx` or any grid service from a thread or process it created.
+15. Create a process pool, use `fork`, or open a database connection outside Django.
+16. Leave a thread running after `run()` returns, with two exceptions:
+    - a thread it joined before returning;
+    - a thread abandoned at a `run_with_ceiling` deadline, which must not mutate shared state.
+
+    An abandoned vendor call can still hold one of the vendor's slots, so the transport counts it as in use until it really ends (tenable v0.3.1, qualys-tap#49).
+17. Retry a non-idempotent vendor write without an idempotency key.
+18. Touch the ORM from asyncio. Fetch may use asyncio, but the component leaves the event loop before calling `ctx`.
+19. Hold a cross-run exclusion on its own database session while using `submit_grift_batches`. Worker connections are outside that session's lock. A component that needs one uses a core run-scoped keyed lease instead (prerequisite, below).
+
+### What the component owns
+
+- **Fetch-side diagnostic order.** Shortfalls are folded in a stable order, for example by image digest and then read kind, so that two runs of the same input give the same report.
+- **Deduplication before slicing.** Shared records go in an earlier phase. Two slices can each be internally clean and still both write the same shared package.
+- **One client or connection per fetch worker, never shared.** A client returns to its pool only once its request has truly ended.
+
+### Admission
+
+20. When a run starts, admission counts its declared `import_workers` against:
+    - the database connection budget, which gains a term for in-run workers (`req-tap-serving-connection-budget`);
+    - the box's memory.
+
+    A run that would not fit is refused and recorded, never queued (Q144a), as `req-tap-cares-runconfig-concurrency` refuses a run at its limit.
+21. The overlap declarations (`OVERLAP_WITHIN_CONFIGURATION`, `OVERLAP_ACROSS_CONFIGURATIONS`) stay binding exactly as they are. Parallel import is parallelism inside one run, not between runs.
+
+### Prerequisites and non-goals
+
+- **A run-scoped keyed lease.** It replaces session-level advisory locks such as qualys's `hold_subscription`, preferably with a fencing token (qualys-tap#73). qualys needs it before it can fan out.
+- **The insert-only create (tap#1071).** It is a prerequisite for running components that create each other's nodes at the same time.
+- **Emitters** keep their own threads for now (Q144c).
+- **A core vendor limiter,** keyed by vendor, account and API and shared across runs and processes, is later work (Q144d). It does not block this requirement.
+- **Free-threaded Python and subinterpreters** are not used. The executor seam in rule 7 is where they would go.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-collector-parallel-1 | One Call Per Phase | Approved for Development | `submit_grift_batches` imports an iterable of independent single-batch documents and returns one outcome per document in input order: `committed`, `rejected`, `crashed` or `not_attempted`. It returns only when nothing is in flight. | Rules 1–3 |
+| req-tap-cares-collector-parallel-2 | Same Report At Every Worker Count | Approved for Development | For the same documents, the run report, produced batches, diagnostics and scope statuses are identical at `import_workers` 1, 2 and 4. Only time differs. | Rule 4 |
+| req-tap-cares-collector-parallel-3 | Inline Equals Serial | Approved for Development | With `import_workers = 1` the call runs in-process, with no pool, and produces the same report, batches and stamps as `submit_grift` on each document in turn. | Rule 10 |
+| req-tap-cares-collector-parallel-4 | Abort Waits For In-Flight | Approved for Development | With `abort`, a rejection stops dispatch. In-flight documents finish and report their real outcome, the rest are `not_attempted`, and `GriftRejectedError` carries every outcome. Nothing is retried. | Rule 5 |
+| req-tap-cares-collector-parallel-5 | Context Crosses Explicitly | Approved for Development | A worker imports as the run's collector actor, inside its write and derivation scopes, with its batch stamp and redaction values, from a descriptor core builds. A batch a worker imports is indistinguishable from one the run's own process imports. | Rule 8 |
+| req-tap-cares-collector-parallel-6 | Spawned, Killable Workers | Approved for Development | Workers are started with spawn or forkserver, never fork. They live for the run. At a deadline or on an abort they are terminated, and a killed worker's batch is absent from the grid. | Rules 7, 9 |
+| req-tap-cares-collector-parallel-7 | Declared Workers | Approved for Development | `RunConfiguration.import_workers` is required, with no default, where the component declares `PARALLEL_IMPORT = True`. The call refuses without it. | Rule 11 |
+| req-tap-cares-collector-parallel-8 | Admission Counts Workers | Approved for Development | A run whose declared workers would overdraw the connection or memory budget is refused at admission and recorded, never queued. | Rule 20 |
+| req-tap-cares-collector-parallel-9 | No Grid Work Off The Run Thread | Approved for Development | A component's own threads and processes never call the ORM, `ctx` or grid services. The collector skill states it, and the collector test harness fails a test that does. | Rules 14–19 |
 
 ## CollectionJob Model
 ----
