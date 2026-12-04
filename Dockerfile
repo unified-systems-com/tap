@@ -51,8 +51,9 @@ ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b31
 # rotates its digest DAILY, which invalidated every downstream layer (apk toolchain, the
 # OpenSSL FIPS compile) on the first CI build of each day — and silently changed the FIPS
 # build environment. Pinning makes bumps deliberate, reviewed commits (Renovate wiring is
-# the deferred automation). Bump procedure: the WOLFI_BASE ARG above in BOTH Dockerfiles
-# (this one and docker/postgres/Dockerfile) and every COPY --from pin, in the same commit:
+# the deferred automation). Bump procedure: the WOLFI_BASE ARG above in ALL THREE Dockerfiles
+# (this one, docker/postgres/Dockerfile and docker/nginx/Dockerfile, which must equal this one —
+# req-tap-aws-tls-edge-5) and every COPY --from pin, in the same commit:
 #   docker buildx imagetools inspect cgr.dev/chainguard/wolfi-base:latest   # new digest
 #   docker buildx imagetools inspect ghcr.io/astral-sh/uv:<latest release>
 

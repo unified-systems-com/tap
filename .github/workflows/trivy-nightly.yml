@@ -51,6 +51,12 @@ jobs:
       matrix:
         image: [tap-web, tap-db]
         target: [latest, release]
+        # tap-nginx (Issue# 1570 - tap) is swept at main's tip only until a tagged release ships it:
+        # its `release` target would fail to resolve before then. Add it to the release target
+        # with the first release that carries docker/nginx/Dockerfile.
+        include:
+          - image: tap-nginx
+            target: latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7   # for .trivyignore
         with:

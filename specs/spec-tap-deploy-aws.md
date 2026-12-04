@@ -1425,8 +1425,13 @@ stage (`docker/build-openssl-fips.sh`) and the same activation script
 (`docker/activate-fips-system-wide.sh`) as `tap-web`, with nginx and the ACME client added and nothing
 else: no Python, no TAP code.
 
-The TLS policy is fixed by the edge, not by each mode: TLS 1.2 and 1.3 only, FIPS-approved suites
-only when `fips` is declared, and the policy printed by `TAP-Status`.
+The TLS policy is fixed by the edge, not by each mode: TLS 1.2 and 1.3 only, and the policy printed
+by `TAP-Status`. The published image is the FIPS build, and its suites are pinned to the
+FIPS-approved AES-GCM ones whatever the mode (ECDHE-ECDSA AES-GCM for TLS 1.2, `TLS_AES_*_GCM_*` for
+TLS 1.3). Its key-exchange groups are the commercial profile: the ML-KEM hybrids `X25519MLKEM768`
+and `SecP384r1MLKEM1024`, then P-384 and P-256. The `cnsa2` profile (`SecP384r1MLKEM1024` and P-384
+only) is Issue# 1492 - tap. As built, the edge pins OpenSSL 4.0.4 (all three packages), newer than
+the 4.0.3 probed above.
 
 #### Acceptance Criteria
 
@@ -1436,7 +1441,8 @@ only when `fips` is declared, and the policy printed by `TAP-Status`.
 | req-tap-aws-tls-edge-2 | Provider Accounted | Proposed | The edge's crypto provider appears in the box's crypto inventory with its validation status, and in FIPS mode a non-approved suite offered by a client is refused. | Executes a handshake and observes the refusal, per `spec-fips.md` |
 | req-tap-aws-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second, and one that sends a request body one byte per second, does not hold a gunicorn worker. | Run direct and through the ALB, with and without `tap-nginx`; record all four |
 | req-tap-aws-tls-edge-4 | HSTS And Redirect | Proposed | Responses carry HSTS, and a plain HTTP request is redirected to HTTPS. | |
-| req-tap-aws-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
+| req-tap-aws-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`, with no Python and no TAP code, and its SBOM lists nginx. | A test over the Dockerfiles |
+| req-tap-aws-tls-edge-6 | Edge Crypto Inventory | Proposed | The edge's crypto-BOM finds no provider other than the FIPS module and OpenSSL's own, and, once an ACME mode is built, its SBOM lists the ACME client. | Split from `-5` (PR 1637 review): the first image carries no ACME client (ruled 2026-12-04, Q85a; added by name with an ACME mode), and the crypto-BOM scan of the edge image is Issue# 1644 - tap |
 
 ### Renewal Is Watched
 ----

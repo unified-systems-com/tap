@@ -68,6 +68,9 @@ CANARIES = {
     # (tap/tests/test_sbom_generate.py reads the Dockerfile to hold the two together).
     "tap-web": {"required": ["tap", "django", "openssl-4.0", "htmx.org", "echarts", "tabulator-tables", "cytoscape"]},
     "tap-db": {"required": ["postgresql-18"]},
+    # The edge (req-tap-aws-tls-edge-5): nginx and its one OpenSSL line, both read from
+    # docker/nginx/Dockerfile by tap/tests/test_sbom_generate.py. No ACME client yet (Q85a).
+    "tap-nginx": {"required": ["nginx-mainline", "openssl-4.0"]},
 }
 FORBIDDEN_NAMES = ["my-test-package"]
 FORBIDDEN_LOCATION_PREFIXES = ["/opt/uv-cache-seed"]

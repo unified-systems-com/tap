@@ -73,10 +73,10 @@
       // The apk datasource (Renovate 44.63.0+; confirmed available at our pinned 44.103.1)
       // reads a Wolfi/Alpine repo's APKINDEX directly. Without a registryUrl the dockerfile
       // manager skips every `pkg=version` apk pin with skipReason: unknown-registry — this is
-      // what turns that skip into a real lookup, for the apk packages pinned in both
+      // what turns that skip into a real lookup, for the apk packages pinned in the three
       // Dockerfiles — tap#932/#933, L18 (the Wolfi `openssl-4.0` package family incident).
       //
-      // Both images pin the whole OpenSSL-touching closure to exact Wolfi revisions on ONE
+      // Every image pins the whole OpenSSL-touching closure to exact Wolfi revisions on ONE
       // OpenSSL line (`openssl-4.0` since 2026-11-25, tap#1390, decision D21). Wolfi moves its
       // packages between OpenSSL lines one package at a time, so each name here needs Renovate
       // to propose its next revision individually, and a human to review it, rather than the
@@ -91,6 +91,12 @@
       matchPackageNames: [
         "openssl-4.0",
         "openssl-4.0-dev",
+        // docker/nginx/Dockerfile (tap-nginx, the TLS edge): the server, its config package, and
+        // the two 4.0 library packages it pins beside the CLI.
+        "openssl-4.0-libcrypto",
+        "openssl-4.0-libssl",
+        "nginx-mainline",
+        "nginx-mainline-config",
         "python-3.14",
         "python-3.14-base",
         "python-3.14-dev",
