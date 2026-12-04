@@ -9,7 +9,7 @@ Spec: tap_cares/specs/spec-tap-cares-run.md
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeGuard
 
 from django.db import models
 
@@ -225,14 +225,13 @@ def refuse_bad_conclusion(sender: Any, instance: Any, **kwargs: Any) -> None:
 RUN_CHECKS = (refuse_foreign_self_owner, refuse_bad_conclusion)
 
 
-def _is_run_type(model: Any) -> bool:
-    """The same test `run_lifecycle.run_types` applies: concrete, carrying `RunMixin`, not a history model."""
-    return (
-        isinstance(model, type)
-        and issubclass(model, RunMixin)
-        and not model._meta.abstract
-        and not model.__name__.startswith("Historical")
-    )
+def is_run_type(model: Any) -> TypeGuard[type[RunMixin]]:
+    """A concrete model carrying `RunMixin`: the one test for "a run type", whatever it is named.
+
+    A history model is not one, and needs no exception here: simple-history copies a model's
+    fields onto its history model and does not make it inherit the model's mixins.
+    """
+    return isinstance(model, type) and issubclass(model, RunMixin) and not model._meta.abstract
 
 
 def _connect_run_checks_to(model: Any) -> None:
@@ -244,7 +243,7 @@ def _connect_run_checks_to(model: Any) -> None:
 
 def _connect_a_later_run_type(sender: Any, **kwargs: Any) -> None:
     del kwargs
-    if _is_run_type(sender):
+    if is_run_type(sender):
         _connect_run_checks_to(sender)
 
 
@@ -266,6 +265,6 @@ def connect_run_checks() -> None:
     for check in RUN_CHECKS:
         pre_save.disconnect(dispatch_uid=f"tap_cares.runs.{check.__name__}")
     for model in apps.get_models():
-        if _is_run_type(model):
+        if is_run_type(model):
             _connect_run_checks_to(model)
     class_prepared.connect(_connect_a_later_run_type, dispatch_uid="tap_cares.runs.connect_a_later_run_type")

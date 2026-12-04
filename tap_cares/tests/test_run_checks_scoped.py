@@ -74,6 +74,32 @@ def test_a_run_type_prepared_later_is_connected_as_it_is_prepared() -> None:
         apps.clear_cache()
 
 
+@pytest.mark.spec("req-grid-service-batch-setbased-21")
+def test_a_run_type_is_known_by_its_mixin_and_never_by_its_name() -> None:
+    """A run type whose name begins like a history model's still gets both checks, and is swept."""
+
+    class HistoricalLedgerRun(RunMixin):
+        class Meta:
+            app_label = "tap_cares"
+
+    try:
+        connected = _receivers(HistoricalLedgerRun)
+        for check in RUN_CHECKS:
+            assert check in connected
+        assert HistoricalLedgerRun in run_types()
+    finally:
+        for check in RUN_CHECKS:
+            pre_save.disconnect(
+                check,
+                sender=HistoricalLedgerRun,
+                dispatch_uid=f"tap_cares.runs.{check.__name__}:tap_cares.historicalledgerrun",
+            )
+        from django.apps import apps
+
+        apps.all_models["tap_cares"].pop("historicalledgerrun", None)
+        apps.clear_cache()
+
+
 def test_a_model_that_only_resembles_a_run_is_not_connected() -> None:
     class NotARun(models.Model):
         status = models.CharField(max_length=16)
