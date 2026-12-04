@@ -329,6 +329,27 @@ class TestTheWritePaths:
         spine_writes = [q["sql"] for q in captured if q["sql"].startswith(f'UPDATE "{Entity._meta.db_table}"')]
         assert len(spine_writes) == 1, spine_writes
 
+    def test_bulk_key_maintenance_needs_no_read_capability_of_the_caller(self) -> None:
+        """The spine read is the grid's own maintenance: a caller with no ``grid.read`` still completes."""
+        from tap_auth.models import User
+        from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+        from tap_grid.read_guard import unguarded_read
+        from tap_grid.write_guard import unguarded_write
+
+        same = _panel("no-read-same")
+        moved = _panel("no-read-moves")
+        moved.slug = "no-read-moved"
+        before = get_caller_context()
+        set_caller_context(CallerContext(user=User.objects.create_user(username="key-nocap", password="x")))
+        try:
+            with unguarded_write():
+                Panel.objects.bulk_update([same, moved], ["slug"])
+        finally:
+            set_caller_context(before)
+        with unguarded_read():
+            assert Entity.objects.get(pk=same.entity_id).natural_key == "no-read-same"
+            assert Entity.objects.get(pk=moved.entity_id).natural_key == "no-read-moved"
+
     def test_key_maintenance_reads_in_chunks_under_the_bind_parameter_bound(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
