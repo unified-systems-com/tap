@@ -16,7 +16,7 @@ The call path, in order:
 6. the result is validated against the tool's output schema (a violation is a server error);
 7. one log record is written, whatever happened (req-tap-ai-audit-1).
 
-TAP-IMPLEMENTS: req-tap-ai-registry@3720c2b915aa/11d3d615bce4 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/11d3d615bce4 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 

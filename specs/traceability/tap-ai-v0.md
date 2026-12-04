@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 14 |
+| mapped | 15 |
 | unbuilt | 2 |
 | 0-ACID (payable) | 0 |
 
@@ -18,6 +18,7 @@
 | `req-tap-ai-caller` | Implemented | Verified | `call` | `req-tap-ai-caller-1`, `req-tap-ai-caller-2`, `req-tap-ai-caller-3` |
 | `req-tap-ai-cli` | Implemented | Verified | `<module>` | `req-tap-ai-cli-1`, `req-tap-ai-cli-2`, `req-tap-ai-cli-3` |
 | `req-tap-ai-dialect` | Implemented | Verified | `<module>` | `req-tap-ai-dialect-1`, `req-tap-ai-dialect-2` |
+| `req-tap-ai-history` | Implemented | Verified | `<module>` | `req-tap-ai-history-1`, `req-tap-ai-history-2`, `req-tap-ai-history-3`, `req-tap-ai-history-4` |
 | `req-tap-ai-plugins` | Implemented | Verified | `<module>` | `req-tap-ai-plugins-1` |
 | `req-tap-ai-query` | Implemented | Verified | `<module>` | `req-tap-ai-query-1`, `req-tap-ai-query-2`, `req-tap-ai-query-3`, `req-tap-ai-query-4` |
 | `req-tap-ai-read-only` | Implemented | Verified | `register` | `req-tap-ai-read-only-1` |

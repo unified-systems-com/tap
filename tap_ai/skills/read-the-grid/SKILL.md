@@ -56,6 +56,7 @@ scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <
 | Whether a named, reviewed query already answers it | `grid.search.list` (filter with `text` or `mode`), then `grid.search.describe` |
 | The answer a page shows | `grid.search.run` by `name` or `entity_id`, with `inputs` |
 | How a collector or emitter run went, and what it minted | `cares.run.inspect` with `{"run_id": ...}`, `{"job_id": ...}`, or `{"run_configuration_id": ..., "count": N}` |
+| How a node or edge changed, who changed it, or when | `grid.history.timeline` with `{"subject": "<entity_id>"}`, plus `"fields": [...]` to keep only the versions that changed those fields (needs `grid.read_history`; Gryphon cannot read history) |
 | Which plugin versions produced the data | `plugins.list` |
 
 ```bash

@@ -14,7 +14,7 @@ This spec defines phase 1 of agent access: **remote reading of the grid**. It is
 - The HTTP API was effectively unused: 12 calls to `/api/v1` in three weeks.
 - Asked what they wished existed, the sessions converged on five reads: run a Gryphon query or a stored Search by name, describe the schema, show what a run wrote, and list the loaded plugins.
 
-So phase 1 ships those five reads as supported tools in `tap_ai`, plus a sixth that teaches an agent Gryphon's dialect, defined once and reachable through two doors: an in-container CLI that development sessions use at once, and an MCP endpoint at `/mcp` that remote agents reach through OAuth (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). The CLI is part of `tap_ai`, in core, and ships first. The MCP endpoint is planned as a plugin built on `tap_ai`'s registry, not as core code (owner ruling 2026-12-03, Q6, which replaces the 2026-12-01 ruling that placed it in core): `tap_ai` holds the underlying mechanism, today the tool registry and later the model-access layer the in-app agent needs, and the AI-specific integrations, MCP first and whatever protocol follows it, build on that mechanism from outside core. The evidence is developer-shaped, and a deployed user asks about content, not code, so phase 1 is judged against written user questions and every call is logged so later phases are designed from real use.
+So phase 1 ships those five reads as supported tools in `tap_ai`, plus a sixth that teaches an agent Gryphon's dialect and a seventh that reads one node's or edge's change history (*History Timeline Tool*, added 2026-12-03), defined once and reachable through two doors: an in-container CLI that development sessions use at once, and an MCP endpoint at `/mcp` that remote agents reach through OAuth (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). The CLI is part of `tap_ai`, in core, and ships first. The MCP endpoint is planned as a plugin built on `tap_ai`'s registry, not as core code (owner ruling 2026-12-03, Q6, which replaces the 2026-12-01 ruling that placed it in core): `tap_ai` holds the underlying mechanism, today the tool registry and later the model-access layer the in-app agent needs, and the AI-specific integrations, MCP first and whatever protocol follows it, build on that mechanism from outside core. The evidence is developer-shaped, and a deployed user asks about content, not code, so phase 1 is judged against written user questions and every call is logged so later phases are designed from real use.
 
 **What phase 1 does not promise (owner rulings 2026-12-01, Q119b-e; 2026-12-02, Q120).** It makes no cursor-paging promise, because Gryphon materialises the whole result before any slice is taken (tap#1455); a result over a bound is refused with a remedy, never cut short. And run inspection returns the run report and the results a run minted, not a reconstructed history of persistent assets. Each of these is named again where it applies.
 
@@ -28,7 +28,7 @@ The doctrine:
 | :---: | --- | --- |
 | 1. | One Registry | Every agent tool is declared once in `tap_ai`, with described input and output schemas and a required capability; the CLI carries them, and the MCP plugin will carry the same tools. |
 | 2. | Named, Bounded Caller | Every call runs as a named actor through the service layer; no superuser default, no `acting_as` workaround, no raw SQL. |
-| 3. | The Reads Agents Need | Gryphon, stored Searches, the schema, run inspection and loaded plugins: the reads development agents already improvise, plus help with Gryphon's dialect for an agent that has never seen its source. |
+| 3. | The Reads Agents Need | Gryphon, stored Searches, the schema, run inspection, loaded plugins and one row's history timeline: the reads development agents already improvise, plus help with Gryphon's dialect for an agent that has never seen its source. |
 | 4. | Read Only | Phase 1 registers no write tool; writes and GRIFT are phase 2 under `req-ai-readonly-v0`. |
 | 5. | Measured, Not Guessed | Every bound is required and unset until measured and approved by the owner; a result over a bound is refused with a remedy, never truncated; every call is logged so later phases learn from use. |
 | 6. | Judged By Users | Phase 1 is accepted against a written set of real user questions over a demo grid, not against developer convenience. |
@@ -53,6 +53,7 @@ The doctrine:
 | req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Implemented | List, describe (with `input_schema`) and run stored Searches by name, every mode (`gryphon`, `orm`, `module`) through the CLI; which modes `/mcp` runs is set with the MCP plugin and the OAuth phase (changed 2026-12-02, Q120c) |
 | req-tap-ai-schema | [Schema Describe Tool](#schema-describe-tool) | Implemented | Entity types, fields with descriptions, edge types with their endpoints, under `grid.discover` |
 | req-tap-ai-run-inspect | [Run Inspect Tool](#run-inspect-tool) | Implemented | A run's sealed report (conclusion, scopes, counts, diagnostics) and the results it minted (`run_id`), by run, job or run configuration; no history of persistent assets; built in the step 2 PR on the run report that landed in tap PR 1459 (changed 2026-12-03, Q5; tap#1447 closed) |
+| req-tap-ai-history | [History Timeline Tool](#history-timeline-tool) | Implemented | `grid.history.timeline`: one node's or edge's versions from the history service, under `grid.read_history`, with the same entries as `timeline()`, an optional field filter and typed failures that carry no stored value (2026-12-03, owner ruling Q17 b; history service from tap PR #1581) |
 | req-tap-ai-plugins | [Loaded Plugins Tool](#loaded-plugins-tool) | Implemented | The plugins this instance loaded, with release, commit and source identity |
 | req-tap-ai-dialect | [Gryphon Dialect Help](#gryphon-dialect-help) | Implemented | Grammar notes and worked examples for an agent that has not seen Gryphon's source; every example is executed by a test (added 2026-12-01, Q119e) |
 | req-tap-ai-cli | [CLI Adapter](#cli-adapter) | Implemented | `manage.py agent_tools` lists, describes and calls tools with JSON output, as an explicitly selected named actor |
@@ -75,7 +76,7 @@ Status: `Implemented`
 
 #### Implementation
 
-- **It owns:** the tool registry, the five phase 1 read tools and the Gryphon dialect help, the CLI adapter (`manage.py agent_tools`), the call log records, the agent-steering skill and the acceptance question set.
+- **It owns:** the tool registry, the five phase 1 read tools, the Gryphon dialect help and the history timeline tool, the CLI adapter (`manage.py agent_tools`), the call log records, the agent-steering skill and the acceptance question set.
 - **It does not own the MCP endpoint** (owner ruling 2026-12-03, Q6). `/mcp` is planned as a plugin that calls the registry, so `tap_ai` stays the mechanism and each AI protocol integration sits on top of it. The plugin brings its own MCP library, which is how a plugin already brings the client library for the system it reaches (`req-tap-cares-v0-emitter`), so core takes no MCP dependency.
 - **It does not own:** authentication. Tokens, the OAuth server, the token middleware, the delegated agent actor and the agent reader role are `tap_auth` (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). Graph, Search, run and plugin data stay with their owning apps; `tap_ai` calls their service functions.
 - **What the build adds** to make it a real app: `tap_ai/apps.py` and the package, an `INSTALLED_APPS` entry, a Subsystems row in `architecture.md` (which today says there is no `tap_ai` app) through the `update-architecture` skill, and the skill wired by `wire-skills`. This spec adds only the `tap_ai/specs/` folder.
@@ -96,7 +97,7 @@ RID: `req-tap-ai-registry`
 
 Status: `Implemented`
 
-Agent tools live in one transport-neutral registry in `tap_ai`. The phase 1 tools are `tap_ai` code too. Each calls the service functions of the app that owns the data it reads (`tap_grid` for queries, Searches and the schema, `tap_cares` for runs, `tap_plugins` for plugins) and holds no data logic of its own.
+Agent tools live in one transport-neutral registry in `tap_ai`. The phase 1 tools are `tap_ai` code too. Each calls the service functions of the app that owns the data it reads (`tap_grid` for queries, Searches, the schema and history, `tap_cares` for runs, `tap_plugins` for plugins) and holds no data logic of its own.
 
 #### Implementation
 
@@ -259,6 +260,43 @@ Status: `Implemented`
 | req-tap-ai-run-inspect-2 | Run-Minted Results | Implemented | The tool returns exactly the nodes carrying the run's `run_id`, within the bounds, or `result_too_large` with a remedy. | Changed 2026-12-01 (Q119d): was created, re-observed and retired counts per batch. |
 | req-tap-ai-run-inspect-3 | By Configuration | Implemented | Given a run configuration id and a count, the tool returns that many of the configuration's most recent runs, newest first, within the row bound. | Changed 2026-12-01 (Q119b): was paged. |
 | req-tap-ai-run-inspect-4 | No Persistent History Claimed | Implemented | The tool's output schema has no field for created, re-observed or retired persistent entities, and inspecting run A after run B has re-observed A's assets returns A's report and minted results unchanged. | Added 2026-12-01 (Q119d). |
+
+---
+
+### History Timeline Tool
+----
+RID: `req-tap-ai-history`
+
+Status: `Implemented`
+
+`grid.history.timeline` answers "how did this node or edge change, who changed it, and when?" (2026-12-03, owner ruling Q17 b; history service from tap PR #1581). History is not part of Gryphon: no Gryphon construct reads it (`req-grid-history-timeline`), so without this tool an agent has no supported way to read a row's past versions.
+
+#### Implementation
+
+- **Source:** `tap_grid.history.timeline` (`req-grid-history-timeline`), the single history-read path. The tool calls it with the bound caller and projects its `Timeline`; it holds no history logic and reads no history table itself.
+- **Input:** `subject`, the node's or edge's entity id (a UUID string), required; `fields`, an optional list of field names of the subject's type.
+- **Output:** `subject_id`, `entity_type`, `recorded_versions`, `expected_versions` and `complete` as `timeline()` returns them, and `entries`, each with `version`, `recorded_at`, `change` (`created`, `changed` or `retired`), `actor`, `batch_id`, `event_start`, `event_end`, `event_precision`, `values` and `changed`. Times are ISO 8601 strings. `values` are the JSON-ready values `timeline()` returns; a stored value of a type it does not convert is refused as a server error naming the field and its Python type, never turned into text.
+- **Capability:** `grid.read_history`, so only its holders see the tool listed (`req-grid-history-read-capability.sec`). `timeline()` itself checks `grid.read_history` and `grid.read` on the bound caller before any read, so a caller lacking `grid.read` is refused too.
+- **Rows:** the row count is the number of entries, under the bound rule of `req-tap-ai-bounds`; over it the remedy is a narrower `fields` filter.
+- **Failures,** each a typed code whose message and details hold the caller's own input, a type slug or a capability name, never a stored value:
+
+  | Failure | Code |
+  | --- | --- |
+  | `timeline()` refuses the caller (`PermissionDenied`) | `capability_denied`, naming the missing capability |
+  | `subject` is not a UUID | `invalid_input` |
+  | No entity has the id, including a purged subject (`LookupError`) | `not_found` |
+  | The type declares `TRACK_HISTORY = False` (`HistoryNotTracked`) | `invalid_input`, saying the type does not track history |
+  | A name in `fields` is not a field of the type (`ValueError`) | `invalid_input`, naming the field |
+  | Any other failure while reading | `execution_failed`, with a generic message |
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ai-history-1 | Listed Under The History Capability | Implemented | The tool requires `grid.read_history`: a holder (the viewer role) sees it in `list`, and a caller holding `grid.read` without `grid.read_history` does not see it and is refused on `call` with `capability_denied` naming `grid.read_history`. | |
+| req-tap-ai-history-2 | Same Entries As The Service | Implemented | For the same caller and subject, the tool returns the same subject id, type, counts, `complete` and entries as `timeline()`, with times as ISO 8601 strings, through the registry and through `manage.py agent_tools call`. | |
+| req-tap-ai-history-3 | Field Filter | Implemented | With `fields`, the entries are exactly those `timeline(fields=...)` keeps, with their versions unchanged. | |
+| req-tap-ai-history-4 | Failures Typed, No Stored Value | Implemented | A malformed id and an untracked type return `invalid_input` (the latter saying the type does not track history), an unknown or purged id returns `not_found`, and an unknown field returns `invalid_input` naming it; no refusal's message or details carries a value from the subject's stored fields. | |
 
 ---
 
@@ -526,11 +564,12 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 
 1. The `tap_ai` app and registry, with `grid.query`, `grid.query.help`, the Search tools (every mode), the schema and plugin tools, the CLI, the skill and call logging.
 2. `cares.run.inspect`, on the run report contract that landed in tap PR 1459; folded into step 1's PR (Q5, 2026-12-03).
-3. The acceptance questions run through the CLI, timed and sized; the owner sets every bound from those measurements (`req-tap-ai-bounds`). `/mcp` cannot start before this, by design.
-4. The MCP plugin's spec, in its own repository, on the registry (Q6, 2026-12-03).
-5. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, the plugin's `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
-6. The remaining tools carried over `/mcp`.
-7. The final acceptance run, through `/mcp` (`req-tap-ai-mcp-3`, `req-tap-ai-acceptance-2`).
+3. `grid.history.timeline`, on the history service from tap PR #1581, as its own PR (2026-12-03, owner ruling Q17 b).
+4. The acceptance questions run through the CLI, timed and sized; the owner sets every bound from those measurements (`req-tap-ai-bounds`). `/mcp` cannot start before this, by design.
+5. The MCP plugin's spec, in its own repository, on the registry (Q6, 2026-12-03).
+6. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, the plugin's `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
+7. The remaining tools carried over `/mcp`.
+8. The final acceptance run, through `/mcp` (`req-tap-ai-mcp-3`, `req-tap-ai-acceptance-2`).
 
 ## Relationship To Other Specs
 
@@ -541,6 +580,7 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 - **`tap_grid/specs/spec-grid-search.md`** — stored Searches and the read-only role the query and Search tools run on.
 - **`tap_cares/specs/spec-tap-cares-run.md`** — the run report that run inspection returns (`req-tap-cares-run-report`, tap#1447) and the `run_id` stamp it finds minted results by.
 - **`tap_grid/specs/spec-grid-traversal-language.md`** — the Gryphon language the dialect help is written from.
+- **`tap_grid/specs/spec-grid-history.md`** — `timeline()` (`req-grid-history-timeline`), the history read the history timeline tool carries.
 
 ## Status Vocabulary
 

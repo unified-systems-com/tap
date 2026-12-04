@@ -27,7 +27,8 @@
         "String literals use double quotes only: \"web01\". A single-quoted string fails to parse.",
         "Literals: double-quoted strings, integers and decimals (a leading - is allowed), true, false, null. There is no list literal outside IN [...], and no map literal outside an inline property map.",
         "Every type label must be a registered node or edge type slug; an unknown label is refused. grid.schema.describe lists them.",
-        "Omitting RETURN returns a graph (whole nodes and edges); an explicit RETURN of field paths returns rows. See the results topic."
+        "Omitting RETURN returns a graph (whole nodes and edges); an explicit RETURN of field paths returns rows. See the results topic.",
+        "History is not part of Gryphon: a query reads each node's and edge's current version only, and no clause reaches past versions. To read a node's or edge's versions (what changed, who changed it, when), call grid.history.timeline with its entity_id."
       ],
       "spec_refs": ["req-grid-traversal-lang-shape", "req-grid-traversal-lang-cypher-divergence"],
       "examples": [],
