@@ -224,11 +224,13 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
 - **Import in parallel only through `ctx.submit_grift_batches`, once it ships.** It is specified and
   not yet built (Issue# 1588 - tap). Until it ships, submit each phase's documents one at a time
   with `ctx.submit_grift`, in phase order; plan your phases now so switching is a one-line change. One call is one phase of
-  documents that do not depend on each other; ordered phases are separate calls in your order
+  documents that do not depend on each other and that write no object in common; you declare
+  that, and core does not check it. Ordered phases are separate calls in your order
   (shared records, then slices, then the run node or seal). Deduplicate shared records before
-  slicing and put them in the earlier phase. Each document comes back with its own outcome, in
-  input order, and the call returns only when nothing is in flight, so you can gate a seal on
-  all of them committing. When it ships, `import_workers` is declared on the run configuration,
+  slicing and put them in the earlier phase. Each document core takes comes back with its own
+  outcome, in input order, and the call returns only when nothing is in flight, so you can gate a
+  seal on all of them committing. A call that stops early (a rejection under `abort`, a dead
+  worker) stops reading your iterable and says so; documents it never took have no outcome. When it ships, `import_workers` is declared on the run configuration,
   and 1 runs inline, which is what your tests will use.
 - **Never** create a process pool, fork, open your own database connection, leave a thread
   running after `run()` returns (except one abandoned at a `run_with_ceiling` deadline), or hold
