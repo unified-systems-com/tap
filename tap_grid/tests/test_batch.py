@@ -945,6 +945,39 @@ class TestBatchRowReadOncePerCall:
         assert (len(few_events), len(many_events)) == (3, 30)
         assert {e.event_type for e in many_events} == {BatchEventType.CREATE}
 
+    def test_another_spelling_of_the_batch_id_still_uses_the_held_row(self, django_user_model):
+        """A batch joined by an upper-case id records its events from the row it holds."""
+        from django.db import connection, transaction
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        user = django_user_model.objects.create_user(username="held-row-spelling")
+        batch = create_batch(name="joined", source="test", actor=user)
+
+        def reads(n: int) -> int:
+            bound = get_caller_context()
+            set_caller_context(CallerContext(user=bound.user if bound else None, batch_id=str(batch.entity_id).upper()))
+            ops = [
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="grid_fixtures__node",
+                    payload={"name": f"u{n}{i}", "kind": f"u{n}{i}"},
+                )
+                for i in range(n)
+            ]
+            with transaction.atomic(), CaptureQueriesContext(connection) as captured:
+                result = write_batch(ops)
+            assert result.success, result.errors
+            return sum(
+                q["sql"].lstrip().upper().startswith("SELECT") and 'FROM "tap_batch"' in q["sql"]
+                for q in captured.captured_queries
+            )
+
+        assert reads(30) == reads(3)
+
     def test_outside_a_call_the_event_reads_its_own_batch(self, django_user_model):
         """`record_batch_event` called on its own still finds the batch it names, and None for one that is not there."""
         user = django_user_model.objects.create_user(username="held-row-outside")

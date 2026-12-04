@@ -67,8 +67,13 @@ def _batch_row(batch_id: str | uuid.UUID) -> Batch | None:
     from tap_grid.models import Batch
 
     held = _HELD_BATCH.get()
-    if held is not None and str(held.entity_id) == str(batch_id):
-        return held
+    if held is not None:
+        try:
+            # Compared as UUIDs, so another spelling of the same id (upper case, braces) still hits.
+            if held.entity_id == uuid.UUID(str(batch_id)):
+                return held
+        except ValueError:
+            pass  # not a UUID at all: the database lookup below answers it as before
     return cast("Batch | None", Batch.objects.filter(entity_id=batch_id).first())
 
 
