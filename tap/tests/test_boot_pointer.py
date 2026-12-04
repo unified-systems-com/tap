@@ -483,3 +483,20 @@ def test_a_caller_git_template_cannot_rewrite_the_fetch(tmp_path: Path, monkeypa
         f"file://{repo}", "sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "o"
     )
     assert staged.read_bytes() == _RECORD
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_a_callers_global_git_config_cannot_rewrite_the_fetch(tmp_path: Path, monkeypatch) -> None:
+    """Issue# 1576 - tap: HOME is inherited, so git must really ignore its ~/.gitconfig and XDG config."""
+    repo, sha = _make_plain_repo(tmp_path / "real", {"sandbox.boot.json": _RECORD})
+    decoy, _decoy_sha = _make_plain_repo(tmp_path / "decoy", {"sandbox.boot.json": _RECORD.replace(b"{", b"{ ", 1)})
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    rewrite = f'[url "file://{decoy}"]\n\tinsteadOf = file://{repo}\n'
+    (home / ".gitconfig").write_text(rewrite)
+    (home / ".config" / "git" / "config").write_text(rewrite)
+    monkeypatch.setenv("HOME", str(home))
+    staged = boot_pointer.standalone_fetch(
+        f"file://{repo}", "sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "o"
+    )
+    assert staged.read_bytes() == _RECORD
