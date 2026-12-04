@@ -82,6 +82,24 @@ _GIT_HARDENING = {
 _INHERITED_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
 
 
+#: The oldest git that honours ``GIT_CONFIG_GLOBAL`` and ``GIT_CONFIG_COUNT``, which carry the
+#: hardening above. An older git ignores both silently, so stage-0 refuses it (Issue# 1576 - tap).
+_GIT_HARDENING_MIN = (2, 31)
+_GIT_VERSION_RE = re.compile(r"\Agit version (\d+)\.(\d+)")
+
+
+def _require_hardening_git(env: dict[str, str]) -> None:
+    """Refuse a git too old to honour stage-0's hardening, before any credentialed fetch."""
+    out = _git(["version"], env).stdout.decode(errors="replace").strip()
+    match = _GIT_VERSION_RE.match(out)
+    if match is None or (int(match[1]), int(match[2])) < _GIT_HARDENING_MIN:
+        floor = ".".join(map(str, _GIT_HARDENING_MIN))
+        raise BootPointerError(
+            f"stage-0 needs git {floor} or newer, which honours GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT; "
+            f"this host has {out!r}"
+        )
+
+
 def _hardened_env(overlay: dict[str, str]) -> dict[str, str]:
     """The complete environment stage-0's git runs in: the allowlisted caller variables, the
     askpass overlay and ``_GIT_HARDENING`` (Issue# 1576 - tap)."""
@@ -293,7 +311,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@81854f693be3/c9276b49e6b3 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@c11e8f01bb11/8cd0f369121c (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
@@ -324,6 +342,7 @@ def stage0_fetch(
     _bind_token_to_host(token, git_ref.url)
     with _git_askpass(token) as overlay:
         env = _hardened_env(overlay)
+        _require_hardening_git(env)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(
@@ -406,6 +425,7 @@ def standalone_fetch(
     _bind_token_to_host(token, repo_url)
     with _git_askpass(token) as overlay:
         env = _hardened_env(overlay)
+        _require_hardening_git(env)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(["init", "--quiet", "--template=", str(clone)], env)  # no template config

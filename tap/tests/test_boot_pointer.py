@@ -500,3 +500,19 @@ def test_a_callers_global_git_config_cannot_rewrite_the_fetch(tmp_path: Path, mo
         f"file://{repo}", "sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "o"
     )
     assert staged.read_bytes() == _RECORD
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+@pytest.mark.parametrize("version", ["git version 2.30.9", "git version 1.8.3.1", "not git at all"])
+def test_a_git_too_old_for_the_hardening_is_refused_before_any_fetch(tmp_path: Path, monkeypatch, version: str) -> None:
+    """Issue# 1576 - tap: git before 2.31 silently ignores GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT."""
+    calls: list[list[str]] = []
+
+    def fake_git(args: list[str], env: dict[str, str]) -> Any:
+        calls.append(args)
+        return subprocess.CompletedProcess(["git", *args], 0, stdout=version.encode(), stderr=b"")
+
+    monkeypatch.setattr(boot_pointer, "_git", fake_git)
+    with pytest.raises(BootPointerError, match="needs git 2.31 or newer"):
+        boot_pointer.standalone_fetch("https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o")
+    assert calls == [["version"]], "nothing past the version check runs"
