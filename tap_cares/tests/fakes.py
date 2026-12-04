@@ -11,7 +11,8 @@ import uuid
 from datetime import timedelta
 from typing import Any, ClassVar, cast
 
-from tap_cares import NOT_CONFIGURABLE
+from tap_cares import NO_SECRETS, NOT_CONFIGURABLE
+from tap_cares.actions import ActionBase
 from tap_cares.collectors import CollectorBase, CollectorConfig
 from tap_cares.emitters import NO_SELF_TEST
 
@@ -140,6 +141,63 @@ EMITTER_CONFIG_SCHEMA = {
     "properties": {"channel": {"type": "string", "minLength": 1, "title": "Channel"}},
     "additionalProperties": False,
 }
+
+
+# --- Actions (spec-tap-cares-action.md) -----------------------------------------------------------
+
+ACTION_SCOPE = "action_tests"
+
+ACTION_CONFIG_SCHEMA = {
+    "$id": "https://tap.example/tap_cares/tests/fake_action_config.schema.json",
+    "type": "object",
+    "required": ["greeting"],
+    "properties": {"greeting": {"type": "string", "minLength": 1, "title": "Greeting"}},
+    "additionalProperties": False,
+}
+
+
+class FakeActionDeclarations:
+    """What every test action declares; a subclass adds its version and run-configuration choice."""
+
+    DEADLINE: ClassVar[timedelta] = timedelta(minutes=5)
+    SECRETS: ClassVar[Any] = NO_SECRETS
+    SELF_TEST: ClassVar[Any] = NO_SELF_TEST
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+
+class ConfigurableAction(FakeActionDeclarations, ActionBase):
+    ACTION_VERSION: ClassVar[int] = 1
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = ACTION_CONFIG_SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+
+    def act(self, ctx: Any) -> None:
+        return None
+
+
+class FixedAction(FakeActionDeclarations, ActionBase):
+    ACTION_VERSION: ClassVar[int] = 2
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+
+    def act(self, ctx: Any) -> None:
+        return None
+
+
+class OutboundAction(ActionBase):
+    """Names a secret kind and would call out: core does not refuse it (req-tap-cares-action-shape-2)."""
+
+    ACTION_VERSION: ClassVar[int] = 1
+    DEADLINE: ClassVar[timedelta] = timedelta(minutes=1)
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    SECRET_KINDS: ClassVar[dict[str, Any]] = {FAKE_EMITTER_ENVELOPE_KIND: FAKE_EMITTER_ENVELOPE_SCHEMA}
+    SELF_TEST: ClassVar[Any] = NO_SELF_TEST
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+
+    def act(self, ctx: Any) -> None:
+        import urllib.request  # noqa: F401 - an action may reach out; nothing in core inspects it
+
+        return None
 
 
 # --- Reading a run's sealed report (req-tap-cares-run-report) ------------------------------------

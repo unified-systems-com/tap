@@ -61,7 +61,7 @@
           },
           "node": {
             "name": "tap_cares",
-            "description": "Which part of the collection machinery (tap_cares) a record belongs to: `collector`, `collection_job`, `schedule`, `schedule_fire`. Core stamps it on tap_cares' own models. Not a dotted name; declared under its current name and renamed later if wanted (a rename is one field update on this node)."
+            "description": "Which part of the collection machinery (tap_cares) a record belongs to: `collector`, `collection_job`, `schedule`, `schedule_fire`, `action`, `action_job`. Core stamps it on tap_cares' own models. Not a dotted name; declared under its current name and renamed later if wanted (a rename is one field update on this node)."
           }
         }
       ],

@@ -517,7 +517,7 @@ def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> N
 
 def _reconcile_collectors(say: Echo) -> None:
     """Materialize a grid node for every registered collector (a local grid write, no fire)."""
-    from tap_cares.registry import reconcile_collector_nodes, reconcile_emitter_nodes
+    from tap_cares.registry import reconcile_action_nodes, reconcile_collector_nodes, reconcile_emitter_nodes
 
     logger.info("[f193] boot: reconciling collector nodes")
     say("Reconciling collector grid nodes ...")
@@ -525,6 +525,9 @@ def _reconcile_collectors(say: Echo) -> None:
     # Emitter nodes too (req-tap-cares-v0-emitter-4): same dual existence, same moment.
     say("Reconciling emitter grid nodes ...")
     reconcile_emitter_nodes()
+    # Action nodes too (req-tap-cares-action-node): the third component kind, same moment.
+    say("Reconciling action grid nodes ...")
+    reconcile_action_nodes()
 
 
 def _first_half_problem(profile: BootProfile, prior: Mapping[str, Any] | None) -> str | None:

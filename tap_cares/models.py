@@ -225,6 +225,88 @@ class Emitter(BaseModel):
             raise ValidationError({"emitter_registry": [str(exc)]}) from exc
 
 
+class Action(BaseModel):
+    """An on-grid tap_cares action: a registered unit of work that runs against the grid (req-tap-cares-action-node).
+
+    Materialized only by `reconcile_action_nodes()` from what `register_action` recorded at
+    `ready()`. Its id is assigned at create, never derived; reconcile finds it by its unique
+    `action_registry`, and a bundle names it only through GRIFT's natural-key endpoint. An action
+    has no arming: every one of its run configurations may run.
+
+    Spec: tap_cares/specs/spec-tap-cares-action.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "action"
+    ENTITY_NAME: ClassVar[str] = "Action"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "A registered unit of work that runs against the grid: it reads what the grid holds and writes "
+        "the result back. Each run is an Action Job."
+    )
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("action_registry",)
+    # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "action"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+
+    OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "action_job"}], "edges": [{"type": "HAS_ACTION_JOB"}]},
+    ]
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "run_configuration"}], "edges": [{"type": "CONFIGURES"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "action_registry": {"type": "string", "minLength": 3},
+        "secret_kinds": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": True},
+        "deadline_seconds": {"type": "number", "exclusiveMinimum": 0},
+        "action_version": {"type": "integer", "minimum": 1},
+    }
+    # `secret_kinds` is required too: an action with no envelope kind states [], never nothing.
+    CREATE_REQUIRED: ClassVar[list[str]] = [
+        "name",
+        "action_registry",
+        "secret_kinds",
+        "deadline_seconds",
+        "action_version",
+    ]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
+    }
+
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    action_registry = models.CharField(max_length=512, unique=True)
+    # The envelope kinds the class declares in SECRET_KINDS, by name and sorted; [] where it declares
+    # SECRETS = NO_SECRETS. Names only: no schema and no envelope value is stored here.
+    secret_kinds = models.JSONField(default=list, blank=True)
+    # The class's DEADLINE, in seconds, so the bound is visible on the grid.
+    deadline_seconds = models.FloatField()
+    action_version = models.PositiveIntegerField()
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_action"
+
+    def get_name(self) -> str:
+        return self.name or ""
+
+    def __str__(self) -> str:
+        return self.name
+
+    def validate(self) -> None:
+        """The scope:key format on `action_registry`, through the registry's own token check."""
+        value = self.action_registry or ""
+        if ":" not in value:
+            raise ValidationError({"action_registry": ["Must use scope:key format; short keys are not allowed."]})
+        scope_part, key_part = value.rsplit(":", 1)
+        try:
+            _validate_collector_token(scope_part)
+            _validate_collector_token(key_part)
+        except InvalidCollectorRegistryKeyError as exc:
+            raise ValidationError({"action_registry": [str(exc)]}) from exc
+
+
 def _empty_results_dict() -> dict[str, list]:
     """Default the dropped `CollectionJob.results` had; kept because the baseline migration names it.
 
@@ -610,6 +692,135 @@ class EmissionJob(BaseModel, RunMixin):
         return any(send.get("proceeded") for send in self.sends or [])
 
 
+class ActionRunMode(models.TextChoices):
+    """`full` runs the self-test then, if runnable, the action; `self_test_only` stops after it
+    (req-tap-cares-action-execution, the twin of `EmissionRunMode`)."""
+
+    FULL = "full", "Full"
+    SELF_TEST_ONLY = "self_test_only", "Self-test only"
+
+
+class ActionJob(BaseModel, RunMixin):
+    """The run record of one action run, and a run under the run convention (req-tap-cares-action-job).
+
+    Its own owner job: `owner_job_id` is its entity id, written in the same create
+    (req-tap-cares-run-node-6). It records the code that ran, the configuration revision read, how
+    the run was started and on whose authority, and how many mutations the run announced through its
+    context before making them. What started a run is an inbound edge (`TRIGGERED_ACTION` for a
+    scheduled one), never a field here.
+
+    Spec: tap_cares/specs/spec-tap-cares-action.md, spec-tap-cares-run.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "action_job"
+    SELF_OWNING: ClassVar[bool] = True
+    ENTITY_NAME: ClassVar[str] = "Action Job"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "One run of an action: the code and configuration revision it ran with, who asked for it, and how "
+        "many changes it announced before making them."
+    )
+    NATURAL_KEY: ClassVar[Keyless] = KEYLESS
+    NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "action_job"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+    HAS_DEADLINE: ClassVar[bool] = True
+
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "action"}], "edges": [{"type": "HAS_ACTION_JOB"}]},
+        {"nodes": [{"type": "schedule_fire"}], "edges": [{"type": "TRIGGERED_ACTION"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_CRUD_SCHEMA,
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "action_version": {"type": ["integer", "null"], "minimum": 1},
+        "source_hash": {"type": "string", "maxLength": 64},
+        "plugin_slug": {"type": "string", "maxLength": 255},
+        "plugin_release": {"type": "string", "maxLength": 64},
+        "plugin_commit": {"type": "string", "maxLength": 64},
+        "run_configuration_id": {"type": ["string", "null"], "format": "uuid"},
+        "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
+        "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
+        "secret_ref": {"type": "string"},
+        "idempotency_key": {"type": "string", "maxLength": 255},
+        "refusal_reason": {"type": "string", "enum": ["", "overlap_refused"]},
+        "blocked_by_job_id": {"type": ["string", "null"], "format": "uuid"},
+        "manual_run": {"type": "boolean"},
+        "manual_run_source": {"type": "string", "maxLength": 255},
+        "requested_by": {"type": ["integer", "null"], "minimum": 1},
+        "run_mode": {"type": "string", "enum": [m.value for m in ActionRunMode]},
+        "self_test": {"type": "object"},
+        "deadline_at": {"type": ["string", "null"], "format": "date-time"},
+        "task_result_id": {"type": "string", "maxLength": 128},
+        "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
+        "task_started_at": {"type": ["string", "null"], "format": "date-time"},
+        "effects_recorded": {"type": "integer", "minimum": 0},
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_VALIDATION_SCHEMA,
+        "run_mode": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["run_mode"]},
+    }
+
+    name = models.CharField(max_length=255, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    # The action code that ran (req-tap-cares-runconfig-traceability), bound at worker start; empty on
+    # a run refused at admission, which ran no code.
+    action_version = models.PositiveIntegerField(null=True, blank=True)
+    source_hash = models.CharField(max_length=64, blank=True, default="")
+    plugin_slug = models.CharField(max_length=255, blank=True, default="")
+    plugin_release = models.CharField(max_length=64, blank=True, default="")
+    plugin_commit = models.CharField(max_length=64, blank=True, default="")
+    # The run record: plain ids, as on CollectionJob and EmissionJob.
+    run_configuration_id = models.UUIDField(null=True, blank=True, db_index=True)
+    run_configuration_history_id = models.BigIntegerField(null=True, blank=True)
+    run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
+    secret_ref = models.CharField(max_length=512, blank=True, default="")
+    idempotency_key = models.CharField(max_length=255, blank=True, default="")
+    refusal_reason = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    blocked_by_job_id = models.UUIDField(null=True, blank=True)
+    manual_run = models.BooleanField(default=False, db_index=True)
+    manual_run_source = models.CharField(max_length=255, blank=True, default="")
+    # The id of the authenticated user whose authority admitted the run: the operator for a manual
+    # run, the scheduler's program actor for a scheduled one. A plain integer, not an entity id: a
+    # user is not a grid entity. Written at kickoff, never changed; the run executes as tap_cares.action.
+    requested_by = models.BigIntegerField(null=True, blank=True)
+    # Which phases this run does, and phase 1's result; {} when the action declares NO_SELF_TEST or
+    # phase 1 never ran.
+    run_mode = models.CharField(max_length=16, choices=ActionRunMode.choices, default=ActionRunMode.FULL)
+    self_test = models.JSONField(default=dict, blank=True)
+    # task_started_at + the class's DEADLINE, written when the task claims its start
+    # (req-tap-cares-action-deadline-5): time waiting in the queue does not count.
+    deadline_at = models.DateTimeField(null=True, blank=True)
+    task_result_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    enqueued_at = models.DateTimeField(null=True, blank=True)
+    task_started_at = models.DateTimeField(null=True, blank=True)
+    # Mutations the run announced through its context before making them (req-tap-cares-action-context).
+    effects_recorded = models.PositiveIntegerField(default=0)
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_action_job"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run_configuration_id", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="action_job_idempotency_per_configuration",
+            )
+        ]
+
+    def get_name(self) -> str:
+        return self.name or (f"Action run {self.entity_id}" if self.entity_id else "Action run")
+
+    def __str__(self) -> str:
+        return self.get_name()
+
+    def recorded_effects(self) -> bool:
+        """An action's effect is a mutation it announced through its context (req-tap-cares-action-deadline)."""
+        return self.effects_recorded > 0
+
+
 class Schedule(BaseModel):
     """An on-grid recurring policy that says "run this collector when cron matches."
 
@@ -804,7 +1015,8 @@ class ScheduleFire(BaseModel):
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
     # 3: the outbound TRIGGERED_EMISSION edge to an emission job (req-tap-cares-v0-emitter-2). No stored value changes.
-    MODEL_VERSION: ClassVar[int] = 3
+    # 4: the outbound TRIGGERED_ACTION edge to an action job (req-tap-cares-action-job). No stored value changes.
+    MODEL_VERSION: ClassVar[int] = 4
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "schedule_fire"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
@@ -814,6 +1026,7 @@ class ScheduleFire(BaseModel):
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "collection_job"}], "edges": [{"type": "TRIGGERED_JOB"}]},
         {"nodes": [{"type": "emission_job"}], "edges": [{"type": "TRIGGERED_EMISSION"}]},
+        {"nodes": [{"type": "action_job"}], "edges": [{"type": "TRIGGERED_ACTION"}]},
     ]
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
@@ -882,7 +1095,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 
 
 class RunConfiguration(BaseModel):
-    """What a collector or an emitter is to do on a run: one generic, history-tracked node.
+    """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
     TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/c8197845c058 (derivation) — the one generic configuration
         node every collector and emitter runs through.
@@ -901,9 +1114,11 @@ class RunConfiguration(BaseModel):
     ENTITY_TYPE: ClassVar[str] = "run_configuration"
     ENTITY_NAME: ClassVar[str] = "Run Configuration"
     ENTITY_DESCRIPTION: ClassVar[str] = (
-        "What a collector or emitter does on a run: its settings, validated against the component's "
-        "declared schema, and the secret it uses."
+        "What a collector, an emitter or an action does on a run: its settings, validated against the "
+        "component's declared schema, and the secret it uses."
     )
+    # Version 2: CONFIGURES may also target an action (req-tap-cares-runconfig-action). No stored value changes.
+    MODEL_VERSION: ClassVar[int] = 2
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = (
         "authored, not observed: a configuration is declared, and the declaration carries its id"
@@ -913,7 +1128,7 @@ class RunConfiguration(BaseModel):
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "run_configuration"}
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
-        {"nodes": [{"type": "collector"}, {"type": "emitter"}], "edges": [{"type": "CONFIGURES"}]},
+        {"nodes": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}], "edges": [{"type": "CONFIGURES"}]},
     ]
     INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "schedule"}], "edges": [{"type": "SCHEDULED_TARGET"}]},

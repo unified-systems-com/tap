@@ -547,3 +547,90 @@ def get_action(action_key: str) -> type[ActionBase]:
         raise ActionNotFoundError(
             f"No action registered for key '{action_key}'. Registered: {action_registry.keys()}"
         ) from None
+
+
+@requires_capability("cares.reconcile_actions")
+def reconcile_action_nodes() -> dict[str, int]:
+    """Converge the grid's `Action` nodes on the registered actions, in one batch.
+
+    The sole writer of `Action` rows (req-tap-cares-action-node), under the caller-bound actor (boot
+    binds `tap_bootloader`). A missing row is created with a minted UUIDv7 id; a drifted `name`,
+    `description`, `secret_kinds`, `deadline_seconds` or `action_version` is patched;
+    `action_registry` is identity and never patched. Idempotent: a second call with nothing changed
+    writes nothing. Returns `created` / `updated` / `unchanged` counts. Never retires a row: an
+    action whose plugin is gone keeps its node and its run history, as collectors and emitters do.
+    """
+    from dataclasses import replace
+
+    from tap_cares.models import Action
+    from tap_cares.run_configuration import check_declaration
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    summary = {"created": 0, "updated": 0, "unchanged": 0}
+    registered = action_registry.keys()
+    if not registered:
+        return summary
+    existing: dict[str, Any] = {
+        a.action_registry: a  # type: ignore[attr-defined]  # django-stubs: BaseModel manager
+        for a in list(Action.objects.filter(action_registry__in=registered))
+    }
+    ops: list[WriteOperation] = []
+    for qualified_key in registered:
+        meta = _ACTION_NODE_METADATA.get(qualified_key)
+        if meta is None:
+            raise ImproperlyConfigured(
+                f"reconcile_action_nodes: action {qualified_key!r} is registered but has no node descriptor; "
+                "register_action records both halves together, so a registration path bypassed it."
+            )
+        cls = action_registry.get(qualified_key)
+        desired: dict[str, object] = {
+            "name": meta["name"],
+            "description": meta["description"],
+            # The declared kinds by name, sorted so the stored list has one order; [] for NO_SECRETS.
+            "secret_kinds": sorted(check_declaration(cls).secret_kinds),
+            "deadline_seconds": cls.DEADLINE.total_seconds(),
+            "action_version": cls.__dict__["ACTION_VERSION"],
+        }
+        row = existing.get(qualified_key)
+        if row is None:
+            ops.append(
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="action",
+                    payload={**desired, "action_registry": qualified_key},
+                    entity_id=uuid.uuid7(),
+                )
+            )
+            summary["created"] += 1
+            continue
+        drift = {k: v for k, v in desired.items() if getattr(row, k) != v}
+        if drift:
+            ops.append(WriteOperation(verb="patch_node", target=row.entity_id, payload=drift))
+            summary["updated"] += 1
+        else:
+            summary["unchanged"] += 1
+    if not ops:
+        return summary
+    bound = get_caller_context() or CallerContext()
+    labelled = replace(
+        bound,
+        batch_name="Reconcile action nodes",
+        batch_description=(
+            f"Converge the grid's Action nodes on the registered actions: "
+            f"{summary['created']} created, {summary['updated']} updated."
+        ),
+    )
+    result = write_batch(  # TAP-AUTHZ-COV: runs under the caller-bound program actor; grid.write re-checked at the write backstop
+        ops,
+        caller_context=labelled,
+        _internal_only_bypass=True,
+    )
+    if not result.success:
+        failed = [(r.operation, [(e.code, e.message) for e in r.errors]) for r in result.results if not r.success]
+        raise ImproperlyConfigured(
+            f"reconcile_action_nodes: batch of {len(ops)} op(s) failed "
+            f"(batch errors={[(e.code, e.message) for e in result.errors]}; op errors={failed})"
+        )
+    return summary

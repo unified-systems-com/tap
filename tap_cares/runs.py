@@ -137,8 +137,8 @@ class RunMixin(models.Model):
     ALLOW_OVERLAP: ClassVar[bool] = True
     # Whether this type records `deadline_at` (req-tap-cares-run-mopup step 2).
     HAS_DEADLINE: ClassVar[bool] = False
-    # Whether a row of this type may name itself as its owner job. Only the two owner jobs,
-    # `CollectionJob` and `EmissionJob`, may (req-tap-cares-run-node-5,
+    # Whether a row of this type may name itself as its owner job. Only the three owner jobs,
+    # `CollectionJob`, `EmissionJob` and `ActionJob`, may (req-tap-cares-run-node-5, -node-6,
     # req-tap-cares-run-collection-job-1); any other run type naming itself is refused.
     SELF_OWNING: ClassVar[bool] = False
 
@@ -177,8 +177,9 @@ class RunMixin(models.Model):
 def refuse_foreign_self_owner(sender: Any, instance: Any, **kwargs: Any) -> None:
     """A `pre_save` check: only an owner job names itself as its owner (req-tap-cares-run-node-5).
 
-    `CollectionJob` and `EmissionJob` are created in one write with `owner_job_id` equal to their
-    own entity id (req-tap-cares-run-collection-job-1); any other run type naming itself is refused
+    `CollectionJob`, `EmissionJob` and `ActionJob` are created in one write with `owner_job_id` equal
+    to their own entity id (req-tap-cares-run-collection-job-1, req-tap-cares-run-node-6); any other
+    run type naming itself is refused
     before the row is written. A signal, not a field validator, so no run type's recorded
     definition changes (req-grid-entity-model-version).
     """
@@ -194,8 +195,8 @@ def refuse_foreign_self_owner(sender: Any, instance: Any, **kwargs: Any) -> None
         raise ValidationError(
             {
                 "owner_job_id": [
-                    f"{type(instance).__name__} names itself as its owner job; only CollectionJob and "
-                    "EmissionJob own themselves (req-tap-cares-run-node-5)"
+                    f"{type(instance).__name__} names itself as its owner job; only CollectionJob, "
+                    "EmissionJob and ActionJob own themselves (req-tap-cares-run-node-5, -node-6)"
                 ]
             }
         )

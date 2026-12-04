@@ -243,6 +243,9 @@ class TestCoreTypesDeclare:
             "HAS_EMISSION_JOB",
             "TRIGGERED_EMISSION",
             "EMITTED_PAYLOAD",
+            # The action's lifecycle twins (req-tap-cares-action-job).
+            "HAS_ACTION_JOB",
+            "TRIGGERED_ACTION",
         }
         for slug in _core_edge_slugs():
             identity = get_edge_identity(slug)
