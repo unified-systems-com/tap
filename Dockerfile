@@ -168,7 +168,7 @@ RUN for i in 1 2 3; do \
       if apk add --no-cache \
     python-3.14=3.14.10_git20261202-r0 \
     python-3.14-base=3.14.10_git20261202-r0 \
-    py3-pip-wheel=26.2.2-r2 \
+    py3-pip-wheel=26.3-r0 \
     git \
     bash \
     postgresql-18-client=18.7-r2 \
@@ -243,7 +243,7 @@ RUN python3 /seed_manifest.py generate /root/.cache/uv /root/uv-cache-seed.manif
 FROM ${WOLFI_BASE} AS js-vendor
 # Same bounded apk retry as the stages above (Wolfi's repo flakes under load).
 RUN for i in 1 2 3; do \
-      if apk add --no-cache nodejs-24=24.21.0-r3 npm=12.0.2-r0; then break; fi; \
+      if apk add --no-cache nodejs-24=24.22.3-r2 npm=12.0.2-r0; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
       sleep $((i*10)); \
