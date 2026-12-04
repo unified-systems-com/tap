@@ -1,0 +1,531 @@
+# tap-cares Receiver Specification
+
+## Philosophy
+
+A receiver is the R in CARES and the last of its components. It is a dedicated endpoint on TAP's internet-facing surface that receives data over a declared protocol, authenticates the sender, and then acts on what it received. The first protocol is `https`, served by the existing web service. Other ports and protocols come later, each through its own protocol handler.
+
+A receiver is different from the other components in one way that shapes everything below: **it listens.** A collector, an emitter and an action run when a person or a schedule starts them. A receiver is switched `active` or `inactive` by an operator, and while active it answers whoever reaches it. So the question an operator asks is not "should this run now" but "should this door be open", and the answer must survive a deploy only if nothing behind the door changed.
+
+**A receiver is narrow and definite** (owner concept, 2026-12-04). An action is unconfined by ruling, because the range of useful actions is not yet known. A receiver is the opposite: its protocol, its path, its methods, its authenticator, the role that caps what a call through it may do, and its limits are all declared, checked at registration, and recorded on every request. That is what lets security guarantees be mapped onto receivers later, one declared property at a time.
+
+The MCP endpoint `/mcp` is the first receiver (`req-tap-cares-receiver-mcp`). A sample receiver, in a test profile only, is the second consumer that proves the layer is not shaped around MCP alone.
+
+## Goals
+
+|    |              |                                                                 |
+| :---: | ---       | ---                                                             |
+| 1. | Closed By Default | A receiver installs `inactive`; nothing but an operator's activation opens it, and any change to what was activated closes it again |
+| 2. | Declared     | Protocol, path, methods, authenticator, role, limits, configuration, secrets and self-test are declared in the class; registration refuses a class missing any |
+| 3. | One Gate     | Every request to every receiver passes the same core gate, in the same order: active, limits, authenticate, handle, record |
+| 4. | Capped       | A call through a receiver may do only what the caller, the token and the receiver's role all allow |
+| 5. | Recorded     | Exactly one log record per request, whatever happened; a run only when the request writes to the grid |
+| 6. | A Mirror     | Registration, the on-grid node, configuration, activation and the run record reuse the collector's and emitter's machinery |
+
+## Prior Art
+
+Surveyed 2026-12-04 from documentation; no code copied.
+
+- **OpenTelemetry Collector receivers.** Defining a receiver in configuration does not enable it; only listing it in a pipeline does. Its component status vocabulary separates "starting / ok / recoverable error / permanent error" from configuration. Borrowed: registration never activates, and health is reported separately from the desired state (Q23a).
+- **Kafka Connect.** A connector has a desired state (`RUNNING`, `PAUSED`, `STOPPED`) set by the operator and an observed task status reported by the worker, kept apart; KIP-980 added `initial_state` so a connector can be created stopped. Borrowed: the two fields, and installing `inactive`.
+- **Splunk HTTP Event Collector.** Each token is enabled or disabled on its own, and the token routes the event. Borrowed: per-credential enablement, kept for Backlog (several configurations per receiver, routed by credential).
+- **Elastic `http_endpoint` input and Vector `http_server` source.** One HTTP source type configured per instance, with authentication as configuration, and documented answers for an oversized body (`413`), too many requests (`429`) and a full buffer (`503`). Borrowed: one `https` handler for every HTTP receiver, and those status codes.
+- **Zulip incoming-webhook bots.** A dedicated bot user per integration, whose key is accepted only on webhook endpoints. Borrowed: one program actor per receiver, refused everywhere but its own receiver (Q28a).
+- **Saleor Apps.** Deactivating an app strips its permissions at once, and actions an app performs on behalf of a user record the app beside the user. Borrowed: an inactive receiver answers nothing, and the record carries the receiver actor beside the caller.
+- **authentik outposts and events.** Each outpost runs as its own service account; `Event` / `EventAction` give one typed record per security-relevant act. CVE-2025-64521: a deactivated service account could still authenticate. Borrowed: the per-receiver actor and the typed record; the CVE is why activation is checked on every request before authentication, not only at token issue.
+- **Nautobot Jobs.** A newly installed job is `enabled = False` until an administrator enables it. Borrowed: installs `inactive`.
+- **dj-stripe `WebhookEventTrigger`.** Every inbound webhook request is recorded, invalid ones included, in a `finally`. Borrowed: one record per request, written in `finally`, including refusals.
+- **django-anymail.** Its webhook views accept unsigned requests when no secret is configured; its own documentation warns against running that way. Anti-pattern, rejected: a receiver with no authenticator cannot be registered or activated.
+- **Standard Webhooks, Stripe, GitHub.** HMAC over `id.timestamp.raw_body` (Standard Webhooks; Stripe signs `timestamp.payload`, GitHub the raw body), constant-time comparison, a timestamp tolerance against replay, several signatures in one header for rotation, unknown schemes ignored. Borrowed as the second authenticator (Backlog until a consumer needs it).
+- **MCP security best practices** (specification 2025-06-18 and later). Token passthrough is forbidden: the server validates a token issued for itself and never forwards it; sessions are not authentication; the `Origin` header is validated; the server is an OAuth protected resource (RFC 9728 metadata) and tokens are audience-bound (RFC 8707 resource indicators). Borrowed: the authenticator validates audience against the receiver's own resource, and the gate ignores session cookies.
+
+**Anti-patterns rejected throughout:** a URL as the credential (a secret path segment); authentication off by default; an IP allowlist as the only control; parsing the body before verifying the sender; passing the caller's token through to another service.
+
+## Requirements
+
+| RID | Name | Status | Notes |
+| --- | --- | :---: | --- |
+| req-tap-cares-receiver-shape | [What A Receiver Is](#what-a-receiver-is) | Proposed | A listening endpoint, narrow and definite; its own registry, beside the collector, emitter and action registries |
+| req-tap-cares-receiver-class | [The Receiver Class](#the-receiver-class) | Proposed | `ReceiverBase` with `handle(self, ctx)`; version, protocol, protocol configuration, authenticator, role, configuration, secrets and self-test all declared |
+| req-tap-cares-receiver-protocol | [Protocol Handlers](#protocol-handlers) | Proposed | A core handler per protocol declares a configuration schema and knows how to listen; `https` is the first, mounted on the existing web service |
+| req-tap-cares-receiver-node | [Registration And The `Receiver` Node](#registration-and-the-receiver-node) | Proposed | `register_receiver`, `reconcile_receiver_nodes`; the URL include, reserved prefixes and login-wall exemptions derived from the registry |
+| req-tap-cares-receiver-gate | [The Receiver Gate](#the-receiver-gate) | Proposed | One core middleware on receiver paths: active, limits, authenticate, bind, handle, record; cookies ignored, CSRF-exempt |
+| req-tap-cares-receiver-limits | [Limits Required, Values Measured](#limits-required-values-measured) | Proposed | Body size, in-flight requests, request rate and request deadline are required settings with no default |
+| req-tap-cares-receiver-authenticators | [Authenticators](#authenticators) | Proposed | A small core library, the OAuth bearer authenticator first; a receiver names one or supplies its own; core records what it reported |
+| req-tap-cares-receiver-actor | [The Receiver Actor And The Ceiling](#the-receiver-actor-and-the-ceiling) | Proposed | One program actor per receiver; the receiver's role caps every call; who the work runs as |
+| req-tap-cares-receiver-context | [The Reception Context](#the-reception-context) | Proposed | Core-owned per request: `authenticated`, `authn_failed`, `authorize`, `operation`, `payload_rejected`, `respond`, `submit_grift` |
+| req-tap-cares-receiver-record | [One Record Per Request, A Run Only For Writes](#one-record-per-request-a-run-only-for-writes) | Proposed | One structured log record per request; a `ReceptionJob` only for requests that write to the grid |
+| req-tap-cares-receiver-activation | [Activation And Health](#activation-and-health) | Proposed | Operator-set desired state on the run configuration, bound like emitter arming; system-reported health kept apart |
+| req-tap-cares-receiver-actions | [Handing Work To An Action](#handing-work-to-an-action) | Proposed | Through the action entry point only, with an edge from the `ReceptionJob` |
+| req-tap-cares-receiver-mcp | [The `/mcp` Receiver](#the-mcp-receiver) | Proposed | The first receiver: `https`, `/mcp`, the OAuth bearer authenticator, a read-only role, listed tools only |
+| req-tap-cares-receiver-sample | [The Sample Receiver](#the-sample-receiver) | Proposed | A second HTTP receiver in a test profile only, writing to the grid through its own authenticator |
+| req-tap-cares-receiver-amendments | [Amendments To Other Specs](#amendments-to-other-specs) | Proposed | The run and run-configuration specs name receivers; the scheduler is not amended, because receivers are not schedulable |
+| req-tap-cares-receiver-backlog | [Deferred Receiver Work](#deferred-receiver-work) | Backlog | Other protocols, signed webhooks, several configurations per receiver, operator pages |
+
+## What A Receiver Is
+----
+RID: `req-tap-cares-receiver-shape`
+
+Status: `Proposed`
+
+A receiver is plugin or core code that core calls once per inbound request, after core has decided the request may reach it.
+
+| | Collector | Emitter | Receiver |
+| --- | --- | --- | --- |
+| Registration (read-only, at `ready()`) | `register_collector(...)` | `register_emitter(...)` | `register_receiver(...)` |
+| Registry | `collector_registry` | `emitter_registry` | `receiver_registry` |
+| On-grid component node | `Collector` | `Emitter` | `Receiver` |
+| Materialization (bound actor, boot) | `reconcile_collector_nodes()` | `reconcile_emitter_nodes()` | `reconcile_receiver_nodes()` |
+| What starts it | a person or a schedule | a person or a schedule | an inbound request, while active |
+| The method core calls | `run(self, ctx)` | `emit(self, ctx)` | `handle(self, ctx)` |
+| Run record | `CollectionJob`, every run | `EmissionJob`, every run | `ReceptionJob`, only for a request that writes; a log record for every request |
+| Component → run edge | `HAS_COLLECTION_JOB` | `HAS_EMISSION_JOB` | `HAS_RECEPTION_JOB` |
+| Run configuration | `CONFIGURES --> Collector` | `CONFIGURES --> Emitter` | `CONFIGURES --> Receiver` |
+| Operator switch | `arm_reconcile` | `arm_emitter` | `activate_receiver` |
+| Authored version | `COLLECTOR_VERSION` | `EMITTER_VERSION` | `RECEIVER_VERSION` |
+| Program actor | `tap_cares.collector` (shared) | `tap_cares.emitter` (shared) | one per receiver |
+| Schedulable | yes | yes | no |
+
+**The registry is the receivers' own** (owner note 2026-12-04). There is one receiver registry for every protocol; collectors, emitters and actions keep their own registries, and nothing here merges them.
+
+**Narrow and definite.** Every property in `req-tap-cares-receiver-class` is declared and checked. Core confines a receiver to its declared path and methods, its authenticator, its role and its limits, and records each request against them. What a receiver's handler does with a payload it has accepted is its own code, under the role's ceiling (`req-tap-cares-receiver-actor`).
+
+**Content is data.** A receiver treats every inbound string and payload as data, never as instructions to an agent or to TAP (`req-tap-cares-v0-receiver-3`, which stands).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-shape-1 | A Fourth Component | Proposed | A registered receiver is materialized as one `Receiver` node, is reached only through the receiver gate, and its requests leave the records of `req-tap-cares-receiver-record`. | |
+| req-tap-cares-receiver-shape-2 | Its Own Registry | Proposed | `register_receiver` writes only to `receiver_registry`; no collector, emitter or action registry lists a receiver, and the receiver registry lists nothing else. | Owner note 2026-12-04. |
+| req-tap-cares-receiver-shape-3 | Not Schedulable | Proposed | A `SCHEDULED_TARGET` edge to a configuration that `CONFIGURES` a `Receiver` is refused at the close of the write. | |
+
+## The Receiver Class
+----
+RID: `req-tap-cares-receiver-class`
+
+Status: `Proposed`
+
+```python
+class ReceiverBase(ABC):
+    RECEIVER_VERSION: ClassVar[int]                # 1 or more, in the class's own body
+    PROTOCOL: ClassVar[str]                        # a registered protocol handler: "https"
+    PROTOCOL_CONFIG: ClassVar[dict]                # validated against that handler's schema at registration
+    AUTHENTICATOR: ClassVar[str | type[Authenticator]]  # a core authenticator's name, or the receiver's own class
+    ROLE: ClassVar[str]                            # a program-assignable role in tap_auth.roles.json: the ceiling
+
+    # run configuration: exactly one of
+    CONFIG_SCHEMA: ClassVar[dict]; CONFIG_SCHEMA_VERSION: ClassVar[int]
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+
+    # secrets: exactly one of
+    SECRET_KINDS: ClassVar[dict[str, str]]         # kind -> "package:relative/path.schema.json"
+    SECRETS = NO_SECRETS
+
+    # self-test: exactly one of
+    @classmethod
+    def self_test(cls, config: ReceiverConfig) -> SelfTestResult: ...
+    SELF_TEST = NO_SELF_TEST
+
+    def __init__(self, config: ReceiverConfig) -> None: ...
+
+    @abstractmethod
+    def handle(self, ctx: ReceptionContext) -> None: ...
+```
+
+**Every choice is declared.** Registration refuses a class missing any declaration above, or making both halves of a choice, and the error names every problem at once. There is no "no authenticator" choice: a class without `AUTHENTICATOR` is refused, and so is one naming an authenticator core does not know (Q26a). `ROLE` must name a role that exists and is `assignable_to` `program`.
+
+- `RECEIVER_VERSION` follows the emitter's rule (`req-tap-cares-v0-emitter-20`).
+- The configuration choice and its schema rules are `req-tap-cares-runconfig-schema`, unchanged. A not-configurable receiver's one configuration is seeded by its plugin (`req-tap-cares-runconfig-not-configurable`).
+- The secrets choice mirrors the collector's `SECRET_KINDS` (`req-tap-cares-runconfig-credential`); a receiver declaring `NO_SECRETS` has configurations with an empty `secret_ref`, and one naming a ref is refused at save.
+- The self-test is the envelope-only liveness check of `req-tap-cares-runconfig-self-test`. It gates activation (`req-tap-cares-receiver-activation`).
+
+A receiver declares no `DEADLINE` of its own: its request deadline is one of the required limits (`req-tap-cares-receiver-limits`). It declares no overlap: concurrency is the in-flight limit.
+
+`ReceiverConfig` is frozen and carries the receiver's entity id, the configuration's entity id, `history_id` and version, its settings, its `secret_ref` and `secret_data` (never in `repr`, never persisted), as `ActionConfig` does in `spec-tap-cares-action.md`. Core builds it once per activation binding, not per request, and rebuilds it when the binding changes.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-class-1 | Missing Declaration Refused | Proposed | A class missing `RECEIVER_VERSION`, `PROTOCOL`, `PROTOCOL_CONFIG`, `AUTHENTICATOR`, `ROLE`, the configuration choice, the secrets choice or the self-test choice is refused at registration, and the error names every missing one. | Explicit over silent defaults. |
+| req-tap-cares-receiver-class-2 | Both Halves Refused | Proposed | A class declaring both `SECRET_KINDS` and `SECRETS = NO_SECRETS`, or both a `self_test` and `SELF_TEST = NO_SELF_TEST`, is refused at registration. | |
+| req-tap-cares-receiver-class-3 | Unknown Names Refused | Proposed | A `PROTOCOL` with no registered handler, an `AUTHENTICATOR` name core does not ship, and a `ROLE` that is unknown or not assignable to programs are each refused at registration. | |
+| req-tap-cares-receiver-class-4 | Protocol Configuration Validated | Proposed | A `PROTOCOL_CONFIG` that fails its handler's schema is refused at registration with the schema path that failed. | Q24c. |
+
+## Protocol Handlers
+----
+RID: `req-tap-cares-receiver-protocol`
+
+Status: `Proposed`
+
+A **protocol handler** is core code, one per protocol. It declares a JSON Schema for a receiver's `PROTOCOL_CONFIG`, a JSON Schema for the operator-set limits (`req-tap-cares-receiver-limits`), and how it listens. The registry, the class contract, activation, the context and the record are the same for every protocol; adding a protocol adds a handler and changes none of them (Q24c, Q28b).
+
+**`https`, the first handler.** It listens by mounting on TAP's existing web service; it is not a transport library and adds no dependency. Its `PROTOCOL_CONFIG` schema requires:
+
+| Key | Meaning |
+| --- | --- |
+| `path` | The receiver's own top-level path, such as `/mcp`: one segment, lowercase, not a prefix another app or receiver reserves. A receiver answers on that path and below it |
+| `methods` | The HTTP methods it accepts, a non-empty list; any other method gets `405` |
+| `resource` | `true` when the path is an OAuth protected resource whose identifier the authenticator checks audience against (`req-tap-auth-oauth-audience`); `false` otherwise |
+
+The `https` limits schema requires `max_body_bytes`, `max_in_flight`, `requests_per_window`, `window_seconds` and `request_deadline_seconds`, each a positive integer, none with a default.
+
+**Later handlers** (`syslog`, `smtp`, a raw TCP port) bring their own schemas and their own listener and are Backlog (`req-tap-cares-receiver-backlog`). Core ships no transports: a later handler that needs a library beyond what TAP already runs is a decision for that handler's spec.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-protocol-1 | Handler Declares Its Schemas | Proposed | Each registered protocol handler exposes a configuration schema and a limits schema, both valid JSON Schema, and the registry validates against them; no receiver-specific code in the registry names a protocol. | |
+| req-tap-cares-receiver-protocol-2 | https Mounts On The Web Service | Proposed | An active `https` receiver is answered by the existing web processes on its declared path; no new port, process or HTTP library is added. | |
+| req-tap-cares-receiver-protocol-3 | Methods Enforced | Proposed | A request to an active receiver with a method outside `methods` gets `405` and is recorded with outcome `method_not_allowed`; the authenticator and handler are not called. | |
+
+## Registration And The `Receiver` Node
+----
+RID: `req-tap-cares-receiver-node`
+
+Status: `Proposed`
+
+```python
+def register_receiver(key: str, cls: type[ReceiverBase], *, scope: str, name: str, description: str) -> None: ...
+def reconcile_receiver_nodes() -> dict[str, int]: ...
+```
+
+`register_receiver` is called at app `ready()`, validates the class and writes no grid node (`req-tap-plugin-load-v0-ready-readonly`). It refuses a second receiver claiming a path another receiver, or any app's `reserved_url_prefixes`, already holds. `reconcile_receiver_nodes()` is the sole writer of `Receiver` rows, through the trusted-internal batch path, on the dual-existence pattern (`tap_grid/specs/spec-grid-dual-existence.md`); it also mints each receiver's program actor (`req-tap-cares-receiver-actor`). Unlike the other components, a receiver class is registered under one key only, because its path is its own.
+
+`Receiver` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (receiver_registry,)`, with an assigned id. Default dimension `{"tap_cares": "receiver"}`.
+
+| Field | Notes |
+| --- | --- |
+| `name`, `description` | From registration |
+| `receiver_registry` | `scope:key`, unique per grid |
+| `protocol`, `protocol_config` | As declared; `protocol_config` holds no secret by schema |
+| `authenticator` | The authenticator's name, or the dotted path of the receiver's own class |
+| `role` | The declared ceiling role |
+| `receiver_version` | The class's `RECEIVER_VERSION` |
+| `actor_username` | The receiver's program actor |
+| `observed_health`, `health_reason`, `health_checked_at` | Written by core only (`req-tap-cares-receiver-activation`) |
+
+**What the registry derives for `https` receivers** (Q24c, Q28b), so no list is edited by hand:
+
+- **the URL include**: one pattern per receiver path, inserted in `tap/urls.py` before the `tap_web` catch-all, each view wrapped `csrf_exempt` and served only through the gate;
+- **the reserved URL prefixes**: each receiver path joins the set `tap_web.reserved.get_reserved_url_prefixes()` returns, so no Page slug can take it (`req-tap-auth-app-4` describes the mechanism);
+- **the login-wall exemptions**: each receiver path is exempt from the login wall, appended to `TAP_LOGIN_EXEMPT_PREFIXES` at settings load from the registry, never typed into the list. The gate, not the login wall, refuses an unauthenticated request there.
+
+A receiver's path is mounted and exempt whether or not it is active; an inactive one answers `404` from the gate (`req-tap-cares-receiver-gate`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-node-1 | Registration Writes Nothing | Proposed | `register_receiver` performs no grid write; after `reconcile_receiver_nodes()` each registered receiver has one `Receiver` node with the fields in the table and one program actor. | |
+| req-tap-cares-receiver-node-2 | Reconcile Is Idempotent | Proposed | A second reconcile with nothing changed writes nothing; a changed name, version, protocol configuration, authenticator or role updates the one row. | |
+| req-tap-cares-receiver-node-3 | Paths Derived, Not Listed | Proposed | For every registered `https` receiver, its path is routed before the catch-all, appears in the reserved prefixes and is login-wall exempt; a source scan finds no receiver path written into `tap/urls.py`, an app's `reserved_url_prefixes` or `TAP_LOGIN_EXEMPT_PREFIXES`. | |
+| req-tap-cares-receiver-node-4 | Path Collisions Refused | Proposed | Registering a receiver whose path equals or is under another receiver's path or a reserved prefix is refused, naming both. | |
+
+## The Receiver Gate
+----
+RID: `req-tap-cares-receiver-gate`
+
+Status: `Proposed`
+
+One core middleware, `tap_cares.receivers.ReceiverGateMiddleware`, sits after `AuthenticationMiddleware` and before `CallerContextMiddleware`. On a path no receiver owns it does nothing. On a receiver path it does every step below, in this order, and `CallerContextMiddleware` leaves the binding it made alone:
+
+1. **Resolve and check active.** Resolve the receiver from the path. If its configuration is not `active`, or its activation is stale (`req-tap-cares-receiver-activation`), answer `404` with the same body and headers an unmounted path gets. This is checked before authentication, so an inactive receiver reveals nothing, not even that it exists (Q23c).
+2. **Limits.** Refuse with `503` when the receiver's in-flight count is at `max_in_flight`, with `429` and `Retry-After` when its request rate is over `requests_per_window` in `window_seconds`, and with `413` when the declared `Content-Length` exceeds `max_body_bytes`. A body without a length is read up to `max_body_bytes` plus one byte and refused at that point. Nothing of a refused body is parsed.
+3. **Authenticate.** Call the authenticator with the request's method, path, headers and raw body bytes (`req-tap-cares-receiver-authenticators`). Session cookies are never consulted: the lazy session user `AuthenticationMiddleware` placed on the request is replaced, never evaluated, so the session is not loaded. A failure answers as the authenticator says (`401` by default, with its `WWW-Authenticate`).
+4. **Bind the caller.** Set `request.user` and bind a `CallerContext` carrying the caller, the delegator and the client the authenticator reported, and the receiver (`req-tap-cares-receiver-actor`).
+5. **Handle.** Call the receiver's `handle(ctx)` under the request deadline. The handler sees the body only now, after the sender is verified.
+6. **Record.** In `finally`, write the one log record (`req-tap-cares-receiver-record`), whatever happened above, and release the in-flight slot.
+
+Receiver paths are CSRF-exempt, because no cookie authenticates there. An uncaught exception in the handler answers `500` with no exception text and is recorded with outcome `error`.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-gate-1 | Inactive Is Unmounted | Proposed | A request to an inactive or stale receiver, with or without valid credentials, gets a response byte-identical to a request to an unmounted path, the authenticator is not called, and one record with outcome `inactive` is written. | Q23c. |
+| req-tap-cares-receiver-gate-2 | Order Holds | Proposed | A test receiver whose authenticator and handler count their calls shows: an over-limit request reaches neither; a failed authentication never reaches the handler; every request writes exactly one record. | |
+| req-tap-cares-receiver-gate-3 | Cookies Ignored | Proposed | A request to a receiver carrying only a valid session cookie is refused as unauthenticated, and the session store is not read. | |
+| req-tap-cares-receiver-gate-4 | No CSRF On Receivers, Unchanged Elsewhere | Proposed | A POST to an active receiver with valid receiver credentials and no CSRF token succeeds; a cookie-authenticated POST to any other path behaves exactly as before. | |
+| req-tap-cares-receiver-gate-5 | Body Unread Until Verified | Proposed | A request whose authentication fails does not cause the handler, or any JSON or form parser, to read its body. | Parse-before-verify rejected. |
+
+## Limits Required, Values Measured
+----
+RID: `req-tap-cares-receiver-limits`
+
+Status: `Proposed`
+
+A receiver's limits are `max_body_bytes`, `max_in_flight`, `requests_per_window`, `window_seconds` and `request_deadline_seconds` for `https`, as its handler's limits schema names them. They are **required settings with no default**: core sets no value, minimum or maximum, and nothing in code supplies one. The values are measured on the receiver's real traffic shape and brought to the owner, with what breaks if each is wrong in either direction.
+
+Limits are operator settings, so they live on the receiver's run configuration, in a core-owned field `receiver_limits` beside the receiver's own `settings`, validated at save against the handler's limits schema. A receiver whose configuration does not set every limit cannot be activated (`req-tap-cares-receiver-activation`). Because activation binds the configuration revision, changing a limit makes the receiver stale until it is re-activated.
+
+The receiver's limits are per receiver. A consumer's own bounds apply on top: `/mcp` also enforces `tap_ai`'s per-caller bounds (`req-tap-ai-bounds`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-limits-1 | No Defaults | Proposed | No limit has a value in code; a test asserts the handler's limits schema has no `default` and that a configuration missing any limit is reported unset. | |
+| req-tap-cares-receiver-limits-2 | Each Limit Answers | Proposed | Over `max_body_bytes` answers `413`, over the rate `429` with `Retry-After`, at `max_in_flight` `503`; each is recorded with its own outcome and the limit's name. | Elastic, Vector. |
+| req-tap-cares-receiver-limits-3 | Deadline Bounds The Request | Proposed | A handler running past `request_deadline_seconds` has its `ReceptionJob`, if any, closed `abandoned` / `deadline_exceeded` by the mop-up, and any later `ctx.submit_grift` from it is refused. | Core cannot stop the thread, as for actions. |
+
+## Authenticators
+----
+RID: `req-tap-cares-receiver-authenticators`
+
+Status: `Proposed`
+
+An **authenticator** decides who sent a request. It receives the request's method, path, headers, raw body bytes and the receiver's `ReceiverConfig`, and reports through the context, exactly once: `ctx.authenticated(...)` or `ctx.authn_failed(reason)`. Core always calls it, records what it reported, and treats one that reports neither or both as `authn_failed("no_verdict")`. A receiver names a core authenticator in `AUTHENTICATOR` or supplies its own `Authenticator` subclass; either way core calls it the same way and records it the same way (Q26a).
+
+**The core library**, small by intent:
+
+- **`tap_auth.oauth_bearer`** (first). It is `tap_auth`'s, not `tap_cares`': it validates the bearer token as `spec-tap-auth-agent-oauth-v0.md` requires, including that the token's resource is this receiver's resource (`req-tap-auth-oauth-audience`), refuses a token in a query parameter, and reports the delegated agent actor as caller with the human as delegator and the OAuth client as client (`req-tap-auth-oauth-delegated-actor`), and the token's scopes. Its `401` carries `WWW-Authenticate` naming the protected-resource metadata. It never forwards the token.
+- **`signed_webhook`** (Backlog until a consumer needs it). Standard Webhooks: HMAC over `id.timestamp.raw_body` with the secret from the receiver's envelope, constant-time comparison, a timestamp tolerance that is a required setting, several signatures accepted for rotation, unknown signature schemes ignored. The caller is not a TAP user; the claimed sender is recorded as the external principal.
+
+**Failure reasons** are an open list with documented conventions: `missing`, `malformed`, `expired`, `revoked`, `wrong_audience`, `bad_signature`, `replay`, `unknown_principal`, and core's own `no_verdict`. An authenticator may report another reason; it is recorded as given, after the printable-text check `remote_reference` uses (`req-tap-cares-v0-emitter-13`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-authenticators-1 | Always Called, Always Recorded | Proposed | For every request that passes the limits, the authenticator is called once and the record carries its verdict, principal kind and reason; a verdict of neither or both is recorded `no_verdict` and answered `401`. | |
+| req-tap-cares-receiver-authenticators-2 | OAuth Bearer Checks Audience | Proposed | Through the OAuth bearer authenticator, a token issued for another resource, one with no resource, an expired or revoked token and a query-parameter token are each refused `401` with `WWW-Authenticate`, and recorded with the matching reason. | `req-tap-auth-oauth-middleware-3`. |
+| req-tap-cares-receiver-authenticators-3 | Own Authenticator Treated Alike | Proposed | A receiver's own `Authenticator` subclass is called and recorded exactly as a core one is. | The sample receiver proves it. |
+| req-tap-cares-receiver-authenticators-4 | No Credential In The Record | Proposed | No token, signature, secret or authorization header value appears in any record or log line; only the credential handle the authenticator reports (an id, never the secret) is kept. | |
+
+## The Receiver Actor And The Ceiling
+----
+RID: `req-tap-cares-receiver-actor`
+
+Status: `Proposed`
+
+**One program actor per receiver** (Q28a). `reconcile_receiver_nodes()` mints a protected program actor for each receiver, named `tap_cares.receiver.<scope>.<key>` under the `<owning-app>.<component>` convention (`req-tap-auth-actor-model`), and binds it to the receiver's `ROLE` plus the bookkeeping capability `cares.record_receptions`. This is the first case of the per-component actor split the auth spec plans for collectors (`req-tap-auth-program-users`; the "interim and deliberately global" collector grant). The receiver actor writes the receiver's own bookkeeping: `ReceptionJob` lifecycle and health. **It is refused on every surface but its own receiver:** `tap_auth.policy` denies any check made by a receiver actor whose bound `CallerContext` does not name that same receiver, so it cannot be used from the shell, a task, the API or another receiver.
+
+**The role is a ceiling** (Q24b). Every authorization inside a request through a receiver, by `policy.can` and its write backstop, passes only if the caller's capabilities, the token's scopes when the authenticator supplied them, and the receiver's `ROLE` all allow it. The ceiling is enforced in the policy, where token scopes already are (`req-tap-auth-oauth-scopes`), so tool code, service calls and writes are all capped without the handler doing anything. `cares.record_receptions` is not part of the ceiling: it is used only by core's own bookkeeping as the receiver actor.
+
+**Who the work runs as.**
+
+- When the caller is a TAP user (the delegated agent actor acting for a human, through `/mcp`), the handler's reads and writes run as the caller, under the ceiling.
+- When the caller is not a TAP user (a signed webhook from an outside system), they run as the receiver actor, under the same ceiling, and the record carries the claimed external principal.
+
+`CallerContext` gains `delegator`, `client` and `receiver` (it holds `user` and batch scope today), so the policy can apply the ceiling and logs and batches can name all of them (`req-tap-auth-logging`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-actor-1 | One Actor Per Receiver | Proposed | After reconcile, each receiver has exactly one protected program actor bound to its `ROLE` and `cares.record_receptions`; two receivers never share one. | |
+| req-tap-cares-receiver-actor-2 | Refused Elsewhere | Proposed | A service call made as a receiver actor outside a request to its own receiver, including through another receiver, is denied by policy. | Zulip, authentik. |
+| req-tap-cares-receiver-actor-3 | Ceiling Holds | Proposed | A caller holding `grid.write`, with a token scoped to `grid.write`, calling through a receiver whose role lacks `grid.write`, is denied every write, inside tool code as well as in `ctx.authorize`. | Q24b. |
+| req-tap-cares-receiver-actor-4 | Who Ran It Is Recorded | Proposed | Every request's record carries the receiver key, the receiver actor, the caller actor, the delegator, the client and, for a non-TAP caller, the claimed external principal; a batch written by the request carries the same in its metadata. | |
+
+## The Reception Context
+----
+RID: `req-tap-cares-receiver-context`
+
+Status: `Proposed`
+
+`ReceptionContext` is core-owned, one per request, and kept in core's frame. Its calls are the vocabulary every receiver and authenticator uses; their names are fixed so records read the same for every receiver.
+
+| Call | What it does |
+| --- | --- |
+| `ctx.authenticated(principal_kind, principal, *, delegator=None, client=None, credential_handle=None)` | The authenticator's success verdict. `principal_kind` is `tap_user` or `external`. `credential_handle` identifies the credential (a token id, a signing key id), never the secret |
+| `ctx.authn_failed(reason)` | The authenticator's failure verdict, with a reason from the open list |
+| `ctx.authorize(operation, capability)` | Authorizes through `tap_auth.policy` under the ceiling; a denial raises and shares the request's correlation id with the policy's own denial log line |
+| `ctx.operation(label)` | Names what the request is doing (`tools/call grid.query`, `ingest`); free labels, recorded in order |
+| `ctx.payload_rejected(reason)` | The handler refuses the payload's shape or content; recorded, and the handler answers `400` or `422` |
+| `ctx.respond(status, in_bytes, out_bytes)` | What was answered, as sizes; called by the protocol handler, not by plugin code |
+| `ctx.submit_grift(document, ...)` | The only grid-write path: opens the request's `ReceptionJob` on first use, then imports one batch as `CollectorBase.submit_grift` does, stamped with `metadata.receiver` and `metadata.reception` |
+| `ctx.reception_job_id` | The open `ReceptionJob`'s id, or `None` when the request has written nothing |
+
+**Validate before writing.** A handler validates a payload before calling `ctx.submit_grift`; a payload that fails is `payload_rejected` and writes nothing (`req-tap-cares-v0-receiver-2`, carried here).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-context-1 | Standard Calls Recorded | Proposed | A test receiver that calls each context method once produces one record carrying the verdict, the operation labels, the rejection reason and the sizes, in order. | |
+| req-tap-cares-receiver-context-2 | Denial Shares The Id | Proposed | A denial raised by `ctx.authorize` and the `tap_auth.policy` denial log line for it carry the same correlation id as the request's record. | |
+| req-tap-cares-receiver-context-3 | Rejected Payload Writes Nothing | Proposed | A request whose handler calls `payload_rejected` and returns opens no `ReceptionJob` and imports no batch. | |
+
+## One Record Per Request, A Run Only For Writes
+----
+RID: `req-tap-cares-receiver-record`
+
+Status: `Proposed`
+
+**Every request writes exactly one structured log record** (Q23d), shaped like `tap_ai.audit.CallRecord` (`req-tap-ai-audit`): written once, in the gate's `finally`, through the secrets masker, with message code `tap_cares.reception` (`req-tap-logging-message-object`). It carries identities and sizes, never content: correlation id, receiver key, protocol, receiver actor, caller actor, delegator, client, principal kind, external principal, credential handle, authentication verdict and reason, method, operation labels, rejection reason, `in_bytes`, `out_bytes`, status, duration, outcome, and the `ReceptionJob` id when there is one. Outcomes are an open list with conventions: `ok`, `inactive`, `method_not_allowed`, `too_large`, `rate_limited`, `busy`, `unauthenticated`, `denied`, `rejected`, `deadline_exceeded`, `error`.
+
+**Reads are logged, not stored.** A request that writes nothing to the grid has no run node, consistent with `tap_ai`'s ruling that reads are logged rather than stored. This amends `req-tap-cares-v0-run-record-1` ("Every Execution Has A Run Node"), whose text stands; the amendment is the new `req-tap-cares-v0-run-record-5`.
+
+**A request that writes gets one short run.** The first `ctx.submit_grift` (or hand-off to an action, `req-tap-cares-receiver-actions`) opens a `ReceptionJob` through `open_run`. `ReceptionJob` is a `BaseModel` that carries `RunMixin`, is `KEYLESS`, `INTERNAL_ONLY`, and owns itself, like `EmissionJob` (`req-tap-cares-run-node-5`). It records the receiver's code identity (`receiver_version`, `source_hash`, build stamp), the configuration revision the activation bound, the correlation id, the caller, delegator, client and external principal, and `deadline_at = opened_at + request_deadline_seconds`. Its lifecycle is written by the receiver actor on its own lifecycle batch; edge `Receiver --HAS_RECEPTION_JOB--> ReceptionJob`. It closes in the gate's `finally`; one left `running` by a dead web process is closed `abandoned` by the mop-up from `deadline_at`. Results it mints carry its id as `run_id` (`req-tap-cares-run-id`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-record-1 | Exactly One Record | Proposed | Every request, refused at any step or handled, writes exactly one `tap_cares.reception` record; a test drives one request to each outcome and counts. | dj-stripe. |
+| req-tap-cares-receiver-record-2 | No Content Kept | Proposed | A request carrying a secret-shaped body, header and query string leaves none of them, nor a hash of the body, in the record or any log line. | |
+| req-tap-cares-receiver-record-3 | Reads Leave No Run | Proposed | A request that writes nothing opens no `ReceptionJob` and writes no node or edge. | Q23d. |
+| req-tap-cares-receiver-record-4 | Writes Leave One Run | Proposed | A request that submits two batches opens one `ReceptionJob`, linked `HAS_RECEPTION_JOB` from its `Receiver`, owning itself, closed `complete`; both batches carry `metadata.reception`, and the record carries the job id. | |
+| req-tap-cares-receiver-record-5 | Lifecycle By The Receiver Actor | Proposed | The `ReceptionJob`'s creates and close are attributed to the receiver's own actor, and the request's grid writes to the caller (a TAP user) or the receiver actor (an external caller). | Q28a. |
+
+## Activation And Health
+----
+RID: `req-tap-cares-receiver-activation`
+
+Status: `Proposed`
+
+Two fields, never one mixed status (Q23a):
+
+- **Desired state**, set by an operator: `active` or `inactive`, on the receiver's run configuration. A receiver installs `inactive`, and seeding never activates.
+- **Observed health**, reported by the system: `ok`, `degraded` or `failed`, with a reason, on the `Receiver` node.
+
+**Activation is modelled on emitter arming** (`req-tap-cares-runconfig-emitter-arming`, Q23b). `manage.py activate_receiver <run configuration entity id> --on|--off --as <username>` calls `activate_receiver` / `deactivate_receiver`, the one writer of the activation fields. It is gated by a new capability, `cares.activate_receivers`, that no program actor holds, and writes on a batch of its own whose metadata is the audit record (operator, shell OS user, receiver, before, after). Activating binds:
+
+- the code identity: `RECEIVER_VERSION` and `source_hash` (`activated_receiver_version`, `activated_source_hash`);
+- the configuration revision: `activated_history_id`, with `activated_version` for display, by the same prior-row rule arming uses;
+- the secret ref: `activated_secret_ref`.
+
+Any difference between the present and what was bound makes the receiver **stale**, which the gate treats as inactive, until an operator re-activates it. It fails closed. Accepted cost: a deploy that changes `/mcp`'s code takes it offline until re-activated.
+
+**Activation is refused** when the source hash cannot be computed; when any required limit is unset; when the receiver's own required settings are unset (for `/mcp`, any `tap_ai` bound, `req-tap-ai-bounds`); when the authenticator does not resolve; or when the self-test, which `activate_receiver --on` runs first, reports the receiver not runnable. The refusal names each reason.
+
+**Observed health** is written by core only, as the receiver actor, on change: at reconcile, at activation and deactivation, and when the gate first meets a stale binding. `failed`: the receiver cannot serve (stale, a required setting unset, the authenticator or class does not resolve, the last self-test misconfigured or unconfigured). `degraded`: it serves, but its last self-test reported `error`. `ok`: none of these. An inactive receiver still has a health, so an operator sees whether it is ready before activating it.
+
+A receiver has one run configuration in this version; several per receiver, routed by credential, are Backlog.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-activation-1 | Installs Inactive | Proposed | After boot with a receiver's plugin installed, its configuration is `inactive`, and a seed carrying any activation field is refused. | Nautobot, KIP-980. |
+| req-tap-cares-receiver-activation-2 | One Writer, Gated, Audited | Proposed | Only `activate_receiver`, under `cares.activate_receivers`, writes the activation fields, on its own audit batch; no program actor holds the capability. | |
+| req-tap-cares-receiver-activation-3 | Any Change Deactivates | Proposed | After activation, a changed `RECEIVER_VERSION`, `source_hash`, configuration revision (a limit, a setting, the name) or `secret_ref` each make the next request answer `404` and set health `failed` with reason `activation_stale`. | Precision over churn. |
+| req-tap-cares-receiver-activation-4 | Refused While Unready | Proposed | Activation is refused, naming each reason, when a limit or required setting is unset, the self-test is not runnable, or the source hash is empty. | |
+| req-tap-cares-receiver-activation-5 | Two Fields Apart | Proposed | Desired state and observed health are separate fields, each readable on its own; no field combines them. | Q23a. |
+
+## Handing Work To An Action
+----
+RID: `req-tap-cares-receiver-actions`
+
+Status: `Proposed`
+
+A receiver that hands work to an action calls the action spec's sole entry point, `run_action`, and never enqueues the action's task or writes its job (settled with the action spec, `spec-tap-cares-action.md`). The hand-off opens the request's `ReceptionJob` if it is not open, and writes `ReceptionJob --STARTED_ACTION--> ActionJob` on the reception's lifecycle batch: the inbound edge that records what started a run. `run_action` authorizes the request's principal (the TAP-user caller, or the receiver actor for an external caller) for `cares.run_actions` under the ceiling, so a receiver whose role lacks it cannot start actions.
+
+A receiver does not rely on an action being confined: what the action does is the action's, and the receiver's guarantees end at the hand-off. Chain semantics (dedupe, loop control) belong to the later workflow spec.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-actions-1 | Through The Entry Point | Proposed | A receiver's hand-off produces an `ActionJob` through `run_action` and a `STARTED_ACTION` edge from the `ReceptionJob`; no code path in a receiver enqueues an action task. | |
+| req-tap-cares-receiver-actions-2 | Ceiling Applies | Proposed | A hand-off from a receiver whose role lacks `cares.run_actions` is denied and writes no `ActionJob`. | |
+
+## The `/mcp` Receiver
+----
+RID: `req-tap-cares-receiver-mcp`
+
+Status: `Proposed`
+
+`/mcp` is the first receiver. Its handler lives in the planned MCP plugin (repository `unified-systems-com/mcp-tap`), whose own spec decides its MCP library, protocol revision and the single-tool first step; this spec references them and decides none.
+
+| Declaration | Value |
+| --- | --- |
+| `PROTOCOL` | `https` |
+| `PROTOCOL_CONFIG` | `path = /mcp`, the methods MCP Streamable HTTP uses, `resource = true` |
+| `AUTHENTICATOR` | `tap_auth.oauth_bearer` |
+| `ROLE` | a read-only, program-assignable agent role holding exactly the read capabilities the listed tools need |
+| Tools exposed | only those the install's configured tool list names (`req-tap-ai-mcp`, owner ruling 2026-12-04, Q27) |
+
+It reaches tools only through `tap_ai.registry`. The read-only role enforces read-only at the door, whatever the token and the human hold (Q24b). It answers `404` while inactive and `401` with `WWW-Authenticate` to an unauthenticated request while active. The `tap_ai` bounds are its required settings, so it cannot be activated while any is unset. Each `tools/call` writes its `tap_ai` call record as well as the request's reception record, sharing the correlation id.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-mcp-1 | Registered As A Receiver | Proposed | The MCP plugin registers `/mcp` through `register_receiver` with the declarations in the table; it reserves no prefix and edits no list by hand. | |
+| req-tap-cares-receiver-mcp-2 | Read-Only At The Door | Proposed | A token call through `/mcp` from a human holding write capabilities, with a token scoped to them, cannot pass a write check. | |
+| req-tap-cares-receiver-mcp-3 | Unlisted Tools Absent | Proposed | A registered tool not named in the configured tool list is absent from `tools/list` and refused by `tools/call` as an unknown tool. | Q27. |
+
+## The Sample Receiver
+----
+RID: `req-tap-cares-receiver-sample`
+
+Status: `Proposed`
+
+Core's fixture vocabulary ships one small HTTP receiver, enabled only by a test profile (Q26b). It accepts `POST` on its own path, supplies its own `Authenticator` (an HMAC over the raw body with a key from its envelope, compared in constant time) so the own-authenticator path is exercised, declares a role holding `grid.write`, validates a small JSON body, and writes one run-minted node per accepted request through `ctx.submit_grift`. It is the second consumer that proves the layer is not shaped around `/mcp`, and the reference an author copies.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-sample-1 | End To End | Proposed | On a stack booted with the test profile and the sample activated, a signed POST answers `2xx`, leaves one `ReceptionJob` `complete` and one node stamped with its id; an unsigned POST answers `401` and writes nothing; before activation the same POST answers `404`. | The done-test for the subsystem. |
+| req-tap-cares-receiver-sample-2 | Not In A Production Profile | Proposed | No shipped production boot profile registers or enables the sample receiver. | |
+
+## Amendments To Other Specs
+----
+RID: `req-tap-cares-receiver-amendments`
+
+Status: `Proposed`
+
+The change that lands this spec amends, in the same pull request, the specs below, naming receivers in each list the way the action spec named actions (owner ruling 2026-12-04, Q29a: there is no registry or table of component-kind properties; each list names its kinds). Criteria already built keep their text, and new criteria extend them.
+
+| Spec | Amendment |
+| --- | --- |
+| `spec-tap-cares-run.md` | The `owner_job_id` meaning and the owner-job rule (`req-tap-cares-run-node-2`, and the overlap paragraph that restates it) name `ReceptionJob` beside `CollectionJob`, `EmissionJob` and `ActionJob`; a new criterion after the action's grants `ReceptionJob` the self-owning bootstrap of `req-tap-cares-run-node-5`; the mop-up names a reception's run, swept by its `deadline_at` |
+| `spec-tap-cares-run-configuration.md` | The `CONFIGURES` diagram and `req-tap-cares-runconfig-edge-1` name `Receiver` as a fourth target; the field table gains the activation fields beside the arming fields, written only by `activate_receiver` |
+
+**The scheduler is not amended to admit receivers.** Receivers are not schedulable. `spec-tap-cares-scheduler.md` and `req-tap-cares-v0-scheduler-1` keep their lists of schedulable targets without receivers, and a schedule whose target configuration `CONFIGURES` a `Receiver` stays refused (`req-tap-cares-receiver-shape-3`).
+
+The build also generalises what code hardcodes today: the self-owning owner types (`tap_cares/runs.py`, `SELF_OWNING`), and the owner lookup, the owning component and its program actor in the mop-up (`tap_cares/run_lifecycle.py`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-amendments-1 | Amended Together | Proposed | The pull request that lands this spec carries each amendment in the table, and each amended spec states that a receiver has a run configuration and, for a request that writes, a run under its rules. | Owner ruling 2026-12-04, Q29a. |
+| req-tap-cares-receiver-amendments-2 | Schedulers Untouched | Proposed | No amendment adds a receiver to a list of schedule targets; the scheduler spec's target lists are unchanged by this spec. | |
+
+## Deferred Receiver Work
+----
+RID: `req-tap-cares-receiver-backlog`
+
+Status: `Backlog`
+
+- **Other protocols**: `syslog`, `smtp`, raw TCP or UDP ports, each a protocol handler with its own schemas and listener, no change to the registry or the class contract.
+- **The signed-webhook authenticator** (`req-tap-cares-receiver-authenticators`), when a first consumer needs it.
+- **Several configurations per receiver**, routed by credential (Splunk HEC).
+- **Operator pages**: a receivers table with desired state, health and activation controls on the CARES pages; until then the command and the grid nodes are the surface.
+- **Declared inbound surface in the housekeeping sweep**: receivers' declared paths and protocols join the later sweep in which collectors and emitters declare their outbound endpoints.
+- **Network-level enforcement**: a listener separated from the web processes, per-receiver TLS client certificates.
+- **Chains**: dedupe and loop control between a reception and the runs it starts.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-receiver-backlog-1 | Deferred Work Named | Backlog | Each item above is tracked here and is not partly specified elsewhere in this spec. | |
+
+## Relationship To Other Specs
+
+- **`spec-tap-cares-v0.md`** — `req-tap-cares-v0-receiver` points here; `req-tap-cares-v0-receiver-3` (content is data) stands.
+- **`spec-tap-cares-run.md`**, **`spec-tap-cares-run-configuration.md`** — the run convention `ReceptionJob` follows, and the configuration activation lives on.
+- **`spec-tap-cares-action.md`** (merged in PR #1608) — `run_action`, the one way a receiver starts an action.
+- **`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`** — the OAuth bearer authenticator's rules; its "agent endpoints" are receivers.
+- **`tap_auth/specs/spec-tap-auth-v0.md`** — actors, roles, policy and logging the receiver actor and the ceiling extend.
+- **`tap_ai/specs/spec-tap-ai-v0.md`** — the registry and bounds `/mcp` carries, and the listed-tools rule.
+
+## Status Vocabulary
+
+| Status States |  |
+| --- | --- |
+| Proposed | Requirement has been designed but not yet accepted for implementation. |
+| Approved for Development | Requirement is accepted and ready to be implemented. |
+| In Development | Actively being worked on. |
+| Implemented | Has been written. |
+| Verified | Has met the acceptance criteria. |
+| Refactoring | In the process of being re-worked. |
+| Deprecating | In the process of being deprecated. |
+| Deprecated | No longer part of the current architecture. |

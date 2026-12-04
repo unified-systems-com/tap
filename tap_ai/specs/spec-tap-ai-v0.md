@@ -47,10 +47,11 @@ The doctrine:
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
 | req-tap-ai-app | [The tap_ai App](#the-tap_ai-app) | Implemented | A new core Django app owning the registry, the tools, the CLI adapter, call logging and the acceptance set; what the build adds to make it an installed app (changed 2026-12-03, Q6: the MCP adapter is a plugin) |
-| req-tap-ai-registry | [One Tool Registry](#one-tool-registry) | Implemented | Tools declared once in `tap_ai`, with described schemas, a required capability and a read class; adapters only carry them |
+| req-tap-ai-registry | [One Tool Registry](#one-tool-registry) | Implemented | Tools declared once in `tap_ai`, with described schemas, a required capability and a read class; adapters only carry them (amended 2026-12-04, Q27: plugins may declare tools, `req-tap-ai-plugin-tools`) |
+| req-tap-ai-plugin-tools | [Plugin Tools And Listed Exposure](#plugin-tools-and-listed-exposure) | Proposed | Plugins register tools through the same checks, named `<plugin_slug>.<tool>` with provenance; `/mcp` exposes only listed tools; the CLI sees all (owner ruling 2026-12-04, Q27) |
 | req-tap-ai-caller | [Named Caller, No Bypass](#named-caller-no-bypass) | Implemented | Every call binds a named actor and goes through the service layer; no superuser default, no `acting_as` workaround, no raw SQL tool |
 | req-tap-ai-query | [Gryphon Query Tool](#gryphon-query-tool) | Implemented | Run a Gryphon query with parameters on the read-only role; rows as JSON; no paging in phase 1, and a result over a bound is refused with a named remedy (changed 2026-12-01, Q119b) |
-| req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Implemented | List, describe (with `input_schema`) and run stored Searches by name, every mode (`gryphon`, `orm`, `module`) through the CLI; which modes `/mcp` runs is set with the MCP plugin and the OAuth phase (changed 2026-12-02, Q120c) |
+| req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Implemented | List, describe (with `input_schema`) and run stored Searches by name, every mode (`gryphon`, `orm`, `module`) through the CLI; which modes `/mcp` runs is set with the MCP plugin and the OAuth phase (changed 2026-12-02, Q120c; resolved 2026-12-04, Q30d: every mode, as for the CLI) |
 | req-tap-ai-schema | [Schema Describe Tool](#schema-describe-tool) | Implemented | Entity types, fields with descriptions, edge types with their endpoints, under `grid.discover` |
 | req-tap-ai-run-inspect | [Run Inspect Tool](#run-inspect-tool) | Implemented | A run's sealed report (conclusion, scopes, counts, diagnostics) and the results it minted (`run_id`), by run, job or run configuration; no history of persistent assets; built in the step 2 PR on the run report that landed in tap PR 1459 (changed 2026-12-03, Q5; tap#1447 closed) |
 | req-tap-ai-history | [History Timeline Tool](#history-timeline-tool) | Implemented | `grid.history.timeline`: one node's or edge's versions from the history service, under `grid.read_history`, with the same entries as `timeline()`, an optional field filter and typed failures that carry no stored value (2026-12-03, owner ruling Q17 b; history service from tap PR #1581) |
@@ -115,6 +116,32 @@ Agent tools live in one transport-neutral registry in `tap_ai`. The phase 1 tool
 | req-tap-ai-registry-2 | Schemas Enforced Both Ways | Implemented | An input that fails the tool's schema is refused before the tool runs; an output that fails its schema is a server error, not a returned result. | |
 | req-tap-ai-registry-3 | Listing Follows Capability | Implemented | A caller without a tool's capability does not see it in `list`, and calling it by name returns the typed denial naming the capability. | |
 | req-tap-ai-registry-4 | No Tool Logic In Adapters | Implemented | Neither the CLI nor the MCP plugin contains query, Search, schema, run or plugin logic; each only resolves the caller, validates and calls the registry. | |
+
+---
+
+### Plugin Tools And Listed Exposure
+----
+RID: `req-tap-ai-plugin-tools`
+
+Status: `Proposed`
+
+Owner ruling 2026-12-04, Q27. It amends `req-tap-ai-registry`, whose text stands as the record of phase 1: its "declared once in `tap_ai`" wording, and its "others contribute later, under the plugin-capability mechanism" bullet, are superseded by this requirement for any tool a plugin brings.
+
+#### Implementation
+
+- **Plugins declare tools.** A plugin may register agent tools from its own `AppConfig.ready()`, through the same `tap_ai.registry.register()` and the same checks a core tool passes (described schemas, a known capability, the read class while `req-ai-readonly-v0` stands).
+- **Named and recorded with their plugin.** A plugin tool is named `<plugin_slug>.<tool>`, and the registry records the plugin that brought it. The tool list and each call record show that provenance (core tools show `tap_ai`). A plugin cannot register a name outside its own slug.
+- **Existing capabilities only, for now.** Until plugins can declare capabilities, a plugin tool must require an existing core capability.
+- **Listed exposure.** The `/mcp` receiver exposes a tool, core or plugin, only when the install's configured tool list names it ("listing affordances"); everything else is absent from its `tools/list` and refused as unknown. The CLI, inside the perimeter, sees every registered tool, filtered by capability as today.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ai-plugin-tools-1 | Same Checks For Plugins | Proposed | A plugin tool registered from its `ready()` is refused for each reason a core tool is, and one that passes is listed and called through both adapters exactly as a core tool. | |
+| req-tap-ai-plugin-tools-2 | Named By Slug, Provenance Shown | Proposed | A plugin tool not named `<plugin_slug>.<tool>` for its own slug is refused; a registered one shows its plugin in `list`, `describe` and every call record. | |
+| req-tap-ai-plugin-tools-3 | Core Capability Required | Proposed | A plugin tool naming a capability that is not a registered core capability is refused at registration. | Until plugins can declare capabilities. |
+| req-tap-ai-plugin-tools-4 | Listed Tools Only On `/mcp` | Proposed | A registered tool absent from the install's configured tool list does not appear in `/mcp`'s `tools/list` and is refused as unknown by `tools/call`, while the CLI lists and calls it. | `req-tap-cares-receiver-mcp-3`. |
 
 ---
 
@@ -406,6 +433,16 @@ The second door: an MCP server speaking Streamable HTTP at `/mcp`, that carries 
 
 These three criteria move to the MCP plugin's spec when it is written (Q6, 2026-12-03); nothing in core implements them.
 
+**`/mcp` is a receiver (2026-12-04).** `/mcp` is the first CARES receiver, specified in `tap_cares/specs/spec-tap-cares-receiver.md` (`req-tap-cares-receiver-mcp`). That supersedes three bullets above for the plugin: the path is reserved and login-wall exempt by the receiver registry, not by the plugin's `reserved_url_prefixes`; authentication is the receiver gate calling `tap_auth`'s OAuth bearer authenticator, not a separate token middleware; and the endpoint answers `404` while inactive, so `-2`'s `401` holds only while it is active. Its role, a read-only agent role, caps every call at the door, and it exposes only the tools the install's configured list names (`req-tap-ai-plugin-tools`). The `tap_ai` bounds are its required settings: it cannot be activated while any is unset.
+
+**Search modes on `/mcp` (owner ruling 2026-12-04, Q30d).** This resolves the open item `req-tap-ai-search` left to the MCP plugin and the OAuth phase: an authenticated caller, through `/mcp` as through the CLI, may run stored Searches of every mode, `module` included. Once authenticated, a caller operates with the full permissions assigned to it, inside the security perimeter, under the receiver's ceiling and the token's scopes; restricting modes would block nearly every good use to guard against a potentially bad module. Enforced read-only execution for `module` Searches (tap#1454) stays a hardening item, not a gate.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ai-mcp-4 | Served As A Receiver | Proposed | `/mcp` is registered through the receiver registry and reached only through the receiver gate; it answers `404` while inactive and cannot be activated while a `tap_ai` bound is unset. | `spec-tap-cares-receiver.md`, 2026-12-04. |
+| req-tap-ai-mcp-5 | Listed Tools Only | Proposed | `/mcp` lists and calls only the tools the install's configured tool list names. | Owner ruling 2026-12-04, Q27. |
+| req-tap-ai-mcp-6 | Every Search Mode | Proposed | Through `/mcp`, `grid.search.run` runs a `gryphon`, an `orm` and a `module` Search and returns each one's rows, as through the CLI; none is refused for its mode. | Owner ruling 2026-12-04, Q30d. tap#1454 is hardening, not a gate. |
+
 ---
 
 ### Bounds Required, Values Measured
@@ -556,7 +593,7 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 
 ## Backlog
 
-- **Enforced read-only module Searches** (tap#1454), an input to the OAuth phase's decision on which Search modes `/mcp` runs.
+- **Enforced read-only module Searches** (tap#1454): a hardening item, not a gate on which Search modes `/mcp` runs (owner ruling 2026-12-04, Q30d).
 - **Bounded Gryphon execution and cursor paging** (tap#1455), after which the query and Search tools may page by amending `req-tap-ai-query` and `req-tap-ai-bounds`.
 - **Per-run history from batch events.** A `tap_grid` service that derives, for one run, which entities it created, re-observed and retired from `BatchEvent` rows rather than from current pointers. It reports operation counts and distinct entities separately (one entity touched three times is three operations and one entity), handles tombstones (an entity retired by a later run still counts as created by this one), and is tested by inspecting run A after run B has re-observed and retired some of A's entities. `cares.run.inspect` may return it once it exists. Not yet filed as an issue.
 

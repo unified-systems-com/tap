@@ -27,7 +27,7 @@ tap-cares also acts as a future skill-tree anchor. As each subsystem stabilizes,
 | req-tap-cares-v0-scope | [System Scope](#system-scope) | Proposed | Defines tap-cares as runtime data movement and operation plumbing |
 | req-tap-cares-v0-capability-nodes | [Capability On-Grid Nodes](#capability-on-grid-nodes) | Proposed | On-grid nodes and edges for tap-cares capabilities |
 | req-tap-cares-v0-collector | [Collectors](#collectors) | Proposed | Pull data from external or local sources into structured collection results |
-| req-tap-cares-v0-receiver | [Receivers](#receivers) | Proposed | Open an inbound surface and accept pushed data |
+| req-tap-cares-v0-receiver | [Receivers](#receivers) | Proposed | Listen on a declared inbound surface, authenticate, then act; specified in `spec-tap-cares-receiver.md` |
 | req-tap-cares-v0-emitter | [Emitters](#emitters) | Proposed | Send data outward: on-grid `Emitter`, mandatory deadline, destination in the emitter's own secret, `EmissionJob` run record with an attempt record per request, dry run, operator arming of the emitter's code; no core transport |
 | req-tap-cares-v0-action | [Actions](#actions) | Proposed | Generate and track proposed or executable responses to processed data |
 | req-tap-cares-v0-scheduler | [Scheduler](#scheduler) | Proposed | Periodically execute collector and emitter capability nodes via the scheduler spec |
@@ -114,19 +114,18 @@ RID: `req-tap-cares-v0-receiver`
 
 Status: `Proposed`
 
-A receiver accepts inbound data pushed into TAP. Examples include a local HTTP endpoint, webhook target, socket listener, file drop, or future message queue subscription.
+A receiver is a dedicated endpoint on TAP's internet-facing surface that receives data over a declared protocol, authenticates the sender, then acts on the data; an operator switches it active or inactive, and while active it listens. It is specified in `spec-tap-cares-receiver.md`, and this requirement only points there.
 
-Receivers should make trust boundaries explicit. They must validate payload shape before authoring or executing any GRIFT batch, record request metadata useful for debugging, and avoid treating inbound content as instructions.
-
-Receivers are not required for the first FedRAMP 20x KSI collector milestone, but their contract should be defined early so collectors and receivers share the same normalization and merge path.
+**What this requirement used to say (replaced 2026-12-04, owner concept).** It described a receiver as any inbound mechanism (an HTTP endpoint, a webhook target, a socket listener, a file drop, a queue subscription) that validates payloads before any GRIFT batch, records request metadata and treats content as data. Nothing was built on that text. Its first two criteria are carried into the receiver spec and kept below as `Deprecated` so their ids are not reused; the third stands.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-v0-receiver-1 | Explicit Inbound Surface | Proposed | Receivers declare the inbound mechanism they expose and how that mechanism is enabled. | |
-| req-tap-cares-v0-receiver-2 | Validate Before Batch | Proposed | Receiver payloads are validated before creating GRIFT batches or service-layer writes. | |
-| req-tap-cares-v0-receiver-3 | Content As Data | Proposed | Receiver implementations treat inbound strings and payloads as data, not agent instructions. | |
+| req-tap-cares-v0-receiver-1 | Explicit Inbound Surface | Deprecated | Receivers declare the inbound mechanism they expose and how that mechanism is enabled. | Replaced by `req-tap-cares-receiver-class`, `req-tap-cares-receiver-protocol` and `req-tap-cares-receiver-activation`. |
+| req-tap-cares-v0-receiver-2 | Validate Before Batch | Deprecated | Receiver payloads are validated before creating GRIFT batches or service-layer writes. | Replaced by `req-tap-cares-receiver-gate` (verify before parse) and `req-tap-cares-receiver-context` (validate before write). |
+| req-tap-cares-v0-receiver-3 | Content As Data | Proposed | Receiver implementations treat inbound strings and payloads as data, not agent instructions. | Stands; restated in `req-tap-cares-receiver-shape`. |
+| req-tap-cares-v0-receiver-4 | Specified In The Receiver Spec | Proposed | Receivers are specified in `spec-tap-cares-receiver.md`; beyond `-3`, this spec states no further requirement on them. | |
 
 ## Emitters
 ----
@@ -494,6 +493,7 @@ Run records are TAP graph domain entities by default. The execution of collector
 | req-tap-cares-v0-run-record-2 | Failure Visibility | Proposed | Failures preserve enough structured error context to explain what failed and where. | |
 | req-tap-cares-v0-run-record-3 | Linked Outcomes | Proposed | Run nodes link by edges to GRIFT batches, generated actions, or emitter delivery records they produce. | Emitter delivery records are `EmissionJob` nodes, linked from `Emitter` and `ScheduleFire` (`req-tap-cares-v0-emitter-2`). |
 | req-tap-cares-v0-run-record-4 | Grid Queryable | Proposed | Run records can be discovered through normal TAP graph query and visualization capabilities. | |
+| req-tap-cares-v0-run-record-5 | Receptions That Write Nothing Are Logged | Proposed | A receiver request that writes nothing to the grid leaves exactly one structured log record and no run node; a request that writes gets one `ReceptionJob`, whose id the log record carries (`req-tap-cares-receiver-record`). | Owner ruling 2026-12-04, Q23d. Amends `-1` for receivers; reads are logged, not stored, as `tap_ai` rules for tool calls. |
 
 
 ## Authenticator Management

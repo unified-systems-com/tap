@@ -164,6 +164,8 @@ Status: `Proposed`
 | req-tap-auth-oauth-middleware-3 | Typed 401 | Proposed | On an agent route, an expired, revoked, wrong-audience or missing bearer token gets `401` with a `WWW-Authenticate` header naming the resource metadata, and no cookie fallback; a query-parameter token is refused. | Changed 2026-12-01: agent routes only. |
 | req-tap-auth-oauth-middleware-4 | Session API Unchanged | Proposed | A cookie-authenticated `/api/` request behaves exactly as before, CSRF included, with or without a bearer header. | Review finding, PR 1453. Changed 2026-12-01: holds with a bearer header too, since `/api/` ignores it. |
 
+**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b).** The "agent endpoints" above are CARES receivers (`tap_cares/specs/spec-tap-cares-receiver.md`), and the token step is the receiver gate calling `tap_auth`'s OAuth bearer authenticator (`req-tap-cares-receiver-authenticators`), not a middleware of its own. The gate sits where this section puts the token middleware, ahead of `CallerContextMiddleware`, and runs only on receiver paths. Everything this section requires of the token check (validation, the delegated actor, no cookie fallback, no CSRF, the typed `401`, no query-parameter token) is what that authenticator and the gate do. The authenticator lives in `tap_auth`; the gate, the receiver registry and the per-request record are `tap_cares`'.
+
 ---
 
 ### Scopes Are Capabilities
@@ -280,6 +282,8 @@ The login wall redirects an anonymous request to the login page. A machine endpo
 | --- | --- | :---: | --- | --- |
 | req-tap-auth-oauth-login-wall-1 | No Redirects For Machines | Proposed | Anonymous requests to each exempt endpoint get JSON or `401`, never a redirect to login. | |
 | req-tap-auth-oauth-login-wall-2 | Authorize Behind The Wall | Proposed | An anonymous authorize request redirects to the login page and returns to the authorize request after login. | |
+
+**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b).** `tap_ai`'s agent endpoints are receivers using the `tap_auth` OAuth bearer authenticator (`tap_cares/specs/spec-tap-cares-receiver.md`). Their login-wall exemption is derived from the receiver registry, not added to `TAP_LOGIN_EXEMPT_PREFIXES` by hand (`req-tap-cares-receiver-node-3`). An inactive receiver answers `404` before authentication, so "an agent endpoint without a valid token returns `401`" holds while the receiver is active.
 
 ---
 
