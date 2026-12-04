@@ -60,7 +60,8 @@ The doctrine:
 | req-tap-ai-cli | [CLI Adapter](#cli-adapter) | Implemented | `manage.py agent_tools` lists, describes and calls tools with JSON output, as an explicitly selected named actor |
 | req-tap-ai-mcp | [MCP Endpoint](#mcp-endpoint) | Proposed | An MCP Streamable HTTP endpoint at `/mcp`, planned as a plugin on the registry, carrying the registry's tools to OAuth-authenticated agents; specified in the plugin's own spec (changed 2026-12-03, Q6: was in `tap_ai`) |
 | req-tap-ai-bounds | [Bounds Required, Values Measured](#bounds-required-values-measured) | In Development | Rows, bytes, rate, concurrency and statement time are required settings with no default; a network adapter such as the MCP plugin refuses to start while any is unset; a result over a bound is refused with a remedy, never truncated (changed 2026-12-01, Q119b) |
-| req-tap-ai-audit | [Every Call Logged](#every-call-logged) | Implemented | One structured log record per call with actor, delegator, client, tool, sizes, duration and outcome; reads are not grid nodes |
+| req-tap-ai-audit | [Every Call Logged](#every-call-logged) | Implemented | One structured log record per call with actor, delegator, client, tool, sizes, duration and outcome; reads are not grid nodes (extended 2026-12-04 by `req-tap-ai-audit-search`) |
+| req-tap-ai-audit-search | [Search Calls Name The Search](#search-calls-name-the-search) | Proposed | A `grid.search.run` record also carries the resolved stored Search's name and mode, never raw input; an unresolved name is `<unknown>` |
 | req-tap-ai-skill | [Agents Steered To The Tools](#agents-steered-to-the-tools) | Implemented | A repo skill makes the tools the first choice for grid reads in development sessions |
 | req-tap-ai-acceptance | [Accepted Against User Questions](#accepted-against-user-questions) | Proposed | A written set of user questions over demo grids, each answered through the tools alone with its evidence cited (changed 2026-12-01, Q119e) |
 | req-tap-ai-read-only | [Read Only In Phase 1](#read-only-in-phase-1) | Implemented | The registry refuses a write-class tool until `req-ai-readonly-v0` is amended |
@@ -507,6 +508,27 @@ Every tool call writes one structured log record. Reads are frequent, so they ar
 | --- | --- | :---: | --- | --- |
 | req-tap-ai-audit-1 | One Record Per Call | Implemented | Each call through either adapter, allowed or refused, writes exactly one record with actor, delegator, client, adapter, tool, sizes, duration and outcome. | Traceability 2026-12-03: every call that reaches `tap_ai.registry.call` is logged there; a CLI `call` refused before it (no or unknown actor, ambiguous email, unreadable or invalid JSON input) is logged by `audit.log_refused_before_call`, so it too writes exactly one record. `list` and `describe` are not tool calls. |
 | req-tap-ai-audit-2 | No Content Logged | Implemented | The record contains no query literal, no returned value and no hash of the input; a test with a secret-shaped input finds neither it nor its SHA-256 anywhere in the log. | Changed 2026-12-01: input hash dropped (AI review of f0d544f9). |
+
+---
+
+### Search Calls Name The Search
+----
+RID: `req-tap-ai-audit-search`
+
+Status: `Proposed`
+
+Added 2026-12-04 (round 8 of PR #1619). It extends `req-tap-ai-audit`, whose text stands because code claims it: a `grid.search.run` record should say which stored Search ran, so an operator reading the log can see when a `module` Search was dispatched (the residual risk named in `req-tap-cares-receiver-mcp`).
+
+#### Implementation
+
+- **Two more fields on a `grid.search.run` record:** the stored Search's name and its mode (`gryphon`, `orm` or `module`), taken from the registry's own resolution of the Search, never from the raw input. A name that does not resolve to a stored Search is recorded as `<unknown>` (`tap_ai.audit.UNKNOWN_TOOL`'s convention), with no mode.
+- **Still no content:** the inputs passed to the Search, its rows and any hash of them stay out of the record (`req-tap-ai-audit-2`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-ai-audit-search-1 | Resolved Search Recorded | Proposed | A `grid.search.run` call for a stored `module` Search writes a record carrying that Search's stored name and `mode = module`, from the registry's resolution; a call naming no stored Search, with a secret-shaped name, writes `<unknown>` and no mode, and the given name appears nowhere in the record or log. | Round 8, PR #1619. |
 
 ---
 
