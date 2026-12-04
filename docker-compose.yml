@@ -393,6 +393,7 @@ services:
       # it Django sees plaintext, refuses to set a secure cookie, and request.is_secure()
       # lies to every caller that asks.
       TAP_SECURE_PROXY_SSL_HEADER: "${TAP_SECURE_PROXY_SSL_HEADER:-}"
+      TAP_TRUSTED_PROXY_IPS: "${TAP_TRUSTED_PROXY_IPS:-}"
 
       # The account that owns this instance, as JSON — {"login": ..., "user_id": ...} —
       # for a provider declaring `owner_only` (req-tap-auth-github-oauth). DERIVED by the
