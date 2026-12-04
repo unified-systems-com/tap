@@ -378,15 +378,20 @@ class TestSearchConnection:
     @pytest.mark.spec("req-grid-history-read-capability.sec-8")
     def test_a_grant_with_history_needs_the_check(self) -> None:
         """Fails if the search grant includes a history table while the search-connection check is gone."""
-        granted_history = search_role_grant_tables() & history_tables()
-        if not granted_history:
+        granted = search_role_grant_tables()
+        models_with_granted_history = [
+            m for m in search_role_granted_models() if history_tables_of([m]) and history_tables_of([m]) <= granted
+        ]
+        if not models_with_granted_history:
             return
-        assert read_guard.enforce_search_history_read in vars(read_guard).values()
-        table = sorted(granted_history)[0]
+        # Every granted history table is refused on the search connection with no caller, even
+        # inside the bypass: the strictest case items 3 and 7 must hold.
         set_caller_context(None)
-        with read_guard.unguarded_read(), pytest.raises(UnguardedOperation, match=table):
-            with connections[SEARCH_READONLY].cursor() as cursor:
-                cursor.execute(f'SELECT 1 FROM "{table}" LIMIT 1')  # nosec B608 - a model-derived name
+        for model in models_with_granted_history:
+            history = getattr(model, "history")  # noqa: B009 - a simple-history descriptor mypy cannot see
+            table = history.model._meta.db_table
+            with read_guard.unguarded_read(), pytest.raises(UnguardedOperation, match=table):
+                history.using(SEARCH_READONLY).exists()
 
 
 @pytest.mark.spec("req-grid-history-read-capability.sec-6")
