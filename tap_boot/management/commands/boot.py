@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b4da198fd4b2 (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/0441da149a55 (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import ExitStack
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
@@ -40,7 +41,15 @@ from tap_boot.orchestrator import (
     run_boot,
 )
 from tap_boot.profile import BootProfileError, load_profile
-from tap_boot.record import BootRecordUnwritable, clear_first_half, first_half_record, maybe_boot_record
+from tap_boot.record import (
+    BootRecordUnwritable,
+    SplitBootBusy,
+    clear_first_half,
+    first_half_record,
+    maybe_boot_record,
+    record_failed_first_half,
+    split_boot_lock,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +89,18 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
+        with ExitStack() as held:
+            # The two halves of a split boot never overlap: each holds this launch's lock for its
+            # whole run, and a second one refuses (Issue# 1596 - tap). A --check is not a run.
+            if options["collections"] in (COLLECTIONS_DEFER, COLLECTIONS_ONLY) and not options["check"]:
+                try:
+                    held.enter_context(split_boot_lock())
+                except (SplitBootBusy, BootRecordUnwritable) as exc:
+                    abort(logger, "boot", str(exc))
+                    raise CommandError(str(exc)) from exc
+            self._handle(options)
+
+    def _handle(self, options: dict[str, Any]) -> None:
         profile_id = (options["profile"] or os.environ.get("TAP_BOOT_PROFILE") or "").strip()
 
         # A real first-half attempt forgets the previous first half before anything else can fail,
@@ -89,6 +110,9 @@ class Command(BaseCommand):
             try:
                 clear_first_half()
             except BootRecordUnwritable as exc:
+                # The marker still names the earlier success: a record of this attempt, newer than
+                # it, is what makes --collections only refuse it (Issue# 1596 - tap).
+                record_failed_first_half(profile_id or None, str(exc))
                 abort(logger, "boot", str(exc))
                 raise CommandError(str(exc)) from exc
 

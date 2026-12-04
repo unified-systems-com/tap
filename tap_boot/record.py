@@ -25,6 +25,7 @@ The document shape is described by `tap_boot/schemas/boot-record.schema.json`
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -43,9 +44,12 @@ __all__ = [
     "BootRecord",
     "BootRecordUnwritable",
     "NullBootRecord",
+    "SplitBootBusy",
     "clear_first_half",
     "first_half_record",
     "maybe_boot_record",
+    "record_failed_first_half",
+    "split_boot_lock",
 ]
 
 RECORD_VERSION = 1
@@ -180,9 +184,12 @@ class BootRecord(NullBootRecord):
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
             payload = json.dumps(self._data, indent=2, default=str)
-            # The per-run file last: `--collections only` reads it, so it shows an outcome only
-            # once every write of that outcome has succeeded.
-            for target in (self._latest, self.path):
+            # A required record (a first half) writes its per-run file last: `--collections only`
+            # reads it, so it shows an outcome only once every write of that outcome succeeded.
+            # Any other record writes it first, so a failed `latest` never costs the run its own
+            # record (Issue# 1596 - tap).
+            targets = (self._latest, self.path) if self._required else (self.path, self._latest)
+            for target in targets:
                 fd, tmp_name = tempfile.mkstemp(dir=self._dir, suffix=".tmp")
                 try:
                     with os.fdopen(fd, "w") as fh:
@@ -239,13 +246,22 @@ def mark_first_half(run_id: str) -> None:
         raise BootRecordUnwritable(f"cannot name this launch's first half in {marker}: {exc}") from exc
 
 
+#: The `boot --collections` modes that attempt a first half: a newer one of these in this launch
+#: displaces the named first half, so `--collections only` refuses (Issue# 1596 - tap).
+_FIRST_HALF_ATTEMPTS = ("defer", "run")
+
+
 def first_half_record(base_dir: Path | str | None = None) -> dict[str, Any] | None:
     """The record of the run this launch named as its first half, or None if none was named or its
     record is missing or unreadable. What `boot --collections only` checks (Q78a).
 
     The name sits on the queue tmpfs, which a restart empties, and is written before the record:
     so a first half whose record never got written still displaces an earlier success, and an
-    `only` run, which names nothing, never displaces the first half its retry needs."""
+    `only` run, which names nothing, never displaces the first half its retry needs.
+
+    When this launch has a `defer` or `run` record newer than the named run, the returned record
+    carries its run id as ``superseded_by``: a later attempt whose marker could not be cleared
+    still displaces the earlier success (Issue# 1596 - tap)."""
     from django.conf import settings
 
     from tap import serving
@@ -261,7 +277,86 @@ def first_half_record(base_dir: Path | str | None = None) -> dict[str, Any] | No
         doc = json.loads((base / "logs" / "boot" / f"{run_id}.boot-record.json").read_text(encoding="utf-8"))
     except OSError, ValueError:
         return None
-    return doc if isinstance(doc, dict) and doc.get("run_id") == run_id else None
+    if not isinstance(doc, dict) or doc.get("run_id") != run_id:
+        return None
+    newer = _newer_first_half_attempt(base / "logs" / "boot", run_id, doc.get("launch_id"))
+    if newer is not None:
+        doc["superseded_by"] = newer
+    return doc
+
+
+def _newer_first_half_attempt(record_dir: Path, run_id: str, launch_id: Any) -> str | None:
+    """The run id of a `defer` or `run` record of ``launch_id`` started after ``run_id``, or None.
+
+    Run ids are uuid7, so a later run sorts after an earlier one. A record that cannot be read is
+    counted as newer: it may be the attempt that displaced the first half."""
+    if launch_id is None:
+        return None
+    for path in sorted(record_dir.glob("*.boot-record.json"), reverse=True):
+        candidate = path.name.removesuffix(".boot-record.json")
+        if not _RUN_ID.match(candidate):
+            continue
+        if candidate <= run_id:
+            break
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return candidate
+        if isinstance(doc, dict) and doc.get("launch_id") == launch_id and doc.get("collections") in _FIRST_HALF_ATTEMPTS:
+            return candidate
+    return None
+
+
+class SplitBootBusy(RuntimeError):
+    """Another `defer` or `only` boot holds this launch's split-boot lock."""
+
+
+@contextmanager
+def split_boot_lock() -> Iterator[None]:
+    """Hold this launch's split-boot lock for a `defer` or `only` boot (Issue# 1596 - tap).
+
+    The two halves must not overlap: a first half starting while a second half runs would clear
+    and rename the first half that second half already checked. A second boot refuses at once
+    rather than waiting. Outside a staged container (no queue tmpfs) there is nothing to bind and
+    nothing is locked."""
+    from tap import serving
+
+    lock = Path(serving.QUEUE_SPLIT_BOOT_LOCK_FILE)
+    if not lock.parent.is_dir():
+        yield
+        return
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise BootRecordUnwritable(f"cannot open this launch's split-boot lock {lock}: {exc}") from exc
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SplitBootBusy(
+                f"another boot --collections defer or only is running in this launch (it holds {lock})"
+            ) from exc
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
+
+
+def record_failed_first_half(profile_id: str | None, reason: str) -> None:
+    """Record a `defer` attempt that stopped before it could name itself (Issue# 1596 - tap).
+
+    Its record is newer than any first half named earlier in this launch, so `--collections only`
+    refuses even when the marker naming that earlier success could not be cleared. If the record
+    cannot be written either, the attempt goes unrecorded; that is logged."""
+    from django.conf import settings
+
+    if getattr(settings, "TAP_TEST_MODE", False):
+        return
+    record = BootRecord(profile_id, collections="defer")
+    record.finish_aborted("boot", reason)
+    if not record.path.exists():
+        logger.error(
+            "[97a3] boot: the failed first half could not be recorded either; an earlier first half may still be named"
+        )
 
 
 def maybe_boot_record(profile_id: str | None, *, collections: str | None = None) -> BootRecord | NullBootRecord:

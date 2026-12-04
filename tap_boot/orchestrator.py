@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/994769c55ff7 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/263b28b2ed1d (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/994769c55ff7 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/263b28b2ed1d (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -535,6 +535,8 @@ def _first_half_problem(profile: BootProfile, prior: Mapping[str, Any] | None) -
 
     if prior is None:
         return "this launch named no first half, or its record is missing or unreadable"
+    if prior.get("superseded_by"):
+        return f"a later first-half attempt in this launch ({prior['superseded_by']}) displaced it"
     if prior.get("collections") != COLLECTIONS_DEFER:
         return f"the last boot was not a --collections defer run (it was {prior.get('collections')!r})"
     if prior.get("profile") != profile.profile_id:
