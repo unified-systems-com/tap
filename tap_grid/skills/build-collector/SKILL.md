@@ -221,13 +221,15 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   concurrent calls per API per subscription, shared with every other integration, so qualys is
   serial on purpose. Give each worker its own client; a stalled call abandoned at a ceiling still
   holds its vendor slot until it really ends.
-- **Import in parallel only through `ctx.submit_grift_batches`.** One call is one phase of
+- **Import in parallel only through `ctx.submit_grift_batches`, once it ships.** It is specified and
+  not yet built (Issue# 1588 - tap). Until it ships, submit each phase's documents one at a time
+  with `ctx.submit_grift`, in phase order; plan your phases now so switching is a one-line change. One call is one phase of
   documents that do not depend on each other; ordered phases are separate calls in your order
   (shared records, then slices, then the run node or seal). Deduplicate shared records before
   slicing and put them in the earlier phase. Each document comes back with its own outcome, in
   input order, and the call returns only when nothing is in flight, so you can gate a seal on
-  all of them committing. `import_workers` is declared on the run configuration; 1 runs inline,
-  which is what your tests use.
+  all of them committing. When it ships, `import_workers` is declared on the run configuration,
+  and 1 runs inline, which is what your tests will use.
 - **Never** create a process pool, fork, open your own database connection, leave a thread
   running after `run()` returns (except one abandoned at a `run_with_ceiling` deadline), or hold
   a cross-run lock on your own database session while importing in parallel.

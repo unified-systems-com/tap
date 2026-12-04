@@ -1064,7 +1064,7 @@ On the standard build of Python 3.14, threads cannot run Python on more than one
 
 The run context (`ctx.report`, the produced batches, `confirm_account`, `collector_derivation_scope`) is not safe for concurrent callers. About 25 context variables carry the actor, the write scope and derivation trust, and a new thread on a standard build does not inherit them. So a plugin never calls the grid from a thread or process it made. Parallel import goes through the one call below.
 
-Ruled by George, make-it-fast Q143 and Q144, 2026-12-04, after review by the tenable, anchore and qualys sessions.
+Ruled by George, make-it-fast Q143, Q144 and Q145, 2026-12-04, after review by the tenable, anchore and qualys sessions. The design was checked against how 16 other systems parallelize ingestion (dlt, Celery, Dagster, Airflow, Prefect, Temporal, Airbyte, CloudQuery, Steampipe, the OpenTelemetry Collector, Logstash and others): fetch on threads in the connector, CPU work on a process pool, the platform owning the executor and the budget. The lessons they learned the hard way are cited in the rules they shaped.
 
 ### The core call
 
@@ -1085,25 +1085,32 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
    - Every document gets an outcome, in input order:
      - `committed`, with its `GriftImportResult`;
      - `rejected`, with its errors;
-     - `crashed`: the worker died, and its open transaction rolled back;
+     - `crashed`: the worker died and its batch is not in the grid.
+
+    A worker can die after its commit and before it reports. So when a worker dies, core checks the grid for each document that worker held, by its batch entity id. A batch that landed is reported `committed`, and only one that did not is `crashed`.
      - `not_attempted`.
    - A document that was in flight when another failed reports its real outcome. So counts and diagnostics do not depend on timing, and a caller can gate a later phase (a seal, a watermark) on every document of this one committing.
-4. **The report is the same at every worker count.**
-   - Outcomes fold into the run report in input order, never completion order.
+4. **The report is the same at every worker count, when no document is rejected or the caller passes `on_rejection="return"`.**
+   - Outcomes fold into the run report in input order, never completion order. Airbyte and Logstash both had to restore order after parallel workers; restoring it at the fold, not in the workers, is the fix they converged on.
    - Produced batches and `GRIFT_BATCH_REJECTED` diagnostics are folded the same way.
    - The rules for a scope's `partial` or `failed` status are unchanged.
    - The only thing that changes with the worker count is time.
 5. **Rejection.**
    - `on_rejection` applies per document, with the meaning `submit_grift` gives it (`req-tap-cares-collector-grift-import-9` to `-13`).
    - With `abort`, a rejection stops dispatch. Documents already in flight finish and report their outcomes. The rest are `not_attempted`. Then the call raises `GriftRejectedError`, carrying the outcomes.
+   - Under `abort`, which documents were already in flight when the rejection landed depends on the worker count. So the set of committed documents can differ between worker counts, and only the per-document outcomes say which. A caller that gates a later phase reads the outcomes, never a count.
    - There is no automatic retry of a rejected or crashed document (Q144e). A re-run of the run is the retry. Identity locks are claimed in one canonical order, so a deadlock between batches is a defect to see, not to retry.
 6. **One batch stays one transaction.**
    - Each document is imported by `grift_import` exactly as `submit_grift` imports it today, in its own transaction, with identity claims in canonical order (`_take_identity_locks`, Issue# 943 - tap).
    - Two documents that do share rows wait for each other. They never interleave.
 7. **Workers.**
-   - Workers are processes started with `spawn` or `forkserver`, never `fork`, because the queue worker that runs the run is multithreaded.
+   - Workers are processes started with `forkserver`, falling back to `spawn`, and never `fork`, for two reasons:
+     - the queue worker that runs the run is multithreaded, and forking a threaded process can deadlock (Python 3.12 warns about it);
+     - a forked child inherits its parent's database socket and corrupts it (Django ticket #31637, open since 2020).
+   - The pool is a `concurrent.futures.ProcessPoolExecutor`, never `multiprocessing.Pool`, which hangs forever when a worker dies (cpython#66587).
    - Each worker runs `django.setup()` once and holds one database connection.
-   - The pool lives for the run and is reused by every call the run makes, so start-up is paid once.
+   - Each worker closes any connection it inherited at start-up, and cleans up its connection after each document.
+   - The pool lives for the run and is reused by every call the run makes, so start-up is paid once. A pool that ends with its run also cannot accumulate the memory growth that makes Celery recycle its workers.
 8. **Context crosses explicitly.** Core builds a serialisable descriptor from the run's own context, and the worker re-enters it before each import. The descriptor carries:
    - the bound collector actor;
    - the collector write scope;
@@ -1111,8 +1118,11 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
    - the batch stamp (run configuration and collector version);
    - the run's redaction values.
 
-   The worker entry point takes nothing else, and no plugin code runs in a worker.
-9. **Deadlines and aborts can kill.** At the run's deadline, or on an abort, core terminates the workers. Postgres rolls back each killed worker's open transaction, so a kill never leaves part of a batch.
+   The worker entry point takes nothing else, and no plugin code runs in a worker. The three scopes are entered by one core function that `submit_grift` and the worker both call, so the guards that pin who may enter them keep one caller. Each document runs in a fresh `contextvars.Context` built from the descriptor, never in whatever the worker inherited.
+9. **Deadlines and aborts can kill.**
+   - At the run's deadline, or on an abort, core terminates the workers.
+   - Killing a worker does not stop its query in Postgres. The backend keeps running, and keeps its identity claims, until it next touches the socket. So each worker sets `client_connection_check_interval = 5s` on its own connection (Q145c), and Postgres ends a killed worker's backend and rolls back its open transaction within about 5 s.
+   - A kill never leaves part of a batch. A batch whose commit completed before the kill is `committed` (rule 3).
 10. **Inline mode.**
     - With `import_workers = 1`, the call runs in the run's own process and thread, with no pool, through the same code.
     - A core test pins that a phase submitted this way produces the same report, batches and stamps as calling `submit_grift` on each document in turn.
@@ -1164,18 +1174,24 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
 - **The insert-only create (tap#1071).** It is a prerequisite for running components that create each other's nodes at the same time.
 - **Emitters** keep their own threads for now (Q144c).
 - **A core vendor limiter,** keyed by vendor, account and API and shared across runs and processes, is later work (Q144d). It does not block this requirement.
-- **Free-threaded Python and subinterpreters** are not used. The executor seam in rule 7 is where they would go.
+- **Free-threaded Python (3.14t)** is not used yet (Q145b, 2026-12-04).
+  - It was tested: all 44 locked packages run on 3.14t, and at 4 workers its threads matched worker processes for speed at a fraction of the memory.
+  - It is held back by support, not code: psycopg calls free-threading experimental (psycopg#1095), Django has not declared support (ticket #36983), and the base image and the FIPS `cryptography` build have no 3.14t versions.
+  - On 3.14t a new thread inherits its parent's context, so a mistake that fails loudly with processes runs silently as a stale actor.
+  - The executor seam in rule 7 is where threads would go. Rule 8's fresh context per document is what makes that switch safe.
+  - Subinterpreters give no gain over processes for database work and are not pursued.
+- **The set-based write engine** (`req-grid-service-batch-setbased`, Issue# 1449 - tap) is separate from this requirement and composes with it. Each worker calls `grift_import`, which chooses its engine per batch. Its gates are being run now (Q145a): what share of real collector batches it could take, and a trial of its step 2. The engine also removes the per-row savepoints of the per-operation engine. With N workers each running per-row savepoints, those multiply; GitLab traced a production stall to subtransactions.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-collector-parallel-1 | One Call Per Phase | Approved for Development | `submit_grift_batches` imports an iterable of independent single-batch documents and returns one outcome per document in input order: `committed`, `rejected`, `crashed` or `not_attempted`. It returns only when nothing is in flight. | Rules 1–3 |
-| req-tap-cares-collector-parallel-2 | Same Report At Every Worker Count | Approved for Development | For the same documents, the run report, produced batches, diagnostics and scope statuses are identical at `import_workers` 1, 2 and 4. Only time differs. | Rule 4 |
+| req-tap-cares-collector-parallel-2 | Same Report At Every Worker Count | Approved for Development | For the same documents, with no rejection or with `on_rejection="return"`, the run report, produced batches, diagnostics and scope statuses are identical at `import_workers` 1, 2 and 4. Only time differs. Under `abort`, the outcomes name exactly which documents committed. | Rules 4, 5 |
 | req-tap-cares-collector-parallel-3 | Inline Equals Serial | Approved for Development | With `import_workers = 1` the call runs in-process, with no pool, and produces the same report, batches and stamps as `submit_grift` on each document in turn. | Rule 10 |
 | req-tap-cares-collector-parallel-4 | Abort Waits For In-Flight | Approved for Development | With `abort`, a rejection stops dispatch. In-flight documents finish and report their real outcome, the rest are `not_attempted`, and `GriftRejectedError` carries every outcome. Nothing is retried. | Rule 5 |
 | req-tap-cares-collector-parallel-5 | Context Crosses Explicitly | Approved for Development | A worker imports as the run's collector actor, inside its write and derivation scopes, with its batch stamp and redaction values, from a descriptor core builds. A batch a worker imports is indistinguishable from one the run's own process imports. | Rule 8 |
-| req-tap-cares-collector-parallel-6 | Spawned, Killable Workers | Approved for Development | Workers are started with spawn or forkserver, never fork. They live for the run. At a deadline or on an abort they are terminated, and a killed worker's batch is absent from the grid. | Rules 7, 9 |
+| req-tap-cares-collector-parallel-6 | Spawned, Killable Workers | Approved for Development | Workers are started with forkserver or spawn, never fork, from a `ProcessPoolExecutor`. They live for the run, and each sets `client_connection_check_interval` to 5 s on its connection. At a deadline or on an abort they are terminated. A killed worker's uncommitted batch is absent from the grid within about 5 s, and its claims are released. A worker that dies after committing has its document reported `committed`, after core checks the grid. | Rules 3, 7, 9 |
 | req-tap-cares-collector-parallel-7 | Declared Workers | Approved for Development | `RunConfiguration.import_workers` is required, with no default, where the component declares `PARALLEL_IMPORT = True`. The call refuses without it. | Rule 11 |
 | req-tap-cares-collector-parallel-8 | Admission Counts Workers | Approved for Development | A run whose declared workers would overdraw the connection or memory budget is refused at admission and recorded, never queued. | Rule 20 |
 | req-tap-cares-collector-parallel-9 | No Grid Work Off The Run Thread | Approved for Development | A component's own threads and processes never call the ORM, `ctx` or grid services. The collector skill states it, and the collector test harness fails a test that does. | Rules 14–19 |
