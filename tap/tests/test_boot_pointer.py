@@ -8,8 +8,11 @@ no network. Pure stdlib + git; no Django, no DB.
 
 from __future__ import annotations
 
+import os
+
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -420,3 +423,33 @@ def test_an_empty_or_failed_store_fetch_never_falls_back_to_inline_data(tmp_path
         assert "ghp_stale_inline" not in str(exc.value) and "signed-request-detail" not in str(exc.value)
     finally:
         secret_sources._reset_for_testing()
+
+
+# --------------------------------------------------------------------------- #
+# tap#1576: follow-ups from the PR 1575 review
+# --------------------------------------------------------------------------- #
+
+
+def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Path, monkeypatch) -> None:
+    seen: list[dict[str, str]] = []
+
+    def fake_git(args: list[str], env: dict[str, str]) -> Any:
+        seen.append(env)
+        raise BootPointerError("stop after the first git call")
+
+    monkeypatch.setattr(boot_pointer, "_git", fake_git)
+    with pytest.raises(BootPointerError, match="stop after"):
+        boot_pointer.standalone_fetch("https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o")
+    env = seen[0]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("http.followRedirects", "false")
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-8")
+def test_standalone_fetch_refuses_an_object_that_is_not_a_commit(tmp_path: Path) -> None:
+    repo, _sha = _make_plain_repo(tmp_path, {"sandbox.boot.json": _RECORD})
+    tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], cwd=repo, check=True, capture_output=True, text=True)
+    with pytest.raises(BootPointerError, match="not a commit"):
+        boot_pointer.standalone_fetch(
+            f"file://{repo}", "sandbox.boot.json", tree.stdout.strip(), canonical_digest_bytes(_RECORD), tmp_path / "o"
+        )

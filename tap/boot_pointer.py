@@ -61,6 +61,17 @@ from tap.secrets_root import host_default as host_default_secrets_root  # re-exp
 #: ``tap.secret_sources.DISK_SOURCE`` without importing it on the disk path.
 DISK_SOURCE = "disk"
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+
+#: Stage-0's git runs with system and global configuration ignored and HTTP redirects refused,
+#: so the host the token is bound to (``_bind_token_to_host``) is the host git actually talks
+#: to: no ``url.*.insteadOf`` rewrite, credential helper or redirect can move the request.
+_GIT_HARDENING = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "http.followRedirects",
+    "GIT_CONFIG_VALUE_0": "false",
+}
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 __all__ = [
@@ -297,7 +308,7 @@ def stage0_fetch(
     token = _resolve_token(credential, secrets_root)
     _bind_token_to_host(token, git_ref.url)
     with _git_askpass(token) as overlay:
-        env = {**os.environ, **overlay}
+        env = {**os.environ, **overlay, **_GIT_HARDENING}
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(
@@ -378,11 +389,17 @@ def standalone_fetch(
     token = _resolve_token(credential, secrets_root)
     _bind_token_to_host(token, repo_url)
     with _git_askpass(token) as overlay:
-        env = {**os.environ, **overlay}
+        env = {**os.environ, **overlay, **_GIT_HARDENING}
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(["init", "--quiet", str(clone)], env)
-            _git(["-C", str(clone), "fetch", "--quiet", "--depth", "1", "--filter=blob:none", repo_url, commit], env)
+            # A named remote, so the blobless fetch leaves a promisor remote git can lazily
+            # fetch the one record blob from on `show`.
+            _git(["-C", str(clone), "remote", "add", "origin", repo_url], env)
+            _git(["-C", str(clone), "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit], env)
+            kind = _git(["-C", str(clone), "cat-file", "-t", commit], env).stdout.decode().strip()
+            if kind != "commit":
+                raise BootPointerError(f"{commit} is a {kind or 'missing object'}, not a commit")
             record_bytes = _git(["-C", str(clone), "show", f"{commit}:{rel.as_posix()}"], env).stdout
 
     computed = canonical_digest_bytes(record_bytes)
@@ -425,7 +442,9 @@ def main(argv: list[str] | None = None) -> int:
     standalone = parser.add_argument_group(
         "standalone record", "fetch a record from a plain repository by path at a full commit (instead of a pointer)"
     )
-    standalone.add_argument("--repo", help="the record repository's https URL")
+    standalone.add_argument(
+        "--repo", help="the record repository's https URL (or file:// for a local repository, never with a credential)"
+    )
     standalone.add_argument("--path", help="the record's path inside the repository")
     standalone.add_argument("--commit", help="the full 40-hex commit")
     standalone.add_argument("--sha256", help="the record's canonical sha256 (64 hex)")
