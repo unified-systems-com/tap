@@ -393,6 +393,21 @@ def _lock_rows(entity_ids: Collection[uuid.UUID]) -> list[uuid.UUID]:
     return list(locking.values_list("pk", flat=True))
 
 
+def _lock_and_load_endpoints(from_uuid: uuid.UUID, to_uuid: uuid.UUID) -> tuple[Entity, Entity]:
+    """Lock both endpoint rows as `_lock_rows` does and return them, in one statement.
+
+    The same lock, in the same ascending order, as `_lock_rows`; a missing endpoint raises the same
+    ServiceNotFoundError `_load_entity_or_raise` raised, `from` before `to`. The edge then needs no
+    further read of either row (req-grid-service-delete-tombstone-8).
+    """
+    locked = Entity.objects.select_for_update(no_key=True).filter(pk__in={from_uuid, to_uuid}).order_by("pk")
+    found = {row.pk: row for row in locked}
+    for endpoint in (from_uuid, to_uuid):
+        if endpoint not in found:
+            raise ServiceNotFoundError(f"Entity {endpoint} not found.")
+    return found[from_uuid], found[to_uuid]
+
+
 def _closure_cap() -> int:
     """The one reading of ``TAP_CASCADE_MAX_CLOSURE``: the most nodes a contained cascade may
     discover, and so the most a read of the closure will walk before answering "unknown"."""
@@ -831,9 +846,9 @@ def _execute_write_pipeline(
             # endpoints are row-locked first, in the delete's global order, so a delete of
             # either endpoint waits for this edge to commit (and then ends it in its own
             # incident-edge pass) or has already committed and is seen here as a tombstone.
-            _lock_rows([from_uuid, to_uuid])
-            from_entity = _load_entity_or_raise(from_uuid)
-            to_entity = _load_entity_or_raise(to_uuid)
+            # Locked and loaded in one statement: the locked rows are the endpoints, so they are
+            # not read again here or by `Edge.save` (Issue# 1590 - tap).
+            from_entity, to_entity = _lock_and_load_endpoints(from_uuid, to_uuid)
             for role, endpoint in (("from_entity", from_entity), ("to_entity", to_entity)):
                 if endpoint.deleted_at is not None:
                     raise ServiceConflictError(
@@ -848,6 +863,7 @@ def _execute_write_pipeline(
             model_cls = Edge
             _refuse_internal_edge_type(op.edge_type, op.verb, internal_only_bypass)
             instance = Edge(from_entity=from_entity, to_entity=to_entity, edge_type=op.edge_type)
+            instance._endpoints_locked = True  # Edge.save need not look for them again
 
         else:
             # patch / replace / delete verbs — load existing instance by target entity_id.
@@ -1047,8 +1063,13 @@ def _execute_write_pipeline(
                 errors = _django_errors_to_service_errors(exc)
                 return WriteResult(success=False, batch_id=batch_id, operation=op.verb, errors=errors)
 
+            # The endpoints of a new edge were locked and loaded above, so their foreign keys need
+            # no second lookup each (Issue# 1590 - tap).
+            excluded = set(SYSTEM_MANAGED_FIELDS)
+            if getattr(instance, "_endpoints_locked", False):
+                excluded |= {"from_entity", "to_entity"}
             try:
-                instance.full_clean(exclude=sorted(SYSTEM_MANAGED_FIELDS))
+                instance.full_clean(exclude=sorted(excluded))
             except DjangoValidationError as exc:
                 errors = _django_errors_to_service_errors(exc)
                 return WriteResult(success=False, batch_id=batch_id, operation=op.verb, errors=errors)

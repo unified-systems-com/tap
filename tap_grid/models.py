@@ -2189,10 +2189,13 @@ class Edge(BaseModel):
           if one exists. Raises EdgePropertyValidationError on failure.
         """
         if self.entity_id is None:
-            if not Entity.objects.filter(pk=self.from_entity_id).exists():
-                raise ValueError(f"Edge.from_entity {self.from_entity_id} does not exist on the spine.")
-            if not Entity.objects.filter(pk=self.to_entity_id).exists():
-                raise ValueError(f"Edge.to_entity {self.to_entity_id} does not exist on the spine.")
+            # The write pipeline has already locked and loaded both endpoints in this transaction
+            # (`_lock_and_load_endpoints`); any other caller is still checked here.
+            if not getattr(self, "_endpoints_locked", False):
+                if not Entity.objects.filter(pk=self.from_entity_id).exists():
+                    raise ValueError(f"Edge.from_entity {self.from_entity_id} does not exist on the spine.")
+                if not Entity.objects.filter(pk=self.to_entity_id).exists():
+                    raise ValueError(f"Edge.to_entity {self.to_entity_id} does not exist on the spine.")
 
             # Apply edge type's own default dimensions (req-grid-dimension-dc-4)
             from tap_grid.constraints import get_edge_default_dimensions
