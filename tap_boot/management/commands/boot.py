@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/57370b185c6f (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/6ad49792ebf1 (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -39,7 +39,8 @@ from tap_boot.orchestrator import (
     run_boot,
 )
 from tap_boot.profile import BootProfileError, load_profile
-from tap_boot.record import maybe_boot_record, read_latest
+from tap_boot.record import BootRecordUnwritable, latest_first_half, maybe_boot_record
+from tap_cares.queue_stages import current_launch_id
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,9 @@ class Command(BaseCommand):
             except BootProfileError as exc:
                 # Even a run that dies at profile load leaves its record
                 # (req-boot-obs-record-1) — the evidence must exist when things broke.
-                maybe_boot_record(profile_id).finish_aborted("boot", f"profile load failed: {exc}")
+                maybe_boot_record(profile_id, collections=options["collections"]).finish_aborted(
+                    "boot", f"profile load failed: {exc}"
+                )
                 abort(logger, "boot", f"profile load failed: {exc}")
                 raise CommandError(str(exc)) from exc
         elif not options["allow_empty"]:
@@ -109,10 +112,13 @@ class Command(BaseCommand):
 
         # The durable per-run boot record (req-boot-obs-record): run_boot finalizes
         # it on both the success and abort paths.
-        # `--collections only` checks the record written before it (Q78a); creating this run's
-        # record rewrites `latest`, so read it first.
-        prior = read_latest() if options["collections"] == COLLECTIONS_ONLY else None
-        record = maybe_boot_record(profile.profile_id if profile else None, collections=options["collections"])
+        # `--collections only` checks this launch's newest first-half record (Q78a).
+        prior = latest_first_half(current_launch_id()) if options["collections"] == COLLECTIONS_ONLY else None
+        try:
+            record = maybe_boot_record(profile.profile_id if profile else None, collections=options["collections"])
+        except BootRecordUnwritable as exc:
+            abort(logger, "boot", str(exc))
+            raise CommandError(str(exc)) from exc
         try:
             run_boot(
                 profile,

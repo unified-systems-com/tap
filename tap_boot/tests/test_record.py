@@ -138,19 +138,45 @@ def test_the_record_is_readable_by_the_developer_not_only_the_container(tmp_path
 
 
 @pytest.mark.spec("req-tap-aws-runtime-8")
-def test_the_record_names_its_half_and_launch_and_is_read_back_before_the_next(tmp_path, monkeypatch):
-    """`boot --collections only` reads the defer half's record (Q78a, Issue# 1593 - tap)."""
-    from tap_boot.record import read_latest
-
+def test_the_record_names_its_half_and_launch(tmp_path, monkeypatch):
     launch = tmp_path / "launch"
     launch.write_text("launch-7\n")
     monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(launch))
-    assert read_latest(base_dir=tmp_path) is None
     record = BootRecord("test", base_dir=tmp_path, collections="defer")
     record.finish_ok()
     data = _validate(record)
     assert (data["collections"], data["launch_id"]) == ("defer", "launch-7")
-    assert read_latest(base_dir=tmp_path) == data
+
+
+def _write(base: Path, run_id: str, **doc: Any) -> None:
+    d = base / "logs" / "boot"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{run_id}.boot-record.json").write_text(json.dumps({"run_id": run_id, **doc}))
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_the_first_half_is_this_launchs_newest_record_that_is_not_an_only_run(tmp_path):
+    """A failed `only` must not hide the defer half from its retry (Q78a, Issue# 1593 - tap)."""
+    from tap_boot.record import latest_first_half
+
+    _write(tmp_path, "a", launch_id="L", collections="defer", outcome="ok", started_at="2026-12-04T01:00:00Z")
+    _write(tmp_path, "b", launch_id="L", collections="only", outcome="aborted", started_at="2026-12-04T02:00:00Z")
+    _write(tmp_path, "c", launch_id="OLD", collections="defer", outcome="ok", started_at="2026-12-04T03:00:00Z")
+    first = latest_first_half("L", base_dir=tmp_path)
+    assert first is not None and first["run_id"] == "a"
+    _write(tmp_path, "d", launch_id="L", collections="defer", outcome="running", started_at="2026-12-04T04:00:00Z")
+    later = latest_first_half("L", base_dir=tmp_path)
+    assert later is not None and later["run_id"] == "d", "a later, unfinished defer is the state"
+    assert latest_first_half(None, base_dir=tmp_path) is None
+
+
+def test_a_first_half_record_that_cannot_be_written_stops_the_boot(tmp_path):
+    from tap_boot.record import BootRecordUnwritable
+
+    blocker = tmp_path / "file"
+    blocker.write_text("")  # logs/boot cannot be created under a regular file
+    with pytest.raises(BootRecordUnwritable):
+        BootRecord("test", base_dir=blocker, collections="defer", required=True)
 
 
 def test_outside_a_staged_container_the_launch_is_null(tmp_path, monkeypatch):

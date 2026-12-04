@@ -38,7 +38,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BootRecord", "NullBootRecord", "maybe_boot_record", "read_latest"]
+__all__ = ["BootRecord", "BootRecordUnwritable", "NullBootRecord", "latest_first_half", "maybe_boot_record"]
 
 RECORD_VERSION = 1
 LATEST_BASENAME = "latest.boot-record.json"
@@ -73,11 +73,20 @@ class NullBootRecord:
         return
 
 
+class BootRecordUnwritable(RuntimeError):
+    """A required record (the first half of a split boot) could not be written."""
+
+
 class BootRecord(NullBootRecord):
     """Incremental writer for one boot run's record (req-boot-obs-record-1/-2)."""
 
     def __init__(
-        self, profile_id: str | None, *, base_dir: Path | str | None = None, collections: str | None = None
+        self,
+        profile_id: str | None,
+        *,
+        base_dir: Path | str | None = None,
+        collections: str | None = None,
+        required: bool = False,
     ) -> None:
         from django.conf import settings
 
@@ -89,6 +98,9 @@ class BootRecord(NullBootRecord):
         self.path = self._dir / f"{self.run_id}.boot-record.json"
         self._latest = self._dir / LATEST_BASENAME
         self._broken = False
+        # The first half of a split boot is what `--collections only` trusts, so its record is
+        # load-bearing: a write failure stops that boot instead of disabling the record (Q78a).
+        self._required = required
         self._data: dict[str, Any] = {
             "record_version": RECORD_VERSION,
             "run_id": self.run_id,
@@ -172,23 +184,38 @@ class BootRecord(NullBootRecord):
                 except BaseException:
                     Path(tmp_name).unlink(missing_ok=True)
                     raise
-        except OSError:
+        except OSError as exc:
+            if self._required:
+                raise BootRecordUnwritable(f"the boot record {self.path} cannot be written: {exc}") from exc
             self._broken = True
             logger.warning("[cbe0] boot record disabled for this run: cannot write %s", self.path, exc_info=True)
 
 
-def read_latest(base_dir: Path | str | None = None) -> dict[str, Any] | None:
-    """The most recent boot record (`logs/boot/latest.boot-record.json`), or None if absent or unreadable.
+def latest_first_half(launch_id: str | None, base_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """The newest record of launch ``launch_id`` that is not a `--collections only` run, or None.
 
-    Read BEFORE a new run's record is created: creating one rewrites `latest`."""
+    What `boot --collections only` checks (Q78a). It reads the per-run files, not the `latest`
+    pointer: an `only` run rewrites `latest`, so after a failed `only` a retry would otherwise
+    find that run and refuse. A first-half boot whose record could not be written stopped before
+    doing anything (its record is required), so the newest record that exists is the true state."""
     from django.conf import settings
 
-    base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
-    try:
-        doc = json.loads((base / "logs" / "boot" / LATEST_BASENAME).read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    if not launch_id:
         return None
-    return doc if isinstance(doc, dict) else None
+    base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
+    newest: dict[str, Any] | None = None
+    for path in (base / "logs" / "boot").glob("*.boot-record.json"):
+        if path.name == LATEST_BASENAME:
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            continue
+        if not isinstance(doc, dict) or doc.get("launch_id") != launch_id or doc.get("collections") == "only":
+            continue
+        if newest is None or str(doc.get("started_at", "")) > str(newest.get("started_at", "")):
+            newest = doc
+    return newest
 
 
 def maybe_boot_record(profile_id: str | None, *, collections: str | None = None) -> BootRecord | NullBootRecord:
@@ -203,4 +230,4 @@ def maybe_boot_record(profile_id: str | None, *, collections: str | None = None)
 
     if getattr(settings, "TAP_TEST_MODE", False):
         return NullBootRecord()
-    return BootRecord(profile_id, collections=collections)
+    return BootRecord(profile_id, collections=collections, required=collections == "defer")
