@@ -1447,7 +1447,8 @@ def test_output_after_the_marker_cannot_break_the_pipe(tmp_path: Path) -> None:
 # --- the opt-in GitHub release (req-cicd-release-artifacts-4, aws-box Q92a) -------------------------
 
 
-@pytest.mark.spec("req-cicd-release-artifacts-4")
+# No spec marker: req-cicd-release-artifacts is traced `process` (an org convention; the lane is
+# non-python), and an excluded requirement may carry no test evidence (req-tap-traceability-disposition).
 def test_the_github_release_is_opt_in_and_publishes_only_what_was_attested() -> None:
     lane = _load(PLUGIN_RELEASE_SBOM)
     raw: dict[Any, Any] = lane
