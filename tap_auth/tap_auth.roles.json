@@ -35,6 +35,7 @@
         "cares.run_collectors",
         "cares.reconcile_collectors",
         "cares.reconcile_emitters",
+        "cares.reconcile_actions",
         "cares.configure"
       ],
       "assignable_to": [
@@ -60,13 +61,14 @@
       ]
     },
     "tap_cares.scheduler": {
-      "description": "The scheduler program actor: writes its own operational bookkeeping (Schedule/ScheduleFire nodes + edges) and triggers collection runs. Holds cares.run_scheduler (advance the tick) but NOT cares.manage_schedules — creating/editing schedules is an admin decision, distinct from the heartbeat firing them. The triggered run itself executes as the collector actor, not the scheduler. Program-only. Also holds cares.run_emitters so a schedule an operator pointed at an armed emitter configuration can fire it (req-tap-cares-v0-emitter: the schedule is the standing policy); it does not hold cares.schedule_emitters or cares.arm_emitters.",
+      "description": "The scheduler program actor: writes its own operational bookkeeping (Schedule/ScheduleFire nodes + edges) and triggers collection runs. Holds cares.run_scheduler (advance the tick) but NOT cares.manage_schedules — creating/editing schedules is an admin decision, distinct from the heartbeat firing them. The triggered run itself executes as the collector actor, not the scheduler. Program-only. Also holds cares.run_emitters so a schedule an operator pointed at an armed emitter configuration can fire it (req-tap-cares-v0-emitter: the schedule is the standing policy); it does not hold cares.schedule_emitters or cares.arm_emitters. Also holds cares.run_actions so a schedule on an action's configuration can fire it (req-tap-cares-action-capabilities); an action schedule is gated like a collector's, by cares.manage_schedules and cares.toggle_schedules, which this actor does not hold.",
       "capabilities": [
         "grid.read",
         "grid.write",
         "cares.run_collectors",
         "cares.run_scheduler",
-        "cares.run_emitters"
+        "cares.run_emitters",
+        "cares.run_actions"
       ],
       "assignable_to": [
         "program"
@@ -78,6 +80,22 @@
         "grid.read",
         "grid.read_history",
         "grid.write"
+      ],
+      "assignable_to": [
+        "program"
+      ]
+    },
+    "tap_cares.action": {
+      "description": "The shared bundle for ALL action runs in the first version (req-tap-cares-action-capabilities-3): an action reads the grid and its history, writes and imports GRIFT, removes what it names, and stores files through the file store's gateway. The grant is global and interim: any installed action can do anything in this list, until grants scoped to one component replace it (Issue# 1204 - tap). It holds no grid.reconcile, so core retires nothing on an action's behalf, and no run, arming, configuration or scheduling capability: an action cannot start a run, arm an emitter, edit a run configuration or write a schedule. Program-only.",
+      "capabilities": [
+        "grid.read",
+        "grid.read_history",
+        "grid.write",
+        "grid.import_grift",
+        "grid.delete",
+        "files.create",
+        "files.update",
+        "files.read"
       ],
       "assignable_to": [
         "program"

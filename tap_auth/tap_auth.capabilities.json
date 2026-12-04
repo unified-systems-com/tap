@@ -123,6 +123,16 @@
       "risk": "medium"
     },
     {
+      "name": "cares.reconcile_actions",
+      "description": "Materialize on-grid Action nodes from the in-memory action registry (the deferred grid-side half of dual-existence registration, req-tap-cares-action-node-1). Held by the boot orchestrator's tap_bootloader; distinct from running actions.",
+      "risk": "medium"
+    },
+    {
+      "name": "cares.run_actions",
+      "description": "Start a run of any action with a chosen run configuration, manually or as a self-test-only run (req-tap-cares-action-capabilities-1). Grid-wide: there is no per-action gate. An action is not confined by core and has no arming and no send record, so a holder can cause an action that makes outbound calls to run (req-tap-cares-action-secrets).",
+      "risk": "high"
+    },
+    {
       "name": "cares.run_emitters",
       "description": "Start an emitter run with a chosen run configuration (req-tap-cares-v0-emitter-12, req-tap-cares-runconfig-capabilities-2). A run sends only when that configuration is armed and not stale; otherwise it is a dry run. The shell door run_emitter defaults to a dry run and sends only with --send.",
       "risk": "high"
