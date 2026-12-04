@@ -11,9 +11,10 @@
       ]
     },
     "tap_viewer": {
-      "description": "Read-only human role: grid.read, plus files.read so a person who can see a stored file's node can download it (req-tap-files-capabilities-4; there is no narrower download role in this release). The least-privilege bundle for an invited guest / viewer — an early adopter who should see the grid but never mutate it, run collectors, or administer. Human-only: granted by email via auth.initial_grants; never a program actor's bundle. Holds no write/import/admin/cares capability, and no file-store write.",
+      "description": "Read-only human role: grid.read and grid.read_history (so a reader can see and export a row's past versions, req-grid-history-read-capability.sec), plus files.read so a person who can see a stored file's node can download it (req-tap-files-capabilities-4; there is no narrower download role in this release). The least-privilege bundle for an invited guest / viewer — an early adopter who should see the grid but never mutate it, run collectors, or administer. Human-only: granted by email via auth.initial_grants; never a program actor's bundle. Holds no write/import/admin/cares capability, and no file-store write.",
       "capabilities": [
         "grid.read",
+        "grid.read_history",
         "files.read"
       ],
       "assignable_to": [
@@ -72,9 +73,10 @@
       ]
     },
     "tap_cares.emitter": {
-      "description": "The shared bundle for ALL emitter runs in v0: the run's own bookkeeping (EmissionJob, its edges, its send records, its lifecycle batch) and any grid read the emitter makes to gather its payload. It holds no arming, scheduling or run capability: arming is an operator act, and what an emitter sends and where is its own reviewed code (req-tap-cares-v0-emitter-21). Program-only.",
+      "description": "The shared bundle for ALL emitter runs in v0: the run's own bookkeeping (EmissionJob, its edges, its send records, its lifecycle batch) and any grid read the emitter makes to gather its payload, including a row's history through grid.read_history (req-grid-history-read-capability.sec). It holds no arming, scheduling or run capability: arming is an operator act, and what an emitter sends and where is its own reviewed code (req-tap-cares-v0-emitter-21). Program-only.",
       "capabilities": [
         "grid.read",
+        "grid.read_history",
         "grid.write"
       ],
       "assignable_to": [

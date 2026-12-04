@@ -137,6 +137,9 @@ class TestSelection:
 class TestPinAndDelivery:
     """-delivery-1/-2/-4 and -traceability-1."""
 
+    # The pin reads run-configuration history on the default connection as the collector actor,
+    # which holds grid.read and not grid.read_history (req-grid-history-read-capability.sec item 4).
+    @pytest.mark.spec("req-grid-history-read-capability.sec-4")
     def test_the_collector_receives_the_pinned_revision(self, collectors):
         cfg = _config("regional", ["us-east-1"])
         update_run_configuration(cfg.entity_id, settings={"regions": ["eu-west-1"]})  # the revision to run

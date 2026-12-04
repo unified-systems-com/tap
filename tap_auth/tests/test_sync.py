@@ -122,9 +122,11 @@ class TestSyncGroupsAndActors:
             "tap_cares.emitter",
         }
         assert Group.objects.get(name="tap_admin").permissions.count() == len(ALL_CAPABILITY_NAMES)
-        # tap_viewer is the human-only read role: grid.read, and files.read to download what it can see.
+        # tap_viewer is the human-only read role: grid.read and grid.read_history, and files.read
+        # to download what it can see (req-grid-history-read-capability.sec-2).
         assert set(Group.objects.get(name="tap_viewer").permissions.values_list("codename", flat=True)) == {
             "grid_read",
+            "grid_read_history",
             "files_read",
         }
         collector_caps = set(

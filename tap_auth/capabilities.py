@@ -118,6 +118,11 @@ IMPORT_GRIFT_CAPABILITY: str = "grid.import_grift"
 # exactly this on the Search dispatch chokepoint).
 READ_CAPABILITY: str = "grid.read"
 
+# History reads on the search connection need this on top of grid.read
+# (req-grid-history-read-capability.sec): the read backstop refuses a history-table
+# read on search_readonly without it, and tap_grid.history.timeline() checks it first.
+READ_HISTORY_CAPABILITY: str = "grid.read_history"
+
 # Discovery of registered types/schemas via the service layer (read-adjacent,
 # separately named so read and discover stay independently grantable).
 DISCOVER_CAPABILITY: str = "grid.discover"

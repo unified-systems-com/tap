@@ -6,7 +6,9 @@ TAP-IMPLEMENTS: req-boot-search-role@e7469cffdc86/e8c3499fff8b (derivation) — 
 ``req-grid-search-readonly-role.sec`` + ``req-boot-search-role``. The ``search_readonly``
 connection authenticates as this role so a Gryphon read is constrained at the *database*
 level to the grid: ``SELECT`` on exactly the model-layer-derived grid tables plus the
-spine, and nothing else. It is the defense-in-depth backstop beneath the in-code field-path
+spine, and those models' history tables, and nothing else. A history read on this connection
+also needs ``grid.read_history``, checked in code by the read backstop
+(``req-grid-history-read-capability.sec``, :mod:`tap_grid.read_guard`). It is the defense-in-depth backstop beneath the in-code field-path
 allowlist (``req-grid-traversal-lang-relation-guard.sec``): if an in-code guard ever leaked,
 a read reaching a non-grid table (e.g. ``tap_user``) is denied by PostgreSQL with SQLSTATE
 42501, which trips the broad permission-denied Flaw (:mod:`tap_grid.db_permission_guard`).
@@ -86,7 +88,7 @@ def _validate_guc_value(value: str) -> str:
 
 
 def search_role_grant_tables() -> list[str]:
-    """Tables the read-only search role may ``SELECT``: every classified grid table.
+    """Tables the read-only search role may ``SELECT``: the granted grid tables and their history.
 
     Delegates to the shared single source of truth (:mod:`tap_grid.grid_tables`,
     req-grid-table-classification.sec), which derives the set from the ``GRID_TABLE_ROLE``
