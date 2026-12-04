@@ -49,6 +49,7 @@ _REPO_ROOT = _HERE.parent.parent
 SUPPLEMENTALS: dict[str, Path] = {
     "tap-web": _REPO_ROOT / "docker" / "sbom-supplemental.json",
     "tap-db": _REPO_ROOT / "docker" / "postgres" / "sbom-supplemental.json",
+    "tap-nginx": _REPO_ROOT / "docker" / "nginx" / "sbom-supplemental.json",
 }
 
 #: The Dockerfile that BUILDS each image — the authoring site for every copied-image
@@ -60,6 +61,7 @@ SUPPLEMENTALS: dict[str, Path] = {
 DOCKERFILES: dict[str, Path] = {
     "tap-web": _REPO_ROOT / "Dockerfile",
     "tap-db": _REPO_ROOT / "docker" / "postgres" / "Dockerfile",
+    "tap-nginx": _REPO_ROOT / "docker" / "nginx" / "Dockerfile",
 }
 if set(DOCKERFILES) != set(SUPPLEMENTALS):  # deterministic raise, not assert (vanishes under -O)
     raise ValueError(f"DOCKERFILES keys {sorted(DOCKERFILES)} != SUPPLEMENTALS keys {sorted(SUPPLEMENTALS)}")

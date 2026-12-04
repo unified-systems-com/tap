@@ -106,7 +106,7 @@ jobs:
       - name: Resolve the tagged commit and wait for its sha manifests
         id: resolve
         env:
-          IMAGES: tap-web tap-db
+          IMAGES: tap-web tap-db tap-nginx
         run: |
           set -euo pipefail
           # Deref annotated tags explicitly — github.sha is the tag object for
@@ -154,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -220,7 +220,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     steps:
       - name: Receive the report
         id: report
@@ -253,7 +253,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     steps:
       # Read-only clone for the tag→commit deref; the job's only write path is
       # the registry, so the git token has no business persisting on disk.

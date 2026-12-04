@@ -21,6 +21,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILES = {
     "web": _REPO_ROOT / "Dockerfile",
     "db": _REPO_ROOT / "docker" / "postgres" / "Dockerfile",
+    "nginx": _REPO_ROOT / "docker" / "nginx" / "Dockerfile",
 }
 _PIN = re.compile(r"^ARG WOLFI_BASE=(?P<ref>\S+)$", re.MULTILINE)
 _REFERENCE = re.compile(r"^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$")

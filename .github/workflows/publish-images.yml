@@ -1,4 +1,4 @@
-# Publish the built tap-web / tap-db images to GHCR on every main push
+# Publish the built tap-web / tap-db / tap-nginx images to GHCR on every main push
 # (req-cicd-build-once-artifact — registry decision: GHCR for the public dev/CI
 # artifact; ECR Public remains the base-image mirror).
 #
@@ -92,13 +92,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
         arch: [amd64, arm64]
         include:
           - image: tap-web
             dockerfile: Dockerfile
           - image: tap-db
             dockerfile: docker/postgres/Dockerfile
+          # The TLS edge (req-tap-aws-tls-edge): same base, ossl-builder stage and activation
+          # script as tap-web (req-tap-aws-tls-edge-5), and the same lanes from here on.
+          - image: tap-nginx
+            dockerfile: docker/nginx/Dockerfile
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
@@ -173,7 +177,7 @@ jobs:
       attestations: write
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     # No checkout: this job reads no repo files. The SBOM lane (which does) moved to the
     # read-only `sbom` job and the first-party-only `attest-sbom` job below (tap#507).
     steps:
@@ -258,7 +262,7 @@ jobs:
       contents: read
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
         include:
           # The supplemental declares identity and rationale; the Dockerfile declares
           # version and digest, and generate.py joins them (req-cicd-sbom-3-4, tap#225).
@@ -269,6 +273,9 @@ jobs:
           - image: tap-db
             supplemental: docker/postgres/sbom-supplemental.json
             dockerfile: docker/postgres/Dockerfile
+          - image: tap-nginx
+            supplemental: docker/nginx/sbom-supplemental.json
+            dockerfile: docker/nginx/Dockerfile
     steps:
       # Tree needed for the SBOM lane (scripts/sbom + supplemental manifests + schemas).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -358,7 +365,7 @@ jobs:
       packages: write   # push-to-registry: the attestation is stored beside the image
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     # First-party steps only (actions/*): no checkout, no third-party action, so the
     # signing token is never reachable by code outside GitHub's own namespace.
     steps:
@@ -469,7 +476,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     # First-party steps only: `docker login` in a run step instead of the third-party
     # login action, so nothing outside GitHub's namespace shares this job's
     # packages:write (req-cicd-runner-least-privilege-3).
@@ -521,7 +528,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db]
+        image: [tap-web, tap-db, tap-nginx]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7   # for .trivyignore
         with:

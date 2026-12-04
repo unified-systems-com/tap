@@ -21,8 +21,10 @@ CLAIM_SURFACES = (
     "README.md",
     "Dockerfile",
     "docker/postgres/Dockerfile",
+    "docker/nginx/Dockerfile",
     "docker/sbom-supplemental.json",
     "docker/postgres/sbom-supplemental.json",
+    "docker/nginx/sbom-supplemental.json",
 )
 
 
