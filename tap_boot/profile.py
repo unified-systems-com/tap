@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/2357e0cfec0a (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/17d9dbcfee23 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/2357e0cfec0a (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/17d9dbcfee23 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a

@@ -672,22 +672,44 @@ def evaluate_tick(
                 # Dispatch on the type of the component the configuration configures
                 # (req-tap-cares-v0-emitter, Scheduling); a schedule is the standing policy that
                 # authorizes an armed emitter's sends, and arming still decides whether it sends.
-                from tap_cares.models import Emitter
+                # Each kind is matched explicitly: nothing falls through to the collector's path.
+                from tap_cares.models import Action, Collector, Emitter
                 from tap_cares.services import run_collection
 
                 job: Any
-                if isinstance(component, Emitter):
+                if isinstance(component, Collector):
+                    job = run_collection(component, run_configuration=configuration, caller_context=ctx)
+                elif isinstance(component, Emitter):
                     from tap_cares.services import run_emission
 
                     job = run_emission(component, dry_run=False, run_configuration=configuration, caller_context=ctx)
+                elif isinstance(component, Action):
+                    # The action's entry point, run_action, is not built yet
+                    # (req-tap-cares-action-entry, Issue# 1629 - tap). Until it is, a due schedule on
+                    # an action's configuration fails its fire and says why; it starts nothing.
+                    raise NotImplementedError(
+                        "this schedule's configuration configures an action, and no run path for actions "
+                        "is built yet (req-tap-cares-action-schedule)"
+                    )
                 else:
-                    job = run_collection(component, run_configuration=configuration, caller_context=ctx)
+                    raise TypeError(
+                        f"a schedule's configuration configures a {type(component).__name__}, "
+                        "which is no collector, emitter or action"
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "[48df] scheduler: the run raised for schedule %s",
                     schedule.entity_id,
                 )
-                verb = "run_emission" if isinstance(component, Emitter) else "run_collection"
+                from tap_cares.models import Action as _Action
+                from tap_cares.models import Emitter as _Emitter
+
+                if isinstance(component, _Emitter):
+                    verb = "run_emission"
+                elif isinstance(component, _Action):
+                    verb = "run_action"
+                else:
+                    verb = "run_collection"
                 batch_error = f"{verb} failed: {type(exc).__name__}: {exc}"
                 _finalize_fire_failed(
                     fire,

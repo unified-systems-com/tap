@@ -804,3 +804,5 @@ def test_a_due_schedule_on_an_action_starts_no_collection_and_no_emission(nodes:
     assert not EmissionJob.all_objects.exists()
     assert not ActionJob.all_objects.exists()
     assert [ScheduleFire.objects.get(entity_id=f.entity_id).status for f in fires] == ["FAILED"]
+    # The reason is stated, and it is the action's own: nothing fell through to another kind's path.
+    assert "no run path for actions" in ScheduleFire.objects.get(entity_id=fires[0].entity_id).summary

@@ -232,7 +232,7 @@ This is the one place a cancel ends work in flight. It is sound for the reason t
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-cancel-parallel-import-1 | Observed On Completion | Proposed | A cancel requested while documents are in flight is observed by core when the next document completes; core takes no further document from the iterable. | No poll interval. A faster path (an interval, or a database notification) is Backlog. |
+| req-tap-cares-cancel-parallel-import-1 | Observed On Completion | Proposed | A cancel requested while documents are in flight is observed by core when the next document completes; core takes no further document from the iterable. | No poll interval (owner ruling 2026-12-04). A faster path (an interval, or a database notification) is Backlog, Issue# 1631 - tap. |
 | req-tap-cares-cancel-parallel-import-2 | Outcomes Folded, Then Raised | Proposed | After a cancel during the call, every document core took has an outcome in the report in input order, and the caller receives `RunCancelled` carrying those outcomes; a document whose result had already been received keeps that result. | |
 | req-tap-cares-cancel-parallel-import-3 | Cancel Or Deadline Wins Over A Draining Rejection | Proposed | With a rejection draining under `on_rejection="abort"`, a cancel makes the call raise `RunCancelled` and a passed deadline makes it raise `RunClosed`; in both cases the rejected document's outcome and its `GRIFT_BATCH_REJECTED` diagnostic are still recorded. | |
 | req-tap-cares-cancel-parallel-import-4 | Deadline Carries Outcomes Too | Proposed | A deadline that passes during the call raises `RunClosed` carrying the outcomes of the documents core took. | |
@@ -488,7 +488,7 @@ Status: `Backlog`
 - **Cancelling a database query from outside**, for a run blocked in a long statement.
 - **Cancelling from a schedule or a chain**, for example a later run that supersedes an earlier one.
 - **A component-declared maximum time between checkpoints**, checked in tests.
-- **Noticing a cancel sooner during a parallel import**, by a poll interval (a number for the owner to approve) or a database notification on the parent's connection.
+- **Noticing a cancel sooner during a parallel import**, by a poll interval (a number for the owner to approve) or a database notification on the parent's connection (Issue# 1631 - tap).
 
 ### Acceptance Criteria
 

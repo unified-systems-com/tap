@@ -165,7 +165,7 @@ def reconcile_action_nodes() -> dict[str, int]: ...
 | --- | --- |
 | `name`, `description` | From registration |
 | `action_registry` | `scope:key`, unique per grid |
-| `secret_kinds` | The kinds the class declares, as a list; `[]` for `NO_SECRETS` |
+| `secret_kinds` | The kinds the class declares, as a sorted list; `[]` for `NO_SECRETS` |
 | `deadline_seconds` | The class's `DEADLINE` in seconds |
 | `action_version` | The class's `ACTION_VERSION` |
 
@@ -197,9 +197,12 @@ Beside the mixin's fields it carries:
 | `idempotency_key` | Unique per configuration (`req-tap-cares-runconfig-concurrency-8`) |
 | `manual_run`, `manual_run_source` | As on `CollectionJob` (`req-tap-cares-scheduler-trigger-provenance`) |
 | `requested_by` | The id of the authenticated user whose authority admitted the run: the operator for a manual run, the scheduler's program actor for a scheduled one. It is the user's own id, a plain integer, because a user is not a grid entity and has no entity id. Written at kickoff from the authorized caller context, never changed. The run still executes as `tap_cares.action` |
-| `self_test_only`, `self_test` | The run mode, and the self-test's result when one ran |
+| `run_mode`, `self_test` | The run mode, `full` or `self_test_only`, as on the other two jobs, and the self-test's result when one ran |
 | `deadline_at` | `task_started_at + DEADLINE`, written by the task when it claims its start; time spent waiting in the queue does not count against the deadline |
-| `task_id`, `task_started_at` | The task that executes the run |
+| `task_result_id`, `enqueued_at`, `task_started_at` | The task that executes the run, when it was enqueued and when it claimed its start. The names are the other two jobs', because the mop-up reads them on all three |
+| `secret_ref` | The envelope the run's pinned revision named; empty when it named none. Read by the clean-up binding check (`req-tap-cares-action-deadline`) |
+| `refusal_reason`, `blocked_by_job_id` | Set on a job refused at admission: `overlap_refused` and the run that held the slot (`req-tap-cares-action-entry-4`) |
+| `name`, `description` | Display text, as on the other two jobs |
 | `effects_recorded` | Count of mutations the run announced through its context before making them (`req-tap-cares-action-context`) |
 
 Edges: one inbound `HAS_ACTION_JOB` from its `Action`, written by `run_action`; and, for a scheduled run, one inbound `TRIGGERED_ACTION` from the `ScheduleFire`.
@@ -238,7 +241,7 @@ def run_action(
 ) -> ActionJob: ...
 ```
 
-Every action run starts here: the management command, the scheduler and any later caller. It authorizes the caller for `cares.run_actions`, records that caller as the job's `requested_by`, chooses the configuration (`req-tap-cares-runconfig-selection`), and admits or refuses the run under the action's overlap declarations (`req-tap-cares-runconfig-concurrency`). An admitted run's `ActionJob`, its `HAS_ACTION_JOB` edge and its task are written in one transaction. A refused run leaves a closed job marked `overlap_refused` naming the blocking run, and no task. A second manual request with the same `idempotency_key` returns the first one's job. A `self_test_only` run takes no slot and is refused for an action that declares `NO_SELF_TEST`.
+Every action run starts here: the management command, the scheduler and any later caller. It authorizes the caller for `cares.run_actions`, records that caller as the job's `requested_by`, chooses the configuration (`req-tap-cares-runconfig-selection`), and admits or refuses the run under the action's overlap declarations (`req-tap-cares-runconfig-concurrency`). An admitted run's `ActionJob`, its `HAS_ACTION_JOB` edge and its task are written in one transaction. A refused run leaves a closed job marked `overlap_refused` naming the blocking run, and no task. A second manual request with the same `idempotency_key` returns the first one's job. A `self_test_only` run (`run_mode = self_test_only`) takes no slot and is refused for an action that declares `NO_SELF_TEST`.
 
 `run_action` takes no settings argument. A run's settings are those of its configuration's current revision.
 

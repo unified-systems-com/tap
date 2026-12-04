@@ -229,7 +229,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/237824233c6a (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/b321719edb14 (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left
@@ -298,7 +298,7 @@ def revisions_of(configuration: RunConfiguration) -> QuerySet[Any]:
 def state_of(configuration: RunConfiguration) -> ConfigurationState:
     """Whether `configuration` is valid, contradictory or awaits migration; writes nothing.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/981acaa0841a (derivation) — the list and the page judge a
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-schema-migration@6978ffd057ce/f757889214aa (derivation) — the list and the page judge a
         configuration on its settings migrated in memory, never written.
     """
     from tap_cares.run_configuration import (
