@@ -206,6 +206,45 @@ you find yourself building that, `github_core`'s `github_call.py` is the worked 
 layers exactly this on top of `run_with_ceiling`'s ancestor, and named which parts were generic
 (the ceiling) versus GitHub-specific (everything above it) when the split happened.
 
+## Step 1.7: Parallel work — fetch on your threads, import through core
+
+Read `req-tap-cares-collector-parallel` in `tap_cares/specs/spec-tap-cares-collector.md` before you
+add any concurrency. The short version, and the reasons, because each rule was learned the hard
+way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
+
+- **Fetch may use your own threads; nothing on them touches the grid.** No ORM, no `ctx`, no
+  service call from a thread or process you made. The actor, write scope and derivation trust live
+  in context variables a new thread does not inherit on our Python build, and the run context is
+  not safe for concurrent callers. Hand results back to the run thread and submit from there.
+- **Declare fetch concurrency; never infer it.** One required setting per vendor surface, with no
+  default (tenable's `detail_concurrency`). 1 is a fine value with a reason: Qualys allows 2
+  concurrent calls per API per subscription, shared with every other integration, so qualys is
+  serial on purpose. Give each worker its own client; a stalled call abandoned at a ceiling still
+  holds its vendor slot until it really ends.
+- **Import in parallel only through `ctx.submit_grift_batches`, once it ships.** It is specified and
+  not yet built (Issue# 1588 - tap). Until it ships, submit each phase's documents one at a time
+  with `ctx.submit_grift`, in phase order; plan your phases now so switching is a one-line change. One call is one phase of
+  documents that do not depend on each other and that write no object in common; you declare
+  that, and core does not check it. Ordered phases are separate calls in your order
+  (shared records, then slices, then the run node or seal). Deduplicate shared records before
+  slicing and put them in the earlier phase. Each document core takes comes back with its own
+  outcome, in input order, and the call returns only when nothing is in flight. A call that stops
+  early (a rejection under `abort`, a dead worker, the deadline, a cancelled run) stops reading
+  your iterable and says so; documents it never took have no outcome. So gate a seal or a
+  watermark on both things: the call did not stop early, and every outcome committed or was
+  skipped. Never gate on the outcomes alone: an early stop can return only committed outcomes
+  with the rest of your iterable unread. When it ships, `import_workers` is declared on the run configuration,
+  and 1 runs inline, which is what your tests will use.
+- **Never** create a process pool, fork, open your own database connection, leave a thread
+  running after `run()` returns (except one abandoned at a `run_with_ceiling` deadline), or hold
+  a cross-run lock on your own database session while importing in parallel.
+- **Keep your own diagnostics in a stable order** (for example by image digest, then read kind),
+  so two runs of the same input give the same report.
+
+Measure before you parallelize anything: an import costs about 7.7 ms per envelope, linear, and two
+runs of the same size can differ by 10%, so time each size twice and split it by phase before you
+claim where the time goes (make-it-fast T22).
+
 ## Step 2: Create the Collector Package
 
 Layout, with the per-module job:

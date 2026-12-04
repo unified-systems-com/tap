@@ -721,7 +721,11 @@ which is required: if it cannot be written the boot stops. `--collections only` 
 run's record and refuses unless it is an `ok` defer run of the same profile carrying this launch's
 id. A first half whose record never got written, or cannot be read, therefore stops the second
 half instead of letting an earlier success stand, and a failed second half names nothing, so it
-can be retried. The entrypoint writes the launch id onto the same tmpfs at each start, and every
+can be retried. A later first-half attempt also displaces the named one when its own run id could
+not be written: `--collections only` refuses if this launch has a `defer` or `run` record newer
+than the named run, and a defer attempt that cannot clear the old name records itself as aborted
+(Issue# 1596 - tap). The two halves never overlap: each holds an exclusive lock on the queue tmpfs
+for its whole run, and a second `defer` or `only` boot refuses at once rather than waiting. The entrypoint writes the launch id onto the same tmpfs at each start, and every
 boot record carries it. The binding matters because the second half does not repeat the first
 half's seed and configuration steps, so a first half that failed must stop it. It also re-checks
 rather than trusts: it runs the same pre-write gates every boot runs (posture, plugin data, the

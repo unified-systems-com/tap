@@ -4,7 +4,7 @@
 
 A run configuration says what a collector or an emitter is to do on a run: what to collect or send, from or to where in the outside system's own terms, and how. Today there is no place to say it. `CollectorConfig` carries two ids (`tap_cares/collectors/config.py`), so every plugin that needed a setting put it in its secret envelope, the one channel it had (Issue# 308 - tap), or hardcoded it as a class constant. Settings in a secret load once per process, so changing a region list means a restart, and one fixed secret per component means one account per grid (Issue# 907 - tap, reasons 3, 4 and the restart comment).
 
-This spec gives every collector and emitter one generic, history-tracked node for that, and a way for the component to say what shape its settings take. It adds one node type and one edge to core and nothing else: no per-component configuration types, no new run model, no transport. Everything here applies to collectors and emitters alike; where they differ (arming, and who may schedule them), the difference is stated.
+This spec gives every collector and emitter one generic, history-tracked node for that, and a way for the component to say what shape its settings take. It adds one node type and one edge to core and nothing else: no per-component configuration types, no new run model, no transport. Everything here applies to collectors and emitters alike; where they differ (arming, and who may schedule them), the difference is stated. Actions are a third component kind under the same rules (`req-tap-cares-runconfig-action`).
 
 Four lines hold the design together:
 
@@ -50,6 +50,7 @@ Owner rulings 2026-11-25 on Issue# 907 - tap set every rule here; this spec is w
 | req-tap-cares-runconfig-emitter-arming | [Emitter Arming Binds The Configuration](#emitter-arming-binds-the-configuration) | Proposed | Arming moves to the configuration and binds code identity, revision and secret ref; any change re-arms; seeding never arms |
 | req-tap-cares-runconfig-web | [Web Surfaces](#web-surfaces) | In Development | Configuration list and page, typed editor, "Not configurable" label, seeded warning, Run per configuration on the CARES landing page, configuration column on job tables |
 | req-tap-cares-runconfig-boot | [Boot Profile Configurations](#boot-profile-configurations) | In Development | Profile `configurations` section addressed by uuid and validated offline in preflight; plugins seed configurations; step `secrets` stays strings |
+| req-tap-cares-runconfig-action | [Actions Are A Third Component Kind](#actions-are-a-third-component-kind) | Proposed | Every rule here that names a collector or an emitter as the component applies to an action; an action follows the collector wherever the two differ, and has no arming |
 | req-tap-cares-runconfig-backlog | [Deferred Configuration Work](#deferred-configuration-work) | Backlog | Seeded-configuration ownership, cloning, one-off configurations, refinements in Issue# 1394 - tap, the configuration reference as a dimension, scoped grants (Issue# 1204 - tap), SIDE_EFFECTS (Issue# 1371 - tap), the rest of Issue# 907 - tap |
 
 ## RunConfiguration Model
@@ -98,7 +99,7 @@ RID: `req-tap-cares-runconfig-edge`
 Status: `Proposed`
 
 ```text
-RunConfiguration --CONFIGURES--> Collector | Emitter
+RunConfiguration --CONFIGURES--> Collector | Emitter | Action
 ```
 
 `CONFIGURES` is declared by `tap_cares` through the `add-edge` skill. It is naked (no `property_schema`). Every `RunConfiguration` has exactly one, to the component it configures. A configurable component may have any number of configurations; until it has one it cannot be run. A not-configurable component has exactly one (`req-tap-cares-runconfig-not-configurable`).
@@ -107,7 +108,7 @@ RunConfiguration --CONFIGURES--> Collector | Emitter
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-edge-1 | Exactly One Target | Proposed | A `RunConfiguration` with no `CONFIGURES` edge, or with two, is refused at the close of the write that would leave it so; the target is a `Collector` or an `Emitter` and nothing else. | |
+| req-tap-cares-runconfig-edge-1 | Exactly One Target | Proposed | A `RunConfiguration` with no `CONFIGURES` edge, or with two, is refused at the close of the write that would leave it so; the target is a `Collector`, an `Emitter` or an `Action` and nothing else. | |
 | req-tap-cares-runconfig-edge-2 | Many Per Component | Proposed | Two configurations of one configurable collector, or of one configurable emitter, each with its own settings, can both exist and each can run. | Issue# 907 - tap reason 3: two accounts on one grid. |
 | req-tap-cares-runconfig-edge-3 | Binding Is Fixed | Proposed | A configuration's `CONFIGURES` edge is written once, when the configuration is created, and is never retargeted or replaced; a write that would point an existing configuration at another component is refused, whatever capabilities the actor holds. To configure a different component, create a new configuration. So what a schedule dispatches changes only through `SCHEDULED_TARGET` writes, which the schedule gates cover. | Closes a path around the schedule gates (unified AI review of PR# 1388 - tap). |
 
@@ -376,9 +377,11 @@ Every `CollectionJob` and `EmissionJob`, and every batch it writes, records four
 | Component uuid | the job's one inbound `HAS_COLLECTION_JOB` / `HAS_EMISSION_JOB` edge, written by `run_collection` / `run_emission` | the component's entity id in its identity key (`metadata.collector` or `metadata.emitter`) |
 | Component code version | an emitter's `emitter_version` and `source_hash` with its build stamp (`req-tap-cares-v0-emitter-20`); a collector's build stamp (plugin slug, release, commit) and authored `COLLECTOR_VERSION` | the same, in the same key |
 
-`run_configuration_id` is written at kickoff with the admitted job (the reservation, `req-tap-cares-runconfig-concurrency`) and never changes; the task body binds `run_configuration_history_id` and `run_configuration_version` at worker start, in the task-start write, beside the code identity. The batch keys are written to every batch the run imports and to its lifecycle batch, by the same rules and with the same refusals that `req-tap-cares-collector-version` rules 6 to 8 give the `collector` key; `run_configuration` and `emitter` are reserved keys like it. Runs opened with `open_run` reach all four through their owner job (`req-tap-cares-run-node`). **The collector code-version half is Issue# 1307 - tap's ruled shape** (`req-tap-cares-collector-version`), built in the same collector pass as the cut-over; this spec states the record shape and does not re-specify it.
+`run_configuration_id` is written at kickoff with the admitted job (the reservation, `req-tap-cares-runconfig-concurrency`) and never changes; the task body binds `run_configuration_history_id` and `run_configuration_version` at worker start, in the task-start write, beside the code identity. The batch keys are written to every batch the run imports and to its lifecycle batch, by the same rules and with the same refusals that `req-tap-cares-collector-version` rules 6 to 8 give the `collector` key; `run_configuration`, `emitter` and `job` are reserved keys like it. Runs opened with `open_run` reach all four through their owner job (`req-tap-cares-run-node`). **The collector code-version half is Issue# 1307 - tap's ruled shape** (`req-tap-cares-collector-version`), built in the same collector pass as the cut-over; this spec states the record shape and does not re-specify it.
 
 A node reaches the configuration it was written under the way it reaches the code version: from its spine pointers `last_changed_batch_id` or `last_observed_batch_id` (`req-grid-entity-batch-pointers`) to the batch, then to the run (`req-tap-cares-collector-version` rule 9), then to the configuration's history row by the recorded `history_id`. A run-minted node reaches it through its `run_id` (`req-tap-cares-run-id`) and the run's owner job.
+
+Each batch also names the job that submitted it: `metadata.job.entity_id`, the entity id of the `CollectionJob` or `EmissionJob`. It is written in the same stamp, so it commits with the batch. The job's `imported` claim to a batch (`req-grid-edge-produced-batch-claims`) is written by the run's process after the import returns, so it is missing exactly when that process, or a worker importing for it, dies between the commit and the report. The key on the batch is the record that survives that: it says which submission committed a batch, for debugging and for `req-tap-cares-collector-parallel` rule 3, which reads it to tell this run's commit from another writer's (ruled by George, make-it-fast Q148d, 2026-12-04). It names the job and adds nothing to the four parts above, which are still read from the job.
 
 What is not added: no node gets a configuration field, no plugin table gets a column, and the run carries no hash of the configuration's content. The `history_id` is the pin. The three job columns, and the idempotency key column (`req-tap-cares-runconfig-concurrency`), land in core's tables in the same version record as the collector-version fields, so the core release that ships run configurations migrates the fleet once.
 
@@ -392,6 +395,7 @@ What is not added: no node gets a configuration field, no plugin table gets a co
 | req-tap-cares-runconfig-traceability-4 | Nothing On Nodes Or Plugin Tables | Proposed | No core or plugin node type gains a configuration field or column; plugin migrations are unchanged by this requirement. | Hard constraint for the release that ships run configurations. |
 | req-tap-cares-runconfig-traceability-5 | No Content Hash | Proposed | Neither the job nor the batch records a hash of the settings. | Owner ruling 2026-11-21, Issue# 907 - tap. |
 | req-tap-cares-runconfig-traceability-6 | Reservation Records Its Configuration | In Development | With workers held off from dequeuing, an admitted kickoff's job already carries `run_configuration_id` and no history pin; a second kickoff of the same configuration (with `OVERLAP_WITHIN_CONFIGURATION = False`) sees that reservation and is refused naming it. | |
+| req-tap-cares-runconfig-traceability-7 | Every Batch Names Its Job | Approved for Development | Every batch a run imports, and its lifecycle batch, has `metadata.job.entity_id` naming the `CollectionJob` or `EmissionJob` that submitted it, written in the batch's own transaction; a caller or a component's document that sets `metadata.job` itself is refused. | make-it-fast Q148d, 2026-12-04. Read by `req-tap-cares-collector-parallel` rule 3. |
 
 ## The Configuration Is The Observation Series
 ----
@@ -600,7 +604,7 @@ RID: `req-tap-cares-runconfig-boot`
 
 Status: `In Development`
 
-A boot profile may carry a top-level `configurations` section: a list of entries, each with its own author-minted UUIDv7 `entity_id` (`req-tap-cares-runconfig-model-4`), its component by registry key as exactly one of `collector` or `emitter`, and `name`, `description`, `settings`, `enabled` and an optional `secret` (`"scope:key"`). An entry is for a configurable collector or emitter; one for a not-configurable component is refused. Preflight validates every enabled entry offline (no network, in the container) against the component's `CONFIG_SCHEMA` before any grid mutation, and an entry's `secret` must resolve to the profile's `required_secrets` like a step's ref (`req-boot-required-secrets-3`). Apply creates or updates each configuration by its `entity_id` through the configuration service, under the bootloader, which holds `cares.configure` for this; an unchanged entry writes nothing. Entries are applied in the early step with the plugins' run-configuration bundles, after them and before the live collector preflight (`req-tap-cares-runconfig-seed-guard-6`, owner ruling 2026-11-28 cares-config Q16b), so an entry wins over a plugin-seeded configuration with the same `entity_id`. No entry arms an emitter. A `fire-collector` step names its `configuration` by `entity_id` when its collector has more than one.
+A boot profile may carry a top-level `configurations` section: a list of entries, each with its own author-minted UUIDv7 `entity_id` (`req-tap-cares-runconfig-model-4`), its component by registry key as exactly one of `collector`, `emitter` or `action`, and `name`, `description`, `settings`, `enabled` and an optional `secret` (`"scope:key"`). An entry is for a configurable collector, emitter or action; one for a not-configurable component is refused. Preflight validates every enabled entry offline (no network, in the container) against the component's `CONFIG_SCHEMA` before any grid mutation, and an entry's `secret` must resolve to the profile's `required_secrets` like a step's ref (`req-boot-required-secrets-3`). Apply creates or updates each configuration by its `entity_id` through the configuration service, under the bootloader, which holds `cares.configure` for this; an unchanged entry writes nothing. Entries are applied in the early step with the plugins' run-configuration bundles, after them and before the live collector preflight (`req-tap-cares-runconfig-seed-guard-6`, owner ruling 2026-11-28 cares-config Q16b), so an entry wins over a plugin-seeded configuration with the same `entity_id`. No entry arms an emitter. A `fire-collector` step names its `configuration` by `entity_id` when its collector has more than one.
 
 A plugin may GRIFT-seed configurations in its seed bundles: default configurations of its configurable collectors, and the one `not_configurable` configuration of each of its not-configurable collectors and emitters (`req-tap-cares-runconfig-not-configurable`). It may not seed a configurable emitter's configuration (`req-tap-cares-runconfig-emitter-arming`). The checks on seeds are `req-tap-cares-runconfig-seed-guard`.
 
@@ -616,6 +620,40 @@ The `fire-collector` step's `secrets` field stays a list of strings (`tap_boot/s
 | req-tap-cares-runconfig-boot-2 | Idempotent Apply | In Development | Booting the same profile twice writes each configuration once, under its `entity_id`; a changed entry writes one new revision. | `req-boot-idempotent`. |
 | req-tap-cares-runconfig-boot-3 | Plugin Seeds | Proposed | A plugin seed bundle can create a configuration of its own configurable collector and the `not_configurable` configuration of its own not-configurable collector or emitter; a bundle configuration of a configurable emitter is refused. | |
 | req-tap-cares-runconfig-boot-4 | Step Secrets Stay Strings | In Development | The `fire-collector` step's `secrets` schema is unchanged; settings never appear on a step. A step may name its `configuration` by `entity_id`, and boot fires and self-tests it with that configuration. | |
+
+## Actions Are A Third Component Kind
+----
+RID: `req-tap-cares-runconfig-action`
+
+Status: `Proposed`
+
+An action (`spec-tap-cares-action.md`) is configured, selected, delivered, recorded and admitted exactly as a collector or an emitter is. Wherever this spec names "a collector or an emitter" as the component a rule applies to, the rule applies to an action too. The criteria above keep their text; this requirement extends them, so that criteria already built are not restated before the action build lands.
+
+What that means, rule by rule:
+
+- **Declaration.** An action class declares exactly one of `CONFIG_SCHEMA` (with `CONFIG_SCHEMA_VERSION`) or `RUN_CONFIGURATION = NOT_CONFIGURABLE`, and both overlap booleans; `register_action` refuses it otherwise (`req-tap-cares-runconfig-schema`, `req-tap-cares-runconfig-concurrency`).
+- **The edge.** A configuration's one `CONFIGURES` edge may target an `Action` (`req-tap-cares-runconfig-edge`). A not-configurable action's plugin seeds its one configuration, naming the action by its natural key, `{"entity_type": "action", "key": {"action_registry": "<scope:key>"}}` (`req-tap-cares-runconfig-not-configurable`).
+- **Validation, migration, selection, delivery.** Unchanged. `ActionConfig` carries the same four fields, read as one snapshot at run start (`req-tap-cares-runconfig-delivery`).
+- **Credential.** An action declares `SECRET_KINDS`, as a collector does, or `SECRETS = NO_SECRETS`; a configuration of an action that declares none carries an empty `secret_ref` (`req-tap-cares-runconfig-credential`).
+- **The run record.** An `ActionJob` records the four parts, and every batch the run writes carries `metadata.run_configuration` and the action's identity under `metadata.action`, a reserved key like `collector` and `emitter` (`req-tap-cares-runconfig-traceability`).
+- **The series.** The previous run of an action is the same configuration's last complete run at or after the revision that last changed `secret_ref`, so every change of `secret_ref` starts a new series for an action, a change back included (`req-tap-cares-action-series` in `spec-tap-cares-action.md`). Core derives no withdrawal candidates for an action, because an action has no reconcile phase.
+- **Admission.** Two-phase admission, the one occupancy predicate, the idempotency key and the self-test exemption apply to `run_action` (`req-tap-cares-runconfig-concurrency`).
+
+Where collectors and emitters differ, an action follows the collector:
+
+- **No arming.** The arming fields on a configuration stay empty for an action, and no run of an action reads them (`req-tap-cares-runconfig-emitter-arming`).
+- **Schedules.** A schedule on an action's configuration is gated by `cares.manage_schedules` and `cares.toggle_schedules`, and a plugin bundle may seed one; the seed guard's refusal of a bundle schedule that targets an emitter's configuration does not extend to an action's (`req-tap-cares-runconfig-seed-guard-1`, owner ruling 2026-12-04).
+- **Seeds.** A plugin bundle or a boot profile may seed a configuration of a configurable action, as of a configurable collector (`req-tap-cares-runconfig-boot`).
+- **Capability.** Running an action's configuration needs `cares.run_actions`; writing it needs `cares.configure` (`req-tap-cares-runconfig-capabilities`).
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-runconfig-action-1 | Configured Like A Collector | Proposed | A configurable action's configuration is created, validated at save, migrated, selected and delivered by the same code paths and with the same refusals as a collector's; a not-configurable action has exactly its one seeded configuration. | |
+| req-tap-cares-runconfig-action-2 | Recorded Like A Collector | Proposed | After an action run, its `ActionJob` yields the four parts, and each batch it imported through its context, and its lifecycle batch, carries `metadata.run_configuration` and `metadata.action`; a document that sets `metadata.action` itself is refused. | |
+| req-tap-cares-runconfig-action-3 | Never Armed | Proposed | No write path sets an arming field on a configuration that `CONFIGURES` an `Action`, and `arm_emitter` refuses one. | |
+| req-tap-cares-runconfig-action-4 | Seed Guard Accepts Actions | Proposed | The `schedule-grift-targets` guard and boot preflight accept a seeded configuration that `CONFIGURES` a registered action, and a bundle schedule that targets it; they refuse a `NOT_CONFIGURABLE` action with no seeded configuration or with two. | |
 
 ## Deferred Configuration Work
 ----

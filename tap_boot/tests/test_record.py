@@ -156,6 +156,7 @@ def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (run / "launch").write_text("L\n")
     monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(run / "launch"))
     monkeypatch.setattr("tap.serving.QUEUE_FIRST_HALF_FILE", str(run / "first-half"))
+    monkeypatch.setattr("tap.serving.QUEUE_SPLIT_BOOT_LOCK_FILE", str(run / "split-boot.lock"))
     monkeypatch.setattr("django.conf.settings.TAP_TEST_MODE", False)
     monkeypatch.setattr("django.conf.settings.BASE_DIR", tmp_path)
     return run
@@ -175,6 +176,7 @@ def test_the_second_half_reads_exactly_the_run_this_launch_named(staged, tmp_pat
     maybe_boot_record("test", collections="only").finish_aborted("collections", "stage 3 not confirmed")
     retry = first_half_record()
     assert retry is not None and retry["run_id"] == defer.run_id
+    assert "superseded_by" not in retry, "an only run is not a first-half attempt"
 
 
 @pytest.mark.spec("req-tap-aws-runtime-8")
@@ -250,6 +252,65 @@ def test_the_run_file_is_written_last(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", spy)
     record.finish_ok()
     assert order == ["latest.boot-record.json", record.path.name]
+
+
+def test_an_ordinary_boot_keeps_its_own_record_when_latest_cannot_be_written(tmp_path):
+    """Issue# 1596 - tap: only the required first-half record writes `latest` first."""
+    latest = tmp_path / "logs" / "boot" / "latest.boot-record.json"
+    latest.mkdir(parents=True)  # a directory where `latest` goes: replacing it fails, even as root
+    record = BootRecord("test", base_dir=tmp_path)
+    assert json.loads(record.path.read_text())["outcome"] == "running"
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_later_first_half_attempt_displaces_the_named_success_even_when_the_marker_stays(staged, tmp_path, monkeypatch):
+    """Issue# 1596 - tap: a defer attempt whose marker clear failed still stops --collections only."""
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    from tap_boot.record import BootRecordUnwritable, first_half_record, maybe_boot_record
+
+    earlier = maybe_boot_record("test", collections="defer")
+    assert isinstance(earlier, BootRecord)
+    earlier.finish_ok()
+
+    def unclearable() -> None:
+        raise BootRecordUnwritable("cannot clear this launch's first half: read-only file system")
+
+    monkeypatch.setattr("tap_boot.management.commands.boot.clear_first_half", unclearable)
+    with pytest.raises(CommandError, match="read-only"):
+        call_command("boot", "--profile", "test", "--collections", "defer")
+    found = first_half_record()
+    assert found is not None and found["run_id"] == earlier.run_id, "the marker still names the earlier run"
+    assert found.get("superseded_by"), "but the failed attempt's record displaces it"
+
+
+def test_a_first_half_from_another_launch_does_not_displace_this_ones(staged, tmp_path):
+    from tap_boot.record import first_half_record, maybe_boot_record
+
+    maybe_boot_record("test", collections="defer").finish_ok()
+    (staged / "launch").write_text("M\n")
+    other = BootRecord("test", collections="run")  # a newer run, but of another launch
+    other.finish_ok()
+    (staged / "launch").write_text("L\n")
+    found = first_half_record()
+    assert found is not None and "superseded_by" not in found
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_the_two_halves_never_overlap(staged):
+    """Issue# 1596 - tap: a second defer or only boot refuses while one holds the launch's lock."""
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    from tap_boot.record import split_boot_lock
+
+    with split_boot_lock():
+        for mode in ("defer", "only"):
+            with pytest.raises(CommandError, match="another boot --collections defer or only is running"):
+                call_command("boot", "--profile", "test", "--collections", mode)
+    with split_boot_lock():
+        pass  # released when the holder finishes
 
 
 @pytest.mark.spec("req-tap-aws-runtime-8")

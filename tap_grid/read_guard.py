@@ -294,7 +294,7 @@ def _history_tables_in(sql: str) -> list[str]:
 def enforce_search_history_read(sql: str) -> None:
     """Refuse a history-table read on the search connection unless the caller holds ``grid.read_history``.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@ebbb190b719b/1c025d1a2665 (enforcement) — the check that binds
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@3d32e0ee4bfc/1c025d1a2665 (enforcement) — the check that binds
         the capability where Searches run, with no bypass and no context-less exemption.
 
     Called by the statement wrapper for every statement on ``search_readonly``. The bypass
@@ -341,10 +341,12 @@ def _statement_text(sql: Any, connection: Any, cursor: Any = None) -> str:
 
     Called only when a check needs the text (always on ``search_readonly``; elsewhere only for a
     caller without ``grid.read``). ``bytes`` are decoded with the driver connection's encoding;
-    a ``psycopg.sql.Composable`` is rendered once against the driver cursor when there is one
-    (so cursor-scoped adapters apply, as in psycopg's own execute), else the connection. The
-    wrapper executes this same text. Anything else, or a render that fails, raises
-    ``TypeError``: a statement a check cannot read is refused, never passed through unchecked.
+    a ``psycopg.sql.Composable`` (and only that: any other object is refused without being
+    called) is rendered once against the driver cursor when there is one (so cursor-scoped
+    adapters apply, as in psycopg's own execute), else the connection, and must render to text.
+    The wrapper executes this same text. Anything else, or a render that fails or yields
+    non-text, raises ``TypeError``: a statement a check cannot read is refused, never passed
+    through unchecked.
     """
     if isinstance(sql, str):
         # A str subclass can override __str__; str.__str__ copies the data it actually carries
@@ -355,13 +357,19 @@ def _statement_text(sql: Any, connection: Any, cursor: Any = None) -> str:
     if isinstance(sql, (bytes, bytearray, memoryview)):
         encoding = getattr(getattr(raw, "info", None), "encoding", None) or "utf-8"
         return bytes(sql).decode(encoding)
-    as_string = getattr(sql, "as_string", None)
+    from psycopg.sql import Composable
+
     target = raw_cursor if raw_cursor is not None else raw
-    if as_string is not None and target is not None:
+    if isinstance(sql, Composable) and target is not None:
+        # Only psycopg's own composed statements are rendered: an arbitrary object with an
+        # ``as_string`` is never called inside the check. The render must yield text.
         try:
-            return str(as_string(target))
+            text = sql.as_string(target)
         except Exception as exc:
             raise TypeError(f"read guard cannot render a {type(sql).__name__} statement for inspection") from exc
+        if isinstance(text, str):
+            return str.__str__(text)
+        raise TypeError(f"read guard cannot render a {type(sql).__name__} statement for inspection")
     raise TypeError(f"read guard cannot inspect a statement of type {type(sql).__name__}")
 
 

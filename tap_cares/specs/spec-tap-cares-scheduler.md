@@ -8,7 +8,7 @@ The scheduler decides when a collector should run. It does not own collector exe
 
 Steady Queue's recurring-task scheduler is the v0 clock that wakes once per minute and dispatches a tick task on the dedicated `scheduler` queue. The tick task calls `tap_cares.scheduler.evaluate_tick()`. TAP schedule nodes remain the source of truth — Steady Queue is replaceable infrastructure under the on-grid scheduling model. See `spec-tap-cares-task-backend.md` for the task backend choice; this spec covers the TAP-level scheduler service that runs on top of it.
 
-The v0 scheduler should be deliberately small: UTC cron expressions, collector and emitter targets only, no catch-up execution, durable fire records, and one simple overlap guard.
+The v0 scheduler should be deliberately small: UTC cron expressions, collector, emitter and action targets only, no catch-up execution, durable fire records, and one simple overlap guard.
 
 ## Goals
 
@@ -24,7 +24,7 @@ The v0 scheduler should be deliberately small: UTC cron expressions, collector a
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-tap-cares-scheduler-scope | [Scheduler Scope](#scheduler-scope) | Proposed | Defines v0 as recurring execution of a collector or, deliberately, an emitter |
+| req-tap-cares-scheduler-scope | [Scheduler Scope](#scheduler-scope) | Proposed | Defines v0 as recurring execution of a collector or, deliberately, an emitter or an action |
 | req-tap-cares-scheduler-tick | [Minute Tick](#minute-tick) | Implemented | A Steady Queue `@recurring` task evaluates enabled schedules once per minute on a dedicated queue |
 | req-tap-cares-scheduler-dependencies | [Implementation Dependencies](#implementation-dependencies) | Implemented | croniter (cron parsing); Steady Queue task backend per `spec-tap-cares-task-backend.md` |
 | req-tap-cares-scheduler-model | [Schedule Model](#schedule-model) | Implemented | User-creatable on-grid schedule node |
@@ -43,9 +43,9 @@ RID: `req-tap-cares-scheduler-scope`
 
 Status: `Proposed`
 
-v0 schedules target a collector or an emitter.
+v0 schedules target a collector, an emitter or an action.
 
-A schedule represents a recurring policy that says "run this collector (or this emitter) when this cron expression matches." The emitter target was added deliberately (Issue# 1357 - tap): `SCHEDULED_TARGET` declares `emitter` as a second target type, and the scheduler dispatches on the target's type to that capability's own entry point and its own run record. It is not a loosened guard, and no generic capability target exists. Receivers, actions, ad hoc run-now requests, and generic capability targets are future work.
+A schedule represents a recurring policy that says "run this collector (or this emitter) when this cron expression matches." The emitter target was added deliberately (Issue# 1357 - tap): `SCHEDULED_TARGET` declares `emitter` as a second target type, and the scheduler dispatches on the target's type to that capability's own entry point and its own run record. It is not a loosened guard, and no generic capability target exists. The action target was added the same way, as a third declared target type (`req-tap-cares-action-schedule` in `spec-tap-cares-action.md`). Receivers, ad hoc run-now requests, and generic capability targets are future work.
 
 The scheduler is a trigger system. It must not:
 
@@ -55,9 +55,11 @@ The scheduler is a trigger system. It must not:
 - create `HAS_COLLECTION_JOB` edges directly
 - mutate collector output or GRIFT batches
 
-**Run configurations.** A schedule targets one `RunConfiguration`, and the collector or emitter it `CONFIGURES` is what runs, with that configuration and no overrides of the schedule's own (`req-tap-cares-runconfig-selection` in `spec-tap-cares-run-configuration.md`). Where this section says a schedule's target is a `Collector` or an `Emitter`, read the component its target configuration configures. Scheduling a collector's configuration stays gated by the existing `cares.manage_schedules` and `cares.toggle_schedules`; an emitter's by `cares.schedule_emitters` (`req-tap-cares-runconfig-capabilities-3`).
+**Run configurations.** A schedule targets one `RunConfiguration`, and the collector, emitter or action it `CONFIGURES` is what runs, with that configuration and no overrides of the schedule's own (`req-tap-cares-runconfig-selection` in `spec-tap-cares-run-configuration.md`). Where this section says a schedule's target is a `Collector`, an `Emitter` or an `Action`, read the component its target configuration configures. Scheduling a collector's configuration stays gated by the existing `cares.manage_schedules` and `cares.toggle_schedules`; an emitter's by `cares.schedule_emitters` (`req-tap-cares-runconfig-capabilities-3`); an action's by the same two capabilities as a collector's (`req-tap-cares-action-capabilities`).
 
-When a schedule fires successfully, it invokes `tap_cares.services.run_collection(...)` for a target `Collector`, or `tap_cares.services.run_emission(emitter, dry_run=False)` for a target `Emitter` (`spec-tap-cares-v0.md` `req-tap-cares-v0-emitter`). The same prohibitions apply to the emitter path: no direct `run_emitter` enqueue, no direct `EmissionJob` or `HAS_EMISSION_JOB` write. A fire whose target is of any other type fails with a `summary` naming the type. For an emitter target, the overlap guard's active runs are the `EmissionJob`s reached through `ScheduleFire --TRIGGERED_EMISSION-->` whose status is `running` (an `EmissionJob` follows the run convention, `spec-tap-cares-run.md`, where `running` covers queued and executing). Whether an emitter run actually sends is the emitter's own arming rule, not the scheduler's (`req-tap-cares-v0-emitter-12`).
+When a schedule fires successfully, it invokes `tap_cares.services.run_collection(...)` for a target `Collector`, or `tap_cares.services.run_emission(emitter, dry_run=False)` for a target `Emitter` (`spec-tap-cares-v0.md` `req-tap-cares-v0-emitter`). The same prohibitions apply to the emitter path: no direct `run_emitter` enqueue, no direct `EmissionJob` or `HAS_EMISSION_JOB` write. A fire whose target is of any type other than a collector, an emitter or an action (below) fails with a `summary` naming the type. For an emitter target, the overlap guard's active runs are the `EmissionJob`s reached through `ScheduleFire --TRIGGERED_EMISSION-->` whose status is `running` (an `EmissionJob` follows the run convention, `spec-tap-cares-run.md`, where `running` covers queued and executing). Whether an emitter run actually sends is the emitter's own arming rule, not the scheduler's (`req-tap-cares-v0-emitter-12`).
+
+For a target `Action` the scheduler invokes `tap_cares.services.run_action(action)` with the target configuration (`req-tap-cares-action-entry`), under the same prohibitions: no direct enqueue of the action task, and no direct `ActionJob` or `HAS_ACTION_JOB` write. The overlap guard's active runs are the `ActionJob`s reached through `ScheduleFire --TRIGGERED_ACTION-->` whose status is `running`, plus those closed `abandoned` with `failure_kind = deadline_exceeded` whose steady_queue task has not finished, as for an emitter below.
 
 Pointing a schedule at an emitter, and changing when it fires, is gated: writing a `SCHEDULED_TARGET` edge whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type) (creating a schedule or retargeting one), or changing `cron`, `enabled` or `max_active_runs` on a schedule whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type), is refused for an actor without the capability `cares.schedule_emitters` (`req-tap-cares-v0-emitter-22`). Collector targets are not gated by it.
 
@@ -67,11 +69,12 @@ An emitter schedule's overlap count holds the slot of a run abandoned at its dea
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-scheduler-scope-1 | Collector Or Emitter v0 | Proposed | v0 schedules can target `Collector` or `Emitter` nodes and no other CARES capability type; any other target type fails the fire. | Was collector-only; emitter added by Issue# 1357 - tap. The edge's target becomes the component's `RunConfiguration` (`req-tap-cares-runconfig-selection-1`). |
+| req-tap-cares-scheduler-scope-1 | Collector, Emitter Or Action v0 | Proposed | v0 schedules can target `Collector`, `Emitter` or `Action` nodes and no other CARES capability type; any other target type fails the fire. | Was collector-only; emitter added by Issue# 1357 - tap; action added by `req-tap-cares-action-schedule`. The edge's target becomes the component's `RunConfiguration` (`req-tap-cares-runconfig-selection-1`). |
 | req-tap-cares-scheduler-scope-2 | Uses run_collection | Implemented | Successful scheduled execution invokes `run_collection(...)`; the scheduler does not reach behind that boundary. | See `spec-tap-cares-collector.md` `req-tap-cares-collector-run-collection`. |
 | req-tap-cares-scheduler-scope-3 | No Direct Task Enqueue | Implemented | The scheduler never calls `run_collector.enqueue(...)` directly. | |
 | req-tap-cares-scheduler-scope-4 | Emitter Target Uses run_emission | Proposed | A fire whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type) invokes `run_emission(emitter, dry_run=False)` and links the result with `TRIGGERED_EMISSION`; its overlap count is that schedule's `running` `EmissionJob`s plus any closed `abandoned` with `failure_kind = deadline_exceeded` whose steady_queue task has not finished. The scheduler never enqueues `run_emitter` or writes `EmissionJob` directly. | Emitter schedules are operator-authored; no GRIFT bundle can target an emitter (`req-tap-cares-v0-emitter-4`). |
 | req-tap-cares-scheduler-scope-5 | Emitter Targets Need cares.schedule_emitters | Proposed | A `SCHEDULED_TARGET` write (create or retarget) whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type), or a change to `cron`, `enabled` or `max_active_runs` on a schedule whose target configuration `CONFIGURES` an `Emitter` (resolved through the configuration, never by the edge's target type), is refused for an actor lacking `cares.schedule_emitters`; the same writes for a configuration that `CONFIGURES` a `Collector` are unaffected; retargeting a schedule between a collector's and an emitter's configuration needs the gate of the destination. | Mirrors `req-tap-cares-v0-emitter-22`. Collector configuration targets keep the existing `cares.manage_schedules` / `cares.toggle_schedules` (`req-tap-cares-runconfig-capabilities-3`). |
+| req-tap-cares-scheduler-scope-6 | Action Target Uses run_action | Proposed | A fire whose target configuration `CONFIGURES` an `Action` (resolved through the configuration, never by the edge's target type) invokes `run_action(action)` with that configuration and links the result with `TRIGGERED_ACTION`, written in the fire's one batch; its overlap count is that schedule's `running` `ActionJob`s plus any closed `abandoned` with `failure_kind = deadline_exceeded` whose steady_queue task has not finished. The scheduler never enqueues the action task or writes `ActionJob` directly. | `req-tap-cares-action-schedule`. Action configuration targets are gated by `cares.manage_schedules` / `cares.toggle_schedules`, and a plugin bundle may seed one (owner ruling 2026-12-04). |
 
 ## Minute Tick
 ----
@@ -247,9 +250,10 @@ Schedule --SCHEDULED_TARGET--> RunConfiguration         (req-tap-cares-runconfig
 Schedule --HAS_FIRED--> ScheduleFire
 ScheduleFire --TRIGGERED_JOB--> CollectionJob
 ScheduleFire --TRIGGERED_EMISSION--> EmissionJob
+ScheduleFire --TRIGGERED_ACTION--> ActionJob
 ```
 
-`TRIGGERED_EMISSION` is the emitter twin of `TRIGGERED_JOB`: internal-only and keyless, present only on a triggered fire. It is declared with the emitter (`req-tap-cares-v0-emitter-2`) rather than by widening `TRIGGERED_JOB`, so every walk of `TRIGGERED_JOB` keeps meaning "a collection job".
+`TRIGGERED_EMISSION` is the emitter twin of `TRIGGERED_JOB`: internal-only and keyless, present only on a triggered fire. It is declared with the emitter (`req-tap-cares-v0-emitter-2`) rather than by widening `TRIGGERED_JOB`, so every walk of `TRIGGERED_JOB` keeps meaning "a collection job". `TRIGGERED_ACTION` is the action twin, declared with the action for the same reason (`req-tap-cares-action-job` in `spec-tap-cares-action.md`).
 
 `SCHEDULED_TARGET` ties the schedule policy to the collector capability it can run. v0 requires **exactly one** `SCHEDULED_TARGET` edge per `Schedule`. Future support for multiple targets ordered by a property on `SCHEDULED_TARGET` (e.g. an `ordering` integer for sequential runs at the same slot) is tracked in the backlog.
 
@@ -522,7 +526,7 @@ Status: `Backlog`
 
 The following are intentionally deferred:
 
-- schedule targets beyond collectors and emitters
+- schedule targets beyond collectors, emitters and actions
 - **multiple `SCHEDULED_TARGET` edges per `Schedule`**, ordered via a property on the edge (e.g. an `ordering` integer) for running several collectors at the same slot
 - run-now trigger nodes that mediate manual execution
 - catch-up or backfill execution for missed slots
@@ -536,7 +540,7 @@ The following are intentionally deferred:
 - richer scheduler tick health metrics
 - **multi-worker Steady Queue scheduler-queue deployment** — relax `req-tap-cares-scheduler-tick-4` once we have a use case and benchmarks
 - **Steady Queue supervisor watcher** — a separate host-level cron job (outside the Steady Queue supervisor) that detects whether the supervisor is alive and whether more than one instance is running. The watcher could restart it or raise an alert; deferred until the alerts system exists
-- **`INTERNAL_ONLY` enforcement on edges** — extend the existing `INTERNAL_ONLY` protection so edges that point to internal-only nodes (e.g. `HAS_FIRED`, `TRIGGERED_JOB`) cannot be created by user code. Important because these edges materially carry scheduler decision lineage
+- **`INTERNAL_ONLY` enforcement on edges** — extend the existing `INTERNAL_ONLY` protection so edges that point to internal-only nodes (e.g. `HAS_FIRED`, `TRIGGERED_JOB`, `TRIGGERED_EMISSION`, `TRIGGERED_ACTION`) cannot be created by user code. Important because these edges materially carry scheduler decision lineage
 - **Schedule cascade delete** — define how `ScheduleFire` rows and scheduler edges behave when a `Schedule` is deleted; revisit once the project's cascading-delete behavior is sorted
 
 ### Acceptance Criteria
