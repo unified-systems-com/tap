@@ -57,8 +57,8 @@ A plugin declares each of its run node types as an ordinary `BaseModel` (via `ad
 | `started_at` | datetime | Written at open |
 | `finished_at` | datetime, nullable | Written by the close, whoever makes it |
 | `owner_job_id` | UUID, indexed | The entity id of the tap_cares job executing this run: a `CollectionJob`, an `EmissionJob` or an `ActionJob`. A plain id like core's batch pointers, not a foreign key and not an edge |
-| `closed_by` | short text, nullable | `run` when the run's own code closed it, `mop_up` when the reaper did |
-| `failure_kind` | short text, nullable | An open list. Core uses `error`, `invalid_output`, `abandoned`, `cancelled` and `deadline_exceeded`; a plugin may add its own values and documents them in its spec |
+| `closed_by` | short text, nullable | `run` when the run's own code closed it, `mop_up` when the reaper did; `cancel` and `terminate` are added by `spec-tap-cares-run-cancel.md` |
+| `failure_kind` | short text, nullable | An open list. Core uses `error`, `invalid_output`, `abandoned`, `cancelled` and `deadline_exceeded` (`cancelled` here means an interpreter interrupt and is renamed `interrupted` when `req-tap-cares-cancel-vocabulary-2` in `spec-tap-cares-run-cancel.md` is built); a plugin may add its own values and documents them in its spec |
 | `failure` | text, nullable | What went wrong, passed through the secrets redaction (`req-tap-cares-secrets-redaction`) before it is stored. No length cap |
 | `results_written` | integer | Nodes this run created and stamped with its `run_id`, counted by the helper |
 | `cleanup_status` | short text, nullable | `pending`, `enqueued`, `succeeded`, `failed` or `refused` once an abort clean-up is involved (`req-tap-cares-run-abort-cleanup`); empty otherwise |
@@ -99,7 +99,7 @@ A run has three steps:
 2. **Write.** Perform any number of GRIFT batches. Each node the run creates carries its `run_id` (`req-tap-cares-run-id`).
 3. **Close.** Update the run node to a terminal state with `finished_at`, `closed_by`, its counts, and on failure its `failure_kind` and `failure`.
 
-The states are `running`, `complete`, `failed` and `abandoned`. `complete` means the run's own code finished without error. `failed` means the run's own code reported or raised a failure. `abandoned` means the run was closed from outside because its own code could no longer close it, or overran a deadline (`req-tap-cares-run-mopup`).
+The states are `running`, `complete`, `failed` and `abandoned`. A fifth, `cancelled`, for a run someone asked to stop, is specified in `spec-tap-cares-run-cancel.md` together with the request fields it adds to the mixin; the criteria below keep their text until that is built (`-lifecycle-5`). `complete` means the run's own code finished without error. `failed` means the run's own code reported or raised a failure. `abandoned` means the run was closed from outside because its own code could no longer close it, or overran a deadline (`req-tap-cares-run-mopup`).
 
 **Terminal is sticky.** The close is a conditional write from `running` only: it re-reads the row under `select_for_update()` inside one transaction and writes only if the status is still `running`, the same lock pattern as `req-tap-cares-collector-job-reaper-6`. A close that finds the row already terminal changes nothing and is logged. This is a deliberate difference from the `CollectionJob` reaper, where the task body's late write lands after a reap and overwrites it: a run closed `abandoned` stays abandoned even if its thread was still alive and later tries to close it `complete`, because the evidence that ended it (a dead owner, an overrun deadline) is itself a fact a reader needs.
 
@@ -113,6 +113,7 @@ Open and close are written under whatever batch scope is bound when they run; fo
 | req-tap-cares-run-lifecycle-2 | Four States | In Development | `status` takes exactly `running`, `complete`, `failed`, `abandoned`; any other value is refused at write. | |
 | req-tap-cares-run-lifecycle-3 | Conditional Close | In Development | A close re-reads the row under a row lock and writes only from `running`; a test closes a run `abandoned`, then attempts a `complete` close and reads `abandoned` back. | Sticky terminal. |
 | req-tap-cares-run-lifecycle-4 | Results In Their Own Batches | Proposed | The open and close ride the bound lifecycle scope; each GRIFT batch of results is a separate batch. | |
+| req-tap-cares-run-lifecycle-5 | A Fifth State When Cancellation Is Built | Proposed | When `req-tap-cares-cancel-status` is built, `status` takes exactly `running`, `complete`, `failed`, `abandoned` and `cancelled`, the conditional close and sticky terminal rule apply to `cancelled` unchanged, and `-lifecycle-2` is amended in that change. | Stated as its own criterion so the built criterion keeps its text until then. |
 
 ## The `run_id` Stamp
 ----
@@ -265,7 +266,7 @@ Status: `Proposed`
 
 A collector, emitter or action class may supply `on_abort(self, run)`. The default is a no-op. It exists for side effects a run leaves behind that only the plugin understands: a multipart upload to cancel, a lease to release, a half-written remote draft to delete.
 
-**When it runs at all.** Only for a run closed from outside (`closed_by = mop_up`) **that recorded at least one effect**. A run type defines what counts as a recorded effect through `RunMixin.recorded_effects(run)`; the default is `results_written > 0`, and an emitter's is at least one send record made with a proceeding permit (a non-dry-run `record_send`, `req-tap-cares-v0-emitter`). So the hook never runs after a dry run, nor after a run that was unarmed or `arm_stale` (both are dry runs), because those runs record no effect. For an emitter it fires once, for the `EmissionJob`; the emitter's own run nodes that the same act abandons through the cascade do not fire it again, since the job is the outermost run. For a collector, it fires once for each of its run nodes the mop-up abandons. For an action it fires once, for the `ActionJob`, whose recorded effect is `effects_recorded > 0`, a count its context raises before each mutation, a stored file included (`req-tap-cares-action-context`).
+**When it runs at all.** Only for a run closed from outside (`closed_by = mop_up`) **that recorded at least one effect**. `spec-tap-cares-run-cancel.md` extends this to a cancelled run (`req-tap-cares-cancel-effects`) and holds the dispatch until the run's task has stopped (`req-tap-cares-cancel-cleanup-timing`). A run type defines what counts as a recorded effect through `RunMixin.recorded_effects(run)`; the default is `results_written > 0`, and an emitter's is at least one send record made with a proceeding permit (a non-dry-run `record_send`, `req-tap-cares-v0-emitter`). So the hook never runs after a dry run, nor after a run that was unarmed or `arm_stale` (both are dry runs), because those runs record no effect. For an emitter it fires once, for the `EmissionJob`; the emitter's own run nodes that the same act abandons through the cascade do not fire it again, since the job is the outermost run. For a collector, it fires once for each of its run nodes the mop-up abandons. For an action it fires once, for the `ActionJob`, whose recorded effect is `effects_recorded > 0`, a count its context raises before each mutation, a stored file included (`req-tap-cares-action-context`).
 
 **Dispatch is recoverable (a transactional outbox).** The reaper never runs the hook inline and never enqueues it directly. In the same transaction as the abandon, it sets `cleanup_status = pending`. The pending row is the outbox: it commits with the abandon or not at all, so no clean-up is lost between deciding on it and dispatching it. The scheduler tick, and the next open of the run's type, turn pending rows into tasks: each pending row is locked, a task is enqueued carrying only the run type and run id, its id is written to `cleanup_task_id`, and the row is marked `enqueued`. Dispatch is deduplicated by run id: a row that is not `pending` under the lock is skipped, so one run never has two live clean-up tasks.
 
@@ -628,7 +629,7 @@ RID: `req-tap-cares-run-backlog`
 
 Status: `Backlog`
 
-- **A cooperative stop signal**, so that a running run can be told to close itself on worker shutdown rather than waiting for the mop-up.
+- **A cooperative stop signal** is no longer deferred: it is specified in `spec-tap-cares-run-cancel.md` (`req-tap-cares-cancel-shutdown`).
 - **Retention** of `failed` and `abandoned` runs and their partial results. Until it is decided, every row is kept.
 - **A compatibility declaration for clean-up across code versions**, and any authorization for a newer build to clean up after an older one. Until then a code change refuses the clean-up (`req-tap-cares-run-abort-cleanup`). Temporal worker versioning is the reference for the larger problem.
 
