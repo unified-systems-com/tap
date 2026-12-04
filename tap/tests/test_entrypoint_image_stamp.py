@@ -370,19 +370,31 @@ def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty(tmp_pat
     fn = tmp_path / "empty.sh"
     fn.write_text(match.group(0) + "\n", encoding="utf-8")
 
-    def is_empty(cache: Path) -> bool:
+    def state(cache: Path) -> int:
         run = subprocess.run(["bash", "-c", 'source "$1"; tap_cache_is_empty "$2"', "_", str(fn), str(cache)], check=False)
-        return run.returncode == 0
+        return run.returncode
 
     cache = tmp_path / "cache"
     cache.mkdir()
-    assert is_empty(cache)
+    assert state(cache) == 0
     (cache / ".tap-left-behind" / "abc123" / "sdists").mkdir(parents=True)
-    assert is_empty(cache)
-    (cache / "wheels-v8").mkdir()
-    assert not is_empty(cache)
-    # The seed step asks this function and nothing else.
-    assert 'if tap_cache_is_empty "${UV_CACHE_DIR}"; then' in text
+    assert state(cache) == 0
+    # Any other entry is content: a dotfile, and a name that only resembles the set-aside directory.
+    for name in (".tap-image-id", ".tap-left-behind\nx", "wheels-v8"):
+        (cache / name).mkdir()
+        assert state(cache) == 1, name
+        (cache / name).rmdir()
+    # A cache that cannot be listed is not an empty one.
+    if os.geteuid() != 0:
+        cache.chmod(0o300)
+        try:
+            assert state(cache) == 2
+        finally:
+            cache.chmod(0o755)
+    assert state(tmp_path / "absent") == 2
+    # The seed step asks this function, and stops the start on the third state.
+    assert 'tap_cache_is_empty "${UV_CACHE_DIR}" || _tap_cache_state=$?' in text
+    assert re.search(r'if \[\[ "\$\{_tap_cache_state\}" -eq 2 \]\]; then\n  emit_abort cache-clear [^\n]*\n  exit 1\n', text)
     assert 'ls -A "${UV_CACHE_DIR}"' not in text
 
 
@@ -447,9 +459,21 @@ def test_the_seed_is_copied_and_stamped_only_after_it_verifies() -> None:
 
 @pytest.mark.spec("req-dev-multisession-volumes-one-image-7")
 def test_one_service_mounts_the_uv_cache() -> None:
-    mounts = []
-    for compose in sorted(REPO_ROOT.glob("docker-compose*.yml")):
+    """Every mention of the volume in a checked-in compose file, short form or long, is accounted for."""
+    listed = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    if listed.returncode == 0:
+        names = [REPO_ROOT / line for line in listed.stdout.splitlines()]
+    else:  # no git here (an sdist, a bare copy): the top-level files are the ones that exist
+        names = sorted(REPO_ROOT.glob("*.y*ml"))
+    composes = [p for p in names if re.fullmatch(r"(docker-)?compose[^/]*\.ya?ml", p.name) and p.is_file()]
+    assert REPO_ROOT / "docker-compose.yml" in composes
+    mentions = []
+    for compose in composes:
         for line in compose.read_text(encoding="utf-8").splitlines():
-            if re.match(r"\s*-\s*uv_cache:", line):
-                mounts.append((compose.name, line.strip()))
-    assert mounts == [("docker-compose.yml", "- uv_cache:/home/nonroot/.cache/uv")]
+            code = line.split("#", 1)[0]
+            if "uv_cache" in code:
+                mentions.append((str(compose.relative_to(REPO_ROOT)), code.strip()))
+    assert sorted(mentions) == [
+        ("docker-compose.yml", "- uv_cache:/home/nonroot/.cache/uv"),
+        ("docker-compose.yml", "uv_cache:"),
+    ]

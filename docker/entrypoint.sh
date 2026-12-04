@@ -184,11 +184,20 @@ TAP_LEFT_BEHIND
 }
 
 # tap_cache_is_empty <uv cache dir>
-#   True when the cache holds nothing, or only what a clear set aside (.tap-left-behind). That
+#   0 when the cache holds nothing, or only what a clear set aside (.tap-left-behind). That
 #   directory is not cache content: uv reads its own named buckets and nothing else at the
-#   cache's top level, so the seed may be copied in beside it.
+#   cache's top level, so the seed may be copied in beside it. 1 when it holds anything else.
+#   2 when it cannot be listed, which is not the same as empty: entries are counted one by one
+#   and only after the directory is known to be readable.
 tap_cache_is_empty() {
-  [[ -z "$(ls -A -- "$1" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]
+  local dir="$1" entry
+  [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || return 2
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    [[ "$entry" == "$dir/.tap-left-behind" ]] && continue
+    return 1
+  done
+  return 0
 }
 
 # Build temp directory inside the uv cache volume (Issue# 1626 - tap). A build backend may write
@@ -349,7 +358,13 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
 _tap_image_stamp="${UV_CACHE_DIR}/.tap-image-id"
 _tap_image_id="$(tap_clear_if_other_image /opt/uv-cache-seed.manifest.json "${UV_CACHE_DIR}" /app/.venv)"
 
-if tap_cache_is_empty "${UV_CACHE_DIR}"; then
+_tap_cache_state=0
+tap_cache_is_empty "${UV_CACHE_DIR}" || _tap_cache_state=$?
+if [[ "${_tap_cache_state}" -eq 2 ]]; then
+  emit_abort cache-clear "could not list the uv cache (${UV_CACHE_DIR}), so whether it needs the image's wheel seed is unknown; check the volume's owner and mode, or remove it from the host (docker/podman volume rm <project>_uv_cache) and start again"
+  exit 1
+fi
+if [[ "${_tap_cache_state}" -eq 0 ]]; then
   if [[ -d /opt/uv-cache-seed && -f /opt/uv-cache-seed.manifest.json ]]; then
     # Verifier is taken from the TREE when running under the dev bind mount is
     # impossible here: this script itself runs from /app (compose entrypoint), but
