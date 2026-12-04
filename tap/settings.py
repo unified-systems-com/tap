@@ -414,6 +414,10 @@ INSTALLED_APPS = [
     # tap_cares — runtime plumbing for collectors/receivers/emitters/actions/schedules.
     # Loaded before plugins so collector_registry exists when plugin AppConfigs ready().
     "tap_cares.apps.TapCaresConfig",
+    # tap_ai — the agent tool registry, its read tools and their adapters
+    # (tap_ai/specs/spec-tap-ai-v0.md). Calls the service layer of the apps above; owns no
+    # authentication (that is tap_auth) and no data (each owning app keeps its own).
+    "tap_ai",
     # Administrivia plugin — migrated to package-mode 2026-07-01
     # (tap_plugin.administrivia); loads via TAP_PLUGINS_APPS from the profile
     # `install` section.

@@ -1,0 +1,328 @@
+"""The one transport-neutral agent tool registry (req-tap-ai-registry).
+
+A tool is declared once here — name, description, described input and output schemas, required
+capability, class, and the function it calls — and every adapter (the CLI now; later the
+planned MCP plugin, which is not core code) carries the same declarations through :func:`call` and :func:`list_tools`. Adapters
+resolve the caller and format the answer; they hold no query, Search, schema, run or plugin logic
+(req-tap-ai-registry-4).
+
+The call path, in order:
+
+1. a named actor is required (``missing_actor`` otherwise, before anything runs);
+2. the tool's capability is authorized through ``tap_auth.policy`` (``capability_denied`` names it);
+3. the input is validated against the tool's input schema (``invalid_input``);
+4. the tool runs in-process with the caller bound as the active ``CallerContext``;
+5. the result is checked against the set row and byte bounds (``result_too_large``, never cut);
+6. the result is validated against the tool's output schema (a violation is a server error);
+7. one log record is written, whatever happened (req-tap-ai-audit-1).
+
+TAP-IMPLEMENTS: req-tap-ai-registry@b04b2f8d16b8/1413bc1132d5 (derivation) —
+    the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+import jsonschema
+
+from tap_ai import audit, bounds
+from tap_ai.errors import ErrorCode, ReadOnlyViolation, ToolDeclarationError, ToolError
+from tap_auth import capabilities as caps
+from tap_auth import policy
+from tap_auth.errors import AuthzError, CapabilityDenied, InactiveActor, MissingActor
+from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+
+
+class ToolClass(StrEnum):
+    """What a tool does to the grid. Phase 1 registers ``read`` only (req-tap-ai-read-only)."""
+
+    READ = "read"
+    WRITE = "write"
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """What a tool function returns: its output, and how many rows it carries (``None``: not a row result)."""
+
+    output: dict[str, Any]
+    rows: int | None = None
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One agent tool declaration.
+
+    Attributes:
+        name: Dotted name, e.g. ``grid.query``; the name every adapter shows.
+        description: Written for a model to read: what the tool answers and when to use it.
+        input_schema: JSON Schema for the input object; every property described.
+        output_schema: JSON Schema for the output object; every property described.
+        capability: The TAP capability a call requires.
+        tool_class: ``read`` in phase 1.
+        fn: The tool body. Takes the validated input, returns a :class:`ToolResult`. It calls the
+            owning app's service functions and holds no data logic of its own.
+        over_bound_remedy: What to do when a result is over a row or byte bound, for a tool whose
+            input is not a query (``None``: the query remedy, narrow it or add a LIMIT).
+    """
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    capability: str
+    tool_class: ToolClass
+    fn: Callable[[dict[str, Any]], ToolResult]
+    over_bound_remedy: str | None = None
+
+    def describe(self) -> dict[str, Any]:
+        """The tool as an adapter presents it: everything but the function."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "capability": self.capability,
+            "class": self.tool_class.value,
+            "input_schema": self.input_schema,
+            "output_schema": self.output_schema,
+        }
+
+
+_REGISTRY: dict[str, Tool] = {}
+
+
+def _undescribed(schema: Any, path: str) -> list[str]:
+    """Every property under ``schema`` (recursively) that carries no ``description``."""
+    found: list[str] = []
+    if not isinstance(schema, dict):
+        return found
+    for key, sub in (schema.get("properties") or {}).items():
+        where = f"{path}.{key}"
+        if not isinstance(sub, dict) or not str(sub.get("description", "")).strip():
+            found.append(where)
+        found.extend(_undescribed(sub, where))
+    items = schema.get("items")
+    if isinstance(items, dict):
+        found.extend(_undescribed(items, f"{path}[]"))
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        for i, branch in enumerate(schema.get(keyword) or []):
+            found.extend(_undescribed(branch, f"{path}<{keyword}{i}>"))
+    return found
+
+
+def register(tool: Tool) -> Tool:
+    """Add a tool to the registry, refusing a malformed or forbidden declaration.
+
+    TAP-IMPLEMENTS: req-tap-ai-read-only@5910744bd320/9eb9e8767066 (enforcement) —
+        every tool enters through here, so a write-class tool is refused at start-up in this one place.
+
+    Raises:
+        ReadOnlyViolation: The tool is ``write``-class (req-tap-ai-read-only-1).
+        ToolDeclarationError: Duplicate name, unknown capability, an input or output schema that is
+            not a valid object schema, or a property without a description (req-ai-machine-legible).
+    """
+    if tool.tool_class is not ToolClass.READ:
+        raise ReadOnlyViolation(
+            f"tool {tool.name!r} is {tool.tool_class.value!r}-class; phase 1 registers read tools only "
+            "while req-ai-readonly-v0 stands — adding a write tool is a spec change, not a code change"
+        )
+    if tool.name in _REGISTRY:
+        raise ToolDeclarationError(f"tool {tool.name!r} is already registered")
+    if caps.get_capability(tool.capability) is None:
+        raise ToolDeclarationError(f"tool {tool.name!r} requires unknown capability {tool.capability!r}")
+    if not tool.description.strip():
+        raise ToolDeclarationError(f"tool {tool.name!r} has no description")
+    for label, schema in (("input", tool.input_schema), ("output", tool.output_schema)):
+        if schema.get("type") != "object":
+            raise ToolDeclarationError(f"tool {tool.name!r}: the {label} schema must be an object schema")
+        try:
+            jsonschema.Draft202012Validator.check_schema(schema)
+        except jsonschema.SchemaError as exc:
+            raise ToolDeclarationError(f"tool {tool.name!r}: invalid {label} schema: {exc.message}") from exc
+        undescribed = _undescribed(schema, label)
+        if undescribed:
+            raise ToolDeclarationError(f"tool {tool.name!r}: properties without a description: {undescribed}")
+    _REGISTRY[tool.name] = tool
+    return tool
+
+
+def all_tools() -> list[Tool]:
+    """Every registered tool, by name. Unfiltered: for tests and declarations, not for callers."""
+    return [_REGISTRY[name] for name in sorted(_REGISTRY)]
+
+
+def list_tools(caller: CallerContext) -> list[Tool]:
+    """The tools ``caller`` may call: a tool whose capability it lacks is absent (req-tap-ai-registry-3)."""
+    return [tool for tool in all_tools() if policy.can(caller, tool.capability)]
+
+
+def get_tool(name: str) -> Tool:
+    """The tool named ``name``.
+
+    Raises:
+        ToolError: ``unknown_tool``.
+    """
+    try:
+        return _REGISTRY[name]
+    except KeyError:
+        raise ToolError(ErrorCode.UNKNOWN_TOOL, f"no tool named {name!r}", known=sorted(_REGISTRY)) from None
+
+
+def _authorize(caller: CallerContext, tool: Tool) -> None:
+    """Authorize the tool's capability, turning a policy denial into the typed tool error."""
+    try:
+        policy.authorize(caller, tool.capability, operation=f"agent_tool:{tool.name}")
+    except MissingActor as exc:
+        raise ToolError(ErrorCode.MISSING_ACTOR, str(exc)) from exc
+    except InactiveActor as exc:
+        raise ToolError(ErrorCode.INACTIVE_ACTOR, str(exc)) from exc
+    except CapabilityDenied as exc:
+        raise ToolError(
+            ErrorCode.CAPABILITY_DENIED,
+            f"the caller lacks capability {tool.capability!r}, which {tool.name!r} requires",
+            capability=tool.capability,
+        ) from exc
+
+
+def _check_bounds(tool: Tool, result: ToolResult, output_bytes: int) -> None:
+    """Refuse a result over a set row or byte bound; never return part of it (req-tap-ai-bounds-3)."""
+    have = bounds.configured()
+    row_bound = have.get(bounds.ROWS_PER_RESULT)
+    if row_bound is not None and result.rows is not None and result.rows > row_bound:
+        raise ToolError(
+            ErrorCode.RESULT_TOO_LARGE,
+            f"{tool.name} produced {result.rows} rows, over the bound of {row_bound}; nothing is returned. "
+            + (
+                tool.over_bound_remedy
+                or "Narrow the query (a tighter WHERE, fewer RETURN columns) or add a LIMIT under the bound."
+            ),
+            bound=bounds.ROWS_PER_RESULT,
+            limit=row_bound,
+            produced=result.rows,
+        )
+    byte_bound = have.get(bounds.BYTES_PER_RESPONSE)
+    if byte_bound is not None and output_bytes > byte_bound:
+        raise ToolError(
+            ErrorCode.RESULT_TOO_LARGE,
+            f"{tool.name} produced {output_bytes} bytes, over the bound of {byte_bound}; nothing is returned. "
+            + (tool.over_bound_remedy or "Narrow the query (fewer RETURN columns, a tighter WHERE) or add a LIMIT."),
+            bound=bounds.BYTES_PER_RESPONSE,
+            limit=byte_bound,
+            produced=output_bytes,
+        )
+
+
+def _encode(output: Mapping[str, Any]) -> str:
+    """The canonical JSON both adapters emit; measured for the byte bound and the log."""
+    return json.dumps(output, default=str, separators=(",", ":"), sort_keys=True)
+
+
+def call(
+    name: str,
+    inputs: Any,
+    *,
+    caller: CallerContext,
+    adapter: str,
+    delegator: str | None = None,
+    client: str | None = None,
+) -> dict[str, Any]:
+    """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
+
+    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/0add4213ee91 (enforcement) —
+        every adapter's call path: no named actor is missing_actor before anything runs, and the caller
+        is bound as the CallerContext the service layer authorizes against.
+
+    Args:
+        name: The tool's dotted name.
+        inputs: The input object, validated against the tool's input schema here.
+        caller: The bound caller. The adapter resolves it; the registry never invents one.
+        adapter: Which door the call came through (``cli``, ``mcp``), for the log.
+        delegator: For a delegated call, the human the agent acts for (OAuth phase).
+        client: For a delegated call, the OAuth client (OAuth phase).
+
+    Every call — allowed or refused — writes exactly one log record (req-tap-ai-audit-1).
+    """
+    started = time.monotonic()
+    user = caller.user
+    record = audit.CallRecord(
+        correlation_id=uuid.uuid4().hex,
+        adapter=adapter,
+        tool=name,
+        actor=getattr(user, "username", None),
+        actor_id=getattr(user, "pk", None),
+        delegator=delegator,
+        client=client,
+        input_bytes=len(_encode(inputs)) if inputs is not None else 0,
+        rows=None,
+        output_bytes=None,
+        duration_ms=0,
+        outcome="error",
+        error_code=None,
+    )
+    try:
+        if user is None:
+            raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
+        tool = get_tool(name)
+        _authorize(caller, tool)
+        try:
+            jsonschema.Draft202012Validator(tool.input_schema).validate(inputs)
+        except jsonschema.ValidationError as exc:
+            raise ToolError(
+                ErrorCode.INVALID_INPUT,
+                f"input fails {name}'s input schema: {exc.message}",
+                path=list(exc.absolute_path),
+            ) from exc
+
+        previous = get_caller_context()
+        set_caller_context(caller)
+        try:
+            result = tool.fn(inputs)
+        except ToolError:
+            raise
+        except AuthzError as exc:
+            # A service function's own gate refused (a capability beyond the tool's own).
+            raise ToolError(ErrorCode.CAPABILITY_DENIED, str(exc), capability=getattr(exc, "capability", None)) from exc
+        finally:
+            set_caller_context(previous)
+
+        encoded = _encode(result.output)
+        record.rows = result.rows
+        record.output_bytes = len(encoded)
+        _check_bounds(tool, result, len(encoded))
+        try:
+            jsonschema.Draft202012Validator(tool.output_schema).validate(result.output)
+        except jsonschema.ValidationError as exc:
+            raise ToolError(
+                ErrorCode.OUTPUT_SCHEMA_VIOLATION,
+                f"{name} produced output its own schema rejects ({exc.message}); this is a server bug, "
+                "and no result is returned",
+            ) from exc
+        record.outcome = "ok"
+        return result.output
+    except ToolError as exc:
+        record.error_code = exc.code.value
+        raise
+    except Exception:
+        record.error_code = "internal_error"
+        raise
+    finally:
+        record.duration_ms = round((time.monotonic() - started) * 1000)
+        audit.log_call(record)
+
+
+def _reset_for_tests() -> dict[str, Tool]:
+    """Detach the registry so a test can register throwaway tools; returns the saved state."""
+    saved = dict(_REGISTRY)
+    _REGISTRY.clear()
+    return saved
+
+
+def _restore_for_tests(saved: dict[str, Tool]) -> None:
+    """Put back the registry state :func:`_reset_for_tests` returned."""
+    _REGISTRY.clear()
+    _REGISTRY.update(saved)

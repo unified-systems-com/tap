@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Gryphon dialect help",
+  "description": "The content grid.query.help returns (req-tap-ai-dialect): grammar notes by topic, the refusals an agent will meet with their remedies, and worked examples, written from the Gryphon language spec for an agent that has never read Gryphon's source. Validated at load by tap_ai/tools/dialect.py; an invalid file fails the call loudly.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "source", "topics", "refusals", "examples"],
+  "properties": {
+    "format": {"const": "tap-gryphon-dialect-help/1", "description": "Format discriminator; bump on a breaking shape change."},
+    "source": {"$ref": "#/$defs/source"},
+    "topics": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/topic"}, "description": "Grammar notes, one entry per clause, operator, path form or semantic rule."},
+    "refusals": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/refusal"}, "description": "The refusals an agent will commonly meet, each with its cause and remedy."},
+    "examples": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/example"}, "description": "Worked examples; every one is parsed and executed by a test against a fixture grid (req-tap-ai-dialect-2)."}
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spec", "also_read", "precedence", "vocabulary"],
+      "description": "Where this help was written from, and which text wins when they disagree.",
+      "properties": {
+        "spec": {"type": "string", "minLength": 1, "description": "Repository path of the language spec this help was written from; it is canon."},
+        "also_read": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Further canon this help draws on (the aggregation/OPTIONAL MATCH spec, the Cypher divergence ledger)."},
+        "precedence": {"type": "string", "minLength": 1, "description": "The rule for a disagreement between this help and the spec."},
+        "vocabulary": {"type": "string", "minLength": 1, "description": "What the type labels in the examples are, and how to find the labels of the grid being queried."}
+      }
+    },
+    "topic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "title", "summary", "syntax", "notes", "spec_refs", "examples", "refusals"],
+      "description": "One grammar topic: a clause, an operator, a field-path form, a semantic rule, or the differences from Cypher.",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "Stable id; grid.query.help with {\"topic\": id} returns this entry alone."},
+        "kind": {"enum": ["clause", "operator", "path", "semantics", "cypher"], "description": "clause: a top-level clause. operator: a WHERE operator. path: field-path addressing. semantics: a rule about results, inputs or the language as a whole. cypher: how Gryphon differs from Cypher."},
+        "title": {"type": "string", "minLength": 1, "description": "Short human title."},
+        "summary": {"type": "string", "minLength": 1, "description": "One or two sentences: what it is and when to use it."},
+        "syntax": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Syntax forms, written as Gryphon text with placeholders in angle brackets."},
+        "notes": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "The rules an author must know: what is accepted, what is refused, and what the result means."},
+        "spec_refs": {"type": "array", "items": {"type": "string", "pattern": "^req-"}, "description": "Requirement ids in the spec that own this topic."},
+        "examples": {"type": "array", "items": {"type": "string", "pattern": "^example\\."}, "description": "Ids of worked examples that use this topic."},
+        "refusals": {"type": "array", "items": {"type": "string", "pattern": "^refusal\\."}, "description": "Ids of refusals an author of this topic is likely to meet."}
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "message", "cause", "remedy", "trigger", "spec_refs"],
+      "description": "A refusal Gryphon returns, quoted from Gryphon itself, with the remedy. A test runs the trigger and checks the message still appears.",
+      "properties": {
+        "id": {"type": "string", "pattern": "^refusal\\.[a-z0-9-]+$", "description": "Stable id; grid.query.help with {\"topic\": id} returns this entry alone."},
+        "title": {"type": "string", "minLength": 1, "description": "Short human title."},
+        "message": {"type": "string", "minLength": 1, "description": "A verbatim fragment of the message grid.query returns for this refusal (error code query_rejected); search the error message for it."},
+        "cause": {"type": "string", "minLength": 1, "description": "What in the query caused the refusal."},
+        "remedy": {"type": "string", "minLength": 1, "description": "How to rewrite the query, or why no rewrite exists yet."},
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["query", "params"],
+          "description": "A query that produces this refusal against the fixture grid the test builds.",
+          "properties": {
+            "query": {"type": "string", "minLength": 1, "description": "The Gryphon text that is refused."},
+            "params": {"type": "object", "description": "Values for its $parameters, by name without the $."}
+          }
+        },
+        "spec_refs": {"type": "array", "items": {"type": "string", "pattern": "^req-"}, "description": "Requirement ids that own the refusal."}
+      }
+    },
+    "example": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "query", "params", "answer", "topics"],
+      "description": "A worked example: a question in words, the Gryphon text that answers it, its parameters, and the shape of the answer grid.query returns.",
+      "properties": {
+        "id": {"type": "string", "pattern": "^example\\.[a-z0-9-]+$", "description": "Stable id; grid.query.help with {\"topic\": id} returns this entry alone."},
+        "question": {"type": "string", "minLength": 1, "description": "The question, in words."},
+        "query": {"type": "string", "minLength": 1, "description": "The Gryphon text that answers it."},
+        "params": {"type": "object", "description": "Values for its $parameters, by name without the $; pass as grid.query's params."},
+        "answer": {"$ref": "#/$defs/answer"},
+        "topics": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}, "description": "Ids of the topics this example demonstrates."},
+        "note": {"type": "string", "minLength": 1, "description": "Anything about the example a reader would otherwise get wrong."}
+      }
+    },
+    "answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "description"],
+      "description": "The shape of grid.query's answer to an example.",
+      "properties": {
+        "shape": {"enum": ["rows", "graph"], "description": "rows: projected rows, one object per row, in grid.query's rows with columns naming them; nodes and edges are empty. graph: whole nodes (and edges) in grid.query's nodes and edges; rows is empty."},
+        "columns": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "For shape rows: the columns of every row, in order (the RETURN aliases)."},
+        "node_types": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "For shape graph: the entity types of the returned nodes."},
+        "edge_types": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "For shape graph: the edge types of the returned edges; empty when the answer carries no edges."},
+        "description": {"type": "string", "minLength": 1, "description": "The answer in words: what one row or the returned graph means."}
+      },
+      "allOf": [
+        {"if": {"properties": {"shape": {"const": "rows"}}}, "then": {"required": ["columns"]}},
+        {"if": {"properties": {"shape": {"const": "graph"}}}, "then": {"required": ["node_types", "edge_types"]}}
+      ]
+    }
+  }
+}

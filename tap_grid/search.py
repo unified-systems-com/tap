@@ -68,6 +68,7 @@ def execute_search(
     limit: int | None = None,
     offset: int | None = None,
     layer: SubgraphLayer = "full",
+    paginate: bool = True,
 ) -> dict[str, Any]:
     """Execute a Search and return the canonical 4-key graph envelope.
 
@@ -86,6 +87,11 @@ def execute_search(
                  (which itself may be None, meaning unpaginated).
         offset:  Zero-based offset into the primary-side results. Defaults to 0.
         layer:   GRIFT subgraph return layer (lite, full, extended).
+        paginate: False runs the Search whole: no limit, no offset, and the Search's
+                 default_limit and max_limit are not applied, so the unpaginated envelope
+                 always comes back. For a caller that bounds the whole result itself and
+                 refuses one over its bound rather than paging it (the agent tools,
+                 req-tap-ai-search). A caller limit or offset with paginate=False is an error.
 
     Returns:
         If paginated: {"count": int, "limit": int, "offset": int, "results": envelope}
@@ -96,7 +102,12 @@ def execute_search(
         SearchExecutionError: hard failure during execution.
     """
     validated_inputs = _validate_inputs(search, inputs or {})
-    effective_limit, warnings = _resolve_limit(search, limit)
+    if paginate:
+        effective_limit, warnings = _resolve_limit(search, limit)
+    elif limit is not None or offset is not None:
+        raise ValueError("execute_search: limit and offset have no meaning with paginate=False")
+    else:
+        effective_limit, warnings = None, {}
     effective_offset = offset or 0
 
     start_time = time.monotonic()
@@ -151,11 +162,89 @@ def execute_search(
 
 
 # ---------------------------------------------------------------------------
+# Finding stored Searches
+# ---------------------------------------------------------------------------
+
+
+@requires_capability(READ_CAPABILITY, operation="list_searches")
+def list_searches(*, text: str | None = None, search_type: str | None = None) -> list[Search]:
+    """The live stored Searches, by name then entity id, optionally narrowed.
+
+    Args:
+        text: Keep only Searches whose name or description contains this, case-insensitively.
+        search_type: Keep only Searches of this mode (``gryphon``, ``orm``, ``module``).
+
+    Gated on ``grid.read``: a Search's definition says what the grid holds and how it is read.
+    """
+    from django.db.models import Q
+
+    from tap_grid.models import Search
+
+    qs: Any = Search.objects.select_related("entity")  # the default manager is live-only
+    if text:
+        qs = qs.filter(Q(name__icontains=text) | Q(description__icontains=text))
+    if search_type:
+        qs = qs.filter(search_type=search_type)
+    return list(qs.order_by("name", "entity_id"))
+
+
+class AmbiguousSearchName(LookupError):
+    """A Search name that matches more than one live Search; select it by entity id instead."""
+
+    def __init__(self, name: str, entity_ids: list[str]) -> None:
+        super().__init__(f"{len(entity_ids)} live Searches are named {name!r}; select one by entity id")
+        self.name = name
+        self.entity_ids = entity_ids
+
+
+@requires_capability(READ_CAPABILITY, operation="find_search")
+def find_search(*, name: str | None = None, entity_id: str | None = None) -> Search:
+    """One live stored Search, by entity id (authoritative) or by name (fails loud on zero or several).
+
+    TAP-IMPLEMENTS: req-tap-ai-search@c06c1e94a7c7/6e46a897bf57 (derivation) —
+        the selection rule describe and run share: name or entity id, a shared name refused with its ids.
+
+    A Search name is not unique (Searches are keyless: a plugin's declaration carries the entity id),
+    so a name that matches several live Searches is refused rather than resolved to one of them.
+
+    Raises:
+        ValueError: Neither or both of ``name`` and ``entity_id`` given, or ``entity_id`` is not a UUID.
+        ServiceNotFoundError: No live Search matches.
+        AmbiguousSearchName: ``name`` matches more than one live Search.
+    """
+    import uuid as _uuid
+
+    from tap_grid.exceptions import ServiceNotFoundError
+    from tap_grid.models import Search
+
+    if (name is None) == (entity_id is None):
+        raise ValueError("find_search: give exactly one of name or entity_id")
+    qs: Any = Search.objects.select_related("entity")  # the default manager is live-only
+    if entity_id is not None:
+        try:
+            key = _uuid.UUID(str(entity_id))
+        except ValueError as exc:
+            raise ValueError(f"entity_id {entity_id!r} is not a UUID") from exc
+        found: list[Search] = list(qs.filter(entity_id=key))
+        if not found:
+            raise ServiceNotFoundError(f"no live Search has entity id {entity_id}")
+        return found[0]
+    found = list(qs.filter(name=name).order_by("entity_id"))
+    if not found:
+        raise ServiceNotFoundError(f"no live Search is named {name!r}")
+    if len(found) > 1:
+        raise AmbiguousSearchName(str(name), [str(s.entity_id) for s in found])
+    return found[0]
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 
-def inputs_from_query(search: Search, params: Mapping[str, str], *, reserved: Iterable[str] = ("limit", "offset", "page_size")) -> dict[str, Any]:
+def inputs_from_query(
+    search: Search, params: Mapping[str, str], *, reserved: Iterable[str] = ("limit", "offset", "page_size")
+) -> dict[str, Any]:
     """Pick a search's declared inputs out of a query string and coerce them by its own schema.
 
     A URL carries strings; a search's ``input_schema`` may declare an integer (a GitHub
@@ -193,7 +282,7 @@ def inputs_from_query(search: Search, params: Mapping[str, str], *, reserved: It
                 value = float(raw)
             elif "boolean" in kinds:
                 value = raw.strip().lower() in ("1", "true", "yes", "on")
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             value = raw  # let jsonschema report it as a type error, with the key named
         out[key] = value
     return out

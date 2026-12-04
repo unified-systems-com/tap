@@ -1,0 +1,1020 @@
+{
+  "format": "tap-gryphon-dialect-help/1",
+  "source": {
+    "spec": "tap_grid/specs/spec-grid-traversal-language.md",
+    "also_read": [
+      "tap_grid/specs/spec-grid-gryphon-multihop-aggregation.md",
+      "docs/misc/doc-dev-gryphon-vs-cypher.md"
+    ],
+    "precedence": "The language spec is canon. This help is written from it; where the two disagree, the spec wins and this help is the bug.",
+    "vocabulary": "The examples and refusal triggers use the grid_fixtures test vocabulary (node types grid_fixtures__node, grid_fixtures__hub and grid_fixtures__leaf, which all carry name, description, kind, severity_score, is_open, observed_at and tags; edge types PG_LINKS__grid_fixtures and PG_NESTS__grid_fixtures). That is the fixture grid a test executes them against, not the grid you are querying: call grid.schema.describe for its node and edge types and their fields, and substitute them."
+  },
+  "topics": [
+    {
+      "id": "overview",
+      "kind": "semantics",
+      "title": "What Gryphon is",
+      "summary": "Gryphon is TAP's read-only graph query language. It looks like Cypher and is not Cypher: it accepts a narrow subset, refuses constructs Cypher accepts, and every query either changes what executes or is refused with a named remedy.",
+      "syntax": [
+        "MATCH <pattern> [OPTIONAL MATCH <pattern>] [NOT EXISTS { MATCH <pattern> [WHERE <predicate>] }] [LOOKUP <var> = (:<label> {<key>: <value>})] [WHERE <predicate>] [RETURN <items>] [ORDER BY <terms>] [LIMIT <n>]"
+      ],
+      "notes": [
+        "Apply-or-reject: a query that parses either changes what executes or is refused with an error naming the remedy. Gryphon never accepts a construct and silently drops it. A refusal is information about the language, not a transient failure; rewrite the query rather than retrying it.",
+        "Read-only. CREATE, MERGE, SET, DELETE and REMOVE do not exist and fail to parse.",
+        "The clauses are MATCH, OPTIONAL MATCH, WHERE, RETURN, NOT EXISTS { ... }, LOOKUP, ORDER BY and LIMIT. WITH, UNWIND, CALL, UNION, SKIP, CASE, list comprehensions and the Cypher function library (toLower, size, coalesce, ...) do not exist and fail to parse.",
+        "WHERE, RETURN, ORDER BY and LIMIT may each appear at most once; a second one is refused.",
+        "Keywords are case-insensitive (match ... where ... return works).",
+        "String literals use double quotes only: \"web01\". A single-quoted string fails to parse.",
+        "Literals: double-quoted strings, integers and decimals (a leading - is allowed), true, false, null. There is no list literal outside IN [...], and no map literal outside an inline property map.",
+        "Every type label must be a registered node or edge type slug; an unknown label is refused. grid.schema.describe lists them.",
+        "Omitting RETURN returns a graph (whole nodes and edges); an explicit RETURN of field paths returns rows. See the results topic."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-shape", "req-grid-traversal-lang-cypher-divergence"],
+      "examples": [],
+      "refusals": ["refusal.parse-error", "refusal.duplicate-clause", "refusal.unknown-type"]
+    },
+    {
+      "id": "match",
+      "kind": "clause",
+      "title": "MATCH and patterns",
+      "summary": "MATCH binds a pattern of nodes and edges. A pattern is a linear chain: a node, then any number of edge-node hops.",
+      "syntax": [
+        "MATCH (<var>:<node_type>)",
+        "MATCH (<var>:<node_type> {<field>: <value>, ...})",
+        "MATCH (<a>:<type>)-[<e>:<EDGE_TYPE>]->(<b>:<type>)",
+        "MATCH (<a>)<-[<e>:<EDGE_TYPE>]-(<b>)",
+        "MATCH (<a>)-[<e>]-(<b>)",
+        "MATCH (<a>)-->(<b>)",
+        "MATCH (<a>)-[:<E1>]->(<b>)-[:<E2>]->(<c>)",
+        "MATCH (<n>)"
+      ],
+      "notes": [
+        "Node pattern: (var), (var:label), (:label), with an optional inline property map {key: value}. Edge pattern: -[var:TYPE]-> outbound, <-[var:TYPE]- inbound, -[var:TYPE]- undirected; the variable, the type and the brackets (-->) may be omitted, and an omitted label or type is a wildcard.",
+        "A node inline map {k: v} means exactly WHERE var.data.k = v: it addresses the node's own declared fields, with the same type checking. Keys must be unique within a map. A labelless node with a map, (n {k: v}), is refused: there is no type to resolve k against.",
+        "An edge inline map {k: v} filters on the edge's properties (the same values as <e>.data.properties.k in WHERE).",
+        "One pattern per MATCH clause. The comma form MATCH (a), (b) is refused.",
+        "Several MATCH clauses are a UNION, not a join: each clause runs on its own and the results are merged and deduplicated by entity_id. A variable bound in two MATCH clauses is refused, because Gryphon cannot join them. Put the whole path in one MATCH.",
+        "Inside ONE pattern, repeating a variable IS a join: MATCH (p)-[:X]->(o)<-[:Y]-(p) returns the intersection, and (a)-[e]->(a) a self-loop.",
+        "Inner-join semantics: a pattern binds all of its variables or contributes nothing. An anchored hop with no qualifying edge returns no rows, not the lone anchor. Use OPTIONAL MATCH to keep rows without a match.",
+        "Undirected hops work in a single-hop pattern (executed as the union of both directions, WHERE applied to each). In a multi-hop chain, an undirected hop is refused; give each hop a direction.",
+        "MATCH (n) with no label scans every registered node type. It returns a graph only (no row projection, no ORDER BY / LIMIT); a spine WHERE (entity_type, name, dimensions) may use AND / OR / NOT; a data-lane WHERE may use only AND, and a type that lacks the field contributes zero rows without an error.",
+        "Path variables (MATCH p = ...) parse and are refused: nothing can consume a bound path yet. Variable-length hops (-[:E*1..3]->, -[*1..3]-) parse and are refused. There is no shortestPath."
+      ],
+      "spec_refs": [
+        "req-grid-traversal-lang-patterns",
+        "req-grid-traversal-lang-shape-5",
+        "req-grid-traversal-lang-shape-8",
+        "req-grid-traversal-lang-shape-9",
+        "req-grid-traversal-lang-bare-match",
+        "req-grid-gryphon-multihop"
+      ],
+      "examples": [
+        "example.hub-neighborhood",
+        "example.edge-properties",
+        "example.two-hop-chain",
+        "example.union-of-scans",
+        "example.labelless-scan"
+      ],
+      "refusals": [
+        "refusal.variable-in-two-match-clauses",
+        "refusal.union-row-projection",
+        "refusal.one-pattern-per-match",
+        "refusal.path-variable",
+        "refusal.variable-length",
+        "refusal.undirected-multi-hop",
+        "refusal.inline-map-needs-label",
+        "refusal.duplicate-inline-key",
+        "refusal.labelless-projection",
+        "refusal.labelless-data-or"
+      ]
+    },
+    {
+      "id": "optional-match",
+      "kind": "clause",
+      "title": "OPTIONAL MATCH",
+      "summary": "A left outer join: keeps every row of the mandatory MATCH, including rows the optional pattern does not reach. Its use today is a per-row count that is 0 rather than absent.",
+      "syntax": [
+        "MATCH (<t>:<type>) OPTIONAL MATCH (<t>)-[:<EDGE_TYPE>]->(<w>:<type>) RETURN <t>.<field> AS <alias>, COUNT(<w>) AS <alias>"
+      ],
+      "notes": [
+        "The optional pattern must start at the mandatory MATCH's variable and be one directed hop (-> or <-). Multi-hop optional patterns, several OPTIONAL MATCH clauses and undirected optional hops are refused.",
+        "RETURN must be a row projection: field paths of the MATCH variable plus COUNT of the optional variable (node or edge). The optional variable can only be counted; projecting its fields, or returning a graph, is refused. MIN / MAX are refused here.",
+        "COUNT of the optional variable is 0 for a row with no match, never null or missing.",
+        "WHERE is AND-only here. A WHERE term on the optional variable constrains the join (it never drops a mandatory row); a term on the mandatory variable filters the mandatory rows.",
+        "ORDER BY (including by the COUNT alias) and LIMIT are accepted: the top-N scoreboard."
+      ],
+      "spec_refs": ["req-grid-gryphon-optional-match"],
+      "examples": ["example.optional-count"],
+      "refusals": ["refusal.optional-match-graph", "refusal.optional-match-field", "refusal.optional-match-or"]
+    },
+    {
+      "id": "where",
+      "kind": "clause",
+      "title": "WHERE and combinators",
+      "summary": "One global WHERE filters every MATCH clause, applied to each clause through the variables that clause binds. Combine predicates with AND, OR, NOT and parentheses.",
+      "syntax": [
+        "WHERE <predicate> AND <predicate>",
+        "WHERE <predicate> OR <predicate>",
+        "WHERE NOT <predicate>",
+        "WHERE (<predicate> OR <predicate>) AND <predicate>"
+      ],
+      "notes": [
+        "Precedence, highest first: NOT, AND, OR. Parentheses override it.",
+        "There is exactly one WHERE per query; it is not attached to the MATCH before it as in Cypher. A second WHERE is refused: join the predicates with AND.",
+        "With several MATCH clauses, each WHERE term applies to the clause that binds its variable. To filter two clauses differently, give them distinct variable names.",
+        "A WHERE term naming a variable no MATCH binds is refused (it would otherwise filter nothing). An unnamed labelled node, (:label), binds nothing; name it to filter on it.",
+        "OR and NOT are refused in some places: OPTIONAL MATCH keeps an AND-only WHERE, and a labelless MATCH (n) allows only AND over data-lane fields.",
+        "Operators: see the comparison, in, string-match, regex, null-and-observation, param-null and temporal-offset topics."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-combinators", "req-grid-traversal-lang-shape-6", "req-grid-traversal-lang-shape-10"],
+      "examples": ["example.in-and-prefix", "example.optional-filter"],
+      "refusals": ["refusal.unbound-where-variable", "refusal.duplicate-clause", "refusal.labelless-data-or", "refusal.optional-match-or"]
+    },
+    {
+      "id": "not-exists",
+      "kind": "clause",
+      "title": "NOT EXISTS { ... }",
+      "summary": "A correlated anti-join: keeps outer rows for which the inner pattern has no match. Variables of the outer MATCH are in scope inside the block.",
+      "syntax": [
+        "MATCH <pattern> NOT EXISTS { MATCH <pattern using an outer variable> [WHERE <predicate>] } RETURN ..."
+      ],
+      "notes": [
+        "It is a top-level clause, written after MATCH; it is not a WHERE predicate. WHERE NOT EXISTS { ... } and bare EXISTS { ... } fail to parse.",
+        "The inner block holds one MATCH and an optional WHERE of its own; the inner pattern may be multi-hop.",
+        "Several sibling NOT EXISTS blocks are allowed and each filters further. A NOT EXISTS nested inside another fails to parse.",
+        "Variables shared between the outer MATCH and the block are the correlation, not a refused re-binding."
+      ],
+      "spec_refs": ["req-grid-gryphon-not-exists"],
+      "examples": ["example.not-exists"],
+      "refusals": ["refusal.parse-error"]
+    },
+    {
+      "id": "return",
+      "kind": "clause",
+      "title": "RETURN, aggregates and implicit grouping",
+      "summary": "RETURN chooses the answer's shape: bare variables return whole nodes and edges (a graph); field paths and aggregates return rows.",
+      "syntax": [
+        "RETURN <var>, <var>",
+        "RETURN <var>.<field_path> AS <alias>, ...",
+        "RETURN <var>.<field> AS <alias>, COUNT(<var>) AS <alias>",
+        "RETURN MIN(<var>.data.<field>) AS <alias>, MAX(<var>.data.<field>) AS <alias>"
+      ],
+      "notes": [
+        "RETURN omitted, or naming only bare variables, returns a graph: the matched nodes (and, for a pattern with edges, the edges) in grid.query's nodes and edges. RETURN a, b returns only those variables' nodes plus the edges connecting them. Repeating a variable (RETURN a, a) is accepted and returns the same graph as RETURN a: a graph is a set of nodes, so nothing is lost and it is not refused.",
+        "RETURN of field paths returns rows. Give each column an alias with AS; the alias is the row's key. Without AS the key is the path's last dot-step name (n.data.kind is kind), so two unaliased paths ending in the same name collide. Two RETURN items with the same key are refused, never merged.",
+        "Aggregates are COUNT, MIN and MAX only, and every aggregate must carry AS <alias>. COUNT takes a variable or a single dot-step; MIN / MAX take a typed data-lane field (integer, number, date-time or date) of a labelled node. SUM, AVG, COUNT(*) and COUNT(DISTINCT ...) are refused.",
+        "With any aggregate present, the non-aggregate RETURN items are the GROUP BY keys (implicit grouping, as in Cypher). A RETURN of only aggregates is one row, even over an empty match (COUNT 0, MIN / MAX null).",
+        "MIN / MAX ignore nulls; a group of only nulls is null. A date-time result is an ISO-8601 UTC string ending in Z.",
+        "Row values are primitives only (string, number, boolean, null).",
+        "Not built: RETURN DISTINCT, arithmetic in RETURN (n.x + 1), functions, and the display lane in RETURN (use the extended layer of grid.query for display values).",
+        "A RETURN item naming a variable no MATCH binds is refused.",
+        "A RETURN is either a graph (bare variables only) or rows (field paths and aggregates), never both: RETURN a.name AS n, a is refused. To keep the node's identity in a row, project its id (a.entity_id AS a_id), or run RETURN a as its own query.",
+        "Rows need exactly one top-level MATCH. Several MATCH clauses are a union of independent scans, so a field-path or aggregate RETURN over them is refused, and so are ORDER BY and LIMIT. Run one query per MATCH, or RETURN only bare variables to get the union as a graph.",
+        "RETURN field paths are narrower than WHERE in v1, on every query shape: a path starts with a dot-step, steps inside the data lane are dot-steps only (no bracket keys), and dimensions cannot be walked into. Filter on those in WHERE; project a dot-step data field, or return the whole node and read it there."
+      ],
+      "spec_refs": [
+        "req-grid-traversal-lang-returns",
+        "req-grid-gryphon-count",
+        "req-grid-gryphon-minmax",
+        "req-grid-gryphon-nodeonly-agg",
+        "req-grid-gryphon-rows",
+        "req-grid-gryphon-multihop-envelope"
+      ],
+      "examples": ["example.rows-by-severity", "example.hub-neighborhood", "example.group-and-aggregate", "example.optional-count"],
+      "refusals": [
+        "refusal.unsupported-aggregate",
+        "refusal.aggregate-needs-alias",
+        "refusal.minmax-type",
+        "refusal.unbound-return-variable",
+        "refusal.display-in-return",
+        "refusal.duplicate-return-key",
+        "refusal.mixed-return",
+        "refusal.union-row-projection",
+        "refusal.return-path-bracket",
+        "refusal.return-path-dimensions"
+      ]
+    },
+    {
+      "id": "order-by-limit",
+      "kind": "clause",
+      "title": "ORDER BY and LIMIT",
+      "summary": "ORDER BY sorts rows (ascending by default, DESC explicit, several terms left to right); LIMIT n caps them. Both need a row projection, with one exception: a single labelled node scan returning whole nodes.",
+      "syntax": [
+        "RETURN <var>.<field> AS <alias> ORDER BY <alias> [ASC|DESC], <alias> LIMIT <n>",
+        "MATCH (<n>:<type>) [WHERE ...] RETURN <n> ORDER BY <n>.<field_path> [DESC] LIMIT <n>"
+      ],
+      "notes": [
+        "In a row projection, an ORDER BY term names a RETURN output by its alias (an aggregate alias such as a COUNT is allowed). A field path there is refused, and an unknown name is refused.",
+        "The one graph-shaped exception is a single labelled node scan: MATCH (n:type) RETURN n ORDER BY n.data.<field> LIMIT 1. There the term is a field path (spine or data lane); a bare name is refused.",
+        "ORDER BY / LIMIT with a graph RETURN on a pattern with an edge, multi-hop, NOT EXISTS or OPTIONAL MATCH is refused: write a row projection. With MATCH (n) or several MATCH clauses there is no row projection either (refused: tap#1565), so run one query per labelled MATCH instead.",
+        "Order is deterministic: Gryphon appends group keys or identity columns as tiebreakers, so LIMIT without ORDER BY is a stable subset.",
+        "PostgreSQL places nulls last ascending and first descending. Filter with IS NOT NULL before ORDER BY ... DESC LIMIT 1 so a null does not win.",
+        "LIMIT 0 returns nothing; a LIMIT past the result size returns everything. There is no SKIP / OFFSET."
+      ],
+      "spec_refs": ["req-grid-gryphon-order-by", "req-grid-gryphon-limit", "req-grid-gryphon-order-by-envelope"],
+      "examples": ["example.rows-by-severity", "example.latest-observed"],
+      "refusals": [
+        "refusal.order-limit-needs-rows",
+        "refusal.union-order-limit",
+        "refusal.order-by-path-in-rows",
+        "refusal.order-by-unknown-output",
+        "refusal.order-by-bare-name-in-graph"
+      ]
+    },
+    {
+      "id": "lookup",
+      "kind": "clause",
+      "title": "LOOKUP",
+      "summary": "Binds exactly one row of an unlinked node, selected by its properties, so a temporal offset in WHERE can read one of its fields. It is a scalar source, not a second MATCH and not a join.",
+      "syntax": [
+        "LOOKUP <var> = (:<node_type> {<field>: <value or $param>, ...})"
+      ],
+      "notes": [
+        "The lookup variable may be used only inside hours(...) of a temporal offset in WHERE. Using it anywhere else (RETURN, an ordinary comparison, a MATCH), or giving it a MATCH variable's name, is refused.",
+        "The properties must select exactly one row; zero rows, more than one row, or a null selected field is refused.",
+        "A LOOKUP that no temporal offset uses is refused.",
+        "See the temporal-offset topic for where it can be used (one single-hop pattern)."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-temporal-offset"],
+      "examples": ["example.deadline-lookup"],
+      "refusals": ["refusal.lookup-cardinality"]
+    },
+    {
+      "id": "comparison",
+      "kind": "operator",
+      "title": "Comparison operators and type strictness",
+      "summary": "= != < <= > >= compare a field path with a literal or a $param. The data lane is typed, so a literal of the wrong type is refused rather than coerced.",
+      "syntax": [
+        "<var>.<field_path> = <value>",
+        "<var>.<field_path> != <value>",
+        "<var>.<field_path> < <value>   (also <=, >, >=)"
+      ],
+      "notes": [
+        "The left side is a field path; the right side is a literal or a $param. Field-to-field comparison, arithmetic and functions are not available.",
+        "Type strictness: a data-lane field's declared type (grid.schema.describe) decides which literal it accepts. severity_score = \"10\" against an integer field, or is_open = \"true\" against a boolean, is refused. integer widens to a number field. The check runs on the resolved value, so a $param of the wrong type is refused too.",
+        "Strictness covers declared data-lane fields. Spine fields, dimensions, and keys inside an open JSON blob (a field declared only as {\"type\": \"object\"}, such as a tags dict) are not type-checked.",
+        "Null: comparing with the null literal (x = null) is FALSE, never true. A null field value against a non-null literal drops the row. To test for null, use IS NULL / IS UNKNOWN.",
+        "Gryphon does not claim Cypher's full three-valued logic; under NOT and OR, a null operand is only guaranteed not to crash and not to match the positive filter."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-filters", "req-grid-traversal-lang-type-strictness"],
+      "examples": ["example.rows-by-severity"],
+      "refusals": ["refusal.type-mismatch"]
+    },
+    {
+      "id": "in",
+      "kind": "operator",
+      "title": "IN membership",
+      "summary": "<field> IN [v1, v2, ...] is true when the field equals any member.",
+      "syntax": [
+        "<var>.<field_path> IN [<value>, <value>, ...]",
+        "<var>.<field_path> IN [$a, $b]",
+        "NOT <var>.<field_path> IN [<value>, ...]"
+      ],
+      "notes": [
+        "Members are literals or $param references. A whole-list parameter (IN $list) fails to parse; spell the members.",
+        "IN [] is legal and matches nothing.",
+        "A null member never matches; the other members still do.",
+        "There is no NOT IN operator; write NOT x IN [...] where NOT is allowed."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-in"],
+      "examples": ["example.in-and-prefix"],
+      "refusals": ["refusal.parse-error"]
+    },
+    {
+      "id": "string-match",
+      "kind": "operator",
+      "title": "STARTS_WITH, ENDS_WITH, CONTAINS",
+      "summary": "Case-sensitive prefix, suffix and substring tests on a text field. The keywords are written with an underscore.",
+      "syntax": [
+        "<var>.<field_path> STARTS_WITH <string or $param>",
+        "<var>.<field_path> ENDS_WITH <string or $param>",
+        "<var>.<field_path> CONTAINS <string or $param>"
+      ],
+      "notes": [
+        "Spelled STARTS_WITH and ENDS_WITH. Cypher's two-word STARTS WITH fails to parse.",
+        "Case-sensitive. For case-insensitive matching use =~ with (?i).",
+        "% and _ in the needle are literal characters, not wildcards.",
+        "An empty needle matches every string.",
+        "On a declared non-text data-lane field (an integer, a boolean) the operator is refused."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-string-match"],
+      "examples": ["example.in-and-prefix", "example.labelless-scan"],
+      "refusals": ["refusal.text-operator-on-non-text", "refusal.parse-error"]
+    },
+    {
+      "id": "regex",
+      "kind": "operator",
+      "title": "=~ regular expression",
+      "summary": "<field> =~ <pattern> is a PostgreSQL regular-expression SEARCH: it matches anywhere in the value. Anchor with ^...$ for a whole-string match.",
+      "syntax": [
+        "<var>.<field_path> =~ \"<regex>\"",
+        "<var>.<field_path> =~ \"(?i)<regex>\"",
+        "<var>.<field_path> =~ $pattern"
+      ],
+      "notes": [
+        "Unlike Cypher, =~ is not implicitly anchored: \"web\" matches \"my-web-01\". Write \"^web$\" for a whole-string match.",
+        "The flavor is PostgreSQL ARE/POSIX regex. (?i) makes it case-insensitive; PCRE-only features are not available.",
+        "The needle is regex text: metacharacters such as . are live, including in a $param value, unlike the string-match operators.",
+        "A null field or a null pattern does not match."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-regex"],
+      "examples": ["example.regex-case-insensitive"],
+      "refusals": ["refusal.text-operator-on-non-text"]
+    },
+    {
+      "id": "null-and-observation",
+      "kind": "operator",
+      "title": "IS NULL, IS NOT NULL, IS KNOWN, IS UNKNOWN",
+      "summary": "Tests a field for null. IS UNKNOWN / IS KNOWN say the same thing in TAP's observation vocabulary: null means never observed.",
+      "syntax": [
+        "<var>.<field_path> IS NULL",
+        "<var>.<field_path> IS NOT NULL",
+        "<var>.<field_path> IS UNKNOWN",
+        "<var>.<field_path> IS KNOWN"
+      ],
+      "notes": [
+        "In TAP, null means unobserved and an empty value (\"\", [], {}) means observed-empty. IS KNOWN is true for observed-empty values too; IS UNKNOWN is exactly IS NULL.",
+        "A missing key inside a JSON field is null, so IS NULL matches it.",
+        "KNOWN and UNKNOWN are reserved words; reach a field literally named known with bracket notation (n.data[\"known\"]).",
+        "IS EMPTY is not built."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-is-null", "req-grid-traversal-lang-observation"],
+      "examples": ["example.never-observed", "example.latest-observed"],
+      "refusals": []
+    },
+    {
+      "id": "param-null",
+      "kind": "operator",
+      "title": "$param IS NULL: the optional filter",
+      "summary": "$p IS NULL tests an INPUT, not graph data. WHERE $p IS NULL OR n.data.f = $p filters on f only when p is supplied as non-null.",
+      "syntax": [
+        "WHERE $<p> IS NULL OR <var>.<field_path> = $<p>",
+        "WHERE $<p> IS NOT NULL"
+      ],
+      "notes": [
+        "Absent, null and \"\" differ. A parameter the query names but the params object omits is refused. A parameter passed as null means do not constrain: the whole optional filter folds away before execution. \"\" is an ordinary value that matches only an empty field.",
+        "It is resolved before execution, so the widened query runs exactly as if the filter were not written.",
+        "A WHERE that folds to constant FALSE (for example WHERE $p IS NULL alone, with p supplied) is refused rather than answered empty: write the filter as $p IS NULL OR <predicate>."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-param-null"],
+      "examples": ["example.optional-filter"],
+      "refusals": ["refusal.where-folds-to-false", "refusal.missing-input"]
+    },
+    {
+      "id": "temporal-offset",
+      "kind": "operator",
+      "title": "Temporal offset: <date-time> + hours(x) < now()",
+      "summary": "Compares a date-time field shifted by whole hours with the query clock or a supplied instant. The hours come from an integer literal, a $param, or a LOOKUP row's field.",
+      "syntax": [
+        "<var>.data.<datetime_field> + hours(<int>) < now()",
+        "<var>.data.<datetime_field> - hours($h) >= $as_of",
+        "<var>.data.<datetime_field> + hours(<lookup_var>.data.<int_field>) <= now()"
+      ],
+      "notes": [
+        "WHERE only, hours only. Operators are <, <=, >, >=; = and != on a computed instant are refused.",
+        "The base must be a declared date-time data-lane field (spine created_at / updated_at are not accepted); the hours value must be an integer.",
+        "A supplied instant ($as_of) must be an ISO-8601 date-time with a UTC offset, e.g. \"2026-01-01T00:00:00Z\". now() is read once per execution.",
+        "A null base field never satisfies the comparison.",
+        "Shape: it works in ONE MATCH clause holding ONE directed single-hop pattern, (a:A)-[:E]->(b:B) or (a:A)<-[:E]-(b:B), with a graph, row or COUNT return. A node-only scan, multi-hop chains, undirected hops, OPTIONAL MATCH, NOT EXISTS and the labelless scan are refused."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-temporal-offset"],
+      "examples": ["example.deadline-lookup"],
+      "refusals": ["refusal.temporal-shape", "refusal.temporal-equality", "refusal.lookup-cardinality"]
+    },
+    {
+      "id": "parameters",
+      "kind": "semantics",
+      "title": "Parameters ($name)",
+      "summary": "$name in the text is a runtime input, supplied in grid.query's params object by name without the $. Use parameters for every value that comes from outside the query.",
+      "syntax": [
+        "WHERE <var>.<field_path> = $<name>",
+        "WHERE <var>.<field_path> IN [$<a>, $<b>]",
+        "MATCH (<var>:<type> {<field>: $<name>})"
+      ],
+      "notes": [
+        "Every parameter the query names is required: an omitted key is refused. Pass null deliberately for the optional-filter idiom (see param-null).",
+        "A parameter may stand wherever a literal value may: a comparison's right side, an IN member, an inline-map value, a string-match or regex needle, hours($h), a temporal instant. It cannot stand for a label, an edge type, a field name or a whole IN list.",
+        "Values are type-checked after substitution, exactly like literals: pass integers as JSON numbers and booleans as JSON booleans.",
+        "An entity_id compared with = must be a well-formed UUID string."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-params", "req-grid-traversal-lang-param-null"],
+      "examples": ["example.rows-by-severity", "example.hub-neighborhood", "example.optional-filter"],
+      "refusals": ["refusal.missing-input", "refusal.type-mismatch"]
+    },
+    {
+      "id": "field-paths",
+      "kind": "path",
+      "title": "Field paths: spine, data and display lanes",
+      "summary": "A field path's first step picks the lane: <var>.<spine_field> addresses the Entity spine shared by every type; <var>.data.<field> addresses the type's own declared fields. There is no implicit routing between them.",
+      "syntax": [
+        "<var>.entity_id   <var>.entity_type   <var>.name   <var>.created_at",
+        "<var>.data.<field>",
+        "<var>.data.<json_field>.<key>   <var>.data.<json_field>[\"<key>\"]",
+        "<var>.dimensions[\"<dotted.key>\"]",
+        "<edge_var>.data.edge_type   <edge_var>.data.properties.<key>"
+      ],
+      "notes": [
+        "Spine fields exist on every node and edge: entity_id, entity_type, name, dimensions, created_at, updated_at, version and a few timestamp and batch fields. A refusal for an unknown spine field lists the whole set.",
+        "Everything a type declares beyond the spine is in the data lane: n.data.severity_score, n.data.kind. Writing n.kind is refused with a message naming n.data.kind. grid.schema.describe lists a type's data-lane fields.",
+        "Only declared fields are addressable in the data lane: an undeclared name, a relation or a Django lookup is refused.",
+        "Inside a JSON data field, dot steps and bracket-key steps walk keys: n.data.tags.zone, n.data.tags[\"zone\"]. Array index [0] and wildcard [*] steps are refused today; JSONPath (RFC 9535) is proposed, not built.",
+        "dimensions is a flat object whose keys contain dots by house rule (tap.cloud, git.host). Address a key in brackets: n.dimensions[\"tap.cloud\"]. A one-step key without dots may also be written n.dimensions.dcom. More than one step (n.dimensions.tap.cloud) is refused, never reinterpreted.",
+        "Edges: their spine is the same; their own fields are edge_type and properties, reached as e.data.edge_type and e.data.properties.<key>. e.properties.<key> and e.data.<key> are refused.",
+        "The display lane (n.display.<consumer>.<key>) holds computed render values; it is refused in RETURN today. Ask grid.query for the extended layer to see display values on whole nodes.",
+        "data and display are reserved as lane prefixes."
+      ],
+      "spec_refs": [
+        "req-grid-traversal-lang-envelope-paths",
+        "req-grid-traversal-lang-relation-guard.sec",
+        "req-grid-traversal-lang-filters-jsonpath"
+      ],
+      "examples": ["example.edge-properties", "example.dimension-filter", "example.optional-filter"],
+      "refusals": [
+        "refusal.not-a-spine-field",
+        "refusal.undeclared-data-field",
+        "refusal.unknown-lane-prefix",
+        "refusal.dimension-multi-step",
+        "refusal.json-index-step",
+        "refusal.display-in-return"
+      ]
+    },
+    {
+      "id": "results",
+      "kind": "semantics",
+      "title": "What grid.query returns",
+      "summary": "grid.query answers in one envelope: nodes and edges for a graph-shaped query, rows (with columns naming them) for a projecting or aggregating query, plus counts and warnings.",
+      "syntax": [],
+      "notes": [
+        "Graph-shaped (RETURN omitted or bare variables): nodes holds whole nodes in the GRIFT subgraph shape of the requested layer (lite, full, extended) and edges the matched edges; rows is empty.",
+        "Row-shaped (field paths or aggregates in RETURN): rows holds one object per row keyed by the RETURN aliases, columns lists them; nodes and edges are empty.",
+        "Results are deduplicated by entity_id across MATCH clauses and chain positions.",
+        "The result is whole: a result over the configured size bound is refused with result_too_large, never truncated. Narrow the WHERE, project fewer columns, or add a LIMIT.",
+        "A refused query returns error code query_rejected with Gryphon's own message; look for its fragment among the refusals in this help."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-returns", "req-grid-gryphon-rows", "req-tap-ai-query"],
+      "examples": ["example.hub-neighborhood", "example.rows-by-severity"],
+      "refusals": []
+    },
+    {
+      "id": "differs-from-cypher",
+      "kind": "cypher",
+      "title": "Where Gryphon differs from Cypher",
+      "summary": "The constructs a Cypher author will reach for and get wrong. Each entry is a deliberate divergence recorded in the Gryphon-vs-Cypher ledger.",
+      "syntax": [],
+      "notes": [
+        "Several MATCH clauses UNION instead of joining; reusing a variable across them is refused. Put a path in one MATCH. (Repeating a variable inside one pattern does join.)",
+        "One global WHERE, not one per MATCH.",
+        "RETURN is optional: without it the answer is a graph of whole nodes and edges.",
+        "=~ is a substring search, not an anchored match; add ^...$.",
+        "STARTS_WITH / ENDS_WITH have an underscore; STARTS WITH fails to parse.",
+        "Typed fields: a literal of the wrong type is refused, where Cypher returns false and SQL would coerce.",
+        "Per-type fields live under .data (n.data.kind); n.kind is refused. Dimension keys use brackets.",
+        "Null: comparing with the null literal is FALSE; full three-valued logic is not claimed.",
+        "MIN / MAX accept only integer, number, date-time and date fields; COUNT, MIN and MAX are the only aggregates and each needs AS.",
+        "Not available: WITH, UNWIND, CALL, UNION, SKIP, CASE, DISTINCT, path variables, variable-length paths, shortestPath, EXISTS { } without NOT, comma-separated patterns, functions, arithmetic outside the temporal offset, write clauses.",
+        "Gryphon adds what Cypher lacks: IS KNOWN / IS UNKNOWN (observed vs unobserved), the spine / data / display lanes, dimension scoping, the $p IS NULL optional filter folded before execution, and the LOOKUP + hours() deadline test."
+      ],
+      "spec_refs": ["req-grid-traversal-lang-cypher-divergence", "req-grid-traversal-lang-cypher-credit"],
+      "examples": [],
+      "refusals": ["refusal.parse-error", "refusal.variable-in-two-match-clauses", "refusal.not-a-spine-field", "refusal.type-mismatch"]
+    }
+  ],
+  "refusals": [
+    {
+      "id": "refusal.mixed-return",
+      "title": "A RETURN mixing whole variables with field paths",
+      "message": "RETURN mixes the whole variable",
+      "cause": "A result is either a graph (bare variables only) or rows (field paths and aggregates). A whole node has no place as a row column or a group key, so Gryphon refuses rather than drop it.",
+      "remedy": "Project the node's id as a column (RETURN a.name AS n, a.entity_id AS a_id), or run RETURN a as a separate query.",
+      "trigger": {
+        "query": "MATCH (a:grid_fixtures__node) RETURN a.name AS n, a",
+        "params": {}
+      },
+      "spec_refs": ["req-grid-traversal-lang-returns-7"]
+    },
+    {
+      "id": "refusal.union-row-projection",
+      "title": "Rows from several MATCH clauses",
+      "message": "needs exactly one top-level MATCH clause",
+      "cause": "Several MATCH clauses are a union of independent scans. Their rows would share no columns, LIMIT or ORDER BY, so a field-path or aggregate RETURN over them is refused.",
+      "remedy": "Run one query per MATCH clause, or RETURN only the bare variables (RETURN f, a) to get the union as a graph.",
+      "trigger": {
+        "query": "MATCH (f:grid_fixtures__leaf) MATCH (a:grid_fixtures__node) RETURN f.name AS fn, a.name AS an",
+        "params": {}
+      },
+      "spec_refs": ["req-grid-traversal-lang-shape-12"]
+    },
+    {
+      "id": "refusal.union-order-limit",
+      "title": "ORDER BY / LIMIT over several MATCH clauses",
+      "message": "Run one query per MATCH clause to use ORDER BY / LIMIT",
+      "cause": "A union of MATCH clauses has no single row set to sort or cap.",
+      "remedy": "Run one query per labelled MATCH and order or limit each.",
+      "trigger": {
+        "query": "MATCH (f:grid_fixtures__leaf) MATCH (a:grid_fixtures__node) RETURN f, a LIMIT 2",
+        "params": {}
+      },
+      "spec_refs": ["req-grid-traversal-lang-shape-12", "req-grid-gryphon-order-by-7", "req-grid-gryphon-limit-6"]
+    },
+    {
+      "id": "refusal.return-path-bracket",
+      "title": "A bracket key in a RETURN path",
+      "message": "Inside the `data` lane only dot-steps are supported in v1",
+      "cause": "RETURN paths are narrower than WHERE in v1: inside the data lane they take dot-steps only, on every query shape.",
+      "remedy": "Use a dot-step (b.data.tags.zone AS z) when the key has no dots, filter on the bracket path in WHERE, or return the whole node.",
+      "trigger": {
+        "query": "MATCH (a:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(b:grid_fixtures__node) RETURN b.data.tags[\"zone\"] AS z",
+        "params": {}
+      },
+      "spec_refs": ["req-grid-traversal-exec-row-materialization-16"]
+    },
+    {
+      "id": "refusal.return-path-dimensions",
+      "title": "A dimension in a RETURN path",
+      "message": "cannot be walked into",
+      "cause": "RETURN cannot walk into a spine field such as dimensions in v1, on any query shape. WHERE can.",
+      "remedy": "Filter on the dimension in WHERE (a.dimensions[\"tap.cloud\"] = \"aws\"), or return the whole node and read its dimensions.",
+      "trigger": {
+        "query": "MATCH (a:grid_fixtures__node) RETURN a.dimensions[\"tap.cloud\"] AS c",
+        "params": {}
+      },
+      "spec_refs": ["req-grid-traversal-exec-row-materialization-16"]
+    },
+    {
+      "id": "refusal.parse-error",
+      "title": "Parse error: a construct Gryphon does not have",
+      "message": "Gryphon parse error",
+      "cause": "The text uses syntax outside Gryphon's grammar: a single-quoted string, a Cypher clause Gryphon lacks (WITH, UNWIND, UNION, SKIP, CALL, CREATE), a function call, arithmetic, STARTS WITH with a space, a whole-list IN $param, EXISTS without NOT, or a nested NOT EXISTS. The message points at the line and column where parsing stopped.",
+      "remedy": "Rewrite with Gryphon's constructs (see the overview and differs-from-cypher topics): double-quoted strings, STARTS_WITH, IN [$a, $b]. A capability Gryphon lacks cannot be worked around in the text.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.name = 'alpha' RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-shape"]
+    },
+    {
+      "id": "refusal.duplicate-clause",
+      "title": "A second WHERE (or RETURN, ORDER BY, LIMIT)",
+      "message": "Only one WHERE clause is allowed per query",
+      "cause": "WHERE, RETURN, ORDER BY and LIMIT may each appear once.",
+      "remedy": "Join the predicates with AND in one WHERE.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.name = \"alpha\" WHERE n.name = \"beta\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-shape-6"]
+    },
+    {
+      "id": "refusal.unknown-type",
+      "title": "Unknown type label",
+      "message": "unknown entity type",
+      "cause": "A node label is not a registered node type slug on this grid.",
+      "remedy": "Call grid.schema.describe and use a listed slug.",
+      "trigger": {"query": "MATCH (n:no_such_type) RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-patterns-1"]
+    },
+    {
+      "id": "refusal.not-a-spine-field",
+      "title": "A per-type field written without .data",
+      "message": "is not a spine field",
+      "cause": "n.<field> names a field that is not on the Entity spine; per-type fields live in the data lane.",
+      "remedy": "Write n.data.<field>, as the message says.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.kind = \"alert\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-envelope-paths-2"]
+    },
+    {
+      "id": "refusal.undeclared-data-field",
+      "title": "A data-lane field the type does not declare",
+      "message": "is not a declared field on",
+      "cause": "n.data.<field> names a field the type's model does not declare (or a relation or lookup).",
+      "remedy": "Call grid.schema.describe with the type and use one of its fields.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.data.nope = 1 RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-relation-guard.sec"]
+    },
+    {
+      "id": "refusal.unknown-lane-prefix",
+      "title": "An unknown first step after the variable",
+      "message": "Unknown envelope-lane prefix",
+      "cause": "The first step after the variable is neither a spine field nor data / display. Typical: e.properties.kind on an edge.",
+      "remedy": "Use a spine field, or data: e.data.properties.kind for an edge property.",
+      "trigger": {"query": "MATCH (h:grid_fixtures__hub)-[e:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node) WHERE e.properties.kind = \"primary\" RETURN h, n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-envelope-paths"]
+    },
+    {
+      "id": "refusal.type-mismatch",
+      "title": "Literal of the wrong type",
+      "message": "Gryphon does not coerce across types",
+      "cause": "The literal (or the $param value) does not match the data-lane field's declared type, e.g. a string against an integer field.",
+      "remedy": "Supply a value of the declared type: severity_score = 10, is_open = true. Pass parameters as typed JSON values.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.data.severity_score = \"10\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-type-strictness"]
+    },
+    {
+      "id": "refusal.text-operator-on-non-text",
+      "title": "A text operator on a non-text field",
+      "message": "requires a text field",
+      "cause": "STARTS_WITH, ENDS_WITH, CONTAINS or =~ is applied to a declared non-text field.",
+      "remedy": "Use a comparison operator for numbers and booleans, or apply the text operator to a string field.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.data.severity_score CONTAINS \"5\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-type-strictness"]
+    },
+    {
+      "id": "refusal.missing-input",
+      "title": "A named parameter was not supplied",
+      "message": "but they were not provided",
+      "cause": "The query names $p and params has no key p. Absent is never read as null.",
+      "remedy": "Supply every parameter. To mean do not filter, pass null and write the filter as $p IS NULL OR <predicate>.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.data.kind = $kind RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-param-null"]
+    },
+    {
+      "id": "refusal.where-folds-to-false",
+      "title": "The WHERE can never match under these inputs",
+      "message": "reduces to a constant FALSE",
+      "cause": "An input-null test resolved so that no row can match (for example WHERE $p IS NULL with p supplied).",
+      "remedy": "Write the optional filter as $p IS NULL OR <predicate>, or do not run a query you already know is empty.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE $kind IS NULL RETURN n", "params": {"kind": "alert"}},
+      "spec_refs": ["req-grid-traversal-lang-param-null"]
+    },
+    {
+      "id": "refusal.dimension-multi-step",
+      "title": "A dotted dimension key written as a path",
+      "message": "a dimension key is addressed by bracket",
+      "cause": "n.dimensions.tap.cloud reads as a walk into nested objects; dimension keys are flat with dots in the key.",
+      "remedy": "Write n.dimensions[\"tap.cloud\"].",
+      "trigger": {"query": "MATCH (n:grid_fixtures__hub) WHERE n.dimensions.tap.cloud = \"aws\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-envelope-paths-9"]
+    },
+    {
+      "id": "refusal.json-index-step",
+      "title": "Array index or wildcard inside a JSON field",
+      "message": "Multi-step paths support dot-steps and bracket-key steps only",
+      "cause": "A [0] or [*] step inside a JSON data field. JSONPath array access is proposed, not built.",
+      "remedy": "Filter on a keyed path instead, or ask for the capability; it cannot be expressed today.",
+      "trigger": {"query": "MATCH (n:grid_fixtures__node) WHERE n.data.tags.aliases[0] = \"x\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-filters-jsonpath"]
+    },
+    {
+      "id": "refusal.path-variable",
+      "title": "Path variable p = ...",
+      "message": "Path variables are not supported yet",
+      "cause": "MATCH p = (...) binds a path, and nothing can consume one yet.",
+      "remedy": "Remove p = and RETURN the node and edge variables.",
+      "trigger": {"query": "MATCH p = (a:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(b:grid_fixtures__node) RETURN a, b", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-patterns-4"]
+    },
+    {
+      "id": "refusal.variable-length",
+      "title": "Variable-length hop *m..n",
+      "message": "Variable-length edge patterns",
+      "cause": "-[:E*1..3]-> parses but is not executed.",
+      "remedy": "Spell each hop out in one MATCH: (a)-[:E]->(b)-[:E]->(c). A query over an unknown depth cannot be written yet.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures*1..3]->(b:grid_fixtures__node) RETURN a.name AS a", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-patterns-5"]
+    },
+    {
+      "id": "refusal.variable-in-two-match-clauses",
+      "title": "A variable bound in two MATCH clauses",
+      "message": "Gryphon executes each MATCH clause independently and unions the results",
+      "cause": "MATCH clauses union rather than join, so a second binding of the same variable would be a fresh scan and a silent superset.",
+      "remedy": "Put the whole path in one MATCH, e.g. MATCH (a)-[:X]->(b)-[:Y]->(c); or use distinct names for two independent scans.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__hub) MATCH (a)-[:PG_LINKS__grid_fixtures]->(b:grid_fixtures__node) RETURN a", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-shape-8"]
+    },
+    {
+      "id": "refusal.one-pattern-per-match",
+      "title": "Comma-separated patterns",
+      "message": "each MATCH clause must have exactly one pattern",
+      "cause": "MATCH (a), (b) puts two patterns in one clause.",
+      "remedy": "Use one MATCH per pattern (they union), or connect them into one chain.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node), (b:grid_fixtures__hub) RETURN a, b", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-shape-5"]
+    },
+    {
+      "id": "refusal.unbound-where-variable",
+      "title": "WHERE names a variable no MATCH binds",
+      "message": "which this MATCH does not bind",
+      "cause": "A WHERE term uses a variable the pattern never names (often a typo, or an unnamed (:label) node).",
+      "remedy": "Name the node in the pattern, e.g. (x:label), and use that name.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) WHERE zz.data.kind = \"alert\" RETURN a", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-shape-10"]
+    },
+    {
+      "id": "refusal.unbound-return-variable",
+      "title": "RETURN names a variable no MATCH binds",
+      "message": "in RETURN (bound:",
+      "cause": "A RETURN item uses a variable the pattern never names.",
+      "remedy": "Name the node in the pattern and return that name.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN b.name AS x", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-shape-11"]
+    },
+    {
+      "id": "refusal.duplicate-return-key",
+      "title": "Two RETURN columns with the same name",
+      "message": "more than once; a row keeps one value per column",
+      "cause": "Two RETURN items resolve to the same row key: the same AS alias twice, an alias equal to another item's default key, or two unaliased paths ending in the same name (a.name, b.name). A row holds one value per key, so Gryphon refuses rather than keep only the last.",
+      "remedy": "Give each item its own name with AS, e.g. RETURN a.name AS a_name, b.name AS b_name.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN a.name AS n, a.data.kind AS n", "params": {}},
+      "spec_refs": ["req-grid-traversal-exec-row-materialization-15"]
+    },
+    {
+      "id": "refusal.unsupported-aggregate",
+      "title": "SUM, AVG, COUNT(*) or COUNT(DISTINCT ...)",
+      "message": "is not a supported aggregate",
+      "cause": "Only COUNT, MIN and MAX exist.",
+      "remedy": "Use COUNT(var), MIN(var.data.<field>) or MAX(var.data.<field>); a sum or average cannot be computed in Gryphon today.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN SUM(a.data.severity_score) AS s", "params": {}},
+      "spec_refs": ["req-grid-gryphon-count-5", "req-grid-gryphon-minmax-9"]
+    },
+    {
+      "id": "refusal.aggregate-needs-alias",
+      "title": "An aggregate without AS",
+      "message": "Unexpected end-of-input",
+      "cause": "Every aggregate RETURN item must carry AS <alias>. The parser reports this as an unexpected end of input (or an unexpected token after the aggregate), without naming the alias.",
+      "remedy": "Write COUNT(a) AS n.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN COUNT(a)", "params": {}},
+      "spec_refs": ["req-grid-gryphon-count-2"]
+    },
+    {
+      "id": "refusal.minmax-type",
+      "title": "MIN / MAX over an unsupported field",
+      "message": "compares only integer, number, date-time",
+      "cause": "MIN / MAX take a typed data-lane field of a labelled node: integer, number, date-time or date. A plain string, boolean, JSON blob or spine field is refused.",
+      "remedy": "Aggregate a numeric or date-time data-lane field, or ORDER BY the field with LIMIT 1 in a row projection.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN MIN(a.data.kind) AS m", "params": {}},
+      "spec_refs": ["req-grid-gryphon-minmax-4"]
+    },
+    {
+      "id": "refusal.display-in-return",
+      "title": "The display lane in RETURN",
+      "message": "Cannot use the `display` lane in RETURN paths today",
+      "cause": "Display values are computed for rendering, not stored, and RETURN cannot project them yet.",
+      "remedy": "Return whole nodes and call grid.query with layer extended.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN a.display.tap_viz.shape AS s", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-envelope-paths-3"]
+    },
+    {
+      "id": "refusal.order-limit-needs-rows",
+      "title": "ORDER BY / LIMIT on a graph-shaped answer",
+      "message": "ORDER BY / LIMIT require a row-projection RETURN",
+      "cause": "A graph-shaped RETURN can be ordered only on a single labelled node scan.",
+      "remedy": "RETURN field paths with aliases and ORDER BY an alias, or reduce the query to MATCH (n:type) ... RETURN n ORDER BY n.<field>.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(b:grid_fixtures__node) RETURN a ORDER BY a.name LIMIT 2", "params": {}},
+      "spec_refs": ["req-grid-gryphon-order-by-7", "req-grid-gryphon-limit-6"]
+    },
+    {
+      "id": "refusal.order-by-path-in-rows",
+      "title": "ORDER BY a field path in a row projection",
+      "message": "In projection mode, ORDER BY names a RETURN output by alias",
+      "cause": "With a row RETURN, ORDER BY terms are output names, not field paths.",
+      "remedy": "ORDER BY the alias the RETURN gives the column.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN a.data.kind AS kind ORDER BY a.data.kind", "params": {}},
+      "spec_refs": ["req-grid-gryphon-order-by-2"]
+    },
+    {
+      "id": "refusal.order-by-unknown-output",
+      "title": "ORDER BY a name RETURN does not produce",
+      "message": "which is not a RETURN output of this query",
+      "cause": "The ORDER BY term is not one of the RETURN aliases.",
+      "remedy": "Use a RETURN alias, or add the column to RETURN.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) RETURN a.name AS name ORDER BY nope", "params": {}},
+      "spec_refs": ["req-grid-gryphon-order-by-2"]
+    },
+    {
+      "id": "refusal.order-by-bare-name-in-graph",
+      "title": "ORDER BY a bare name on a whole-node scan",
+      "message": "Envelope-mode ORDER BY must name a field path",
+      "cause": "A graph-shaped answer has no aliases, so a bare name means nothing.",
+      "remedy": "ORDER BY the field path, e.g. ORDER BY n.data.observed_at DESC.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) ORDER BY name", "params": {}},
+      "spec_refs": ["req-grid-gryphon-order-by-envelope-8"]
+    },
+    {
+      "id": "refusal.labelless-projection",
+      "title": "Rows from a labelless MATCH (n)",
+      "message": "A labelless MATCH (n) supports graph-envelope results only",
+      "cause": "Row projection, ORDER BY and LIMIT over a scan of every type are not built.",
+      "remedy": "Return whole nodes (RETURN n), or label the node to project its fields.",
+      "trigger": {"query": "MATCH (n) RETURN n.entity_id AS id", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-bare-match"]
+    },
+    {
+      "id": "refusal.labelless-data-or",
+      "title": "OR / NOT over data-lane fields in a labelless MATCH (n)",
+      "message": "supports only AND-joined comparisons",
+      "cause": "A labelless scan allows only AND across data-lane predicates.",
+      "remedy": "Use AND only, filter on spine fields, or label the node.",
+      "trigger": {"query": "MATCH (n) WHERE n.data.kind = \"alert\" OR n.name = \"x\" RETURN n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-bare-match"]
+    },
+    {
+      "id": "refusal.inline-map-needs-label",
+      "title": "Inline map on an unlabelled node",
+      "message": "Inline property maps require a node label",
+      "cause": "(n {k: v}) has no type to resolve k against.",
+      "remedy": "Label the node: (n:some_type {k: v}).",
+      "trigger": {"query": "MATCH (a {kind: \"alert\"}) RETURN a", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-filters-1"]
+    },
+    {
+      "id": "refusal.duplicate-inline-key",
+      "title": "A key repeated in an inline map",
+      "message": "Duplicate inline property key",
+      "cause": "The same key appears twice in one {...} map.",
+      "remedy": "Use each key once; express repeated constraints as WHERE terms joined with AND.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node {kind: \"alert\", kind: \"info\"}) RETURN a", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-filters-1"]
+    },
+    {
+      "id": "refusal.undirected-multi-hop",
+      "title": "An undirected hop in a multi-hop chain",
+      "message": "Undirected edge patterns are not supported",
+      "cause": "Only single-hop patterns may be undirected.",
+      "remedy": "Give every hop of a chain a direction (-> or <-), or run each direction as its own query.",
+      "trigger": {"query": "MATCH (a:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]-(b:grid_fixtures__node)-[:PG_NESTS__grid_fixtures]->(c:grid_fixtures__leaf) RETURN a.name AS a", "params": {}},
+      "spec_refs": ["req-grid-gryphon-multihop-2"]
+    },
+    {
+      "id": "refusal.optional-match-graph",
+      "title": "OPTIONAL MATCH returning a graph",
+      "message": "OPTIONAL MATCH v0 requires a row-projection RETURN",
+      "cause": "OPTIONAL MATCH answers only as rows today.",
+      "remedy": "RETURN the mandatory variable's fields and COUNT the optional variable.",
+      "trigger": {"query": "MATCH (t:grid_fixtures__node) OPTIONAL MATCH (t)-[:PG_NESTS__grid_fixtures]->(w:grid_fixtures__leaf) RETURN t, w", "params": {}},
+      "spec_refs": ["req-grid-gryphon-optional-match-8"]
+    },
+    {
+      "id": "refusal.optional-match-field",
+      "title": "Projecting the optional variable's fields",
+      "message": "the optional variable can only be COUNTed",
+      "cause": "The optional variable may only appear inside COUNT.",
+      "remedy": "COUNT(w) AS n; to list the matches, run a plain MATCH over the hop instead.",
+      "trigger": {"query": "MATCH (t:grid_fixtures__node) OPTIONAL MATCH (t)-[:PG_NESTS__grid_fixtures]->(w:grid_fixtures__leaf) RETURN t.name AS node, w.name AS leaf", "params": {}},
+      "spec_refs": ["req-grid-gryphon-optional-match-8"]
+    },
+    {
+      "id": "refusal.optional-match-or",
+      "title": "OR / NOT in an OPTIONAL MATCH query's WHERE",
+      "message": "OPTIONAL MATCH v0 keeps an AND-only WHERE",
+      "cause": "The mandatory / optional split of the WHERE is defined only for AND.",
+      "remedy": "Use AND only, or split the query.",
+      "trigger": {"query": "MATCH (t:grid_fixtures__node) OPTIONAL MATCH (t)-[:PG_NESTS__grid_fixtures]->(w:grid_fixtures__leaf) WHERE t.name = \"alpha\" OR t.name = \"beta\" RETURN t.name AS node, COUNT(w) AS leaves", "params": {}},
+      "spec_refs": ["req-grid-gryphon-optional-match"]
+    },
+    {
+      "id": "refusal.temporal-shape",
+      "title": "A temporal offset outside a single-hop pattern",
+      "message": "A temporal offset comparison is not supported with",
+      "cause": "The hours() comparison runs only in one MATCH with one directed single-hop pattern.",
+      "remedy": "Rewrite as MATCH (a:A)-[:E]->(b:B) WHERE b.data.<datetime> + hours(n) < now().",
+      "trigger": {"query": "MATCH (a:grid_fixtures__node) WHERE a.data.observed_at + hours(2) < now() RETURN a.name AS n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-temporal-offset"]
+    },
+    {
+      "id": "refusal.temporal-equality",
+      "title": "= or != on a computed instant",
+      "message": "is not supported on a temporal offset comparison",
+      "cause": "Equality against base + hours(x) is not offered.",
+      "remedy": "Use <, <=, > or >=.",
+      "trigger": {"query": "MATCH (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) WHERE a.data.observed_at + hours(2) = now() RETURN a.name AS n", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-temporal-offset"]
+    },
+    {
+      "id": "refusal.lookup-cardinality",
+      "title": "A LOOKUP that does not select exactly one row",
+      "message": "A lookup must select exactly one row",
+      "cause": "The LOOKUP properties matched no row (or several, or the selected field is null).",
+      "remedy": "Select the lookup row by properties that identify exactly one node; check them with a plain MATCH first.",
+      "trigger": {"query": "MATCH (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) LOOKUP p = (:grid_fixtures__hub {kind: \"no-such-policy\"}) WHERE a.data.observed_at + hours(p.data.severity_score) < now() RETURN a.name AS name", "params": {}},
+      "spec_refs": ["req-grid-traversal-lang-temporal-offset"]
+    }
+  ],
+  "examples": [
+    {
+      "id": "example.rows-by-severity",
+      "question": "What are the names and severities of every node of a given kind, most severe first?",
+      "query": "MATCH (n:grid_fixtures__node) WHERE n.data.kind = $kind RETURN n.name AS name, n.data.severity_score AS severity ORDER BY severity DESC",
+      "params": {"kind": "alert"},
+      "answer": {"shape": "rows", "columns": ["name", "severity"], "description": "One row per matching node: its name and integer severity, highest first."},
+      "topics": ["match", "where", "comparison", "return", "order-by-limit", "parameters"]
+    },
+    {
+      "id": "example.hub-neighborhood",
+      "question": "What is directly connected to the hub named core-hub, by any edge type, in either direction?",
+      "query": "MATCH (h:grid_fixtures__hub)-[e]-(n) WHERE h.name = $hub RETURN h, e, n",
+      "params": {"hub": "core-hub"},
+      "answer": {"shape": "graph", "node_types": ["grid_fixtures__hub", "grid_fixtures__node"], "edge_types": ["PG_LINKS__grid_fixtures"], "description": "The hub, its neighbors and the edges between them, as whole nodes and edges."},
+      "topics": ["match", "return", "results"],
+      "note": "Anchoring on the name is for readability; on a real grid anchor on h.entity_id = $id, which must be a UUID string."
+    },
+    {
+      "id": "example.edge-properties",
+      "question": "Which nodes does core-hub reach over a link whose kind property is primary, and what does the link say?",
+      "query": "MATCH (h:grid_fixtures__hub)-[e:PG_LINKS__grid_fixtures {kind: \"primary\"}]->(n:grid_fixtures__node) RETURN h.name AS hub, n.name AS node, e.data.properties.kind AS link",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["hub", "node", "link"], "description": "One row per qualifying edge: the hub's name, the target node's name and the edge's kind property."},
+      "topics": ["match", "field-paths"]
+    },
+    {
+      "id": "example.two-hop-chain",
+      "question": "Which leaves sit two hops below core-hub, and through which node?",
+      "query": "MATCH (h:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node)-[:PG_NESTS__grid_fixtures]->(l:grid_fixtures__leaf) WHERE h.name = $hub RETURN n.name AS node, l.name AS leaf ORDER BY leaf",
+      "params": {"hub": "core-hub"},
+      "answer": {"shape": "rows", "columns": ["node", "leaf"], "description": "One row per hub-node-leaf path: the middle node and the leaf."},
+      "topics": ["match", "return", "order-by-limit"]
+    },
+    {
+      "id": "example.not-exists",
+      "question": "Which nodes linked from a hub have no nested leaf?",
+      "query": "MATCH (h:grid_fixtures__hub)-[:PG_LINKS__grid_fixtures]->(n:grid_fixtures__node) NOT EXISTS { MATCH (n)-[:PG_NESTS__grid_fixtures]->(l:grid_fixtures__leaf) } RETURN n.name AS name",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["name"], "description": "One row per linked node that nests no leaf."},
+      "topics": ["not-exists", "match"]
+    },
+    {
+      "id": "example.optional-count",
+      "question": "How many leaves does each node nest, counting nodes that nest none?",
+      "query": "MATCH (n:grid_fixtures__node) OPTIONAL MATCH (n)-[:PG_NESTS__grid_fixtures]->(l:grid_fixtures__leaf) RETURN n.name AS node, COUNT(l) AS leaves ORDER BY leaves DESC",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["node", "leaves"], "description": "One row per node, including nodes with no leaf (leaves is 0 for those), most leaves first."},
+      "topics": ["optional-match", "return", "order-by-limit"]
+    },
+    {
+      "id": "example.group-and-aggregate",
+      "question": "For each kind of node: how many are there, what is the worst severity, and when was one first observed?",
+      "query": "MATCH (n:grid_fixtures__node) RETURN n.data.kind AS kind, COUNT(n) AS total, MAX(n.data.severity_score) AS worst, MIN(n.data.observed_at) AS first_seen ORDER BY total DESC",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["kind", "total", "worst", "first_seen"], "description": "One row per kind (the implicit GROUP BY key): an integer count, the maximum severity, and the earliest observation as an ISO-8601 UTC string (null when no node of that kind was observed)."},
+      "topics": ["return", "order-by-limit"]
+    },
+    {
+      "id": "example.in-and-prefix",
+      "question": "Which nodes are of kind info or of a kind given as input, and have a name starting with a?",
+      "query": "MATCH (n:grid_fixtures__node) WHERE n.data.kind IN [\"info\", $kind] AND n.name STARTS_WITH \"a\" RETURN n.entity_id AS id, n.name AS name",
+      "params": {"kind": "alert"},
+      "answer": {"shape": "rows", "columns": ["id", "name"], "description": "One row per matching node: its entity_id and name."},
+      "topics": ["in", "string-match", "where", "parameters"]
+    },
+    {
+      "id": "example.regex-case-insensitive",
+      "question": "Which nodes are named alpha, ignoring case?",
+      "query": "MATCH (n:grid_fixtures__node) WHERE n.name =~ \"(?i)^ALPHA$\" RETURN n.name AS name",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["name"], "description": "One row per node whose whole name matches, case-insensitively."},
+      "topics": ["regex"],
+      "note": "Without ^ and $ the pattern would also match any name containing alpha."
+    },
+    {
+      "id": "example.never-observed",
+      "question": "Which nodes have never had an observation time recorded?",
+      "query": "MATCH (n:grid_fixtures__node) WHERE n.data.observed_at IS UNKNOWN RETURN n.name AS name ORDER BY name",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["name"], "description": "One row per node whose observed_at is null (unobserved)."},
+      "topics": ["null-and-observation"]
+    },
+    {
+      "id": "example.optional-filter",
+      "question": "List node names, filtered by the zone tag only when a zone is supplied.",
+      "query": "MATCH (n:grid_fixtures__node) WHERE $zone IS NULL OR n.data.tags.zone = $zone RETURN n.name AS name ORDER BY name",
+      "params": {"zone": null},
+      "answer": {"shape": "rows", "columns": ["name"], "description": "One row per node; every node when zone is null, only that zone's nodes when zone is a string."},
+      "topics": ["param-null", "parameters", "field-paths", "where"],
+      "note": "zone must be present in params: null means do not filter; leaving it out is refused."
+    },
+    {
+      "id": "example.dimension-filter",
+      "question": "Which hubs carry the dimension tap.cloud = aws?",
+      "query": "MATCH (h:grid_fixtures__hub) WHERE h.dimensions[\"tap.cloud\"] = \"aws\" RETURN h",
+      "params": {},
+      "answer": {"shape": "graph", "node_types": ["grid_fixtures__hub"], "edge_types": [], "description": "The matching hubs as whole nodes; no edges."},
+      "topics": ["field-paths"]
+    },
+    {
+      "id": "example.latest-observed",
+      "question": "Which node was observed most recently?",
+      "query": "MATCH (n:grid_fixtures__node) WHERE n.data.observed_at IS NOT NULL RETURN n ORDER BY n.data.observed_at DESC LIMIT 1",
+      "params": {},
+      "answer": {"shape": "graph", "node_types": ["grid_fixtures__node"], "edge_types": [], "description": "At most one whole node: the latest observed. IS NOT NULL keeps an unobserved node from sorting first under DESC."},
+      "topics": ["order-by-limit", "null-and-observation"]
+    },
+    {
+      "id": "example.deadline-lookup",
+      "question": "Which nodes reached from a leaf were observed longer ago than the gold policy's window, in hours?",
+      "query": "MATCH (f:grid_fixtures__leaf)-[:PG_LINKS__grid_fixtures]->(a:grid_fixtures__node) LOOKUP p = (:grid_fixtures__hub {kind: \"policy-gold\"}) WHERE a.data.observed_at + hours(p.data.severity_score) < now() RETURN a.name AS name",
+      "params": {},
+      "answer": {"shape": "rows", "columns": ["name"], "description": "One row per overdue node: observed_at plus the policy row's hours is already in the past."},
+      "topics": ["lookup", "temporal-offset"],
+      "note": "The policy row is an unlinked node; LOOKUP must select exactly one."
+    },
+    {
+      "id": "example.union-of-scans",
+      "question": "Show every hub and every leaf together, as one graph.",
+      "query": "MATCH (h:grid_fixtures__hub) MATCH (l:grid_fixtures__leaf) RETURN h, l",
+      "params": {},
+      "answer": {"shape": "graph", "node_types": ["grid_fixtures__hub", "grid_fixtures__leaf"], "edge_types": [], "description": "The union of both scans, deduplicated by entity_id; the clauses are not joined."},
+      "topics": ["match", "differs-from-cypher"]
+    },
+    {
+      "id": "example.labelless-scan",
+      "question": "Which nodes of any type have an entity type starting with grid_fixtures__h?",
+      "query": "MATCH (n) WHERE n.entity_type STARTS_WITH \"grid_fixtures__h\" RETURN n",
+      "params": {},
+      "answer": {"shape": "graph", "node_types": ["grid_fixtures__hub"], "edge_types": [], "description": "Every matching node of every registered type, as whole nodes."},
+      "topics": ["match", "string-match"]
+    }
+  ]
+}

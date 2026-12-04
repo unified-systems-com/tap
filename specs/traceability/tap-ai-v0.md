@@ -4,5 +4,25 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 16 |
+| mapped | 14 |
+| unbuilt | 2 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-ai-app` | Implemented | Verified | `TapAiConfig` | `req-tap-ai-app-1`, `req-tap-ai-app-2` |
+| `req-tap-ai-audit` | Implemented | Verified | `<module>` | `req-tap-ai-audit-1`, `req-tap-ai-audit-2` |
+| `req-tap-ai-bounds` | In Development | Tested | — | `req-tap-ai-bounds-1`, `req-tap-ai-bounds-3` |
+| `req-tap-ai-caller` | Implemented | Verified | `call` | `req-tap-ai-caller-1`, `req-tap-ai-caller-2`, `req-tap-ai-caller-3` |
+| `req-tap-ai-cli` | Implemented | Verified | `<module>` | `req-tap-ai-cli-1`, `req-tap-ai-cli-2`, `req-tap-ai-cli-3` |
+| `req-tap-ai-dialect` | Implemented | Verified | `<module>` | `req-tap-ai-dialect-1`, `req-tap-ai-dialect-2` |
+| `req-tap-ai-plugins` | Implemented | Verified | `<module>` | `req-tap-ai-plugins-1` |
+| `req-tap-ai-query` | Implemented | Verified | `<module>` | `req-tap-ai-query-1`, `req-tap-ai-query-2`, `req-tap-ai-query-3`, `req-tap-ai-query-4` |
+| `req-tap-ai-read-only` | Implemented | Verified | `register` | `req-tap-ai-read-only-1` |
+| `req-tap-ai-registry` | Implemented | Verified | `<module>` | `req-tap-ai-registry-1`, `req-tap-ai-registry-2`, `req-tap-ai-registry-3`, `req-tap-ai-registry-4` |
+| `req-tap-ai-run-inspect` | Implemented | Verified | `<module>`, `inspect_runs` | `req-tap-ai-run-inspect-1`, `req-tap-ai-run-inspect-2`, `req-tap-ai-run-inspect-3`, `req-tap-ai-run-inspect-4` |
+| `req-tap-ai-schema` | Implemented | Verified | `<module>` | `req-tap-ai-schema-1`, `req-tap-ai-schema-2` |
+| `req-tap-ai-search` | Implemented | Verified | `<module>`, `find_search` | `req-tap-ai-search-1`, `req-tap-ai-search-2`, `req-tap-ai-search-3`, `req-tap-ai-search-4` |
+| `req-tap-ai-skill` | Implemented | Tested | — | `req-tap-ai-skill-1` |

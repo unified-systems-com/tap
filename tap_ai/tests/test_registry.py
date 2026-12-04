@@ -1,0 +1,309 @@
+"""The tool registry's contract: declaration checks, the call path, bounds and the call log.
+
+Covers req-tap-ai-registry, req-tap-ai-caller, req-tap-ai-bounds, req-tap-ai-audit and
+req-tap-ai-read-only through throwaway tools registered into a detached registry, so nothing here
+depends on what the phase 1 tools read.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+
+from tap.pytest_harness import make_admin_user
+from tap_ai import audit, bounds, registry
+from tap_ai.errors import ErrorCode, ReadOnlyViolation, ToolDeclarationError, ToolError
+from tap_ai.registry import Tool, ToolClass, ToolResult
+from tap_grid.caller_context import CallerContext, get_caller_context
+
+pytestmark = pytest.mark.django_db
+
+_ECHO_OUT = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["echo", "items"],
+    "properties": {
+        "echo": {"type": "string", "description": "The input's text."},
+        "items": {"type": "array", "description": "One entry per requested row.", "items": {"type": "integer"}},
+    },
+}
+
+
+def _echo_tool(**overrides: Any) -> Tool:
+    def fn(inputs: dict[str, Any]) -> ToolResult:
+        n = inputs.get("rows", 0)
+        return ToolResult(output={"echo": inputs["text"], "items": list(range(n))}, rows=n)
+
+    fields: dict[str, Any] = {
+        "name": "test.echo",
+        "description": "Echo the input text and return the requested number of rows.",
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["text"],
+            "properties": {
+                "text": {"type": "string", "description": "Text to echo."},
+                "rows": {"type": "integer", "minimum": 0, "description": "How many rows to return."},
+            },
+        },
+        "output_schema": _ECHO_OUT,
+        "capability": "grid.read",
+        "tool_class": ToolClass.READ,
+        "fn": fn,
+    }
+    fields.update(overrides)
+    return Tool(**fields)
+
+
+@pytest.fixture
+def detached() -> Iterator[None]:
+    saved = registry._reset_for_tests()
+    try:
+        yield
+    finally:
+        registry._restore_for_tests(saved)
+
+
+@pytest.fixture
+def viewer() -> CallerContext:
+    """A human in tap_viewer: grid.read only, no grid.discover, no plugins.read."""
+    user = get_user_model().objects.create_user(username="ai-viewer", password="x")
+    user.groups.add(Group.objects.get(name="tap_viewer"))
+    return CallerContext(user=user)
+
+
+@pytest.fixture
+def nobody() -> CallerContext:
+    """A human with no role at all."""
+    return CallerContext(user=get_user_model().objects.create_user(username="ai-nobody", password="x"))
+
+
+@pytest.fixture
+def admin() -> CallerContext:
+    return CallerContext(user=make_admin_user("ai-admin"))
+
+
+# --- declarations --------------------------------------------------------------------------------
+
+
+class TestDeclarations:
+    """req-tap-ai-registry-1, req-tap-ai-read-only-1."""
+
+    @pytest.mark.spec("req-tap-ai-read-only-1")
+    def test_write_class_refused_citing_readonly_requirement(self, detached: None) -> None:
+        """req-tap-ai-read-only-1: a write-class tool fails registration, naming req-ai-readonly-v0."""
+        with pytest.raises(ReadOnlyViolation, match="req-ai-readonly-v0"):
+            registry.register(_echo_tool(tool_class=ToolClass.WRITE))
+
+    @pytest.mark.spec("req-tap-ai-registry-1")
+    def test_undescribed_property_refused(self, detached: None) -> None:
+        items: dict[str, Any] = _ECHO_OUT["properties"]["items"]  # type: ignore[index]
+        bad = dict(_ECHO_OUT, properties={"echo": {"type": "string"}, "items": items})
+        with pytest.raises(ToolDeclarationError, match=r"output\.echo"):
+            registry.register(_echo_tool(output_schema=bad))
+
+    def test_unknown_capability_refused(self, detached: None) -> None:
+        with pytest.raises(ToolDeclarationError, match="unknown capability"):
+            registry.register(_echo_tool(capability="grid.nonsense"))
+
+    def test_duplicate_name_refused(self, detached: None) -> None:
+        registry.register(_echo_tool())
+        with pytest.raises(ToolDeclarationError, match="already registered"):
+            registry.register(_echo_tool())
+
+    @pytest.mark.spec("req-tap-ai-registry-1")
+    def test_phase_one_tools_declared_once_and_read_only(self) -> None:
+        """req-tap-ai-registry-1: the shipped tools are each declared once, read-class, schemas described."""
+        names = [t.name for t in registry.all_tools()]
+        assert len(names) == len(set(names))
+        assert {
+            "grid.query",
+            "grid.schema.describe",
+            "grid.search.list",
+            "grid.search.describe",
+            "grid.search.run",
+            "cares.run.inspect",
+            "plugins.list",
+        } <= set(names)
+        assert all(t.tool_class is ToolClass.READ for t in registry.all_tools())
+
+
+# --- the call path -------------------------------------------------------------------------------
+
+
+class TestCallPath:
+    """req-tap-ai-registry-2/-3, req-tap-ai-caller-1."""
+
+    @pytest.mark.spec("req-tap-ai-caller-1")
+    def test_missing_actor_refused_before_the_tool_runs(self, detached: None) -> None:
+        """req-tap-ai-caller-1."""
+        ran: list[bool] = []
+
+        def fn(inputs: dict[str, Any]) -> ToolResult:
+            ran.append(True)
+            return ToolResult(output={})
+
+        registry.register(_echo_tool(fn=fn))
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x"}, caller=CallerContext(user=None), adapter="cli")
+        assert info.value.code is ErrorCode.MISSING_ACTOR
+        assert ran == []
+
+    @pytest.mark.spec("req-tap-ai-registry-3")
+    def test_listing_follows_capability(self, detached: None, viewer: CallerContext, nobody: CallerContext) -> None:
+        """req-tap-ai-registry-3: a tool whose capability the caller lacks is absent, and calling it names the capability."""
+        registry.register(_echo_tool())
+        registry.register(_echo_tool(name="test.discover", capability="grid.discover"))
+        assert [t.name for t in registry.list_tools(viewer)] == ["test.echo"]
+        assert registry.list_tools(nobody) == []
+        with pytest.raises(ToolError) as info:
+            registry.call("test.discover", {"text": "x"}, caller=viewer, adapter="cli")
+        assert info.value.code is ErrorCode.CAPABILITY_DENIED
+        assert info.value.details["capability"] == "grid.discover"
+
+    @pytest.mark.spec("req-tap-ai-registry-2")
+    def test_input_refused_before_the_tool_runs(self, detached: None, admin: CallerContext) -> None:
+        """req-tap-ai-registry-2 (input half)."""
+        ran: list[bool] = []
+
+        def fn(inputs: dict[str, Any]) -> ToolResult:
+            ran.append(True)
+            return ToolResult(output={})
+
+        registry.register(_echo_tool(fn=fn))
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": 3}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.INVALID_INPUT
+        assert ran == []
+
+    @pytest.mark.spec("req-tap-ai-registry-2")
+    def test_output_schema_violation_is_a_server_error(self, detached: None, admin: CallerContext) -> None:
+        """req-tap-ai-registry-2 (output half): a malformed result is never returned."""
+        registry.register(_echo_tool(fn=lambda i: ToolResult(output={"echo": 1, "items": []})))
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
+
+    def test_caller_bound_for_the_call_and_restored(self, detached: None, admin: CallerContext) -> None:
+        seen: list[Any] = []
+
+        def fn(inputs: dict[str, Any]) -> ToolResult:
+            seen.append(get_caller_context())
+            return ToolResult(output={"echo": "x", "items": []})
+
+        before = get_caller_context()
+        registry.register(_echo_tool(fn=fn))
+        registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+        assert seen == [admin]
+        assert get_caller_context() is before
+
+    def test_unknown_tool(self, admin: CallerContext) -> None:
+        with pytest.raises(ToolError) as info:
+            registry.call("no.such.tool", {}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.UNKNOWN_TOOL
+
+
+# --- bounds --------------------------------------------------------------------------------------
+
+
+class TestBounds:
+    """req-tap-ai-bounds-1/-3."""
+
+    @pytest.mark.spec("req-tap-ai-bounds-1")
+    def test_no_bound_set_in_code(self) -> None:
+        """req-tap-ai-bounds-1: every bound is unset until the owner sets it."""
+        from django.conf import settings
+
+        assert getattr(settings, "TAP_AI_BOUNDS", None) is None
+        assert bounds.missing() == list(bounds.BOUND_NAMES)
+
+    @pytest.mark.spec("req-tap-ai-bounds-3")
+    def test_row_bound_refuses_whole_result(self, detached: None, admin: CallerContext, settings: Any) -> None:
+        """req-tap-ai-bounds-3: over the row bound, refused with the bound, the size and a remedy; no rows."""
+        settings.TAP_AI_BOUNDS = {bounds.ROWS_PER_RESULT: 3}
+        registry.register(_echo_tool())
+        assert registry.call("test.echo", {"text": "x", "rows": 3}, caller=admin, adapter="cli")["items"] == [0, 1, 2]
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x", "rows": 4}, caller=admin, adapter="cli")
+        err = info.value
+        assert err.code is ErrorCode.RESULT_TOO_LARGE
+        assert (err.details["bound"], err.details["limit"], err.details["produced"]) == ("rows_per_result", 3, 4)
+        assert "LIMIT" in err.message
+
+    @pytest.mark.spec("req-tap-ai-bounds-3")
+    def test_byte_bound_refuses_whole_result(self, detached: None, admin: CallerContext, settings: Any) -> None:
+        settings.TAP_AI_BOUNDS = {bounds.BYTES_PER_RESPONSE: 40}
+        registry.register(_echo_tool())
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x" * 100}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.RESULT_TOO_LARGE
+        assert info.value.details["bound"] == "bytes_per_response"
+
+    def test_malformed_bound_fails_loud(self, settings: Any) -> None:
+        from django.core.exceptions import ImproperlyConfigured
+
+        settings.TAP_AI_BOUNDS = {bounds.ROWS_PER_RESULT: 0}
+        with pytest.raises(ImproperlyConfigured):
+            bounds.configured()
+        settings.TAP_AI_BOUNDS = {"page_size": 10}
+        with pytest.raises(ImproperlyConfigured, match="unknown bound"):
+            bounds.configured()
+
+
+# --- the call log --------------------------------------------------------------------------------
+
+
+def _records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
+
+
+class TestCallLog:
+    """req-tap-ai-audit-1/-2."""
+
+    @pytest.mark.spec("req-tap-ai-audit-1")
+    def test_one_record_per_call_allowed_or_refused(
+        self, detached: None, admin: CallerContext, viewer: CallerContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """req-tap-ai-audit-1."""
+        registry.register(_echo_tool())
+        registry.register(_echo_tool(name="test.discover", capability="grid.discover"))
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        registry.call("test.echo", {"text": "x", "rows": 2}, caller=admin, adapter="cli")
+        with pytest.raises(ToolError):
+            registry.call("test.discover", {"text": "x"}, caller=viewer, adapter="cli")
+        ok, denied = (r.message_data for r in _records(caplog))  # type: ignore[attr-defined]
+        assert (ok["tool"], ok["adapter"], ok["actor"], ok["outcome"], ok["rows"]) == (
+            "test.echo",
+            "cli",
+            "ai-admin",
+            "ok",
+            2,
+        )
+        assert ok["output_bytes"] > 0 and ok["input_bytes"] > 0 and ok["duration_ms"] >= 0
+        assert set(ok) >= {"delegator", "client", "correlation_id"}
+        assert (denied["outcome"], denied["error_code"]) == ("error", "capability_denied")
+
+    @pytest.mark.spec("req-tap-ai-audit-2")
+    def test_no_content_and_no_hash_of_it(
+        self, detached: None, admin: CallerContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """req-tap-ai-audit-2: a secret-shaped input appears in the log neither as itself nor as its SHA-256."""
+        secret = "ghp_" + "Zx9" * 12
+        registry.register(_echo_tool())
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        registry.call("test.echo", {"text": secret}, caller=admin, adapter="cli")
+        (record,) = _records(caplog)
+        rendered = record.getMessage() + json.dumps(record.message_data)  # type: ignore[attr-defined]
+        for needle in (
+            secret,
+            hashlib.sha256(secret.encode()).hexdigest(),
+            hashlib.sha256(json.dumps({"text": secret}).encode()).hexdigest(),
+        ):
+            assert needle not in rendered

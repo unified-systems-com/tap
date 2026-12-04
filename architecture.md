@@ -75,11 +75,12 @@ The Django apps, by what each one owns rather than by build order.
 | `tap_web` | Pages, panels, templates and assets — the expressive dashboard and UI substrate that plugins extend, plus the auth templates. |
 | `tap_viz` | Visualization: graph-native panels rendered with Cytoscape inside the page/panel system. |
 | `tap_health` | A deliberately small, dependency-free pair that exercises the *real* assembled instance, closing the class of failure where an instance boots "successfully" and is still subtly broken. |
+| `tap_ai` | TAP's AI integration mechanism (`tap_ai/specs/spec-tap-ai-v0.md`). Owns the agent tool registry, its read tools (Gryphon query and dialect help, stored Searches, schema, run inspection, loaded plugins), the in-container `manage.py agent_tools` CLI and the per-call log. AI protocol integrations such as MCP are plugins on the registry. Calls each owning app's gated service layer; owns no authentication (`tap_auth`) and no data. |
 | `tap` | The project core: settings, logging conventions, serving (the boundary between the deployed artifact and the network), runtime secrets resolution, and the cross-cutting guards. |
 
-Two things that look like apps and are not: `tap_secrets/` in a worktree is a **symlink to the host
-secret store** (`~/tap-secrets`), shared across every session; and there is **no `tap_ai` app** — AI is
-currently a posture plus read-only surfaces (see below), not a module.
+One thing that looks like an app and is not: `tap_secrets/` in a worktree is a **symlink to the host
+secret store** (`~/tap-secrets`), shared across every session. `tap_ai` is a real app: its first slice
+is the read-only agent tools above, and the AI posture below still governs it.
 
 ---
 
@@ -311,6 +312,6 @@ second-person imperatives in it would read as instructions to them:
   Each of these still holds, and each is stated in the body above in its own right.
 - Its v0 ordering was tap_grid, tap_plugins, tap_api, tap_web, tap_viz, tap_cares, tap_ai, with the
   Rampart plugin set, ease-of-use refinements, a first Rampart customer, further Rampart deployments and
-  then other domains to follow. The ordering is history: six of those apps exist, tap_ai does not, and
+  then other domains to follow. The ordering is history: all seven of those apps now exist, tap_ai last, and
   four subsystems the ordering never anticipated (tap_boot, tap_auth, tap_health, the tap core) are
   described in Subsystems above.
