@@ -547,6 +547,16 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
+# The upload gate goes FIRST, ahead of Django's own two handlers: CSRF parses a multipart body before
+# the login wall runs, and the gate refuses a file part before either handler stores a byte of it,
+# unless the route declares `tap.uploads.accepts_uploads` and the session is a signed-in user
+# (req-tap-serving-upload-gate, tap#1649). Moving it off first place reopens the hole.
+FILE_UPLOAD_HANDLERS = [
+    "tap.uploads.UploadGateHandler",
+    "django.core.files.uploadhandler.MemoryFileUploadHandler",
+    "django.core.files.uploadhandler.TemporaryFileUploadHandler",
+]
+
 ROOT_URLCONF = "tap.urls"
 
 TEMPLATES = [

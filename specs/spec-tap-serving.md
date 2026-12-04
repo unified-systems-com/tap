@@ -81,6 +81,7 @@ reachable before release.
 | req-tap-serving-durability | [Durability Tuning Is Confined To Disposable Databases](#durability-tuning-is-confined-to-disposable-databases) | Proposed | The shipped compose disables `fsync`; that must not reach a durable deployment |
 | req-tap-serving-codespace | [The One-Click Codespace Is The First Deployment](#the-one-click-codespace-is-the-first-deployment) | Proposed | git-serious-tap#86; sets which requirements are critical path and which can wait |
 | req-tap-serving-unprivileged | [The Server Runs Unprivileged](#the-server-runs-unprivileged) | Implemented | The runtime declares a non-root `USER`; the build stages that must be root still are |
+| req-tap-serving-upload-gate | [File Parts Need A Route That Takes Them And A Signed-In User](#file-parts-need-a-route-that-takes-them-and-a-signed-in-user) | Implemented | A first upload handler refuses every multipart file part unless the view opts in with its own ceiling and the session is signed in; tap#1649 |
 
 ### The Production Server
 ----
@@ -1583,6 +1584,64 @@ of them. Each wants its own requirement rather than being folded in here:
 
 Together these are the "immutable container" posture. Doing them before the user change would have
 been the wrong order — most of them are unenforceable or meaningless while the process is root.
+
+### File Parts Need A Route That Takes Them And A Signed-In User
+----
+RID: `req-tap-serving-upload-gate`
+
+Status: `Implemented`
+
+A multipart file part is refused, before any of its bytes are stored, unless the resolved view has
+declared that it accepts uploads and the request's session belongs to an active signed-in user.
+
+**The hole this closes (tap#1649, aws-box Q88a, ruled 2026-12-04).** `CsrfViewMiddleware` runs
+before the login wall and reads `request.POST` on every non-exempt POST, which parses a multipart
+body. Django counts only non-file fields toward `DATA_UPLOAD_MAX_MEMORY_SIZE` and allows
+`DATA_UPLOAD_MAX_NUMBER_FILES` (100) file parts of unbounded size, streamed to the worker's temp
+directory. So an anonymous client could hold a sync worker and fill local disk through any POST
+route. No TAP route reads an uploaded file today.
+
+- **Where.** `tap.uploads.UploadGateHandler`, first in `FILE_UPLOAD_HANDLERS`, ahead of Django's
+  memory and temporary-file handlers. Its `new_file` runs before theirs, so a refused part has no
+  temporary file and no buffered bytes. The middleware order is unchanged.
+- **Opt-in.** A view declares `tap.uploads.accepts_uploads(max_file_bytes=...)`. The ceiling is a
+  required argument with no default: a route that takes files says how large one may be. The gate
+  reads the declaration from the resolved view, through any `__wrapped__` chain. Absent a
+  declaration, or when no route has resolved, the part is refused. The browser upload of the file
+  store (`req-tap-files-upload`) is the first expected opt-in, and its ceiling is where
+  `req-tap-files-size-limit` will be enforced for that route.
+- **Signed in.** Read from the session with Django's own `get_user`, which is what
+  `AuthenticationMiddleware` itself calls: the user must load through a configured backend, match
+  the session's auth hash, and be active.
+- **Refused how.** A `SuspiciousOperation` subclass, so Django answers 400 and reads no more of the
+  body. Not `StopUpload`: the parser catches it and hands the view the fields parsed so far as if
+  the body had ended, a silently truncated form.
+- **Logged how.** One WARNING with a site token, naming the request path and the reason, never the
+  filename or any content. Django's own `django.security` record of the `SuspiciousOperation` carries
+  the same reason text and also omits the filename.
+
+Non-file fields are untouched: a form POST, the login POST, and a multipart form with no file part
+behave as before.
+
+**Left open, deliberately.** The gate bounds file parts only. Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`
+default limits the non-file field data it keeps, not the total bytes it reads from a multipart
+body, so neither the gate nor that setting is a whole-request size limit. A whole-body ceiling
+belongs to a proxy in front of the artifact (the single box's edge sets one,
+[`req-tap-aws-tls-edge`](spec-tap-deploy-aws.md#the-tls-edge-tap-nginx)) and is not set here. A Django Ninja route
+resolves to Ninja's dispatcher rather than the operation function, so an upload operation on the API
+would need its opt-in carried to the dispatcher; none exists.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-serving-upload-gate-1 | Anonymous File Part Refused Before Login | Implemented | An anonymous multipart POST carrying a file part to an existing POST route answers 400 with CSRF enforced, writes nothing to the upload temp directory, and the login wall's `process_view` is never reached. | `tap/tests/test_upload_gate.py` |
+| req-tap-serving-upload-gate-2 | Signed-In Without Opt-In Refused | Implemented | The same POST from a signed-in user to a route that has not declared `accepts_uploads` answers 400 and writes nothing to the upload temp directory. | |
+| req-tap-serving-upload-gate-3 | Opted-In Route Accepts | Implemented | A signed-in user posting a file under the route's `max_file_bytes` to a route that declares it receives the file in `request.FILES`. | A test-only view |
+| req-tap-serving-upload-gate-4 | Ceiling Required And Enforced | Implemented | `accepts_uploads` has no default ceiling and rejects a non-positive one; a file part over the declared ceiling answers 400 and the view never runs. | Enforced as chunks arrive, before storing past the limit |
+| req-tap-serving-upload-gate-5 | Fields Unaffected | Implemented | A multipart POST with only non-file fields reaches its view with those fields, and a password login POST still signs the user in. | |
+| req-tap-serving-upload-gate-6 | Refusal Logged Without The Filename | Implemented | A refusal emits exactly one WARNING from `tap.uploads` naming the path, and no log record carries the filename. | |
+| req-tap-serving-upload-gate-7 | Installed First | Implemented | `FILE_UPLOAD_HANDLERS[0]` is the gate; a test fails if it is removed or moved off first place. | |
 
 ## Out Of Scope (v0)
 
