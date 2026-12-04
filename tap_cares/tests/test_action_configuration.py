@@ -761,8 +761,33 @@ class TestSeedGuard:
             nodes=[_seed_node(fixed), _seed_node(outbound)],
             edges=[_seed_configures(fixed, FIXED, **as_collector), _seed_configures(outbound, OUTBOUND)],
         )
-        [problem] = seed_problems([plugin])
-        assert FIXED in problem and "seed 0" in problem
+        problems = seed_problems([plugin])
+        # The endpoint itself is refused: the key is no collector's, whatever else is registered under it.
+        assert any(f"names collector {FIXED!r}" in p and "registered as action" in p for p in problems)
+        # And the action is still short of its one seed.
+        assert any(FIXED in p and "seed 0" in p for p in problems)
+
+    @pytest.mark.spec("req-tap-cares-runconfig-action-4")
+    def test_an_endpoint_naming_a_collectors_key_as_an_action_is_refused(self, actions: None, tmp_path: Path):
+        """A key registered only as a collector does not make an `action` endpoint resolve."""
+        from tap.pytest_harness import isolated_registry
+        from tap_cares.registry import collector_registry
+        from tap_cares.tests.fakes import HappyCollector
+
+        fixed, outbound, stray = str(uuid.uuid7()), str(uuid.uuid7()), str(uuid.uuid7())
+        with isolated_registry(collector_registry):
+            collector_registry.register("only_a_collector", HappyCollector, scope=ACTION_SCOPE)
+            plugin = _plugin(
+                tmp_path,
+                nodes=[_seed_node(fixed), _seed_node(outbound), _seed_node(stray)],
+                edges=[
+                    _seed_configures(fixed, FIXED),
+                    _seed_configures(outbound, OUTBOUND),
+                    _seed_configures(stray, f"{ACTION_SCOPE}:only_a_collector"),
+                ],
+            )
+            problems = seed_problems([plugin])
+        assert any("names action" in p and "registers as a action" in p and "registered as collector" in p for p in problems)
 
     @pytest.mark.spec("req-tap-cares-action-node-3")
     def test_a_seeded_edge_naming_an_action_by_entity_id_is_refused(self, actions: None, tmp_path: Path):
@@ -806,3 +831,39 @@ def test_a_due_schedule_on_an_action_starts_no_collection_and_no_emission(nodes:
     assert [ScheduleFire.objects.get(entity_id=f.entity_id).status for f in fires] == ["FAILED"]
     # The reason is stated, and it is the action's own: nothing fell through to another kind's path.
     assert "no run path for actions" in ScheduleFire.objects.get(entity_id=fires[0].entity_id).summary
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-action-node-4")
+def test_a_key_held_by_two_kinds_is_refused_not_resolved_to_the_first(nodes: dict[str, Action]):
+    """The service never picks one of two components that share a registry key."""
+    from tap_cares.models import Collector
+    from tap_cares.services.run_configuration import _component
+
+    twin = Collector(name="twin", description="", collector_registry=CONF)
+    with pytest.MonkeyPatch.context() as patch:
+        real = Collector.objects.filter
+
+        def also_a_collector(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("collector_registry") == CONF:
+                return SimpleNamespace(first=lambda: twin)
+            return real(*args, **kwargs)
+
+        patch.setattr(Collector.objects, "filter", also_a_collector)
+        with pytest.raises(RunConfigurationRefused) as raised:
+            _component(CONF)
+    assert "more than one kind" in str(raised.value)
+
+
+@pytest.mark.spec("req-tap-cares-action-node-4")
+def test_the_form_refuses_a_key_two_kinds_hold(actions: None):
+    from tap.pytest_harness import isolated_registry
+    from tap_cares.config_form import _declaration_of
+    from tap_cares.registry import collector_registry
+    from tap_cares.tests.fakes import HappyCollector
+
+    with isolated_registry(collector_registry):
+        collector_registry.register("conf", HappyCollector, scope=ACTION_SCOPE)
+        with pytest.raises(LookupError) as raised:
+            _declaration_of(CONF)
+    assert "more than one kind" in str(raised.value)

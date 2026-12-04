@@ -142,6 +142,18 @@ def seed_problems(
         if registered is not None
         else set(collector_registry.keys()) | set(emitter_registry.keys()) | set(action_registry.keys())
     )
+    # An endpoint is checked against the registry of the kind it names: a key registered only as a
+    # collector does not make an `action` endpoint resolve. A caller that passes `registered` gives
+    # one flat set, and is checked against that.
+    kind_keys: dict[str, set[str]] = (
+        {kind: set(registered) for kind in _REGISTRY_FIELD}
+        if registered is not None
+        else {
+            "collector": set(collector_registry.keys()),
+            "emitter": set(emitter_registry.keys()),
+            "action": set(action_registry.keys()),
+        }
+    )
     slugs = {c.manifest.slug for c in plugins if getattr(c, "manifest", None) is not None}
     # Judged for seeds (-2): only the components these plugins register. A profile that seeds one
     # plugin is not blamed for another's.
@@ -171,9 +183,11 @@ def seed_problems(
                 "(req-tap-cares-runconfig-seed-guard-5, req-tap-cares-action-node-3)"
             )
             continue
-        if key not in keys:
+        if key not in kind_keys[str(kind)]:
+            other = sorted(k for k, held in kind_keys.items() if k != kind and key in held)
+            also = f"; it is registered as {' and '.join(other)}" if other else ""
             problems.append(
-                f"{where}: CONFIGURES names {kind} {key!r}, which no installed plugin registers "
+                f"{where}: CONFIGURES names {kind} {key!r}, which no installed plugin registers as a {kind}{also} "
                 "(req-tap-cares-runconfig-seed-guard-5)"
             )
             continue

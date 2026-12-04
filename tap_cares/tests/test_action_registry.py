@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
+from datetime import timedelta
 from typing import Any, ClassVar
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 from tap.pytest_harness import isolated_registry
-from tap_cares import NOT_CONFIGURABLE
+from tap_cares import NO_SECRETS, NOT_CONFIGURABLE
 from tap_cares.actions import ActionBase, ActionConfig
 from tap_cares.exceptions import ActionNotFoundError
 from tap_cares.registry import (
@@ -133,6 +134,41 @@ class TestDeclarations:
 
     def test_no_secrets_declares_no_kind(self):
         assert check_declaration(FixedAction).secret_kinds == {}
+
+
+class TestSelfTestForm:
+    @pytest.mark.spec("req-tap-cares-action-class-1")
+    @pytest.mark.parametrize("not_a_classmethod", [None, 1, staticmethod(lambda config: None), lambda cls, config: None])
+    def test_a_self_test_that_is_not_a_classmethod_is_refused(self, not_a_classmethod: Any):
+        """`self_test = None` is not an implementation, and it is not a declared absence either."""
+        cls = type(
+            "Odd",
+            (ActionBase,),
+            {
+                "ACTION_VERSION": 1,
+                "DEADLINE": timedelta(minutes=1),
+                "RUN_CONFIGURATION": NOT_CONFIGURABLE,
+                "SECRETS": NO_SECRETS,
+                "OVERLAP_WITHIN_CONFIGURATION": False,
+                "OVERLAP_ACROSS_CONFIGURATIONS": True,
+                "self_test": not_a_classmethod,
+                "act": lambda self, ctx: None,
+            },
+        )
+        assert any("it must be a classmethod self_test(cls, config)" in p for p in action_class_problems(cls))
+
+
+class TestOneKeyOneComponent:
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_an_action_cannot_take_a_key_a_collector_holds(self):
+        from tap_cares.registry import collector_registry
+        from tap_cares.tests.fakes import HappyCollector
+
+        with isolated_registry(action_registry), isolated_registry(collector_registry):
+            collector_registry.register("taken", HappyCollector, scope="action_tests_dup")
+            with pytest.raises(ImproperlyConfigured) as raised:
+                register_action("taken", FixedAction, scope="action_tests_dup", name="Dup", description="d")
+        assert "already registered as collector" in str(raised.value)
 
 
 class TestConfig:

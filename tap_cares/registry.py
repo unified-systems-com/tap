@@ -27,6 +27,7 @@ Mirrors the search runner registry pattern in `tap_grid/registry.py`:
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from typing import Any, Final
 
@@ -505,9 +506,17 @@ def action_class_problems(cls: type) -> list[str]:
     elif hasattr(cls, "SECRET_KINDS") and not cls.SECRET_KINDS and not hasattr(cls, "SECRETS"):
         problems.append("SECRET_KINDS is empty; an action with no envelope kind declares SECRETS = NO_SECRETS")
     declared_none = getattr(cls, "SELF_TEST", None) is NO_SELF_TEST
-    if action_has_self_test(cls) and declared_none:
+    static_self_test = inspect.getattr_static(cls, "self_test", None)
+    if not isinstance(static_self_test, classmethod):
+        # `self_test = None`, a plain function or a staticmethod is not an implementation: phase 1
+        # calls it as `cls.self_test(config)`.
+        problems.append(
+            f"self_test is {static_self_test!r}; it must be a classmethod self_test(cls, config), "
+            "or be left out with SELF_TEST = NO_SELF_TEST declared"
+        )
+    elif action_has_self_test(cls) and declared_none:
         problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
-    if not action_has_self_test(cls) and not declared_none:
+    elif not action_has_self_test(cls) and not declared_none:
         problems.append("it neither implements self_test(cls, config) nor declares SELF_TEST = NO_SELF_TEST")
     try:
         check_declaration(cls)
@@ -531,6 +540,15 @@ def register_action(
     A class may be registered under several keys.
     """
     problems = action_class_problems(cls)
+    # One registry key names one component: the configuration service, the form and a boot profile
+    # entry find a component by its key, and a key held by two kinds would let one be read as the other.
+    held_by = [
+        kind
+        for kind, registry in (("collector", collector_registry), ("emitter", emitter_registry))
+        if registry.get_optional(f"{scope}:{key}") is not None
+    ]
+    if held_by:
+        problems.append(f"the key is already registered as {' and '.join(held_by)}; a registry key names one component")
     if problems:
         raise ImproperlyConfigured(f"register_action {scope}:{key}: " + "; ".join(problems))
     action_registry.register(key, cls, scope=scope)

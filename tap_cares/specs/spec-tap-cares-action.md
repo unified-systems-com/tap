@@ -159,6 +159,8 @@ def reconcile_action_nodes() -> dict[str, int]: ...
 
 `register_action` is called at app `ready()` and writes no grid node (`req-tap-plugin-load-v0-ready-readonly`). `reconcile_action_nodes()` is the sole writer of `Action` rows, through the trusted-internal batch path, on the dual-existence pattern the collector and emitter use (`tap_grid/specs/spec-grid-dual-existence.md`). A class may be registered under several keys, each its own `Action`.
 
+**One registry key names one component.** A run configuration, its form and a boot profile entry find a component by its `scope:key`. So `register_action` refuses a key a collector or an emitter already holds, and a lookup that finds one key under more than one kind refuses to choose, whichever was registered first.
+
 `Action` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (action_registry,)`, with an assigned id. Default dimension `{"tap_cares": "action"}`.
 
 | Field | Notes |
@@ -178,6 +180,7 @@ A bundle names an action only through GRIFT's natural-key endpoint, `{"entity_ty
 | req-tap-cares-action-node-1 | Registration Writes Nothing | Proposed | `register_action` performs no grid write; after `reconcile_action_nodes()` each registered key has exactly one `Action` node carrying the fields in the table. | |
 | req-tap-cares-action-node-2 | Reconcile Is Idempotent | Proposed | A second `reconcile_action_nodes()` with nothing changed writes nothing; a changed `name`, `deadline_seconds` or `action_version` updates the one row. | |
 | req-tap-cares-action-node-3 | Internal Only, Keyed By Registry | Proposed | `Action` cannot be created or edited through the CRUD API; its natural key is `action_registry`, and a bundle edge naming an action by entity id is refused by the seed guard. | |
+| req-tap-cares-action-node-4 | One Key, One Component | Proposed | `register_action` refuses a `scope:key` already registered as a collector or an emitter; the configuration service and the configuration form refuse a key held by more than one kind and never resolve it to the first. | |
 
 ## `ActionJob`
 ----
