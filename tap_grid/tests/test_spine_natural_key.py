@@ -293,6 +293,38 @@ class TestTheWritePaths:
         assert Panel.objects.get(entity_id=panel.entity_id).slug == "bulk-existing"
         assert Entity.objects.get(pk=panel.entity_id).natural_key == "bulk-existing"
 
+    @pytest.mark.spec("req-grid-service-batch-setbased-20")
+    def test_bulk_key_maintenance_does_not_grow_with_the_rows(self) -> None:
+        """Rows whose spine keys are already right cost the same statements for 3 rows as for 12."""
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.write_guard import unguarded_write
+
+        def statements(count: int, tag: str) -> int:
+            panels = [_panel(f"{tag}-{index}") for index in range(count)]
+            for panel in panels:
+                panel.name = f"{tag} renamed"
+            with unguarded_write(), CaptureQueriesContext(connection) as captured:
+                # slug is a constituting column: naming it makes bulk_update maintain the keys,
+                # and no slug moved, so every stored key is already right.
+                Panel.objects.bulk_update(panels, ["slug", "name"])
+            assert all(Entity.objects.get(pk=p.entity_id).natural_key == p.slug for p in panels)
+            return len(captured)
+
+        assert statements(3, "few") == statements(12, "many")
+
+    def test_bulk_key_maintenance_still_corrects_a_differing_key(self) -> None:
+        """Among rows that are right, the one whose key moved is written, and only that one."""
+        from tap_grid.write_guard import unguarded_write
+
+        same = _panel("bulk-same")
+        moved = _panel("bulk-moves")
+        moved.slug = "bulk-moved"
+        with unguarded_write():
+            Panel.objects.bulk_update([same, moved], ["slug"])
+        assert Entity.objects.get(pk=same.entity_id).natural_key == "bulk-same"
+        assert Entity.objects.get(pk=moved.entity_id).natural_key == "bulk-moved"
+
     def test_a_tombstone_keeps_its_key(self) -> None:
         """-25 (anchore b): retirement never nulls the key; the indexes are not partial."""
         panel = _panel("retired-one")

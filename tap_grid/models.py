@@ -969,13 +969,24 @@ _KEYS_DERIVED: contextvars.ContextVar[bool] = contextvars.ContextVar("tap_grid_k
 
 def _copy_keys_to_spine(objs: Iterable[Any], using: str | None = None) -> None:
     """Re-derive each row's natural key and write it to its spine row, where it differs (``-19``),
-    in the database the row came from (``using``, else the row's own)."""
+    in the database the row came from (``using``, else the row's own).
+
+    The stored keys are read once per database and compared in memory, so only a row whose key
+    differs costs a statement (req-grid-service-batch-setbased rule 18). The write keeps its own
+    "where it differs" condition, so a key another writer set in between is not written twice.
+    """
+    derived: dict[str, dict[Any, Any]] = {}
     for obj in objs:
         entity_id = getattr(obj, "entity_id", None)
         if entity_id is not None:
-            key = obj.derive_natural_key()
             alias = using or obj._state.db or "default"
-            Entity.objects.using(alias).filter(pk=entity_id).exclude(natural_key=key).update(natural_key=key)
+            derived.setdefault(alias, {})[entity_id] = obj.derive_natural_key()
+    for alias, keys in derived.items():
+        spine = Entity.objects.using(alias)
+        stored = dict(spine.filter(pk__in=list(keys)).values_list("pk", "natural_key"))
+        for entity_id, key in keys.items():
+            if entity_id in stored and stored[entity_id] != key:
+                spine.filter(pk=entity_id).exclude(natural_key=key).update(natural_key=key)
 
 
 class BaseModelQuerySet(_GuardedWriteQuerySet["BaseModel"]):
