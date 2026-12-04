@@ -962,6 +962,7 @@ def test_collections_only_never_fires_a_collector_that_is_not_ready_now(monkeypa
         (_first_half(collections="run"), "was not a --collections defer run"),
         (_first_half(profile="other"), "of profile 'other'"),
         (_first_half(launch_id="an-earlier-launch"), "not run in this container launch"),
+        (_first_half(superseded_by="0190a8a2-0000-7000-8000-000000000002"), "later first-half attempt"),
     ],
 )
 def test_collections_only_refuses_without_this_launchs_successful_first_half(monkeypatch, prior, reason):
