@@ -15,7 +15,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from django.core.files.uploadhandler import TemporaryFileUploadHandler
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.test import Client
 from django.urls import include, path, reverse
 
@@ -29,7 +29,9 @@ PANEL_EDIT = "/panel/some-panel--00000000-0000-0000-0000-000000000000/edit/"
 
 
 def _closed(request: HttpRequest) -> HttpResponse:
-    return HttpResponse(f"fields={request.POST.get('note', '')} files={len(request.FILES)}")
+    # JSON, not a text body: the test view echoes a posted field, and a JSON response is not rendered
+    # as HTML (CodeQL py/reflective-xss on PR 1653).
+    return JsonResponse({"fields": request.POST.get("note", ""), "files": len(request.FILES)})
 
 
 OPEN_VIEW_RAN: list[int] = []
@@ -41,7 +43,7 @@ def _open(request: HttpRequest) -> HttpResponse:
     assert isinstance(upload, UploadedFile)
     size = upload.size or 0
     OPEN_VIEW_RAN.append(size)
-    return HttpResponse(f"got={size}")
+    return JsonResponse({"got": size})
 
 
 urlpatterns = [
@@ -104,7 +106,7 @@ def test_signed_in_without_opt_in_refused(upload_tmp: Path, user) -> None:
 def test_opted_in_route_accepts_under_ceiling(upload_tmp: Path, user) -> None:
     response = _client(user).post("/upload-gate-test/open/", _with_file(CEILING))
     assert response.status_code == 200
-    assert response.content == f"got={CEILING}".encode()
+    assert response.json() == {"got": CEILING}
 
 
 @pytest.mark.spec("req-tap-serving-upload-gate-4")
@@ -120,7 +122,7 @@ def test_opted_in_route_refuses_over_ceiling(upload_tmp: Path, user) -> None:
 @pytest.mark.spec("req-tap-serving-upload-gate-4")
 def test_ceiling_is_required_and_positive() -> None:
     with pytest.raises(TypeError):
-        accepts_uploads()  # type: ignore[call-arg]
+        accepts_uploads()  # type: ignore[call-arg]  # pylint: disable=missing-kwoa  # the omission IS the test
     for bad in (0, -1, True, 1.5):
         with pytest.raises(ValueError):
             accepts_uploads(max_file_bytes=bad)  # type: ignore[arg-type]
@@ -141,7 +143,7 @@ def test_inactive_user_refused(upload_tmp: Path, user) -> None:
 def test_multipart_fields_without_a_file_unaffected(user) -> None:
     response = _client(user).post("/upload-gate-test/closed/", {"csrfmiddlewaretoken": CSRF, "note": "hi"})
     assert response.status_code == 200
-    assert response.content == b"fields=hi files=0"
+    assert response.json() == {"fields": "hi", "files": 0}
 
 
 @pytest.mark.spec("req-tap-serving-upload-gate-5")
