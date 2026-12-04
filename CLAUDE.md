@@ -7,7 +7,7 @@ read AGENTS.md and none of them can use what is below.
 
 ## Skills
 
-TAP ships 34 repo skills. Each is a packaged procedure for work this repo does often, and invoking
+TAP ships 35 repo skills. Each is a packaged procedure for work this repo does often, and invoking
 one is cheaper and more correct than re-deriving the steps. Canonical location is `<app>/skills/`;
 `wire-skills` symlinks them into `.claude/skills/` at spawn (only `get-started` is committed there,
 so the rest are per-clone).
@@ -28,6 +28,7 @@ so the rest are per-clone).
 | Fixing one of our own bug reports | `submit-a-fix` — reads the issue only if a maintainer session account wrote it, reproduces before fixing, and never pushes, opens a PR or signs off |
 | Opening a PR | `open-a-pr` — never a hand-run `gh pr create` here (a PreToolUse hook refuses it); the lane it names is the one CI runs |
 | Finishing a PR | `close-out-pr` — at most three fix-and-push rounds against the AI review, then halt and ask |
+| Reading what a live grid holds — a query, a stored Search, the schema, a run, the plugins, a node's history | `read-the-grid` — `manage.py agent_tools` as a named user, never `manage.py shell` scripts or raw SQL |
 | Starting work on a view, table, bundle, spec or plugin — the guard rails per module, and the review step that proposes additions | `tap-best-practices` |
 | Auditing main for anything weird that has been built — hidden ID maps, bespoke builds, hardcoded values | `tap-conformance-audit` — read-only; ends by proposing updates to itself |
 | Touching OpenSSL / FIPS pins | `bump-openssl-fips` |
