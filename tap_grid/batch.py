@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.utils import timezone
 
@@ -35,6 +38,38 @@ if TYPE_CHECKING:
     from tap_grid.models import Batch, BatchEvent, Entity
 
 logger = logging.getLogger(__name__)
+
+#: The batch row one `write_batch` call writes into, read once for the whole call
+#: (req-grid-service-batch-event-8). Unset outside a call, so every other caller reads the row itself.
+_HELD_BATCH: ContextVar[Batch | None] = ContextVar("tap_grid_held_batch", default=None)
+
+
+@contextmanager
+def batch_row_held(batch_id: str) -> Iterator[None]:
+    """Read the batch's row once and let every event recorded inside the block name it.
+
+    `write_batch` opens this after the batch row exists, inside its transaction, so the row cannot
+    go away under it: a batch is never deleted while one of its own writes is in flight, and a
+    rollback discards the events with it. Without it, `record_batch_event` read the same row once
+    per operation, which was one extra statement for every row a collector wrote.
+    """
+    from tap_grid.models import Batch
+
+    token = _HELD_BATCH.set(cast("Batch | None", Batch.objects.filter(entity_id=batch_id).first()))
+    try:
+        yield
+    finally:
+        _HELD_BATCH.reset(token)
+
+
+def _batch_row(batch_id: str | uuid.UUID) -> Batch | None:
+    """The held row when it is this batch's, else the row read from the database (or None)."""
+    from tap_grid.models import Batch
+
+    held = _HELD_BATCH.get()
+    if held is not None and str(held.entity_id) == str(batch_id):
+        return held
+    return cast("Batch | None", Batch.objects.filter(entity_id=batch_id).first())
 
 
 # `source` stamped on a Batch the service layer minted for a write that supplied
@@ -233,16 +268,15 @@ def record_batch_event(
     Returns:
         The created BatchEvent, or None if no batch context.
     """
-    from tap_grid.models import Batch, BatchEvent
+    from tap_grid.models import BatchEvent
 
     # Resolve batch_id: explicit param > context > None
     resolved_batch_id = batch_id or get_batch_id()
     if not resolved_batch_id:
         return None
 
-    try:
-        batch = Batch.objects.get(entity_id=resolved_batch_id)
-    except Batch.DoesNotExist:
+    batch = _batch_row(resolved_batch_id)
+    if batch is None:
         return None
 
     actor = actor or get_history_user()

@@ -40,6 +40,7 @@ from tap_auth.enforcement import (
     gates_per_operation,
     requires_capability,
 )
+from tap_grid.batch import batch_row_held
 from tap_grid.batch_consistency import batch_operations_scope
 from tap_grid.caller_context import (
     CallerContext,
@@ -391,7 +392,7 @@ def write_batch(
             if batch_name is not None or batch_description is not None:
                 _refuse_renaming_an_existing_batch(effective_batch_id, batch_name, batch_description)
 
-            with batch_operations_scope(operations):
+            with batch_operations_scope(operations), batch_row_held(effective_batch_id):
                 for op in operations:
                     result = _execute_write_pipeline(
                         op,

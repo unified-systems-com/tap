@@ -1,5 +1,7 @@
 """Tests for batch service layer."""
 
+from typing import Any
+
 import pytest
 from django.contrib.auth import get_user_model
 
@@ -904,3 +906,50 @@ class TestABatchSpineNeedsWrite:
                     create_batch(source="t:spine")
         finally:
             set_caller_context(prior)
+
+
+def _batch_row_reads(n: int) -> tuple[int, list[Any]]:
+    """Write n nodes in one batch; return the reads of the batch's row and the batch's events."""
+    from django.db import connection, transaction
+    from django.test.utils import CaptureQueriesContext
+
+    from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    bound = get_caller_context()
+    # The test's own actor, with no batch: each call mints its own batch, not the previous call's.
+    set_caller_context(CallerContext(user=bound.user if bound else None))
+    ops = [
+        WriteOperation(verb="create_node", type_slug="grid_fixtures__node", payload={"name": f"n{i}", "kind": f"k{i}"})
+        for i in range(n)
+    ]
+    with transaction.atomic(), CaptureQueriesContext(connection) as captured:
+        result = write_batch(ops, batch_name="held batch row", batch_description="one read of the batch row")
+    assert result.success, result.errors
+    reads = sum(
+        q["sql"].lstrip().upper().startswith("SELECT") and 'FROM "tap_batch"' in q["sql"]
+        for q in captured.captured_queries
+    )
+    return reads, list(get_batch_events(str(result.batch_id)))
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-grid-service-batch-event-8")
+class TestBatchRowReadOncePerCall:
+    def test_reads_of_the_batch_row_do_not_grow_with_the_batch(self):
+        """Every event a write_batch call records names the row it read once, not a fresh read per operation."""
+        few, few_events = _batch_row_reads(3)
+        many, many_events = _batch_row_reads(30)
+        assert many == few
+        assert (len(few_events), len(many_events)) == (3, 30)
+        assert {e.event_type for e in many_events} == {BatchEventType.CREATE}
+
+    def test_outside_a_call_the_event_reads_its_own_batch(self, django_user_model):
+        """`record_batch_event` called on its own still finds the batch it names, and None for one that is not there."""
+        user = django_user_model.objects.create_user(username="held-row-outside")
+        batch = create_batch(name="outside", source="test", actor=user)
+        entity = make_spine_entity("grid_fixtures__node")
+        assert record_batch_event(entity, BatchEventType.CREATE, batch_id=str(batch.entity_id), actor=user) is not None
+        missing = "00000000-0000-7000-8000-000000000000"
+        assert record_batch_event(entity, BatchEventType.CREATE, batch_id=missing) is None
