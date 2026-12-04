@@ -549,10 +549,12 @@ _VERIFIED_BACKEND = "hatchling.build"
 # What uv prints when --offline is the only reason an install failed: a registry package or a git
 # commit it has not cached. Any other failure (a build error, a bad requirement) is not retried.
 # Anchored to uv's own diagnostic lines (`error:`, `cause:`, `hint:`), so build output that
-# happens to contain the words cannot trigger the online retry.
+# happens to contain the words cannot trigger the online retry. Case-insensitive, so a
+# capitalisation change in a later uv still matches; the wording itself is pinned by
+# tap/tests/test_preboot.py against output captured from uv 0.13.12.
 _CACHE_MISS = re.compile(
     r"^\s*(?:error|cause|hint): .*(?:network (?:connectivity )?(?:was|is) disabled|not found in the cache)",
-    re.MULTILINE,
+    re.MULTILINE | re.IGNORECASE,
 )
 
 
