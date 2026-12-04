@@ -134,7 +134,12 @@ def test_the_edge_runs_as_a_non_root_user() -> None:
     final = _stage(_text(_EDGE), "final")
     users = [line for line in final if line.startswith("USER ")]
     assert users == ["USER 101:101"], f"the final stage's USER is {users}"
-    assert final[-1] == "USER 101:101", "something runs after the USER switch in the final stage"
+    assert final[-3:] == [
+        "USER 101:101",
+        "STOPSIGNAL SIGQUIT",
+        'ENTRYPOINT ["/usr/local/bin/tap-nginx-entrypoint"]',
+    ], "the final stage must end: USER switch, then STOPSIGNAL and ENTRYPOINT, with no RUN after the switch"
+    assert not any(line.startswith("ENTRYPOINT") for stage in ("base",) for line in _stage(_text(_EDGE), stage))
 
 
 # --- the entrypoint ------------------------------------------------------------------------------
@@ -361,7 +366,8 @@ def _plan(tmp_path: Path, with_edge: bool) -> dict[str, Any]:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text("FROM scratch\n", encoding="utf-8")
     output = tmp_path / "github_output"
-    result = subprocess.run(  # nosec B603 B607  # noqa: S603, S607 — the committed step body IS the test
+    # nosemgrep — argv is bash running the committed workflow step body, which is what this test exercises
+    result = subprocess.run(  # nosec B603 B607  # noqa: S603, S607 — the committed step body IS the test  # nosemgrep
         ["bash", "-c", str(_step(_PUBLISH, "plan", "plan")["run"])],
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": str(output)},
         cwd=tmp_path,
@@ -412,7 +418,8 @@ def test_a_commit_from_before_the_edge_still_publishes_web_and_db(tmp_path: Path
 def test_the_plan_refuses_a_tree_without_the_web_dockerfile(tmp_path: Path) -> None:
     (tmp_path / "docker" / "postgres").mkdir(parents=True)
     (tmp_path / "docker" / "postgres" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-    result = subprocess.run(  # nosec B603 B607  # noqa: S603, S607
+    # nosemgrep — argv is bash running the committed workflow step body, which is what this test exercises
+    result = subprocess.run(  # nosec B603 B607  # noqa: S603, S607  # nosemgrep
         ["bash", "-c", str(_step(_PUBLISH, "plan", "plan")["run"])],
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": str(tmp_path / "out")},
         cwd=tmp_path,
@@ -444,7 +451,8 @@ def _candidate(tmp_path: Path, has_edge: bool) -> tuple[dict[str, str], str]:
         (bin_dir / name).write_text(source, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     calls, output = tmp_path / "calls", tmp_path / "github_output"
-    result = subprocess.run(  # nosec B603 B607  # noqa: S603, S607 — the committed step body IS the test
+    # nosemgrep — argv is bash running the committed workflow step body, which is what this test exercises
+    result = subprocess.run(  # nosec B603 B607  # noqa: S603, S607 — the committed step body IS the test  # nosemgrep
         ["bash", "-c", str(_step(_RELEASE, "candidate", "resolve")["run"])],
         env={
             "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",

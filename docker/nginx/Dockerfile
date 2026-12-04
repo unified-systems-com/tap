@@ -139,9 +139,6 @@ VOLUME /var/lib/tap-nginx/tls
 # 8443: TLS (the host publishes 443:8443). 8080: plain HTTP, which only redirects to HTTPS
 # (req-tap-aws-tls-edge-4); the Phase 1 deployment does not publish it.
 EXPOSE 8443 8080
-# SIGQUIT is nginx's graceful shutdown (finish in-flight requests); SIGTERM is its fast one.
-STOPSIGNAL SIGQUIT
-ENTRYPOINT ["/usr/local/bin/tap-nginx-entrypoint"]
 
 # ============================================================================
 # fips-0 — non-FIPS variant (explicit escape hatch, TAP_FIPS=0)
@@ -232,3 +229,8 @@ LABEL org.tap.fips="true"
 FROM fips-${TAP_FIPS}-${TAP_FIPS_ACTIVATION} AS final
 # Set here, last, because the FIPS stages above run fipsinstall and the activation as root.
 USER 101:101
+# STOPSIGNAL and ENTRYPOINT follow the USER switch in this same stage, so the stage that starts the
+# container also names its non-root user (Codacy/Semgrep missing-user-entrypoint reads per stage).
+# SIGQUIT is nginx's graceful shutdown (finish in-flight requests); SIGTERM is its fast one.
+STOPSIGNAL SIGQUIT
+ENTRYPOINT ["/usr/local/bin/tap-nginx-entrypoint"]
