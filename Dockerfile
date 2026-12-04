@@ -161,7 +161,8 @@ WORKDIR /app
 # `py3-pip-wheel` is pulled in by python-3.14-base and pinned here for a different reason: the
 # registry build cache keeps this layer while the line is unchanged, so a fixed Wolfi revision
 # never reached the image (v0.3.2 CVE gate: CVE-2026-114613 in 26.2.2-r0, fixed in -r1). The pin
-# changes the line and so busts the cache; bump it when the release CVE gate names it again.
+# changes the line and so busts the cache. Renovate tracks it with the names above (tap#1643);
+# TAP never runs pip, the package only arrives as python-3.14-base's dependency.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
     python-3.14=3.14.10_git20261125-r0 \
@@ -233,9 +234,8 @@ RUN python3 /seed_manifest.py generate /root/.cache/uv /root/uv-cache-seed.manif
 # SAME digest-pinned wolfi-base as every other stage (req-cicd-base-image-sourcing):
 # no second registry to pull from. This stage used to pull node:24-alpine
 # anonymously from public.ecr.aws, whose per-IP data cap failed CI builds when
-# many repos built at once. Package versions are pinned exactly; Renovate does
-# not watch apk pins, so bump them by hand alongside the wolfi-base digest
-# (`apk policy nodejs-24 npm` inside the new base lists what is available).
+# many repos built at once. Package versions are pinned exactly and Renovate
+# tracks both names (renovate.json5, the apk-pins group; tap#1643).
 # The output is the lockfile's bytes, not the toolchain's: `npm ci` verifies every
 # tarball against the lock's integrity hash, so a toolchain bump cannot change them.
 # ============================================================================

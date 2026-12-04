@@ -101,6 +101,13 @@
         "libpq-18",
         "krb5-libs",
         "libldap-2.7",
+        // Not part of the OpenSSL closure; watched so an exact pin cannot fall behind unseen
+        // (tap#1643). `py3-pip-wheel` is a hard dependency of python-3.14-base that TAP never
+        // runs, pinned after a CVE in it blocked a release. `nodejs-24` and `npm` are the
+        // js-vendor build stage's toolchain and do not reach the final image.
+        "py3-pip-wheel",
+        "nodejs-24",
+        "npm",
       ],
       registryUrls: ["https://packages.wolfi.dev/os?arch=x86_64"],
       groupName: "pinned apk packages (security-relevant, reviewed individually)",
