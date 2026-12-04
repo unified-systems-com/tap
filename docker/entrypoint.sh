@@ -100,14 +100,22 @@ tap_clear_if_other_image() {
       echo "==> uv cache and venv are not stamped for this image (stamp ${label}, this image ${image_id:0:12}); clearing both..." >&2
     fi
     # Contents only: both are volume mount points and cannot be removed themselves.
-    if [[ -d "$cache" ]]; then find "$cache" -mindepth 1 -delete; fi
-    if [[ -d "$venv" ]]; then find "$venv" -mindepth 1 -delete; fi
+    local cache_rc=0 venv_rc=0
+    if [[ -d "$cache" ]]; then find "$cache" -mindepth 1 -delete || cache_rc=$?; fi
+    if [[ -d "$venv" ]]; then find "$venv" -mindepth 1 -delete || venv_rc=$?; fi
     # A clear that left files behind must stop the boot (Issue# 1544 - tap). A non-empty cache
     # skips the image seed, so every later boot would quietly fetch from the network instead. Seen
-    # with files carrying an older container's SELinux label that this one may not delete.
-    local left=""
-    [[ -d "$cache" && -n "$(ls -A "$cache" 2>/dev/null)" ]] && left="uv cache (${cache})"
-    [[ -d "$venv" && -n "$(ls -A "$venv" 2>/dev/null)" ]] && left="${left:+${left} and }venv (${venv})"
+    # with files carrying an older container's SELinux label that this one may not delete. Exit
+    # codes decide, not output alone: a find that failed, or a directory ls cannot read (which
+    # lists as empty), counts as left behind.
+    local left="" listing
+    # Kept inside this function (no helper) so it stays one extractable unit for its tests.
+    if [[ "$cache_rc" -ne 0 ]] || { [[ -d "$cache" ]] && { ! listing="$(ls -A -- "$cache")" || [[ -n "$listing" ]]; }; }; then
+      left="uv cache (${cache})"
+    fi
+    if [[ "$venv_rc" -ne 0 ]] || { [[ -d "$venv" ]] && { ! listing="$(ls -A -- "$venv")" || [[ -n "$listing" ]]; }; }; then
+      left="${left:+${left} and }venv (${venv})"
+    fi
     if [[ -n "$left" ]]; then
       emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
       return 1
@@ -297,15 +305,21 @@ fi  # not a product image
 # the runtime env. Without this flag, members' deps stay in uv.lock but never
 # get installed.
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
-    echo "==> Syncing Python dependencies (uv sync --all-packages --inexact)..."
-    # --inexact: plugins are installed by pre-boot from the boot profile, never from uv.lock, so an
-    # exact sync deleted them on every boot and every restart reinstalled them (Issue# 1551 - tap).
-    # Pre-boot now removes the plugins the profile no longer declares itself. The cost: a core
-    # package dropped from uv.lock stays in the venv until the image changes, when the venv is reset.
-    # A failure that was name resolution says so (Issue# 1543 - tap), since the bare uv error reads as
-    # a packaging fault and a one-lookup network check passes.
+    echo "==> Syncing Python dependencies (uv sync --all-packages)..."
+    # Exact on purpose: every installed distribution not in uv.lock (a plugin the profile no longer
+    # declares, a removed plugin's dependencies, a hand install) is uninstalled here, ahead of the
+    # FIPS self-check and pre-boot below, so the .pth startup hooks it installed do not run there. That covers
+    # the files a distribution's install record lists; a file dropped into site-packages outside
+    # any distribution is not uv's to remove, and the venv is reset whenever the image changes.
+    # One gap remains: when uv's cached interpreter info is cold, uv itself starts the venv Python
+    # to query it before uninstalling anything, and site runs the .pth hooks then (Issue# 1573 - tap). An --inexact sync let them run at the FIPS check,
+    # ahead of pre-boot (Issue# 1551 - tap). The cost is that pre-boot reinstalls the declared
+    # plugins on every boot; it does that from the uv cache, with no network (see
+    # tap/preboot.py _build_isolation_args). A failure that was name resolution says so
+    # (Issue# 1543 - tap), since the bare uv error reads as a packaging fault and a one-lookup
+    # network check passes.
     _tap_sync_err="$(mktemp)"
-    if uv sync --all-packages --inexact 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
+    if uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
     cat "${_tap_sync_err}" >&2
     if [[ "${_tap_sync_rc}" -ne 0 ]]; then
         if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then

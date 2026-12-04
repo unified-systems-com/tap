@@ -523,9 +523,11 @@ def _uv_install_args(entry: dict[str, Any]) -> list[str]:
         spec = f"git+{source['url']}@{_git_install_ref(source)}"
         return [*_uv_pip_install(), spec]
     if stype == "editable":
-        return [*_uv_pip_install(), "--editable", str(REPO_ROOT / source["path"])]
+        src = REPO_ROOT / source["path"]
+        return [*_uv_pip_install(), *_build_isolation_args(src, entry["slug"]), "--editable", str(src)]
     if stype == "path":
-        return [*_uv_pip_install(), str(REPO_ROOT / source["path"])]
+        src = REPO_ROOT / source["path"]
+        return [*_uv_pip_install(), *_build_isolation_args(src, entry["slug"]), str(src)]
     if stype == "wheelhouse":
         # Offline / airgapped (req-tap-plugin-arch-sources-6): install by version from a
         # mounted directory of pre-built wheels. --no-index forbids PyPI so a missing
@@ -535,6 +537,118 @@ def _uv_install_args(entry: dict[str, Any]) -> list[str]:
         spec = f"{_wheelhouse_dist_name(find_links, entry['slug'], source['version'])}=={source['version']}"
         return [*_uv_pip_install(), "--no-index", "--find-links", str(find_links), spec]
     raise PrebootError(f"plugin '{entry['slug']}': unknown source type '{stype}'")
+
+
+# A PEP 508 distribution name, so the one handed to uv as an argument is a name and nothing else.
+_DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
+
+# The one build backend whose hook-time build requirements are known and locked (see
+# _build_isolation_args); any other keeps an isolated build.
+_VERIFIED_BACKEND = "hatchling.build"
+
+# What uv prints when --offline is the only reason an install failed: a registry package or a git
+# commit it has not cached. Any other failure (a build error, a bad requirement) is not retried.
+# Anchored to uv's own diagnostic lines (`error:`, `cause:`, `hint:`), so build output that
+# happens to contain the words cannot trigger the online retry.
+_CACHE_MISS = re.compile(
+    r"^\s*(?:error|cause|hint): .*(?:network (?:connectivity )?(?:was|is) disabled|not found in the cache)",
+    re.MULTILINE,
+)
+
+
+def _offline(args: list[str]) -> list[str]:
+    """``args`` (a ``uv pip install`` command) with ``--offline``, so uv reads only its cache."""
+    return [*args[:3], "--offline", *args[3:]]
+
+
+def _build_isolation_args(src_dir: Path, slug: str) -> list[str]:
+    """``--no-build-isolation-package <the plugin>`` when the venv can build it without the index.
+
+    The boot sync is exact, so pre-boot reinstalls every editable and path plugin on every boot
+    (Issue# 1551 - tap). In an isolated build uv resolves the build backend from the package
+    index each time, so a restart needed the network. Building in the venv instead uses the
+    backend the lock already put there (hatchling, hatch-vcs and editables, in the ``dev``
+    group), and the install needs no network. The flag names the plugin's own distribution, so
+    a source distribution among its dependencies still builds in isolation with its own backend.
+
+    Only the backend verified for this, ``hatchling.build`` (the org's plugin convention), opts
+    out: a backend can ask for more build requirements from its hooks than ``[build-system]
+    requires`` lists, and those are known here for hatchling alone (``editables``, locked). Any
+    other backend, an unmet or direct-URL requirement, extras, or a missing ``[project] name``
+    keeps isolation, and the log names why by package name only, never the raw requirement,
+    which could carry a URL with credentials in it.
+    """
+    import tomllib
+
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    def _isolated(why: str) -> list[str]:
+        # NOSONAR (S5145) — `_one_log_line` replaces every control character in both values.
+        logger.info(
+            "[b245] pre-boot: plugin '%s' builds in isolation (needs the package index): %s",
+            _one_log_line(slug),
+            _one_log_line(why),
+        )  # NOSONAR (S5145)
+        return []
+
+    try:
+        with open(src_dir / "pyproject.toml", "rb") as fh:
+            pyproject = tomllib.load(fh)
+    except OSError, tomllib.TOMLDecodeError:
+        pyproject = {}
+    build_system, project = pyproject.get("build-system"), pyproject.get("project")
+    build_system = build_system if isinstance(build_system, dict) else {}
+    requires, backend = build_system.get("requires"), build_system.get("build-backend")
+    name = project.get("name") if isinstance(project, dict) else None
+    if not isinstance(name, str) or not _DIST_NAME.match(name):
+        return _isolated("no usable [project] name")
+    if backend != _VERIFIED_BACKEND:
+        return _isolated("its build backend is not hatchling.build")
+    if _declares_hatch_build_extras(pyproject):
+        return _isolated("it declares hatch build hooks or target dependencies")
+    if not isinstance(requires, list) or not requires:
+        return _isolated("no build-system requires")
+    installed = {
+        canonicalize_name(d.metadata["Name"]): d.version
+        for d in importlib.metadata.distributions(path=_venv_site_packages())
+        if d.metadata["Name"]
+    }
+    unmet: list[str] = []
+    for raw in requires:
+        try:
+            req = Requirement(raw) if isinstance(raw, str) else None
+        except InvalidRequirement:
+            req = None
+        if req is None:
+            unmet.append("an unparsable requirement")
+            continue
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        version = installed.get(canonicalize_name(req.name))
+        if req.url or req.extras or version is None or not req.specifier.contains(version, prereleases=True):
+            unmet.append(canonicalize_name(req.name))
+    if unmet:
+        return _isolated("the venv does not satisfy " + ", ".join(unmet))
+    return ["--no-build-isolation-package", name]
+
+
+def _declares_hatch_build_extras(pyproject: dict[str, Any]) -> bool:
+    """True when ``[tool.hatch.build]`` declares hooks or target dependencies anywhere.
+
+    Either can make hatchling ask for build requirements beyond ``[build-system] requires``
+    at build time, which the venv check cannot see; such a plugin keeps an isolated build.
+    """
+    tool = pyproject.get("tool")
+    hatch = tool.get("hatch") if isinstance(tool, dict) else None
+    build = hatch.get("build") if isinstance(hatch, dict) else None
+    if not isinstance(build, dict):
+        return False
+    sections = [build]
+    targets = build.get("targets")
+    if isinstance(targets, dict):
+        sections += [t for t in targets.values() if isinstance(t, dict)]
+    return any(section.get("hooks") or section.get("dependencies") for section in sections)
 
 
 def _wheelhouse_dist_name(find_links: Path, slug: str, version: str) -> str:
@@ -670,46 +784,6 @@ def _dns_hint(stderr: str) -> str:
     )
 
 
-def _remove_undeclared_plugins(entries: list[dict[str, Any]]) -> None:
-    """Uninstall, and report, each package-mode plugin installed but not declared+enabled.
-
-    The boot sync is ``--inexact`` so installed plugins survive a restart and pre-boot's
-    satisfied check makes a reboot a no-op (Issue# 1551 - tap). The exact sync used to remove
-    them on every boot, which is also how a plugin dropped from the profile went away; that job
-    is now done here. Each one removed is a WARNING and a security ``InstanceFlaw`` naming the
-    slug and distribution (ruled 2026-12-03: uninstall and report, rather than fail the boot).
-    Anything that will not uninstall is left for :func:`_reconciliation_guard`, which still
-    fails the boot on undeclared code.
-    """
-    declared = {e["slug"] for e in entries}
-    for dist in importlib.metadata.distributions(path=_venv_site_packages()):
-        for ep in dist.entry_points:
-            if ep.group != TAP_PLUGINS_ENTRY_POINT_GROUP or ep.name in declared:
-                continue
-            name = dist.metadata["Name"]
-            result = _run_install(["uv", "pip", "uninstall", "--python", str(_VENV_DIR), name], None)
-            if result.returncode != 0:
-                logger.error(
-                    "[0c6d] pre-boot: undeclared plugin '%s' (%s) did not uninstall: %s",
-                    _one_log_line(ep.name),
-                    _one_log_line(name),
-                    _one_log_line(result.stderr.strip()),
-                )
-                continue
-            InstanceFlaw.report(
-                invariant_id="undeclared_plugin_removed",
-                tags=["security"],
-                handling=HANDLING_OBSERVE_CONTINUE,
-                message=(
-                    f"plugin '{ep.name}' ({name}) was installed but is not a declared, enabled `install` "
-                    f"entry in this profile; pre-boot uninstalled it so undeclared code does not load"
-                ),
-                logger=logger,
-                slug=ep.name,
-                distribution=name,
-            )
-
-
 def _run_install(args: list[str], cred: GitCredential | None) -> subprocess.CompletedProcess[str]:
     """Run one ``uv pip install``, feeding git credentials via ``GIT_ASKPASS`` when present.
 
@@ -827,7 +901,7 @@ def _check_git_pin(entry: dict[str, Any], cred: GitCredential | None, unreachabl
 def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
     """Install each enabled plugin, skipping any already satisfied (idempotent).
 
-    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/18dd260ef59b (surface) —
+    TAP-IMPLEMENTS: req-tap-plugin-arch-python-deps@c463e35937b9/b5ad0a63738b (surface) —
         plugin-local dependency ownership lands here: each plugin's own pyproject is
         installed profile-driven via the pre-boot install section, never by blanket
         workspace membership.
@@ -872,7 +946,23 @@ def _install_plugins(entries: list[dict[str, Any]], profile_id: str) -> None:
             _verify_wheelhouse_digest(entry)
         args = _uv_install_args(entry)
         logger.info("[a83c] pre-boot install: '%s' via %s", slug, " ".join(args))
-        result = _run_install(args, cred)
+        # A wheelhouse install is air-gapped by design: one attempt, --offline as well as
+        # --no-index, so not even a direct URL in a wheel's metadata can be fetched.
+        offline_first = entry.get("source", {}).get("type") != "wheelhouse"
+        result = _run_install(_offline(args), cred)
+        if offline_first and result.returncode != 0 and _CACHE_MISS.search(result.stderr):
+            # Cache-first, then the network: the exact boot sync removed this plugin and its own
+            # dependencies, and a reinstall that reads only the uv cache survives a restart with
+            # no working DNS (Issue# 1551 - tap). Only a cache miss (a first boot, a new
+            # dependency) takes the second, online attempt, whose error is then the one reported;
+            # any other offline failure is reported as it stands. The cost: offline, a dependency range resolves to the newest version the
+            # cache holds rather than the newest published, until the cache next misses.
+            # NOSONAR (S5145) — `_one_log_line` replaces every control character in the slug.
+            logger.info(
+                "[bfb6] pre-boot install: '%s' is not all in the uv cache; installing with the network",
+                _one_log_line(slug),
+            )  # NOSONAR (S5145)
+            result = _run_install(args, cred)
         if result.returncode != 0:
             logger.error("[b1f5] pre-boot install FAILED for '%s': %s", slug, result.stderr.strip())
             raise PrebootError(f"plugin '{slug}' install failed (exit {result.returncode}){_dns_hint(result.stderr)}")
@@ -1215,9 +1305,9 @@ def _reconciliation_guard(entries: list[dict[str, Any]], discovered: dict[str, s
     omission retrofits expensively).
 
     Build-baked plugins are invisible here (they carry no ``tap.plugins`` entry point), so
-    the check is scoped to package-mode plugins by construction. In the normal dev flow
-    :func:`_remove_undeclared_plugins` has already uninstalled every extra and reported it, so
-    extras are normally zero; a non-empty set means one would not uninstall, and the boot stops.
+    the check is scoped to package-mode plugins by construction. In the normal entrypoint
+    flow ``uv sync --all-packages`` prunes package-mode dists before pre-boot reinstalls the
+    enabled set, so extras are normally zero; a non-empty set means real venv/profile drift.
     """
     install_slugs = {e["slug"] for e in entries}
     extras = sorted(set(discovered) - install_slugs)
@@ -1439,7 +1529,6 @@ def run_preboot(profile_id: str) -> list[str]:
     entries = _install_plugin_specs(profile)
     manifest = _product_manifest(profile_id)
     if manifest is None:
-        _remove_undeclared_plugins(entries)
         _install_plugins(entries, profile_id)
     else:
         _check_product_plugins(entries, manifest)

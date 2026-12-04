@@ -172,6 +172,14 @@ dev = [
     # (scripts/gryphon-coverage-ratchet, req-gridkin-executor-branch-coverage)
     "coverage>=7.14.3",
     "pyyaml>=6,<7",
+    # Build backends for editable and path plugins (Issue# 1551 - tap). The boot sync is exact,
+    # so pre-boot reinstalls those plugins on every boot; with these in the venv it builds them
+    # with --no-build-isolation, from the uv cache, with no network. Locked here, they ride the
+    # image's wheel-cache seed too. hatchling + hatch-vcs is the org's plugin build backend
+    # (unified-systems-plugin-conventions); editables is what hatchling's editable build needs.
+    "hatchling>=1.27,<2",
+    "hatch-vcs>=0.4,<1",
+    "editables>=0.5,<1",
 ]
 
 # -----------------------------------------------------------------------------
