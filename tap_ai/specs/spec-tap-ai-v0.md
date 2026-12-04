@@ -439,7 +439,7 @@ These three criteria move to the MCP plugin's spec when it is written (Q6, 2026-
 
 **One disclosure set (2026-12-04).** What `/mcp` lists, what it will call, and the `known` names in an `unknown_tool` error are one set: the tools whose capability the caller holds after every narrowing, intersected with the install's configured tool list. `-1`'s earlier "filtered by its capabilities" alone is narrowed by `-5` and `-7`. The CLI's `known` list is unchanged (`req-tap-ai-registry-3`).
 
-**One JSON reply per POST (owner ruling 2026-12-04, D2).** The plugin speaks MCP protocol revision 2026-07-28 only, and answers each POST with one JSON reply; it opens no streamed response. That supersedes the *Streaming responses* bullet above, which left streaming to measurement.
+**One JSON reply per POST (owner ruling 2026-12-04, D2).** This note records an owner ruling about the MCP receiver until the MCP plugin's own spec, which owns the protocol revision choice (`req-tap-cares-receiver-mcp`), exists and carries it: for step 2 the plugin speaks MCP protocol revision 2026-07-28 only, and answers each POST with one JSON reply; it opens no streamed response. That supersedes the *Streaming responses* bullet above, which left streaming to measurement.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
