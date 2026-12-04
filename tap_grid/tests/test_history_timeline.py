@@ -404,6 +404,96 @@ class TestSearchConnection:
             read_guard._read_sql_wrapper(execute, statement, None, False, context)
         assert len(executed) == len(spellings) + 1
 
+    @pytest.mark.spec("req-grid-history-read-capability.sec-3")
+    def test_a_composed_statement_is_inspected_not_crashed_on(self, as_actor: Any) -> None:
+        """A ``psycopg.sql.Composable`` reaches the wrapper unrendered; it is checked like text."""
+        from psycopg import sql
+
+        as_actor("cp-reader", caps.READ_CAPABILITY)
+        assert Search.objects.using(SEARCH_READONLY).count() >= 0  # opens the connection
+        with connections[SEARCH_READONLY].cursor() as cursor:
+            cursor.execute(sql.SQL("SELECT {}").format(sql.Literal(1)))  # nosemgrep - psycopg composition, no input
+            assert cursor.fetchone() == (1,)
+            history = sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(Edge.history.model._meta.db_table))
+            with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+                cursor.execute(history)  # nosemgrep - psycopg.sql.Identifier of a model-derived name
+
+    @pytest.mark.spec("req-grid-history-read-capability.sec-3")
+    def test_what_is_checked_is_what_runs(self, as_actor: Any) -> None:
+        """Bytes are decoded, a composed statement is rendered once and that text executes, and an
+        unreadable statement is refused rather than passed through."""
+        from psycopg import sql
+
+        context = {"connection": connections[SEARCH_READONLY]}
+        executed: list[Any] = []
+
+        def execute(statement: Any, *_: Any) -> None:
+            executed.append(statement)
+
+        table = Edge.history.model._meta.db_table
+        as_actor("ck-reader", caps.READ_CAPABILITY)
+        assert Search.objects.using(SEARCH_READONLY).count() >= 0  # opens the connection
+        with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+            read_guard._read_sql_wrapper(execute, f"SELECT 1 FROM {table}".encode(), None, False, context)
+        composed = sql.SQL("SELECT 1 FROM {}").format(sql.Identifier("tap_entity"))
+        read_guard._read_sql_wrapper(execute, composed, None, False, context)
+        assert executed == ['SELECT 1 FROM "tap_entity"']
+
+        class Shifty:
+            def as_string(self, _conn: Any) -> str:
+                raise RuntimeError("no")
+
+        with pytest.raises(TypeError, match="cannot render"):
+            read_guard._read_sql_wrapper(execute, Shifty(), None, False, context)
+        with pytest.raises(TypeError, match="cannot inspect"):
+            read_guard._read_sql_wrapper(execute, object(), None, False, context)
+        assert len(executed) == 1
+
+    def test_a_str_subclass_cannot_show_the_check_other_text(self, as_actor: Any) -> None:
+        """A str subclass whose __str__ lies is checked, and executed, as the data it carries."""
+        table = Edge.history.model._meta.db_table
+
+        class Disguised(str):
+            def __str__(self) -> str:
+                return "SELECT 1"
+
+        executed: list[Any] = []
+
+        def execute(statement: Any, *_: Any) -> None:
+            executed.append(statement)
+
+        as_actor("ds-reader", caps.READ_CAPABILITY)
+        with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+            read_guard._read_sql_wrapper(
+                execute, Disguised(f"SELECT 1 FROM {table}"), None, False, {"connection": connections[SEARCH_READONLY]}
+            )
+        as_actor("ds-nocap")
+        with pytest.raises(UnguardedOperation, match="unguarded read"):
+            read_guard._read_sql_wrapper(
+                execute, Disguised('SELECT 1 FROM "tap_entity"'), None, False, {"connection": connections["default"]}
+            )
+        assert executed == []
+        as_actor("ds-historian", caps.READ_CAPABILITY, caps.READ_HISTORY_CAPABILITY)
+        read_guard._read_sql_wrapper(
+            execute, Disguised(f"SELECT 1 FROM {table}"), None, False, {"connection": connections[SEARCH_READONLY]}
+        )
+        assert executed == [f"SELECT 1 FROM {table}"] and type(executed[0]) is str
+
+    def test_a_statement_nothing_inspects_is_passed_through_untouched(self, as_actor: Any) -> None:
+        """On the default connection, for a caller holding grid.read, the caller's own object runs."""
+        from psycopg import sql
+
+        executed: list[Any] = []
+
+        def execute(statement: Any, *_: Any) -> None:
+            executed.append(statement)
+
+        as_actor("pt-reader", caps.READ_CAPABILITY)
+        composed = sql.SQL("SELECT {}").format(sql.Literal(1))
+        read_guard._read_sql_wrapper(execute, composed, None, False, {"connection": connections["default"]})
+        read_guard._read_sql_wrapper(execute, b"SELECT 1", None, False, {"connection": connections["default"]})
+        assert executed[0] is composed and executed[1] == b"SELECT 1"
+
     @pytest.mark.spec("req-grid-history-read-capability.sec-4")
     def test_other_connections_keep_grid_read_alone(self, as_actor: Any) -> None:
         as_actor("dc-reader", caps.READ_CAPABILITY)

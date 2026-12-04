@@ -264,7 +264,7 @@ PostGraphile precedent (the database GRANTs *are* the query surface).
 
 **Landed vs. deferred in v0 (honest scope).** The role, its model-layer-derived `SELECT` grants,
 the resource-GUC pinning, and the 42501 detection tie-in are **built** (`tap_grid/search_role.py`,
-provisioned at boot; sec-1/2/3/4/6 `Implemented`). The built role holds no history table; adding them is planned under `req-grid-history-read-capability.sec` and lands only with its check (item 8). Two design points are not yet realized:
+provisioned at boot; sec-1/2/3/4/6 `Implemented`). The role also holds the history tables of the granted models (`req-grid-history-read-capability.sec`), where `grid.read_history` is checked in code as detection, with the grant as the boundary. Two design points are not yet realized:
 (a) the grant set is derived from the **grid-table classification** (`GRID_TABLE_ROLE`, one
 declaration per model, derived through `tap_grid/grid_tables.py` — the shared single source of
 truth also consumed by the ORM read backstop; `req-grid-table-classification.sec` in
