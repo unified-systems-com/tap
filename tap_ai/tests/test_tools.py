@@ -222,7 +222,7 @@ class TestSchema:
         assert node["kind"] == "node"
         fields = {f["name"]: f for f in node["fields"]}
         assert fields["name"]["required"] is True and fields["description"]["required"] is False
-        assert node["natural_key"]["keyless"] is True and node["natural_key"]["reason"]
+        assert node["identity"]["keyless"] is True and node["identity"]["reason"]
         assert {"outbound_edge_types", "inbound_edge_types", "default_dimensions"} <= set(node)
 
     @pytest.mark.spec("req-tap-ai-schema-1")

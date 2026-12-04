@@ -101,7 +101,7 @@ Agent tools live in one transport-neutral registry in `tap_ai`. The phase 1 tool
 #### Implementation
 
 - **A tool declaration** carries: a dotted name (`grid.query`, `grid.search.run`); a description written for a model to read; an input JSON Schema and an output JSON Schema, every property described (`req-ai-machine-legible`); the capability the call requires; its class (`read` in phase 1); and the service-layer function it calls.
-- **Calls run in-process.** An adapter resolves the caller, binds it into `CallerContext`, validates the input against the tool's schema, calls the tool's function, and validates the output against its output schema before returning it. No adapter reaches a tool through HTTP or through another adapter.
+- **Calls run in-process.** An adapter resolves the caller, binds it into `CallerContext`, validates the input against the tool's schema, calls the tool's function, and validates the output against its output schema before returning it. No adapter reaches a tool through HTTP or through another adapter. An output that fails its schema is refused with a generic message and the failing schema path, never jsonschema's own message, which quotes the rejected value.
 - **Listing is filtered.** `list` returns only the tools whose required capability the caller holds after every narrowing (a token's scopes, `req-tap-auth-oauth-scopes`). A tool the caller cannot use is absent, not listed and then refused.
 - **Errors are typed.** A refused call returns the service layer's typed error (denial, not found, invalid input, bound exceeded, unsupported Search mode) with a stable code and, for a denial, the missing capability's name. A refusal that the caller can work around names the remedy.
 - **Others contribute later.** Phase 1 registers only `tap_ai`'s own tools. Another app or a plugin declaring tools into the registry is phase 2, under the plugin-capability mechanism.
@@ -211,7 +211,7 @@ Status: `Implemented`
 
 #### Implementation
 
-- **Without arguments** it lists entity and edge types with their descriptions and owning plugins. **With a type name** it returns that type's fields (name, JSON type, description, whether required), its natural key, its declared inbound and outbound edges, and its default dimensions.
+- **Without arguments** it lists entity and edge types with their descriptions and owning plugins. **With a type name** it returns that type's fields (name, JSON type, description, whether required), its natural key (as `identity`: the key fields, or keyless with the reason), its declared inbound and outbound edges, and its default dimensions.
 - **Source:** the grid registry (`req-grid-registry`) and each model's declared field schema. It reads the registry, never graph data.
 - **Capability:** `grid.discover`, which is less sensitive than `grid.read` and which the agent reader role holds (`req-tap-auth-oauth-agent-role`).
 
@@ -324,7 +324,7 @@ The CLI adapter is the first door. It runs inside the stack, needs no network cr
 - **Command:** `manage.py agent_tools list`, `manage.py agent_tools describe <tool>`, and `manage.py agent_tools call <tool> --input '<json>'` (or `--input-file`).
 - **Actor:** the caller names it with `--user-id` (authoritative) or `--email` (a lookup that fails loud on zero or several matches), the selector convention of `req-tap-auth-user-lookup`. There is no default actor and no flag that skips authorization.
 - **The trust boundary is the container.** The CLI does not authenticate its invoker: whoever can run `manage.py` inside the stack already holds the database credentials and `manage.py shell`, so naming any user, the superuser included, grants nothing that access did not already grant. The CLI makes that access named, schema-checked and logged; it is not a boundary against it, and it is never reachable from outside the container. It does not refuse superuser or admin actors (owner ruling 2026-12-02, Q120b): whoever is on the host already owns the system, so a refusal would limit internal callers without protecting anything. A formal security design comes when TAP starts making security guarantees, and the restrictions it brings apply where callers come from outside the perimeter, at `/mcp`.
-- **Output:** JSON on stdout, exactly the tool's output schema; errors as a JSON error object on stdout with a non-zero exit code; nothing else on stdout.
+- **Output:** JSON on stdout, exactly the tool's output schema; errors as a JSON error object on stdout with a non-zero exit code; nothing else on stdout. Stdout is the registry's one canonical encoding (compact, sorted keys, ASCII-only, no trailing newline), the same encoding the byte bound measures, so the bytes a caller receives are the bytes the bound admitted.
 - **Bounds:** the CLI runs under the read-only role's limits and the same per-call row and byte bounds the registry applies to every adapter, once those are set (`req-tap-ai-bounds`); until they are, it returns whole results under the role's existing statement limits. It never truncates and never pages.
 
 #### Acceptance Criteria
@@ -407,7 +407,7 @@ Every tool call writes one structured log record. Reads are frequent, so they ar
 
 #### Implementation
 
-- **The record:** the actor and, for a delegated call, the human it acts for and the OAuth client; the adapter; the tool; the input's size; a random per-call correlation id; the rows and bytes returned; the duration; the outcome and error code.
+- **The record:** the actor and, for a delegated call, the human it acts for and the OAuth client; the adapter; the tool (its registered name, or the fixed `<unknown>` when the caller named no registered tool, because an unregistered name is caller text); the input's size; a random per-call correlation id; the rows and bytes returned; the duration; the outcome and error code.
 - **Not the content, and no fingerprint of it.** The record holds sizes, never the query text's literals, any returned value, or an unkeyed hash of the input: Gryphon parameters can carry low-entropy values a plain hash would let anyone holding the log confirm by guessing. If repeated queries ever need counting, a keyed fingerprint is proposed then, with its key management. The record passes through the secret masker like every log record (`req-tap-auth-logging`).
 - **Machine-legible.** It uses the structured message object with a stable code, so usage can be counted by tool, actor and outcome.
 

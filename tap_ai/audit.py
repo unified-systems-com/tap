@@ -5,7 +5,7 @@ and identities, never content: no query literal, no returned value, and no hash 
 Gryphon parameters can hold low-entropy values an unkeyed hash would let anyone holding the log
 confirm by guessing (req-tap-ai-audit-2).
 
-TAP-IMPLEMENTS: req-tap-ai-audit@9cca0cd1e8a7/603081fa6b40 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-audit@e2902bdf6029/0ba9ac6e82e2 (enforcement) —
     the one writer of tool-call records: registry.call logs every call it sees, and
     log_refused_before_call logs a call an adapter refused before it, so each call writes exactly one.
 """
@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 # The stable message code every tool-call record carries (req-tap-logging-message-object), so usage
 # can be counted by tool, actor and outcome without parsing the text.
 MESSAGE_CODE = "tap_ai.tool_call"
+
+# The ``tool`` a record carries when the caller named no registered tool. An unregistered name is
+# caller text, so it is never recorded (``registry.logged_name``).
+UNKNOWN_TOOL = "<unknown>"
 
 
 @dataclass
@@ -72,7 +76,8 @@ def log_refused_before_call(
     ambiguous email, or input that is not JSON. That call was still made, so it still writes exactly
     one record (req-tap-ai-audit-1), shaped like the registry's own refusals.
 
-    ``started`` is the adapter's ``time.monotonic()`` at the start of the call.
+    ``started`` is the adapter's ``time.monotonic()`` at the start of the call. ``tool`` is the
+    registered name or :data:`UNKNOWN_TOOL`, never the caller's raw text (``registry.logged_name``).
     """
     log_call(
         CallRecord(

@@ -183,7 +183,7 @@ def describe_type(type_slug: str, *, caller_context: CallerContext | None = None
     return {
         **_summary(type_slug, "node", catalog, model_cls),
         "fields": fields,
-        "natural_key": _natural_key(model_cls),
+        "identity": _natural_key(model_cls),
         "outbound_edge_types": (
             sorted(node_constraints.outbound) if node_constraints and node_constraints.outbound else []
         ),

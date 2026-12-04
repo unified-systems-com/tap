@@ -16,7 +16,7 @@ The call path, in order:
 6. the result is validated against the tool's output schema (a violation is a server error);
 7. one log record is written, whatever happened (req-tap-ai-audit-1).
 
-TAP-IMPLEMENTS: req-tap-ai-registry@b04b2f8d16b8/1413bc1132d5 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@dc0d146e28fd/7cdbf3cee423 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -217,9 +217,29 @@ def _check_bounds(tool: Tool, result: ToolResult, output_bytes: int) -> None:
         )
 
 
-def _encode(output: Mapping[str, Any]) -> str:
-    """The canonical JSON both adapters emit; measured for the byte bound and the log."""
-    return json.dumps(output, default=str, separators=(",", ":"), sort_keys=True)
+def encode(payload: Any) -> str:
+    """The one canonical JSON encoding: what the byte bound and the log measure, and what adapters emit.
+
+    Compact, keys sorted, ASCII-only (``ensure_ascii``), so its length in characters is its length in
+    UTF-8 bytes. An adapter writes this string as the whole response, so the size the bound admitted
+    is the size the caller receives.
+    """
+    return json.dumps(payload, default=str, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+
+
+def encoded_size(payload: Any) -> int:
+    """The size in bytes of :func:`encode`'s output."""
+    return len(encode(payload).encode("utf-8"))
+
+
+def logged_name(name: Any) -> str:
+    """The tool name a call record carries: the registered name, or ``audit.UNKNOWN_TOOL`` for anything else.
+
+    An unregistered name is caller text, not an identifier; recording it would carry arbitrary content
+    (a newline that forges a log line, say) into a record that holds sizes and identities only.
+    """
+    tool = _REGISTRY.get(name) if isinstance(name, str) else None
+    return tool.name if tool is not None else audit.UNKNOWN_TOOL
 
 
 def call(
@@ -233,7 +253,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/0add4213ee91 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/80b8f07a17c1 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -252,12 +272,12 @@ def call(
     record = audit.CallRecord(
         correlation_id=uuid.uuid4().hex,
         adapter=adapter,
-        tool=name,
+        tool=logged_name(name),
         actor=getattr(user, "username", None),
         actor_id=getattr(user, "pk", None),
         delegator=delegator,
         client=client,
-        input_bytes=len(_encode(inputs)) if inputs is not None else 0,
+        input_bytes=encoded_size(inputs) if inputs is not None else 0,
         rows=None,
         output_bytes=None,
         duration_ms=0,
@@ -290,18 +310,23 @@ def call(
         finally:
             set_caller_context(previous)
 
-        encoded = _encode(result.output)
+        output_bytes = encoded_size(result.output)
         record.rows = result.rows
-        record.output_bytes = len(encoded)
-        _check_bounds(tool, result, len(encoded))
+        record.output_bytes = output_bytes
+        _check_bounds(tool, result, output_bytes)
         try:
             jsonschema.Draft202012Validator(tool.output_schema).validate(result.output)
         except jsonschema.ValidationError as exc:
+            # jsonschema's message quotes the rejected value, and the instance path can hold keys taken
+            # from the output, so neither is returned; the schema path is the declaration's own text.
+            # ``from None`` keeps the value out of any traceback an adapter renders.
+            schema_path = [str(part) for part in exc.absolute_schema_path]
             raise ToolError(
                 ErrorCode.OUTPUT_SCHEMA_VIOLATION,
-                f"{name} produced output its own schema rejects ({exc.message}); this is a server bug, "
-                "and no result is returned",
-            ) from exc
+                f"{tool.name} produced output its own schema rejects at {'/'.join(schema_path)}; this is a "
+                "server bug, and no result is returned",
+                schema_path=schema_path,
+            ) from None
         record.outcome = "ok"
         return result.output
     except ToolError as exc:

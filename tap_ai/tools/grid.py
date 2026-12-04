@@ -1,8 +1,8 @@
 """Grid tools: ``grid.query`` (req-tap-ai-query) and ``grid.schema.describe`` (req-tap-ai-schema).
 
-TAP-IMPLEMENTS: req-tap-ai-query@108f22869186/d6dec5d94188 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-query@108f22869186/21cd23265499 (surface) —
     grid.query's declaration and body: Gryphon on the read-only alias, whole rows, refusals passed through.
-TAP-IMPLEMENTS: req-tap-ai-schema@fdca4333b3f6/d6dec5d94188 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-schema@a34c24e0b86c/21cd23265499 (surface) —
     grid.schema.describe's declaration and body, under grid.discover, over the type-catalog service.
 """
 
@@ -139,7 +139,7 @@ SCHEMA = Tool(
             "type": {
                 "type": "object",
                 "description": (
-                    "The one type asked for. Node types carry fields, natural_key, outbound_edge_types, "
+                    "The one type asked for. Node types carry fields, identity, outbound_edge_types, "
                     "inbound_edge_types and default_dimensions; edge types carry allowed_sources, "
                     "allowed_targets and property_schema."
                 ),
@@ -163,9 +163,12 @@ SCHEMA = Tool(
                             },
                         },
                     },
-                    "natural_key": {
+                    "identity": {
                         "type": "object",
-                        "description": "How the type's identity is found again: its key fields, or keyless with the reason.",
+                        "description": (
+                            "The type's natural-key declaration (its NATURAL_KEY): how its identity is found "
+                            "again, as its key fields, or keyless with the reason."
+                        ),
                         "properties": {
                             "keyless": {
                                 "type": "boolean",

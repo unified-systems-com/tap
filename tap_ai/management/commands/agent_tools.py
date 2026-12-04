@@ -16,9 +16,11 @@ logged; it is not a boundary against it, and it does not refuse superuser or adm
 ruling 2026-12-02, Q120b). Restrictions belong where callers come from outside: ``/mcp``.
 
 Stdout carries exactly one JSON document: the tool output, the listing, or an error object
-``{"error": {"code": ..., "message": ...}}``. A failure exits non-zero (req-tap-ai-cli-3).
+``{"error": {"code": ..., "message": ...}}``, in the registry's canonical compact encoding
+(``registry.encode``) with no trailing newline, so it is byte for byte what the byte bound measured.
+A failure exits non-zero (req-tap-ai-cli-3).
 
-TAP-IMPLEMENTS: req-tap-ai-cli@cb7417f721bc/33915a6c3699 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-cli@f6fe96d6b2dd/ca1547bc33c5 (surface) —
     the CLI door: list, describe and call as an explicitly named actor, one JSON document on stdout.
 """
 
@@ -99,7 +101,7 @@ class Command(BaseCommand):
                 # every call writes exactly one record (req-tap-ai-audit-1).
                 audit.log_refused_before_call(
                     adapter=ADAPTER,
-                    tool=options["tool"],
+                    tool=registry.logged_name(options["tool"]),
                     error_code=exc.code,
                     started=started,
                     actor=getattr(user, "username", None),
@@ -153,6 +155,11 @@ class Command(BaseCommand):
                 text = Path(options["input_file"]).read_text(encoding="utf-8")
             except OSError as exc:
                 raise _Usage(ErrorCode.INVALID_INPUT.value, f"cannot read --input-file: {exc}") from exc
+            except UnicodeDecodeError as exc:
+                raise _Usage(
+                    ErrorCode.INVALID_INPUT.value,
+                    f"--input-file is not UTF-8 (invalid byte at offset {exc.start}); JSON input must be UTF-8",
+                ) from exc
         else:
             text = options.get("input") or "{}"
         try:
@@ -173,7 +180,12 @@ class Command(BaseCommand):
         return 0
 
     def _emit(self, payload: dict[str, Any]) -> None:
-        self.stdout.write(json.dumps(payload, default=str, indent=2, sort_keys=True))
+        """Write the payload in the registry's canonical encoding, and nothing else (no indent, no newline).
+
+        The byte bound measures ``registry.encode``, so stdout is exactly the size the bound admitted.
+        A person who wants it indented pipes it through ``jq`` or ``python -m json.tool``.
+        """
+        self.stdout.write(registry.encode(payload), ending="")
 
     def _fail(self, payload: dict[str, Any], code: int) -> NoReturn:
         self._emit(payload)

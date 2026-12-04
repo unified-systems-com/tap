@@ -109,6 +109,69 @@ class TestCli:
         _run("list")
         assert not [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
 
+    @pytest.mark.spec("req-tap-ai-audit-1")
+    def test_non_utf8_input_file_is_invalid_input(
+        self, admin_id: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A non-UTF-8 --input-file is one JSON invalid_input error, exit 2, and exactly one record."""
+        import logging
+
+        from tap_ai import audit
+
+        path = tmp_path / "latin1.json"
+        path.write_bytes(b'{"query": "caf\xe9"}')
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        code, err = _run("--user-id", admin_id, "call", "grid.query", "--input-file", str(path))
+        assert code == 2 and err["error"]["code"] == "invalid_input"
+        records = [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
+        assert len(records) == 1
+        assert records[0].message_data["error_code"] == "invalid_input"  # type: ignore[attr-defined]
+
+    @pytest.mark.spec("req-tap-ai-audit-2")
+    def test_unknown_tool_name_refused_before_the_registry_is_not_logged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The CLI's early-refusal record carries ``<unknown>`` for an unregistered name, never the raw text."""
+        import logging
+
+        from tap_ai import audit
+
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        code, err = _run("call", "no.such\nINFO forged-line MARKER-5d2e", "--input", "{}")
+        assert code == 2 and err["error"]["code"] == "missing_actor"
+        (record,) = [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
+        assert record.message_data["tool"] == audit.UNKNOWN_TOOL  # type: ignore[attr-defined]
+        assert "MARKER-5d2e" not in record.getMessage() + json.dumps(record.message_data)  # type: ignore[attr-defined]
+
+    @pytest.mark.spec("req-tap-ai-bounds-3")
+    @pytest.mark.spec("req-tap-ai-cli-3")
+    def test_stdout_is_exactly_what_the_byte_bound_measured(self, admin_id: str, settings: Any) -> None:
+        """The CLI writes the registry's canonical encoding, so a bound equal to a response's size admits it
+        and stdout is exactly that many bytes; one byte less refuses it."""
+        admin = CallerContext(user=get_user_model().objects.get(pk=admin_id))
+        size = len(registry.encode(registry.call("grid.query", QUERY, caller=admin, adapter="test")).encode("utf-8"))
+        settings.TAP_AI_BOUNDS = {"bytes_per_response": size}
+        out = io.StringIO()
+        call_command(
+            "agent_tools", "--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY), stdout=out
+        )
+        assert len(out.getvalue().encode("utf-8")) == size
+        settings.TAP_AI_BOUNDS = {"bytes_per_response": size - 1}
+        code, err = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
+        assert code == 1 and err["error"]["code"] == "result_too_large" and err["error"]["produced"] == size
+
+    def test_inactive_user_lists_and_describes_nothing(self, admin_id: str) -> None:
+        """An inactive user's listing is empty and describe refuses, because ``policy.can`` denies it;
+        a call is refused as ``inactive_actor``."""
+        get_user_model().objects.filter(pk=admin_id).update(is_active=False)
+        code, listed = _run("--user-id", admin_id, "list")
+        assert code == 0 and listed["tools"] == []
+        code, err = _run("--user-id", admin_id, "describe", "grid.query")
+        assert code == 1 and err["error"]["code"] == "capability_denied"
+        assert "input_schema" not in err["error"]
+        code, err = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
+        assert code == 1 and err["error"]["code"] == "inactive_actor"
+
     @pytest.mark.spec("req-tap-ai-cli-2")
     @pytest.mark.spec("req-tap-ai-caller-1")
     def test_no_actor_refused(self) -> None:

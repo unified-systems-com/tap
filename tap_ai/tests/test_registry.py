@@ -185,11 +185,20 @@ class TestCallPath:
 
     @pytest.mark.spec("req-tap-ai-registry-2")
     def test_output_schema_violation_is_a_server_error(self, detached: None, admin: CallerContext) -> None:
-        """req-tap-ai-registry-2 (output half): a malformed result is never returned."""
-        registry.register(_echo_tool(fn=lambda i: ToolResult(output={"echo": 1, "items": []})))
+        """req-tap-ai-registry-2 (output half): a malformed result is never returned, not even inside the error.
+
+        jsonschema's own message quotes the rejected value, so the error carries a generic message
+        and the schema path only.
+        """
+        marker = "MARKER-7f3c-rejected-value"
+        registry.register(_echo_tool(fn=lambda i: ToolResult(output={"echo": [marker], "items": []})))
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
+        rendered = json.dumps(info.value.as_dict())
+        assert marker not in rendered
+        assert info.value.details["schema_path"] == ["properties", "echo", "type"]
+        assert info.value.__cause__ is None and info.value.__suppress_context__
 
     def test_caller_bound_for_the_call_and_restored(self, detached: None, admin: CallerContext) -> None:
         seen: list[Any] = []
@@ -208,6 +217,19 @@ class TestCallPath:
         with pytest.raises(ToolError) as info:
             registry.call("no.such.tool", {}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.UNKNOWN_TOOL
+
+    @pytest.mark.spec("req-tap-ai-registry-3")
+    def test_inactive_actor_lists_nothing_and_is_refused(self, detached: None, admin: CallerContext) -> None:
+        """An inactive user sees no tool (``policy.can`` denies it) and a call is refused as ``inactive_actor``."""
+        registry.register(_echo_tool())
+        user = admin.user
+        user.is_active = False  # type: ignore[union-attr]
+        user.save(update_fields=["is_active"])  # type: ignore[union-attr]
+        inactive = CallerContext(user=user)
+        assert registry.list_tools(inactive) == []
+        with pytest.raises(ToolError) as info:
+            registry.call("test.echo", {"text": "x"}, caller=inactive, adapter="cli")
+        assert info.value.code is ErrorCode.INACTIVE_ACTOR
 
 
 # --- bounds --------------------------------------------------------------------------------------
@@ -291,6 +313,22 @@ class TestCallLog:
         assert (denied["outcome"], denied["error_code"]) == ("error", "capability_denied")
 
     @pytest.mark.spec("req-tap-ai-audit-2")
+    def test_unknown_tool_name_is_not_logged(
+        self, detached: None, admin: CallerContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An unregistered name is caller text: the record carries the ``<unknown>`` sentinel, so neither
+        the text nor a forged log line (a newline in the name) reaches the log."""
+        name = "no.such\nINFO forged-line MARKER-91ab"
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        with pytest.raises(ToolError) as info:
+            registry.call(name, {}, caller=admin, adapter="cli")
+        assert info.value.code is ErrorCode.UNKNOWN_TOOL
+        (record,) = _records(caplog)
+        assert record.message_data["tool"] == audit.UNKNOWN_TOOL == "<unknown>"  # type: ignore[attr-defined]
+        rendered = record.getMessage() + json.dumps(record.message_data)  # type: ignore[attr-defined]
+        assert "MARKER-91ab" not in rendered and "\n" not in record.getMessage()
+
+    @pytest.mark.spec("req-tap-ai-audit-2")
     def test_no_content_and_no_hash_of_it(
         self, detached: None, admin: CallerContext, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -301,6 +339,7 @@ class TestCallLog:
         registry.call("test.echo", {"text": secret}, caller=admin, adapter="cli")
         (record,) = _records(caplog)
         rendered = record.getMessage() + json.dumps(record.message_data)  # type: ignore[attr-defined]
+        assert record.message_data["tool"] == "test.echo"  # type: ignore[attr-defined]
         for needle in (
             secret,
             hashlib.sha256(secret.encode()).hexdigest(),

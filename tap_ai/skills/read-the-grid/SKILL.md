@@ -1,7 +1,7 @@
 ---
 name: read-the-grid
 description: Read a running TAP grid through the supported agent tools — `manage.py agent_tools` inside the stack — instead of `manage.py shell` scripts, raw SQL or `acting_as` to the superuser. Use whenever you need to know what a live grid holds — a query, a stored Search, the schema, how a collector or emitter run went, the loaded plugins — while building or debugging in a session. NOT for database administration (locks, plans, test databases), which stays a developer's job, and NOT for writes (phase 1 is read only).
-allowed-tools: Read Bash(scripts/dc *)
+allowed-tools: Read Bash(scripts/dc exec -T web uv run --no-sync python manage.py agent_tools *)
 ---
 
 # Read the grid through the agent tools
@@ -9,8 +9,19 @@ allowed-tools: Read Bash(scripts/dc *)
 > **Skill source-of-truth.** Canonical location: `tap_ai/skills/read-the-grid/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_ai/specs/spec-tap-ai-v0.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 The agent tools are the supported way to read a live grid. They run as a named user, through the
-same service layer and capability checks as the UI, on the read-only database role, and every call
-is logged. They replace the one-off `manage.py shell` scripts sessions used to write.
+same service layer and capability checks as the UI, and every call is logged. They replace the
+one-off `manage.py shell` scripts sessions used to write.
+
+**What "read" does and does not promise.** `grid.query` runs on the read-only database role, so the
+database refuses a write. `grid.search.run` runs every Search mode, and a `module` Search runs plugin
+code that can still write through the default connection (tap#1454): the tool's `read` class says
+what it is for, not what the database enforces. No row, byte, rate or time bound is set for the CLI
+(the owner has not set `TAP_AI_BOUNDS`), and `grid.search.run` runs a Search unpaginated, so a large
+answer comes back whole. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
+
+The `allowed-tools` line above admits only this skill's `manage.py agent_tools` command. It is a
+convenience allowlist, not a sandbox: Django's own `--settings` and `--pythonpath` options load other
+code, so do not pass them.
 
 ## Best practices for TAP
 
