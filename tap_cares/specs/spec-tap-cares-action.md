@@ -260,7 +260,7 @@ Status: `Proposed`
 
 The task body runs as the `tap_cares.action` program actor, whoever triggered the run, on the job's lifecycle batch. In order:
 
-0. **Claim.** Under the job's row lock, exit if the job is no longer `running` or `task_started_at` is already set, and close the job `cancelled` if it carries a cancel request (`req-tap-cares-cancel-queued` in `spec-tap-cares-run-cancel.md`); otherwise write `task_started_at` and `deadline_at`. The queue can hand one task to a second worker, and admission's idempotency key does not cover that: this claim is what makes one job execute once.
+0. **Claim.** Under the job's row lock, exit if the job is no longer `running` or `task_started_at` is already set; if neither, and the job carries a cancel request, close it `cancelled` and exit (`req-tap-cares-cancel-queued` in `spec-tap-cares-run-cancel.md`); otherwise write `task_started_at` and `deadline_at`. The queue can hand one task to a second worker, and admission's idempotency key does not cover that: this claim is what makes one job execute once.
 1. **Snapshot.** Read the configuration under its row lock, migrate it if its schema version is behind, validate it, and record the revision and the code identity on the job (`req-tap-cares-runconfig-delivery`). Release the lock before any plugin code.
 2. **Readiness.** If the configuration, its envelope or the action class does not resolve or validate, close `failed` with `conclusion_reason = misconfigured`. No plugin code has run.
 3. **Self-test.** If the action supplies a self-test, call it. If it reports the action not runnable, close `failed` with `not_ready`. A `self_test_only` run ends here, `complete`.
