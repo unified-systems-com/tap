@@ -274,7 +274,7 @@ def _history_tables_in(sql: str) -> list[str]:
 def enforce_search_history_read(sql: str) -> None:
     """Refuse a history-table read on the search connection unless the caller holds ``grid.read_history``.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@e5ef81d2f38a/dda406882d87 (enforcement) — the check that binds
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@e5ef81d2f38a/1c025d1a2665 (enforcement) — the check that binds
         the capability where Searches run, with no bypass and no context-less exemption.
 
     Called by the statement wrapper for every statement on ``search_readonly``. The bypass
@@ -282,13 +282,16 @@ def enforce_search_history_read(sql: str) -> None:
     it uses the backstop's existing failure: the ``unguarded_operation`` security Flaw and
     ``UnguardedOperation``, naming the table and the missing capability.
     """
+    # The table scan comes first: a statement naming no history table (every Gryphon query
+    # today) costs no capability lookup and issues no extra SQL.
+    tables = _history_tables_in(sql)
+    if not tables:
+        return
+
     from tap_grid.caller_context import get_caller_context
 
     ctx = get_caller_context()
     if ctx is not None and _actor_may_read_history(ctx):
-        return
-    tables = _history_tables_in(sql)
-    if not tables:
         return
 
     from tap_auth.capabilities import READ_HISTORY_CAPABILITY
