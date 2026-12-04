@@ -22,6 +22,7 @@ The Playwright MCP server is stateless per call and remains shared across sessio
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
 | req-dev-multisession-compose-parameterized | [Parameterized Compose Stack](#parameterized-compose-stack) | Implemented | Phase 1 |
+| req-dev-multisession-volumes-one-image | [The Cache And Venv Belong To One Image](#the-cache-and-venv-belong-to-one-image) | Implemented | The entrypoint's stamp check, clear, seed and build temp directory (Issue# 1638 - tap) |
 | req-dev-multisession-bind-loopback | [Published Ports Bind Loopback By Default](#published-ports-bind-loopback-by-default) | Proposed | A stack listens on 127.0.0.1 unless a per-stack setting says otherwise (tap#1158) |
 | req-dev-multisession-env-cascade | [Env File Cascade](#env-file-cascade) | Implemented | Phase 1 |
 | req-dev-multisession-port-registry | [Per-Machine Session Registry](#per-machine-session-registry) | Implemented | Phase 1 |
@@ -82,6 +83,31 @@ If we add Redis, mailcatcher, or other host-exposed services, follow the same pa
 | req-dev-multisession-compose-parameterized-5 | Dependency sync at entrypoint | Proposed | `uv sync` runs from `docker/entrypoint.sh`, not the Dockerfile, so the install lands in the container venv and uv cache named volumes rather than in image layers. | |
 | req-dev-multisession-compose-parameterized-6 | Container venv is a named volume | Proposed | The web service mounts `venv:/app/.venv` so container-side `uv sync` never writes the host worktree's `.venv` directory. | Prevents host/container virtualenv path and binary-wheel collisions. |
 | req-dev-multisession-compose-parameterized-7 | Host Python uses a separate env | Proposed | Documentation and scripts treat `/app/.venv` as container-owned; any host-side Python workflow uses a distinct env path such as `.venv-host`. | Avoids two OSes mutating one virtualenv. |
+
+### The Cache And Venv Belong To One Image
+
+RID: `req-dev-multisession-volumes-one-image`
+
+Status: `Implemented`
+
+The uv cache and the venv are named volumes (`req-dev-multisession-compose-parameterized-4` and `-6`), so they outlive the image that filled them. They hold packages compiled against that image's system libraries, and `uv sync` keeps an installed version it already has. After the base image moved to OpenSSL 4.0, a stack served a `cryptography` built for 3.6 beside a CPython built for 4.0, and the FIPS self-check failed (Issue# 933 - tap). So `docker/entrypoint.sh` treats both volumes as belonging to one image, and checks that at every start of a development stack. A product image mounts neither volume and runs none of this (`req-tap-bake-immutable-env`).
+
+1. **The stamp.** The image's identity is the sha256 of its wheel-seed manifest, which lists every compiled wheel's bytes. The seed step writes it to `.tap-image-id` in the cache. The stamp lives in a volume, so it is untrusted input: only a regular file holding one sha256 digest counts, a link is not followed, and a stamp is logged as a 12-character prefix or not at all.
+2. **The clear.** When the stamp is not this image's, both volumes are emptied, the venv included, since a venv can outlive a cache. A cache with content and no stamp counts as another image's. An image with no manifest has no identity to compare, and nothing is cleared.
+3. **A clear that leaves anything behind stops the start.** The seed is copied only into an empty cache, so a half-cleared cache would skip it and every later start would fetch from the network without saying so (Issue# 1544 - tap). The start aborts with `TAP-ABORT: cache-clear`, names the volumes to remove from the host, and first lists what was left: each entry's mode, owner and SELinux label, beside the process's own. Names and labels come from the volume, so they are printed escaped. The listing runs the image's own Python, isolated, and never the venv's.
+4. **The seed.** An empty cache is filled from the image's wheel seed after the seed is verified against its manifest, and then stamped. A seed that does not match its manifest aborts the start. A seed with no manifest is not copied.
+5. **Builds use a temp directory inside the cache volume.** A build backend may write its wheel in the temp directory and move it into the cache; hatchling does. From `/tmp` that move crosses filesystems and becomes a copy that keeps extended attributes, so on an SELinux host the wheel arrives carrying the label of the container's own root filesystem, a later container may not delete it, and rule 3 then stops every start (Issue# 1626 - tap; confirmed on macOS Podman, 2026-12-04). So every `uv` call up to and including pre-boot runs with `TMPDIR` set to a directory inside the cache volume: the sync, the secret-source install, the FIPS check and pre-boot's plugin installs. The directory is made new at each start with `mktemp -d`, so it is never a path another container left there, and earlier starts' directories are removed first. If it cannot be made, the start aborts with `TAP-ABORT: build-tmp`. The `uv` calls after pre-boot do not use it: the environment is final by then, and some of them start long-running processes whose temp files do not belong in the cache.
+6. **One container per cache.** The clear and the removal of earlier build directories assume no other container is using the volume. `docker-compose.yml` mounts `uv_cache` in the web service only. A second service that mounts it needs a lock around both first.
+
+Not covered: a wheel built by hand in a running container (`scripts/dc exec web uv pip install -e …`) still goes through `/tmp`. A volume that already holds a wheel with a foreign label needs one `volume rm` from the host.
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-dev-multisession-volumes-one-image-1 | Another Image's Volumes Are Emptied | Implemented | With a stamp that is not this image's, or content and no stamp, the cache and the venv are both emptied, the venv also when the cache is already empty. With this image's stamp both are kept. With no manifest in the image nothing is cleared. | Rules 1–2. Issue# 933 - tap. |
+| req-dev-multisession-volumes-one-image-2 | The Stamp Is Untrusted | Implemented | A stamp that is not one sha256 digest, or is a link, counts as no stamp, and its content never reaches the log. A valid foreign stamp is logged as a 12-character prefix only. | Rule 1. |
+| req-dev-multisession-volumes-one-image-3 | A Failed Clear Stops The Start And Says What Was Left | Implemented | When the clear leaves an entry behind, the function fails with `TAP-ABORT: cache-clear` as its last line, after one escaped line per leftover giving mode, owner and label, and a line giving the process's uid and label. Only a volume that was not emptied is listed. A leftover whose name holds a newline stays on one line. | Rule 3. Issue# 1544 - tap, Issue# 1626 - tap. |
+| req-dev-multisession-volumes-one-image-4 | Builds Stay On The Cache's Filesystem | Implemented | The build temp directory is a new directory inside the cache, on the cache's filesystem, with mode 0700. An earlier start's directory is removed, and a link left under that name is removed as a link with its target untouched. A cache that cannot hold the directory fails the function. | Rule 5. Issue# 1626 - tap. |
+| req-dev-multisession-volumes-one-image-5 | Every Install Before Serving Uses It | Implemented | In `docker/entrypoint.sh` the sync, the secret-source install, the FIPS check and pre-boot run with `TMPDIR` set to the build temp directory, the directory is made after the seed is copied, and no `uv` call after pre-boot uses it. | Rule 5. |
 
 ### Published Ports Bind Loopback By Default
 

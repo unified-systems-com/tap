@@ -75,6 +75,7 @@ def _image_id(manifest: Path) -> str:
     return subprocess.run(["sha256sum", str(manifest)], capture_output=True, text=True, check=True).stdout.split()[0]
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-1")
 def test_a_cache_from_another_image_is_emptied_with_the_venv(tmp_path: Path) -> None:
     """tap#933's exact shape: the stamp names a different image, so both volumes are cleared."""
     manifest = _setup(tmp_path, stamp="0" * 64)
@@ -86,6 +87,7 @@ def test_a_cache_from_another_image_is_emptied_with_the_venv(tmp_path: Path) -> 
     assert (tmp_path / "cache").is_dir() and (tmp_path / "venv").is_dir()  # mount points survive
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-1")
 def test_an_unstamped_nonempty_cache_is_treated_as_another_image(tmp_path: Path) -> None:
     """Every cache filled before this check existed has no stamp; it must not be trusted."""
     manifest = _setup(tmp_path, stamp=None)
@@ -95,6 +97,7 @@ def test_an_unstamped_nonempty_cache_is_treated_as_another_image(tmp_path: Path)
     assert list((tmp_path / "venv").iterdir()) == []
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-1")
 def test_a_cache_stamped_by_this_image_is_kept(tmp_path: Path) -> None:
     """The other branch: a matching stamp must leave both volumes untouched."""
     manifest = _setup(tmp_path, stamp=None)
@@ -106,6 +109,7 @@ def test_a_cache_stamped_by_this_image_is_kept(tmp_path: Path) -> None:
     assert (tmp_path / "venv" / "lib" / "cryptography.so").exists()
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-1")
 def test_a_stale_venv_is_cleared_even_when_the_cache_is_empty(tmp_path: Path) -> None:
     """A venv volume can outlive its cache volume; with nothing stamped, its packages are unvouched."""
     manifest = _setup(tmp_path, stamp=None, cached=False)
@@ -115,6 +119,7 @@ def test_a_stale_venv_is_cleared_even_when_the_cache_is_empty(tmp_path: Path) ->
     assert (tmp_path / "cache").is_dir()
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-1")
 def test_an_image_without_a_manifest_wipes_nothing(tmp_path: Path) -> None:
     """A legacy image has no identity to compare against, so it must not guess."""
     _setup(tmp_path, stamp="0" * 64)
@@ -125,6 +130,7 @@ def test_an_image_without_a_manifest_wipes_nothing(tmp_path: Path) -> None:
     assert (tmp_path / "venv" / "lib" / "cryptography.so").exists()
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-2")
 def test_a_stamp_that_is_not_a_digest_clears_and_is_never_logged(tmp_path: Path) -> None:
     """The stamp sits in a volume: arbitrary text in it counts as no stamp and never reaches the log."""
     manifest = _setup(tmp_path, stamp="sensitive-test-value\x1b[31m")
@@ -134,6 +140,7 @@ def test_a_stamp_that_is_not_a_digest_clears_and_is_never_logged(tmp_path: Path)
     assert list((tmp_path / "venv").iterdir()) == []
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-2")
 def test_a_symlinked_stamp_is_not_followed(tmp_path: Path) -> None:
     """A symlink pointing at a real digest elsewhere is still no stamp; the volumes are cleared."""
     manifest = _setup(tmp_path, stamp=None)
@@ -146,6 +153,7 @@ def test_a_symlinked_stamp_is_not_followed(tmp_path: Path) -> None:
     assert list((tmp_path / "venv").iterdir()) == []
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-2")
 def test_a_valid_foreign_stamp_is_logged_as_a_short_prefix_only(tmp_path: Path) -> None:
     """Even a well-formed digest from another image is logged as 12 characters, not in full."""
     manifest = _setup(tmp_path, stamp="a" * 64)
@@ -171,6 +179,7 @@ def _build_tmp(tmp: Path, cache: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-4")
 def test_the_build_temp_directory_is_inside_the_cache_volume(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     cache.mkdir()
@@ -186,6 +195,7 @@ def test_the_build_temp_directory_is_inside_the_cache_volume(tmp_path: Path) -> 
     assert made.stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-4")
 def test_an_earlier_starts_build_temp_directory_is_removed(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     leftover = cache / ".tap-build-tmp.aaaaaa" / "tmpabc.whl"
@@ -199,6 +209,7 @@ def test_an_earlier_starts_build_temp_directory_is_removed(tmp_path: Path) -> No
     assert [p.name for p in cache.iterdir()] == [Path(result.stdout.strip()).name]
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-4")
 def test_a_link_left_in_the_volume_is_never_the_build_temp_directory(tmp_path: Path) -> None:
     """A link under the directory's name is removed as a link; its target is not touched or used."""
     cache = tmp_path / "cache"
@@ -217,6 +228,7 @@ def test_a_link_left_in_the_volume_is_never_the_build_temp_directory(tmp_path: P
     assert (elsewhere / "keep").read_text(encoding="utf-8") == "not ours"
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-4")
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
 def test_a_cache_that_cannot_hold_the_directory_fails(tmp_path: Path) -> None:
     not_a_directory = tmp_path / "file"
@@ -234,6 +246,7 @@ def test_a_cache_that_cannot_hold_the_directory_fails(tmp_path: Path) -> None:
         assert result.stdout == ""
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-5")
 def test_every_boot_install_builds_in_the_cache_volume() -> None:
     """Each uv call up to and including pre-boot runs with the build temp directory."""
     text = ENTRYPOINT.read_text(encoding="utf-8")
@@ -251,6 +264,7 @@ def test_every_boot_install_builds_in_the_cache_volume() -> None:
     assert text.index("cp -r /opt/uv-cache-seed/.") < text.index('_tap_build_tmp="$(tap_build_tmp')
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
 def test_a_clear_that_leaves_a_file_says_what_was_left_and_who_is_asking(tmp_path: Path) -> None:
     manifest = _setup(tmp_path, stamp="a" * 64)
