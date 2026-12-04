@@ -54,6 +54,7 @@ def test_relocated_tree_still_verifies(seed_tree: Path, tmp_path: Path) -> None:
     assert seed_manifest.verify(relocated, manifest)["failures"] == []
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-6")
 def test_hash_mismatch_detected(seed_tree: Path, tmp_path: Path) -> None:
     manifest = _manifest_for(seed_tree, tmp_path)
     (seed_tree / "archive-v0" / "ab" / "wheel.whl").write_bytes(b"tampered")
@@ -61,6 +62,7 @@ def test_hash_mismatch_detected(seed_tree: Path, tmp_path: Path) -> None:
     assert any("HASH MISMATCH" in f and "wheel.whl" in f for f in failures)
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-6")
 def test_missing_file_detected(seed_tree: Path, tmp_path: Path) -> None:
     manifest = _manifest_for(seed_tree, tmp_path)
     (seed_tree / "empty.marker").unlink()
@@ -68,6 +70,7 @@ def test_missing_file_detected(seed_tree: Path, tmp_path: Path) -> None:
     assert any("MISSING" in f and "empty.marker" in f for f in failures)
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-6")
 def test_extra_unmanifested_file_detected(seed_tree: Path, tmp_path: Path) -> None:
     """A padded seed must not pass as 'mostly fine' — extra files fail too."""
     manifest = _manifest_for(seed_tree, tmp_path)
@@ -76,6 +79,7 @@ def test_extra_unmanifested_file_detected(seed_tree: Path, tmp_path: Path) -> No
     assert any("EXTRA" in f and "smuggled.whl" in f for f in failures)
 
 
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-6")
 def test_absent_manifest_is_invalid_not_stale(seed_tree: Path, tmp_path: Path) -> None:
     failures = seed_manifest.verify(seed_tree, tmp_path / "nope.json")["failures"]
     assert failures and "manifest missing" in failures[0]
