@@ -516,3 +516,29 @@ def test_a_git_too_old_for_the_hardening_is_refused_before_any_fetch(tmp_path: P
     with pytest.raises(BootPointerError, match="needs git 2.31 or newer"):
         boot_pointer.standalone_fetch("https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o")
     assert calls == [["version"]], "nothing past the version check runs"
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+@pytest.mark.parametrize("mode", ["pointer", "standalone"])
+def test_the_git_version_probe_never_sees_the_credential(tmp_path: Path, monkeypatch, mode: str) -> None:
+    """Issue# 1576 - tap, PR 1616 review: the probe runs before the askpass overlay exists."""
+    seen: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_git(args: list[str], env: dict[str, str]) -> Any:
+        seen.append((args, env))
+        raise BootPointerError("stop after the first git call")
+
+    root = _write_envelope(tmp_path, "src")  # a github.com token
+    monkeypatch.setattr(boot_pointer, "_git", fake_git)
+    with pytest.raises(BootPointerError, match="stop after"):
+        if mode == "pointer":
+            boot_pointer.stage0_fetch(
+                parse_pointer("git+https://github.com/acme/r@v1#rec"), tmp_path / "o", credential="src", secrets_root=root
+            )
+        else:
+            boot_pointer.standalone_fetch(
+                "https://github.com/acme/r", "r.boot.json", "a" * 40, "b" * 64, tmp_path / "o", credential="src", secrets_root=root
+            )
+    args, env = seen[0]
+    assert args == ["version"]
+    assert "TAP_GIT_PASSWORD" not in env and "GIT_ASKPASS" not in env
