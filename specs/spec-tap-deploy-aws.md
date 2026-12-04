@@ -678,7 +678,7 @@ named ways and no others:
 | No restart policy | Restart on failure for every service, and the whole stack under one systemd unit ordered after the data volume's mount and the engine |
 | Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`): `/run/tap-gunicorn` stays a tmpfs as it is today, and one venv path holds the plugins the record installs at boot ([`req-tap-aws-boot-record`](#booting-a-customer-record)) |
 | No logging section | The declared log driver ([`req-tap-aws-logs`](#structured-logs-leave-the-box) (deferred, Issue# 1521 - tap)) |
-| `max_connections=150`, `max_locks_per_transaction=512` as literals | The shipped `tap-db` configuration, unchanged; no lock-table override after `tap#1348` ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) |
+| `max_connections=162`, `max_locks_per_transaction=512` as literals | The shipped `tap-db` configuration, unchanged; no lock-table override after `tap#1348` ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) |
 
 **The app containers.** The containers that run TAP's code against the database are the **app
 containers**. Today there is one, `web`, which runs gunicorn and the Steady Queue supervisor side by
