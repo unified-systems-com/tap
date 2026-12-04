@@ -138,7 +138,9 @@ class TestDeclarations:
 
 class TestSelfTestForm:
     @pytest.mark.spec("req-tap-cares-action-class-1")
-    @pytest.mark.parametrize("not_a_classmethod", [None, 1, staticmethod(lambda config: None), lambda cls, config: None])
+    @pytest.mark.parametrize(
+        "not_a_classmethod", [None, 1, staticmethod(lambda config: None), lambda cls, config: None]
+    )
     def test_a_self_test_that_is_not_a_classmethod_is_refused(self, not_a_classmethod: Any):
         """`self_test = None` is not an implementation, and it is not a declared absence either."""
         cls = type(
@@ -171,23 +173,30 @@ class TestRunnableShape:
         assert "action_tests_shape:noact" not in action_registry.keys()
 
     @pytest.mark.spec("req-tap-cares-action-class-1")
+    @pytest.mark.parametrize("not_runnable", [None, 1, lambda self: None, lambda self, ctx, extra: None])
+    def test_an_act_that_cannot_be_called_with_the_context_is_refused(self, not_runnable: Any):
+        """Overriding `act` with a non-method makes the class concrete, not runnable."""
+        cls = type(
+            "Odd",
+            (FakeActionDeclarations, ActionBase),
+            {"ACTION_VERSION": 1, "RUN_CONFIGURATION": NOT_CONFIGURABLE, "act": not_runnable},
+        )
+        assert any("act(self, ctx)" in p for p in action_class_problems(cls))
+
+    @pytest.mark.spec("req-tap-cares-action-class-1")
     def test_a_self_test_that_takes_no_config_is_refused(self):
-        class NoConfig(ActionBase):
-            ACTION_VERSION: ClassVar[int] = 1
-            DEADLINE: ClassVar[timedelta] = timedelta(minutes=1)
-            RUN_CONFIGURATION = NOT_CONFIGURABLE
-            SECRETS: ClassVar[Any] = NO_SECRETS
-            OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
-            OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
-
-            @classmethod
-            def self_test(cls) -> Any:  # type: ignore[override]
-                return None
-
-            def act(self, ctx: Any) -> None:
-                return None
-
-        assert any("self_test(cls, config)" in p for p in action_class_problems(NoConfig))
+        # Built with type(): the wrong signature is the thing under test, not an override to lint.
+        cls = type(
+            "NoConfig",
+            (FakeActionDeclarations, ActionBase),
+            {
+                "ACTION_VERSION": 1,
+                "RUN_CONFIGURATION": NOT_CONFIGURABLE,
+                "self_test": classmethod(lambda cls: None),
+                "act": lambda self, ctx: None,
+            },
+        )
+        assert any("self_test(cls, config)" in p for p in action_class_problems(cls))
 
 
 class TestOneKeyOneComponent:

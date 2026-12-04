@@ -481,7 +481,16 @@ def _takes_one_argument(bound: Any) -> bool:
     """True when the bound callable can be called with exactly one positional argument."""
     try:
         inspect.signature(bound).bind(object())
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
+        return False
+    return True
+
+
+def _takes_arguments(function: Any, count: int) -> bool:
+    """True when the plain function can be called with exactly `count` positional arguments."""
+    try:
+        inspect.signature(function).bind(*([object()] * count))
+    except TypeError, ValueError:
         return False
     return True
 
@@ -503,6 +512,14 @@ def action_class_problems(cls: type) -> list[str]:
     if inspect.isabstract(cls):
         missing = ", ".join(sorted(cls.__abstractmethods__))
         problems.append(f"it is abstract ({missing} is not implemented); an action implements act(self, ctx)")
+    else:
+        # Overriding `act` with something that is not a method taking the context makes the class
+        # concrete without making it runnable: core calls `instance.act(ctx)`.
+        act = inspect.getattr_static(cls, "act", None)
+        if not inspect.isfunction(act):
+            problems.append(f"act is {act!r}; it must be a method act(self, ctx)")
+        elif not _takes_arguments(act, 2):
+            problems.append("act must take exactly one argument beside self, the run's context: act(self, ctx)")
     own = cls.__dict__.get("ACTION_VERSION")
     if "ACTION_VERSION" not in cls.__dict__:
         problems.append("ACTION_VERSION is not declared in the class's own body")
