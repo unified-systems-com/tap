@@ -69,6 +69,7 @@ from tap_cares.run_report import (
 )
 from tap_cares.runs import FAILURE_ERROR, ClosedBy, RunStatus
 from tap_grid.services import _patch_node_internal
+from tap_grid.write_identity import collector_write_scope
 
 logger = logging.getLogger(__name__)
 
@@ -916,7 +917,11 @@ def _run_collection_job(
     run_failure: str | None = None
     raised_kind = ""
     try:
-        cls(config).run(ctx)
+        # Every batch the collector's code opens from here is recorded as this collector's, whether
+        # it comes from `submit_grift` or from a service call of its own (req-grift-yield rule 1).
+        # The key is the one on the Collector node core started, not anything the context carries.
+        with collector_write_scope(collector.collector_registry):
+            cls(config).run(ctx)
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error
         # there cannot chain the collector's exception into the queue's traceback.

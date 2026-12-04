@@ -2483,7 +2483,9 @@ class Batch(BaseModel):
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     # Version 2: the event-time declaration above, where there was none (owner ruling, Issue# 1284 - tap,
     # 2026-11-23). No stored value changes; the step is the identity (model_links).
-    MODEL_VERSION: ClassVar[int] = 2
+    # Version 3: the `write_identity` column (req-grift-yield rule 1). A document carries no value
+    # for it, so the step is the identity.
+    MODEL_VERSION: ClassVar[int] = 3
 
     _DESCRIPTION_JSON_SCHEMA: ClassVar[dict] = {
         "oneOf": [
@@ -2566,6 +2568,18 @@ class Batch(BaseModel):
         related_name="batches",
         help_text="User who initiated the batch (if applicable).",
     )
+    # Set once by `create_batch` and by nothing else (req-grift-yield rule 1). It is in no service
+    # schema, so no payload and no GRIFT document can set it; `source` above is a label only.
+    write_identity = models.JSONField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "Who wrote this batch, recorded by core when it opened: a collector (plugin slug and "
+            "collector name), the acting user, or none. Null on a batch opened before identities "
+            "were recorded."
+        ),
+    )
     started_at = models.DateTimeField(
         auto_now_add=True,
         help_text="When the batch was opened.",
@@ -2635,6 +2649,9 @@ class NaturalKeyRecipe(models.Model):
 
     entity_type = models.CharField(max_length=255, unique=True)
     fingerprint = models.CharField(max_length=64)
+    # When this fingerprint was recorded, which is when the recipe last changed (or was first seen).
+    # A later sync that finds the same fingerprint leaves it alone, even one that repaired stale
+    # keys: it is not "when a sync last ran". Nothing reads it; it is for an operator's eyes.
     synced_at = models.DateTimeField(auto_now=True)
 
     class Meta:

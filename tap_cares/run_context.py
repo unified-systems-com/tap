@@ -10,6 +10,7 @@ collector the batches it produced, its completeness surfaces and the account it 
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -140,13 +141,19 @@ class CollectionContext(RunContext):
         """
         from tap_cares.run_record import batch_stamp, stamp_document
         from tap_grid.grift import collector_derivation_scope, grift_import
+        from tap_grid.write_identity import collector_write_scope
 
         stamp = batch_stamp(self.config, self._collector_class, self._registry_key)
         if self.account_identity is not None:
             stamp["run_configuration"]["account_identity"] = self.account_identity
         document = stamp_document(document, stamp)
 
-        with collector_derivation_scope():
+        # The batch this import opens is recorded as this collector's (req-grift-yield rule 1). The
+        # runner already holds the scope around the whole run; entering it here too covers a context
+        # used outside the runner. The context offers no method for it. A context built with no
+        # registry key (a test's bare context) names no collector, and its import is the acting user's.
+        identity_scope = collector_write_scope(self._registry_key) if self._registry_key else contextlib.nullcontext()
+        with collector_derivation_scope(), identity_scope:
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
                 document,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
