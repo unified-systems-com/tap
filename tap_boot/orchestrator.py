@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/4b2378e5df34 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/89bfc197415d (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/4b2378e5df34 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/89bfc197415d (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -565,7 +565,9 @@ def _run_deferred_collections(profile: BootProfile | None, *, say: Echo, rec: Nu
                     continue
                 label = _step_label(step)
                 if step.key in unready_keys:
-                    logger.warning("[9982] boot skipping fire-collector %s: preflight failed", step.key)
+                    logger.warning(
+                        "[cfae] boot --collections only skipping fire-collector %s: preflight failed", step.key
+                    )
                     say(f"  [fire-collector] {step.key} SKIPPED — preflight failed.")
                     rec.record_step(
                         {"type": "fire-collector", "key": step.key, "status": "skipped", "note": "preflight failed"}
