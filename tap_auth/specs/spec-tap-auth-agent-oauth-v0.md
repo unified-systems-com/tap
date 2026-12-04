@@ -47,12 +47,12 @@ The doctrine:
 | req-tap-auth-oauth-server | [TAP As Authorization Server](#tap-as-authorization-server) | Proposed | `allauth.idp.oidc` enabled; issuer is the instance's canonical origin; signing key an install secret; FIPS confirmed before enabling |
 | req-tap-auth-oauth-grants | [Grants](#grants) | Proposed | Authorization code with PKCE (S256) and refresh with rotation; client credentials, implicit and password grants off |
 | req-tap-auth-oauth-clients | [Client Registration](#client-registration) | Proposed | CIMD or admin-registered clients; dynamic registration off |
-| req-tap-auth-oauth-middleware | [Token Middleware](#token-middleware) | Proposed | One middleware ahead of `CallerContextMiddleware`, on `tap_ai`'s token-only agent endpoints; whether bearer tokens reach `/api/` is an OAuth-phase open item, and until it is ruled `/api/` stays session-only; Ninja auth runs too late (changed 2026-12-01) |
+| req-tap-auth-oauth-middleware | [Token Middleware](#token-middleware) | Proposed | The token step ahead of `CallerContextMiddleware`, on `tap_ai`'s token-only agent endpoints: since 2026-12-04 the CARES receiver gate with `tap_auth.oauth_bearer`; whether bearer tokens reach `/api/` is an OAuth-phase open item, and until it is ruled `/api/` stays session-only; Ninja auth runs too late (changed 2026-12-01) |
 | req-tap-auth-oauth-scopes | [Scopes Are Capabilities](#scopes-are-capabilities) | Proposed | Scope strings are capability names; effective permission is scopes intersected with the user's capabilities, enforced in policy |
 | req-tap-auth-oauth-audience | [Audience-Bound Tokens](#audience-bound-tokens) | Proposed | Tokens bound to this instance's `/mcp` endpoint through resource indicators and refused outside it; the concrete resource identifier is an OAuth-phase open item (changed 2026-12-01, Q119c) |
 | req-tap-auth-oauth-delegated-actor | [Delegated Agent Actor](#delegated-agent-actor) | Proposed | A token call runs as a delegated program actor that records the agent, the client and the human, and never exceeds the human |
 | req-tap-auth-oauth-agent-role | [Agent Reader Role](#agent-reader-role) | Proposed | A new human-assignable role holding `grid.read`, `grid.discover`, `plugins.read` and `ai.delegate`; the viewer role is unchanged |
-| req-tap-auth-oauth-login-wall | [Machine Endpoints Answer Machines](#machine-endpoints-answer-machines) | Proposed | Discovery, token, JWKS and revocation endpoints and agent endpoints are exempt from the login wall and answer with JSON or 401 |
+| req-tap-auth-oauth-login-wall | [Machine Endpoints Answer Machines](#machine-endpoints-answer-machines) | Proposed | Discovery, token, JWKS and revocation endpoints and agent endpoints are exempt from the login wall and answer with JSON or 401 (404 for an inactive agent endpoint) |
 | req-tap-auth-oauth-revoke | [See And Revoke](#see-and-revoke) | Proposed | A page listing a user's authorized clients with revoke; admins revoke for anyone; deactivation revokes everything |
 | req-tap-auth-oauth-lifetimes | [Lifetimes Measured, Not Defaulted](#lifetimes-measured-not-defaulted) | Proposed | Access and refresh token lifetimes are required settings with no default; the server stays off until both are set |
 | req-tap-auth-oauth-phase-order | [OAuth Phase Order And Open Items](#oauth-phase-order-and-open-items) | Proposed | The OAuth phase starts by moving django-allauth to a current reviewed release and redoing the upstream inventory (done 2026-12-04: 65.23.1, Q20a), then proves one real client through OAuth, `/mcp` and one tool before building the rest; open items listed, not designed (added 2026-12-01, Q119c) |
@@ -145,26 +145,27 @@ RID: `req-tap-auth-oauth-middleware`
 
 Status: `Proposed`
 
-`CallerContextMiddleware` binds the caller from `request.user` before any view runs. Ninja's authentication, including allauth's `TokenAuth`, runs inside the view, after that bind, so the service layer would see an anonymous caller. The token step is therefore middleware of its own, placed ahead of `CallerContextMiddleware`.
+`CallerContextMiddleware` binds the caller from `request.user` before any view runs. Ninja's authentication, including allauth's `TokenAuth`, runs inside the view, after that bind, so the service layer would see an anonymous caller. The token step therefore runs ahead of `CallerContextMiddleware`. Since 2026-12-04 it is not a middleware of its own: it is the CARES receiver gate (`req-tap-cares-receiver-gate`) calling `tap_auth`'s OAuth bearer authenticator, `tap_auth.oauth_bearer` (`req-tap-cares-receiver-authenticators`). The authenticator is `tap_auth`'s; the gate is `tap_cares`'.
 
 #### Implementation
 
-- **Where:** the agent endpoints (`/mcp`, served by the planned MCP plugin on `tap_ai`'s registry since the 2026-12-03 ruling, and any later agent route). Everywhere else, `/api/` included, a bearer token is ignored and the request is handled exactly as today.
+- **Where:** the agent endpoints, which are CARES receivers that name `tap_auth.oauth_bearer` as their authenticator (`/mcp`, served by the planned MCP plugin on `tap_ai`'s registry, and any later agent route). Everywhere else, `/api/` included, a bearer token is ignored and the request is handled exactly as today.
+- **Inactive first:** an agent endpoint whose receiver is inactive or stale answers `404`, identical to an unmounted path, before any authentication; the token is not examined.
 - **`/api/` is an open item, not a phase 1 route.** An earlier draft also authenticated bearer tokens on `/api/`. The tool bounds, schema validation and one-record-per-call log of `spec-tap-ai-v0.md` apply to registry tools, not to `/api/` routes, and a token's audience was never defined for `/api/`, so admitting it there would widen what a token reaches beyond the bounded, audited surface (AI review of 0ef9423f). Whether any `/api/` route ever accepts a bearer token, under which resource identifier and with which bounds and audit, is decided in the OAuth phase with the resource identifier (`req-tap-auth-oauth-phase-order`). Until then `/api/` is session-only, and its session authentication and CSRF are unchanged.
-- **Agent routes are token-only:** a request without a bearer token is refused there, whatever cookies it carries.
-- **What it does with a bearer token:** validate it through allauth's server (the same check `TokenAuth` makes), resolve its user and client, build the delegated agent actor (`req-tap-auth-oauth-delegated-actor`), and set it as `request.user` with the token's scopes attached. A request carrying a bearer token is authenticated by that token alone: session cookies are not consulted, so an invalid token never falls back to a cookie. Bearer requests are not subject to CSRF.
-- **Refusals:** on an agent route, an expired, revoked, malformed or wrong-audience bearer token gets `401`, and so does a missing one. Each `401` carries a `WWW-Authenticate` header pointing at the protected-resource metadata. A token in a query parameter is refused.
+- **Agent routes are token-only:** on an active agent endpoint, a request without a bearer token is refused, whatever cookies it carries.
+- **What the authenticator does with a bearer token:** validate it through allauth's server (the same check `TokenAuth` makes), check its resource against the receiver's own (`req-tap-auth-oauth-audience`), resolve its user and client, and report the delegated agent actor as caller (`req-tap-auth-oauth-delegated-actor`), with the human as delegator, the OAuth client as client and the token's scopes. The gate sets that actor as `request.user` and binds a `CallerContext` carrying the delegator, the client, the scopes and the receiver. `CallerContextMiddleware` leaves the gate's binding alone on receiver paths, so `receiver` and `scopes` survive to every check in the request. A request is authenticated by its token alone: session cookies are not consulted, so an invalid token never falls back to a cookie. Receiver paths are not subject to CSRF.
+- **Refusals:** on an active agent endpoint, an expired, revoked, malformed or wrong-audience bearer token gets `401`, and so does a missing one. Each `401` carries a `WWW-Authenticate` header pointing at the protected-resource metadata. A token in a query parameter is refused.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-oauth-middleware-1 | Caller Bound Before Views | Proposed | On an agent endpoint, a valid token makes the service layer see the delegated agent actor, not an anonymous caller. | |
-| req-tap-auth-oauth-middleware-2 | Scoped Paths Only | Proposed | A valid bearer token on any path outside the agent endpoints, `/api/` included, authenticates nothing: an `/api/` request carrying only that token is anonymous. | Changed 2026-12-01: `/api/` removed from the covered paths pending the OAuth-phase open item. |
-| req-tap-auth-oauth-middleware-3 | Typed 401 | Proposed | On an agent route, an expired, revoked, wrong-audience or missing bearer token gets `401` with a `WWW-Authenticate` header naming the resource metadata, and no cookie fallback; a query-parameter token is refused. | Changed 2026-12-01: agent routes only. |
-| req-tap-auth-oauth-middleware-4 | Session API Unchanged | Proposed | A cookie-authenticated `/api/` request behaves exactly as before, CSRF included, with or without a bearer header. | Review finding, PR 1453. Changed 2026-12-01: holds with a bearer header too, since `/api/` ignores it. |
+| req-tap-auth-oauth-middleware-1 | Caller Bound Before Views | Proposed | On an active agent endpoint, a valid token makes the service layer see the delegated agent actor, not an anonymous caller, with the receiver and the token's scopes on its `CallerContext` after `CallerContextMiddleware` has run. | Changed 2026-12-04: bound by the receiver gate. |
+| req-tap-auth-oauth-middleware-2 | Scoped Paths Only | Proposed | A valid bearer token on any path outside the agent endpoints (receivers using `tap_auth.oauth_bearer`), `/api/` included, authenticates nothing: an `/api/` request carrying only that token is anonymous. | Changed 2026-12-01: `/api/` removed from the covered paths pending the OAuth-phase open item. Changed 2026-12-04: agent endpoints are receivers. |
+| req-tap-auth-oauth-middleware-3 | Typed 401, Inactive 404 | Proposed | On an active agent endpoint, an expired, revoked, wrong-audience or missing bearer token gets `401` with a `WWW-Authenticate` header naming the resource metadata, and no cookie fallback; a query-parameter token is refused. On an inactive or stale one, every request, valid token or not, gets `404` and the token is not examined. | Changed 2026-12-01: agent routes only. Changed 2026-12-04: the inactive case. |
+| req-tap-auth-oauth-middleware-4 | Session API Unchanged | Proposed | A cookie-authenticated `/api/` request behaves exactly as before, CSRF included, with or without a bearer header; the receiver gate does nothing on paths no receiver owns. | Review finding, PR 1453. Changed 2026-12-01: holds with a bearer header too, since `/api/` ignores it. |
 
-**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b).** The "agent endpoints" above are CARES receivers (`tap_cares/specs/spec-tap-cares-receiver.md`), and the token step is the receiver gate calling `tap_auth`'s OAuth bearer authenticator (`req-tap-cares-receiver-authenticators`), not a middleware of its own. The gate sits where this section puts the token middleware, ahead of `CallerContextMiddleware`, and runs only on receiver paths. Everything this section requires of the token check (validation, the delegated actor, no cookie fallback, no CSRF, the typed `401`, no query-parameter token) is what that authenticator and the gate do. The authenticator lives in `tap_auth`; the gate, the receiver registry and the per-request record are `tap_cares`'.
+**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b):** agent endpoints are receivers; the token step is the receiver gate with `tap_auth.oauth_bearer` (`tap_cares/specs/spec-tap-cares-receiver.md`).
 
 ---
 
@@ -271,19 +272,19 @@ The login wall redirects an anonymous request to the login page. A machine endpo
 
 #### Implementation
 
-- **Exempt:** the authorization server and protected-resource discovery documents, the token, JWKS, revocation and introspection endpoints (introspection stays off unless an install turns it on), and `tap_ai`'s agent endpoints.
+- **Exempt:** the authorization server and protected-resource discovery documents, the token, JWKS, revocation and introspection endpoints (introspection stays off unless an install turns it on), and `tap_ai`'s agent endpoints. The agent endpoints are receivers, so their exemption is derived from the receiver registry after app initialisation, never typed into `TAP_LOGIN_EXEMPT_PREFIXES` (`req-tap-cares-receiver-node-3`, `-node-5`).
 - **Protected-resource metadata is TAP's.** allauth serves OpenID discovery and JWKS but no RFC 9728 protected-resource metadata and no `/.well-known/oauth-authorization-server`, so TAP serves the first and adds the second only if a targeted client needs it.
-- **Answers:** discovery and JWKS return JSON to anyone; token and revocation follow OAuth's error format; an agent endpoint without a valid token returns `401` with `WWW-Authenticate`, never a redirect.
+- **Answers:** discovery and JWKS return JSON to anyone; token and revocation follow OAuth's error format; an active agent endpoint without a valid token returns `401` with `WWW-Authenticate`, and an inactive or stale one returns `404` before authentication; neither ever redirects.
 - **Not exempt:** the authorize and consent pages, which are where the user logs in.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-oauth-login-wall-1 | No Redirects For Machines | Proposed | Anonymous requests to each exempt endpoint get JSON or `401`, never a redirect to login. | |
+| req-tap-auth-oauth-login-wall-1 | No Redirects For Machines | Proposed | Anonymous requests to each exempt endpoint get JSON or `401` (or, for an inactive agent endpoint, `404`), never a redirect to login, from the first request after a cold boot. | Changed 2026-12-04: agent endpoints are receivers. |
 | req-tap-auth-oauth-login-wall-2 | Authorize Behind The Wall | Proposed | An anonymous authorize request redirects to the login page and returns to the authorize request after login. | |
 
-**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b).** `tap_ai`'s agent endpoints are receivers using the `tap_auth` OAuth bearer authenticator (`tap_cares/specs/spec-tap-cares-receiver.md`). Their login-wall exemption is derived from the receiver registry, not added to `TAP_LOGIN_EXEMPT_PREFIXES` by hand (`req-tap-cares-receiver-node-3`). An inactive receiver answers `404` before authentication, so "an agent endpoint without a valid token returns `401`" holds while the receiver is active.
+**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b):** agent endpoints are receivers whose exemption the receiver registry derives (`tap_cares/specs/spec-tap-cares-receiver.md`).
 
 ---
 

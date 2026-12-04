@@ -238,7 +238,7 @@ This requirement extends `req-tap-cares-collector-job-reaper` (in `spec-tap-care
 4. Its owner job does not resolve at all → the reaper's existing flat-age fallback, measured from the run's `started_at`; past it, `abandoned`.
 5. Otherwise the run is left alone.
 
-An `EmissionJob`, being its own owner, goes straight to the reaper's derive steps for its own task (step 3 applied to itself), and its deadline (step 2). An `ActionJob` is swept the same way, and always records a deadline (`req-tap-cares-action-deadline` in `spec-tap-cares-action.md`).
+An `EmissionJob`, being its own owner, goes straight to the reaper's derive steps for its own task (step 3 applied to itself), and its deadline (step 2). An `ActionJob` is swept the same way, and always records a deadline (`req-tap-cares-action-deadline` in `spec-tap-cares-action.md`). A `ReceptionJob` is swept the same way, by its `deadline_at`, which it always records (the request's deadline, `req-tap-cares-receiver-record` in `spec-tap-cares-receiver.md`); it has no task, so step 2 is what closes one a dead web process left `running`, and its abandon is written by the receiver's own actor on the bookkeeping path (`req-tap-cares-receiver-actor`).
 
 **The write.** The abandon is the conditional close of `req-tap-cares-run-lifecycle` with `closed_by = mop_up`, `finished_at = now`, and a `failure` beginning `Abandoned:` naming which step fired. It is written under the program actor of the capability that owns the job, on a batch of its own labelled `Run mop-up`.
 
@@ -257,6 +257,7 @@ An `EmissionJob`, being its own owner, goes straight to the reaper's derive step
 | req-tap-cares-run-mopup-5 | Existing Numbers Only | In Development | The mop-up reads the reaper's existing flat-age constant and steady_queue's `process_alive_threshold`; it declares no constant, setting or recurring task of its own. | `req-tap-cares-collector-job-reaper-1` still forbids a second recurring task. |
 | req-tap-cares-run-mopup-6 | Locked, Fail-Soft | In Development | Each abandon holds a row lock through re-check and write; an exception on one row is logged with its run id and the sweep continues. | Mirrors `req-tap-cares-collector-job-reaper-6` and `-7`. |
 | req-tap-cares-run-mopup-7 | No Resume | In Development | Nothing reopens an `abandoned` or `failed` run; a retry opens a new run with a new id. | |
+| req-tap-cares-run-mopup-8 | ReceptionJob Swept By Deadline | Proposed | A `ReceptionJob` left `running` past its `deadline_at` (its web process died mid-request) is closed `abandoned` / `deadline_exceeded` by the next tick, written by its receiver's own actor on the bookkeeping path. | `spec-tap-cares-receiver.md`, added 2026-12-04 (PR #1619). |
 
 ## Abort Clean-Up Hook
 ----

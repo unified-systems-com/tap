@@ -132,7 +132,7 @@ Owner ruling 2026-12-04, Q27. It amends `req-tap-ai-registry`, whose text stands
 - **Plugins declare tools.** A plugin may register agent tools from its own `AppConfig.ready()`, through the same `tap_ai.registry.register()` and the same checks a core tool passes (described schemas, a known capability, the read class while `req-ai-readonly-v0` stands).
 - **Named and recorded with their plugin.** A plugin tool is named `<plugin_slug>.<tool>`, and the registry records the plugin that brought it. The tool list and each call record show that provenance (core tools show `tap_ai`). A plugin cannot register a name outside its own slug.
 - **Existing capabilities only, for now.** Until plugins can declare capabilities, a plugin tool must require an existing core capability.
-- **Listed exposure.** The `/mcp` receiver exposes a tool, core or plugin, only when the install's configured tool list names it ("listing affordances"); everything else is absent from its `tools/list` and refused as unknown. The CLI, inside the perimeter, sees every registered tool, filtered by capability as today.
+- **Listed exposure.** The `/mcp` receiver exposes a tool, core or plugin, only when the install's configured tool list names it ("listing affordances"). That list is the `tools` setting in `/mcp`'s own run configuration, so the configuration revision the receiver's activation binds covers it (`req-tap-cares-receiver-mcp`); everything else is absent from its `tools/list` and refused as unknown. The CLI, inside the perimeter, sees every registered tool, filtered by capability as today.
 
 #### Acceptance Criteria
 
@@ -141,7 +141,7 @@ Owner ruling 2026-12-04, Q27. It amends `req-tap-ai-registry`, whose text stands
 | req-tap-ai-plugin-tools-1 | Same Checks For Plugins | Proposed | A plugin tool registered from its `ready()` is refused for each reason a core tool is, and one that passes is listed and called through both adapters exactly as a core tool. | |
 | req-tap-ai-plugin-tools-2 | Named By Slug, Provenance Shown | Proposed | A plugin tool not named `<plugin_slug>.<tool>` for its own slug is refused; a registered one shows its plugin in `list`, `describe` and every call record. | |
 | req-tap-ai-plugin-tools-3 | Core Capability Required | Proposed | A plugin tool naming a capability that is not a registered core capability is refused at registration. | Until plugins can declare capabilities. |
-| req-tap-ai-plugin-tools-4 | Listed Tools Only On `/mcp` | Proposed | A registered tool absent from the install's configured tool list does not appear in `/mcp`'s `tools/list` and is refused as unknown by `tools/call`, while the CLI lists and calls it. | `req-tap-cares-receiver-mcp-3`. |
+| req-tap-ai-plugin-tools-4 | Listed Tools Only On `/mcp` | Proposed | A registered tool absent from the install's configured tool list (the `tools` setting of `/mcp`'s run configuration) does not appear in `/mcp`'s `tools/list` and is refused as unknown by `tools/call`, while the CLI lists and calls it. | `req-tap-cares-receiver-mcp-3`. |
 
 ---
 
@@ -444,7 +444,7 @@ These three criteria move to the MCP plugin's spec when it is written (Q6, 2026-
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ai-mcp-4 | Served As A Receiver | Proposed | `/mcp` is registered through the receiver registry and reached only through the receiver gate; it answers `404` while inactive and cannot be activated while a `tap_ai` bound is unset. | `spec-tap-cares-receiver.md`, 2026-12-04. |
-| req-tap-ai-mcp-5 | Listed Tools Only | Proposed | `/mcp` lists and calls only the tools the install's configured tool list names. | Owner ruling 2026-12-04, Q27. |
+| req-tap-ai-mcp-5 | Listed Tools Only | Proposed | `/mcp` lists and calls only the tools the install's configured tool list names: the `tools` setting in `/mcp`'s own run configuration, covered by the revision its activation binds (`req-tap-cares-receiver-mcp-4`). | Owner ruling 2026-12-04, Q27. |
 | req-tap-ai-mcp-6 | Every Search Mode | Proposed | Through `/mcp`, `grid.search.run` runs a `gryphon`, an `orm` and a `module` Search and returns each one's rows, as through the CLI; none is refused for its mode. | Owner ruling 2026-12-04, Q30d. tap#1454 is hardening, not a gate. |
 | req-tap-ai-mcp-7 | One Disclosure Set | Proposed | For a caller through `/mcp`, `tools/list`, the tools `tools/call` will run, and the `known` list of an `unknown_tool` error are the same set: the caller's capability-filtered tools intersected with the install's configured tool list; a registered tool outside that list has its name in none of the three. | Codex review, PR #1619. |
 
