@@ -80,7 +80,11 @@ dependencies = [
     # transitively (so a minimal profile crashed at allauth ready() on a missing
     # `jwt`). Declaring the extra, rather than pinning pyjwt/oauthlib ourselves,
     # keeps those deps owned by allauth — the thing that actually imports them.
-    "django-allauth[socialaccount]>=65,<66",
+    # Pinned to a reviewed release line (owner ruling 2026-12-04, hard-things Q20a): patch
+    # releases flow through lock refreshes; a minor release changes the OAuth server TAP runs
+    # (allauth.idp.oidc) and needs a reviewed bump and a new inventory in
+    # tap_auth/specs/spec-tap-auth-agent-oauth-v0.md (req-tap-auth-oauth-phase-order).
+    "django-allauth[socialaccount]>=65.23.1,<65.24",
     # requests is a DIRECT dependency of core tap_auth — the Google OIDC provider
     # (tap_auth/providers/openid_connect.py) and tap_auth/middleware.py import it at
     # module load. Declared explicitly rather than relied on transitively (it used
