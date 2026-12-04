@@ -150,6 +150,30 @@ for top in sys.argv[1:]:
             except OSError as exc:
                 print(f"    ? ? ? ? {path!a} ({exc.strerror})")
 TAP_LEFT_BEHIND
+      # What this container may not delete it can still move, because the refusal is on the file
+      # and not on the directory above it (Issue# 1626 - tap: a wheel an earlier container copied
+      # in keeps that container's label). So what is left in the cache is set aside, under one
+      # directory uv never reads, and the start goes on to the seed. The venv gets no such
+      # treatment: anything left in it is on the import path, so that still stops the start.
+      local hold="$cache/.tap-left-behind" slot="" entry aside=1
+      if [[ " ${held[*]} " == *" $venv "* || ! -d "$cache" ]]; then
+        aside=0
+      elif [[ -L "$hold" ]] || ! mkdir -p "$hold" || ! slot="$(mktemp -d "$hold/XXXXXX")"; then
+        aside=0
+      else
+        for entry in "$cache"/* "$cache"/.[!.]* "$cache"/..?*; do
+          [[ -e "$entry" || -L "$entry" ]] || continue
+          [[ "$entry" == "$hold" ]] && continue
+          mv -- "$entry" "$slot/" || aside=0
+        done
+        rmdir "$slot" 2>/dev/null || true
+        listing="$(ls -A -- "$cache")" && [[ "$listing" == ".tap-left-behind" ]] || aside=0
+      fi
+      if [[ "$aside" -eq 1 ]]; then
+        echo "==> WARN: cache-clear: this container may not delete the entries listed above, left by an earlier container. They are set aside in ${hold}, which nothing reads, and the start continues. Remove the volume from the host (docker/podman volume rm <project>_uv_cache) to reclaim the space." >&2
+        printf '%s\n' "$image_id"
+        return 0
+      fi
       emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
       return 1
     fi
@@ -315,7 +339,8 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
 _tap_image_stamp="${UV_CACHE_DIR}/.tap-image-id"
 _tap_image_id="$(tap_clear_if_other_image /opt/uv-cache-seed.manifest.json "${UV_CACHE_DIR}" /app/.venv)"
 
-if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null)" ]]; then
+# Empty but for what a clear set aside (.tap-left-behind), which is not cache content.
+if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]; then
   if [[ -d /opt/uv-cache-seed && -f /opt/uv-cache-seed.manifest.json ]]; then
     # Verifier is taken from the TREE when running under the dev bind mount is
     # impossible here: this script itself runs from /app (compose entrypoint), but

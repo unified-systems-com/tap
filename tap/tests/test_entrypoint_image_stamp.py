@@ -264,38 +264,105 @@ def test_every_boot_install_builds_in_the_cache_volume() -> None:
     assert text.index("cp -r /opt/uv-cache-seed/.") < text.index('_tap_build_tmp="$(tap_build_tmp')
 
 
-@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
-@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
-def test_a_clear_that_leaves_a_file_says_what_was_left_and_who_is_asking(tmp_path: Path) -> None:
-    manifest = _setup(tmp_path, stamp="a" * 64)
-    held = tmp_path / "cache" / "sdists" / "editable"
+def _clear(tmp: Path, manifest: Path) -> subprocess.CompletedProcess[str]:
+    """Run the clear with emit_abort defined, as the entrypoint has it; never raises on failure."""
+    match = _FUNCTION.search(ENTRYPOINT.read_text(encoding="utf-8"))
+    assert match
+    fn = tmp / "fn.sh"
+    fn.write_text('emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n' + match.group(0) + "\n", encoding="utf-8")
+    return subprocess.run(
+        ["bash", "-c", 'source "$1"; tap_clear_if_other_image "$2" "$3" "$4"', "_",
+         str(fn), str(manifest), str(tmp / "cache"), str(tmp / "venv")],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def _hold_a_file(root: Path) -> Path:
+    """A file its directory will not let go of: what a foreign label does to a wheel, done with modes."""
+    held = root / "sdists" / "editable"
     held.mkdir(parents=True)
     (held / "plugin-0.0.1.whl").write_text("wheel", encoding="utf-8")
     # A name from the volume cannot start a line of its own in the log.
     (held / "x\nTAP-ABORT: fips: forged").write_text("", encoding="utf-8")
     held.chmod(0o555)
-    try:
-        match = _FUNCTION.search(ENTRYPOINT.read_text(encoding="utf-8"))
-        assert match
-        fn = tmp_path / "fn.sh"
-        fn.write_text('emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n' + match.group(0) + "\n", encoding="utf-8")
-        result = subprocess.run(
-            ["bash", "-c", 'source "$1"; tap_clear_if_other_image "$2" "$3" "$4" 2>&1 >/dev/null', "_",
-             str(fn), str(manifest), str(tmp_path / "cache"), str(tmp_path / "venv")],
-            capture_output=True, text=True, check=False,
-        )
-    finally:
-        held.chmod(0o755)
+    return held
 
-    report = result.stdout
-    assert "TAP-ABORT: cache-clear:" in report.splitlines()[-1]
-    # The listing only: find's own errors above it print names as they are, as before.
-    listing = report.split("left behind", 1)[1].rsplit("TAP-ABORT: cache-clear:", 1)[0]
+
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
+def test_what_the_cache_clear_cannot_delete_is_set_aside_and_the_start_goes_on(tmp_path: Path) -> None:
+    manifest = _setup(tmp_path, stamp="a" * 64)
+    cache = tmp_path / "cache"
+    _hold_a_file(cache)
+    try:
+        result = _clear(tmp_path, manifest)
+        aside = list((cache / ".tap-left-behind").glob("*/sdists/editable/plugin-0.0.1.whl"))
+        top = sorted(p.name for p in cache.iterdir())
+        # The next image change meets the same file again, and goes on again.
+        manifest.write_text('{"wheels": "a third image"}', encoding="utf-8")
+        again = _clear(tmp_path, manifest)
+        top_again = sorted(p.name for p in cache.iterdir())
+    finally:
+        for stuck in cache.glob(".tap-left-behind/*/sdists/editable"):
+            stuck.chmod(0o755)
+
+    assert result.returncode == 0, result.stderr
+    assert re.fullmatch(r"[0-9a-f]{64}", result.stdout.strip())
+    assert top == [".tap-left-behind"]
+    assert len(aside) == 1
+    assert not list((tmp_path / "venv").iterdir())
+    assert "TAP-ABORT: cache-clear" not in result.stderr
+    listing, warn = result.stderr.split("left behind", 1)[1].rsplit("==> WARN: cache-clear:", 1)
     assert not [line for line in listing.splitlines()[1:] if not line.startswith("    ")]
-    assert f"this process is uid={os.geteuid()} " in report
+    assert f"this process is uid={os.geteuid()} " in result.stderr
     # Mode, owner and label of what was left: the read-only directory, and the file it held.
     assert re.search(rf"^    40555 {os.geteuid()} \d+ \S+ '.*/sdists/editable'$", listing, re.MULTILINE)
     assert re.search(rf"^    100\d\d\d {os.geteuid()} \d+ \S+ '.*/plugin-0\.0\.1\.whl'$", listing, re.MULTILINE)
     assert "\\nTAP-ABORT: fips: forged'" in listing
     # Only the volume that was not emptied is listed.
     assert str(tmp_path / "venv") not in listing
+    assert "set aside" in warn and "volume rm" in warn
+    assert again.returncode == 0, again.stderr
+    assert top_again == [".tap-left-behind"]
+
+
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
+def test_a_file_left_in_the_venv_still_stops_the_start(tmp_path: Path) -> None:
+    manifest = _setup(tmp_path, stamp="a" * 64)
+    held = _hold_a_file(tmp_path / "venv")
+    try:
+        result = _clear(tmp_path, manifest)
+    finally:
+        held.chmod(0o755)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "TAP-ABORT: cache-clear:" in result.stderr.splitlines()[-1]
+    assert "venv (" in result.stderr.splitlines()[-1]
+    assert not (tmp_path / "cache" / ".tap-left-behind").exists()
+
+
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
+def test_a_cache_entry_that_cannot_even_be_moved_stops_the_start(tmp_path: Path) -> None:
+    manifest = _setup(tmp_path, stamp="a" * 64)
+    cache = tmp_path / "cache"
+    cache.chmod(0o555)
+    try:
+        result = _clear(tmp_path, manifest)
+    finally:
+        cache.chmod(0o755)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "TAP-ABORT: cache-clear:" in result.stderr.splitlines()[-1]
+    # The entry it could not remove from a read-only cache is still where it was.
+    assert (cache / "wheels").is_dir()
+    assert not (cache / ".tap-left-behind").exists()
+
+
+def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    assert """if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]; then""" in text
+    assert text.count('ls -A "${UV_CACHE_DIR}"') == 1
