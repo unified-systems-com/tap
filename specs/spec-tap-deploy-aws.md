@@ -724,7 +724,9 @@ half instead of letting an earlier success stand, and a failed second half names
 can be retried. A later first-half attempt also displaces the named one when its own run id could
 not be written: `--collections only` refuses if this launch has a `defer` or `run` record newer
 than the named run, and a defer attempt that cannot clear the old name records itself as aborted
-(Issue# 1596 - tap). The two halves never overlap: each holds an exclusive lock on the queue tmpfs
+(Issue# 1596 - tap). If the record directory refuses that record too, the attempt goes unrecorded
+and an earlier success can still satisfy a later `only`; the boot logs it and fails, and the
+operator must not run the second half until a first half succeeds (a named residual). The two halves never overlap: each holds an exclusive lock on the queue tmpfs
 for its whole run, and a second `defer` or `only` boot refuses at once rather than waiting. The entrypoint writes the launch id onto the same tmpfs at each start, and every
 boot record carries it. The binding matters because the second half does not repeat the first
 half's seed and configuration steps, so a first half that failed must stop it. It also re-checks

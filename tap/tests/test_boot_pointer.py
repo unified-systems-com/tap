@@ -9,7 +9,6 @@ no network. Pure stdlib + git; no Django, no DB.
 from __future__ import annotations
 
 import os
-
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -430,7 +429,11 @@ def test_an_empty_or_failed_store_fetch_never_falls_back_to_inline_data(tmp_path
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
 def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'url.https://evil.example/.insteadof'='https://github.com/'")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "http.proxy")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "http://evil.example:3128")
     seen: list[dict[str, str]] = []
 
     def fake_git(args: list[str], env: dict[str, str]) -> Any:
@@ -443,6 +446,7 @@ def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Pat
     env = seen[0]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_CONFIG_GLOBAL"] == os.devnull
     assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("http.followRedirects", "false")
+    assert "GIT_CONFIG_PARAMETERS" not in env and "GIT_CONFIG_KEY_1" not in env and "GIT_CONFIG_VALUE_1" not in env
 
 
 @pytest.mark.spec("req-boot-bootstrap-stage0-8")

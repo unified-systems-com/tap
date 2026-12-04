@@ -72,6 +72,18 @@ _GIT_HARDENING = {
     "GIT_CONFIG_KEY_0": "http.followRedirects",
     "GIT_CONFIG_VALUE_0": "false",
 }
+
+
+def _hardened_env(overlay: dict[str, str]) -> dict[str, str]:
+    """The environment stage-0's git runs in: the caller's, minus any configuration it injects
+    (``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_KEY_n``/``VALUE_n``), plus the askpass overlay and
+    ``_GIT_HARDENING`` (Issue# 1576 - tap)."""
+    inherited = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "GIT_CONFIG_PARAMETERS" and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+    return {**inherited, **overlay, **_GIT_HARDENING}
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 __all__ = [
@@ -278,7 +290,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@72b6c855b534/8819c8a41133 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@d5fdb6a4cf47/f16833ecf998 (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
@@ -308,7 +320,7 @@ def stage0_fetch(
     token = _resolve_token(credential, secrets_root)
     _bind_token_to_host(token, git_ref.url)
     with _git_askpass(token) as overlay:
-        env = {**os.environ, **overlay, **_GIT_HARDENING}
+        env = _hardened_env(overlay)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(
@@ -389,7 +401,7 @@ def standalone_fetch(
     token = _resolve_token(credential, secrets_root)
     _bind_token_to_host(token, repo_url)
     with _git_askpass(token) as overlay:
-        env = {**os.environ, **overlay, **_GIT_HARDENING}
+        env = _hardened_env(overlay)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(["init", "--quiet", str(clone)], env)
