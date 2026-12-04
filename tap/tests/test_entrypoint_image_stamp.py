@@ -392,6 +392,13 @@ def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty(tmp_pat
         finally:
             cache.chmod(0o755)
     assert state(tmp_path / "absent") == 2
+    # A cache path that is a link is judged by what it points at.
+    target = tmp_path / "target"
+    target.mkdir()
+    (tmp_path / "linked").symlink_to(target)
+    assert state(tmp_path / "linked") == 0
+    (target / "wheels-v8").mkdir()
+    assert state(tmp_path / "linked") == 1
     # A listing that fails for a reason the mode bits do not show is the third state too: with a
     # find that reports failure and prints nothing, the answer is never "empty".
     refusing = tmp_path / "refusing"
@@ -412,10 +419,10 @@ def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty(tmp_pat
 @pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
 def test_a_move_that_fails_ends_the_attempt_and_stops_the_start(tmp_path: Path) -> None:
-    """Two entries are left; the second cannot be moved. The first stays set aside, and the start stops."""
+    """Three entries are left; the second cannot be moved. The first stays set aside, the third is never tried."""
     manifest = _setup(tmp_path, stamp="a" * 64, cached=False)
     cache = tmp_path / "cache"
-    held = [_hold_a_file(cache / name) for name in ("a-first", "b-second")]
+    held = [_hold_a_file(cache / name) for name in ("a-first", "b-second", "c-third")]
     # A stand-in mv that refuses one entry, as a label on a directory would.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -447,7 +454,7 @@ def test_a_move_that_fails_ends_the_attempt_and_stops_the_start(tmp_path: Path) 
     assert result.stdout == ""
     assert "TAP-ABORT: cache-clear:" in result.stderr.splitlines()[-1]
     assert moved_names == ["a-first"]
-    assert top == [".tap-left-behind", "b-second"]
+    assert top == [".tap-left-behind", "b-second", "c-third"]
 
 
 @pytest.mark.spec("req-dev-multisession-volumes-one-image-6")

@@ -190,10 +190,12 @@ TAP_LEFT_BEHIND
 #   2 when it cannot be listed, which is not the same as empty. find does the listing because
 #   its exit code says whether the read worked: a shell pattern gives no matches both for an
 #   empty directory and for one it was refused, and mode bits do not show a refusal by label.
+#   The trailing slash makes find list the directory a link points at; without it a cache path
+#   that is itself a link would list nothing and read as empty.
 tap_cache_is_empty() {
   local dir="$1" listing
   [[ -d "$dir" ]] || return 2
-  listing="$(find "$dir" -mindepth 1 -maxdepth 1 ! -name '.tap-left-behind' 2>/dev/null)" || return 2
+  listing="$(find "$dir/" -mindepth 1 -maxdepth 1 ! -name '.tap-left-behind' 2>/dev/null)" || return 2
   [[ -z "$listing" ]]
 }
 
