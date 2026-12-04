@@ -258,7 +258,7 @@ An `EmissionJob`, being its own owner, goes straight to the reaper's derive step
 | req-tap-cares-run-mopup-5 | Existing Numbers Only | In Development | The mop-up reads the reaper's existing flat-age constant and steady_queue's `process_alive_threshold`; it declares no constant, setting or recurring task of its own. | `req-tap-cares-collector-job-reaper-1` still forbids a second recurring task. |
 | req-tap-cares-run-mopup-6 | Locked, Fail-Soft | In Development | Each abandon holds a row lock through re-check and write; an exception on one row is logged with its run id and the sweep continues. | Mirrors `req-tap-cares-collector-job-reaper-6` and `-7`. |
 | req-tap-cares-run-mopup-7 | No Resume | In Development | Nothing reopens an `abandoned` or `failed` run; a retry opens a new run with a new id. | |
-| req-tap-cares-run-mopup-8 | ReceptionJob Swept By Deadline | Proposed | A `ReceptionJob` left `running` past its `deadline_at` (its web process died mid-request) is closed `abandoned` / `deadline_exceeded` by the next tick, written by its receiver's own actor on the bookkeeping path. | `spec-tap-cares-receiver.md`, added 2026-12-04 (PR #1619). |
+| req-tap-cares-run-mopup-8 | ReceptionJob Swept By Deadline | Proposed | A `ReceptionJob` left `running` past its `deadline_at` (its handler overran or its web process died mid-request) is closed `abandoned` / `deadline_exceeded` by the next tick, written by its receiver's own actor on the bookkeeping path; a `ReceptionJob` already closed because its handler returned is never abandoned while its response is still being delivered. | `spec-tap-cares-receiver.md`, added 2026-12-04 (PR #1619); delivery case round 7. |
 
 ## Abort Clean-Up Hook
 ----
