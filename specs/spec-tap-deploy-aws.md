@@ -1436,7 +1436,7 @@ only when `fips` is declared, and the policy printed by `TAP-Status`.
 | req-tap-aws-tls-edge-2 | Provider Accounted | Proposed | The edge's crypto provider appears in the box's crypto inventory with its validation status, and in FIPS mode a non-approved suite offered by a client is refused. | Executes a handshake and observes the refusal, per `spec-fips.md` |
 | req-tap-aws-tls-edge-3 | Slow Client Bounded | Proposed | A client that sends headers one byte per second, and one that sends a request body one byte per second, does not hold a gunicorn worker. | Run direct and through the ALB, with and without `tap-nginx`; record all four |
 | req-tap-aws-tls-edge-4 | HSTS And Redirect | Proposed | Responses carry HSTS, and a plain HTTP request is redirected to HTTPS. | |
-| req-tap-aws-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate |
+| req-tap-aws-tls-edge-5 | Edge Built Like Web | Proposed | `tap-nginx` is built from the same base digest, `ossl-builder` stage and activation script as `tap-web`; its SBOM lists nginx and the ACME client, and its crypto-BOM finds no provider other than the FIPS module and OpenSSL's own. | A test over the Dockerfiles, plus the crypto-BOM gate. Phase 1 meets the build half only: the first image carries no ACME client (ruled 2026-12-04, Q85a; added by name with an ACME mode), and the crypto-BOM scan of the edge image is Issue# 1644 - tap |
 
 ### Renewal Is Watched
 ----
