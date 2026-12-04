@@ -7,45 +7,21 @@
 supervisor. `confirm` is a single check, not a wait: the host polls it within its own health
 gate and treats a stage 3 that never confirms as a failed gate. "Alive" is steady_queue's own
 `process_alive_threshold`, so this command adds no timing of its own. Only processes on this
-host count: run it inside the container (`docker compose exec web ...`), so the previous
-container's rows, still inside that threshold after an update, can never confirm a new one.
+launch count: processes on this host registered since the flag was written
+(`tap_cares.queue_stages`). Run it inside the container (`docker compose exec web ...`); rows an
+earlier launch left behind, still inside that threshold, can never confirm this one.
 """
 
 from __future__ import annotations
 
 import os
-import socket
 from pathlib import Path
 from typing import Any
 
-import steady_queue
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.utils import timezone
 
 from tap import serving
-
-#: What stage 3 must have running: a worker on each of these queues, plus these process kinds.
-STAGE3_QUEUES = ("scheduler", "default")
-STAGE3_KINDS = ("dispatcher", "scheduler")
-
-
-def stage3_missing(hostname: str | None = None) -> list[str]:
-    """The stage-3 processes not registered and alive on ``hostname`` (default: this host), by
-    name; empty when stage 3 is up here."""
-    from steady_queue.models.process import Process
-
-    alive = Process.objects.filter(
-        hostname=hostname or socket.gethostname(),
-        last_heartbeat_at__gte=timezone.now() - steady_queue.process_alive_threshold,
-    )
-    kinds = {str(p.kind).lower() for p in alive}
-    queues: set[str] = set()
-    for process in alive:
-        if str(process.kind).lower() == "worker":
-            queues.update(q.strip() for q in str((process.metadata or {}).get("queues", "")).split(",") if q.strip())
-    missing = [f"{q} worker" for q in STAGE3_QUEUES if q not in queues]
-    missing += [kind for kind in STAGE3_KINDS if kind not in kinds]
-    return missing
+from tap_cares.queue_stages import stage3_missing
 
 
 class Command(BaseCommand):

@@ -108,9 +108,24 @@ def _process(kind: str, queues: str = "", hostname: str | None = None) -> None:
     )
 
 
+@pytest.fixture
+def fired(tmp_path: Path, monkeypatch) -> Path:
+    """This launch's stage-3 flag, written a second ago."""
+    flag = tmp_path / "tap-queue" / "stage3"
+    flag.parent.mkdir()
+    flag.touch()
+    then = timezone.now().timestamp() - 1
+    os.utime(flag, (then, then))
+    monkeypatch.setattr(serving, "QUEUE_STAGE3_FLAG", str(flag))
+    return flag
+
+
+_STAGE3 = (("Worker", "scheduler"), ("Worker", "default"), ("Dispatcher", ""), ("Scheduler", ""))
+
+
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-aws-runtime-8")
-def test_confirm_fails_until_every_stage_three_process_is_alive() -> None:
+def test_confirm_fails_until_every_stage_three_process_is_alive(fired: Path) -> None:
     _process("Worker", "preflight")
     with pytest.raises(CommandError, match="scheduler worker, default worker, dispatcher, scheduler"):
         call_command("queue_stage", "confirm")
@@ -122,7 +137,7 @@ def test_confirm_fails_until_every_stage_three_process_is_alive() -> None:
 
 
 @pytest.mark.django_db
-def test_a_stale_heartbeat_does_not_confirm() -> None:
+def test_a_stale_heartbeat_does_not_confirm(fired: Path) -> None:
     import steady_queue
     from steady_queue.models.process import Process
 
@@ -151,9 +166,32 @@ def test_fire_refuses_without_the_staged_mount(tmp_path: Path, monkeypatch) -> N
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-aws-runtime-8")
-def test_another_hosts_live_processes_never_confirm_this_one() -> None:
+def test_another_hosts_live_processes_never_confirm_this_one(fired: Path) -> None:
     """After an update the old container's rows stay inside the alive threshold for minutes."""
     for kind, queues in (("Worker", "scheduler"), ("Worker", "default"), ("Dispatcher", ""), ("Scheduler", "")):
         _process(kind, queues, hostname="old-container")
+    with pytest.raises(CommandError, match="not confirmed"):
+        call_command("queue_stage", "confirm")
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_nothing_confirms_before_stage_three_is_fired(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(serving, "QUEUE_STAGE3_FLAG", str(tmp_path / "tap-queue" / "stage3"))
+    for kind, queues in _STAGE3:
+        _process(kind, queues)
+    with pytest.raises(CommandError, match="stage 3 not fired"):
+        call_command("queue_stage", "confirm")
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_an_earlier_launch_on_this_host_never_confirms_this_one(fired: Path) -> None:
+    """A same-container restart keeps the hostname, and the old rows can still be heartbeat-fresh."""
+    from steady_queue.models.process import Process
+
+    for kind, queues in _STAGE3:
+        _process(kind, queues)
+    Process.objects.update(created_at=timezone.now() - timedelta(seconds=30))
     with pytest.raises(CommandError, match="not confirmed"):
         call_command("queue_stage", "confirm")

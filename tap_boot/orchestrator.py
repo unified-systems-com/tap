@@ -184,8 +184,9 @@ def run_boot(
 ) -> None:
     """Stand the instance up: auth phase, then (if the profile has steps) population.
 
-    ``collections`` is one of `COLLECTIONS_MODES`; `only` skips every phase and fires just the
-    profile's enabled fire-collector steps (see `_run_deferred_collections`).
+    ``collections`` is one of `COLLECTIONS_MODES`; `only` re-runs the pre-write gates, requires
+    stage 3, re-runs the collector preflight and fires just the profile's enabled fire-collector
+    steps (see `_run_deferred_collections`).
 
     `profile` is None for an auth-only standup (an intentional `--allow-empty`
     run, req-boot-profile-4). Raises `BootError` on any phase failure, after
@@ -528,21 +529,49 @@ def _run_deferred_collections(profile: BootProfile | None, *, say: Echo, rec: Nu
     """Fire the profile's enabled fire-collector steps, and nothing else (Q76a).
 
     The second half of a `defer` boot: the box's host runs it once stage 3 is confirmed, so the
-    default worker exists and a collection can finish. Every other phase already ran; the
-    collector preflight passed then. Honours the profile's `on_failure`.
+    default worker exists and a collection can finish. Honours the profile's `on_failure`.
+
+    It grants nothing a full `run` boot would not, and it re-checks rather than trusts the first
+    half: the same pre-write gates every boot runs (posture, plugin data, the file store) run
+    again, stage 3 must be confirmed for this launch (`tap_cares.queue_stages`), and the
+    collector preflight runs again, so a collector that is not ready now is skipped (or, under
+    `on_failure=abort`, stops the boot) exactly as a `run` boot would skip it.
     """
     if profile is None:
         raise BootError("boot --collections only needs a profile")
+    from tap_cares.queue_stages import stage3_missing
+
     try:
+        with rec.phase("posture"):
+            _phase_posture(say)
+        with rec.phase("plugin_data"):
+            _phase_plugin_data(say)
+        with rec.phase("files"):
+            _phase_files(say)
+        missing = stage3_missing()
+        if missing:
+            raise BootError(
+                f"boot --collections only needs stage 3 confirmed; missing: {', '.join(missing)}",
+                detail={"stage3_missing": missing},
+            )
         plan = _resolve_steps(profile, say)
         bootloader = get_builtin_actor(BOOTLOADER)
         failures: list[str] = []
         with acting_as(bootloader), rec.phase("collections"):
             _reconcile_collectors(say)  # idempotent; the collectors' grid nodes exist before any fire
+            unready_keys = _preflight_collectors(profile, plan, say, rec)
             for step in plan:
                 if not isinstance(step, FireCollectorStep):
                     continue
                 label = _step_label(step)
+                if step.key in unready_keys:
+                    logger.warning("[9982] boot skipping fire-collector %s: preflight failed", step.key)
+                    say(f"  [fire-collector] {step.key} SKIPPED — preflight failed.")
+                    rec.record_step(
+                        {"type": "fire-collector", "key": step.key, "status": "skipped", "note": "preflight failed"}
+                    )
+                    failures.append(label)
+                    continue
                 t0 = time.monotonic()
                 ok, detail = _apply_step(step, bootloader, say, exclude=set())
                 detail["status"] = "ok" if ok else "failed"

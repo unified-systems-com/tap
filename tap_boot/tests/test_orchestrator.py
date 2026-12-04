@@ -827,19 +827,68 @@ def test_a_deferred_boot_preflights_but_fires_no_collection(monkeypatch):
     assert [c["run_mode"] for c in calls] == ["self_test_only"], "the preflight runs, the collection waits"
 
 
+def _stage3(monkeypatch, missing: list[str] | None = None) -> None:
+    """Stand in for this launch's stage-3 confirmation (tap_cares.queue_stages)."""
+    monkeypatch.setattr("tap_cares.queue_stages.stage3_missing", lambda hostname=None: list(missing or []))
+
+
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-aws-runtime-8")
 def test_collections_only_fires_just_the_collections(monkeypatch):
     fake_fire, calls = _mode_aware_fire()
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch)
     run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
-    assert [c["run_mode"] for c in calls] == ["full"]
+    assert [c["run_mode"] for c in calls] == ["self_test_only", "full"], "preflight again, then the collection"
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_collections_only_refuses_until_stage_three_is_confirmed(monkeypatch):
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch, ["stage 3 not fired"])
+    with pytest.raises(BootError, match="needs stage 3 confirmed; missing: stage 3 not fired"):
+        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+    assert calls == []
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_collections_only_runs_the_posture_gate_first(monkeypatch):
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch)
+
+    def unsafe(say):
+        raise BootError("posture unsafe")
+
+    monkeypatch.setattr("tap_boot.orchestrator._phase_posture", unsafe)
+    with pytest.raises(BootError, match="posture unsafe"):
+        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+    assert calls == []
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+@pytest.mark.parametrize("on_failure", ["abort", "continue"])
+def test_collections_only_never_fires_a_collector_that_is_not_ready_now(monkeypatch, on_failure):
+    fake_fire, calls = _mode_aware_fire(self_test_ok=False)
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch)
+    with pytest.raises(BootError):
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full"), on_failure=on_failure),
+            collections="only",
+        )
+    assert [c["run_mode"] for c in calls] == ["self_test_only"]
 
 
 @pytest.mark.django_db
 def test_a_failed_deferred_collection_aborts_under_abort(monkeypatch):
     fake_fire, _calls = _mode_aware_fire(full_ok=False)
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch)
     with pytest.raises(BootError, match="Deferred collection failed"):
         run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
 
