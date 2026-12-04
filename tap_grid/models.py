@@ -2175,6 +2175,20 @@ class Edge(BaseModel):
     def __str__(self) -> str:
         return f"{self.from_entity_id} --[{self.edge_type}]--> {self.to_entity_id}"
 
+    #: The (from, to) pair the write pipeline locked and loaded for this new edge, if it did.
+    _endpoints_locked: tuple[Any, Any] | None = None
+
+    def endpoints_still_locked(self) -> bool:
+        """True when the write pipeline locked and loaded exactly this edge's two endpoints.
+
+        Set by `_lock_and_load_endpoints`' caller as the locked pair; an edge whose endpoints were
+        changed after the lock, or that never went through the pipeline, is checked as before.
+        """
+        return self._endpoints_locked is not None and self._endpoints_locked == (
+            self.from_entity_id,
+            self.to_entity_id,
+        )
+
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Validate endpoints, apply edge default dimensions, and validate properties.
 
@@ -2191,7 +2205,7 @@ class Edge(BaseModel):
         if self.entity_id is None:
             # The write pipeline has already locked and loaded both endpoints in this transaction
             # (`_lock_and_load_endpoints`); any other caller is still checked here.
-            if not getattr(self, "_endpoints_locked", False):
+            if not self.endpoints_still_locked():
                 if not Entity.objects.filter(pk=self.from_entity_id).exists():
                     raise ValueError(f"Edge.from_entity {self.from_entity_id} does not exist on the spine.")
                 if not Entity.objects.filter(pk=self.to_entity_id).exists():

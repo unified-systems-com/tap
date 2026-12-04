@@ -863,7 +863,8 @@ def _execute_write_pipeline(
             model_cls = Edge
             _refuse_internal_edge_type(op.edge_type, op.verb, internal_only_bypass)
             instance = Edge(from_entity=from_entity, to_entity=to_entity, edge_type=op.edge_type)
-            instance._endpoints_locked = True  # Edge.save need not look for them again
+            # The pair locked above; the later checks are skipped only while the edge still names it.
+            instance._endpoints_locked = (from_entity.pk, to_entity.pk)
 
         else:
             # patch / replace / delete verbs — load existing instance by target entity_id.
@@ -1066,7 +1067,7 @@ def _execute_write_pipeline(
             # The endpoints of a new edge were locked and loaded above, so their foreign keys need
             # no second lookup each (Issue# 1590 - tap).
             excluded = set(SYSTEM_MANAGED_FIELDS)
-            if getattr(instance, "_endpoints_locked", False):
+            if isinstance(instance, Edge) and instance.endpoints_still_locked():
                 excluded |= {"from_entity", "to_entity"}
             try:
                 instance.full_clean(exclude=sorted(excluded))

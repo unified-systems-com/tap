@@ -71,6 +71,40 @@ class TestTheLockIsTheRead:
             assert result.results[-1].errors[0].code == "not_found"
             assert str(named) in result.results[-1].errors[0].message
 
+    def test_both_missing_names_from(self) -> None:
+        missing_from, missing_to = uuid.uuid7(), uuid.uuid7()
+        _, result = _entity_reads([_edge(missing_from, missing_to)])
+        assert not result.success
+        assert str(missing_from) in result.results[-1].errors[0].message
+
+    def test_the_one_read_is_the_lock(self) -> None:
+        """A single edge's only read of the spine is the locking statement, in ascending id order."""
+        a, b = _nodes(2)
+        _fresh_batch()
+        with transaction.atomic(), CaptureQueriesContext(connection) as captured:
+            result = write_batch([_edge(b, a)], batch_name="edges", batch_description="one locked read")
+        assert result.success, result.errors
+        ids = {str(a).replace("-", ""), str(b).replace("-", "")}
+        reads = [
+            q["sql"]
+            for q in captured.captured_queries
+            if q["sql"].lstrip().upper().startswith("SELECT")
+            and 'FROM "tap_entity"' in q["sql"]
+            and any(i in q["sql"].replace("-", "") for i in ids)
+        ]
+        assert len(reads) == 1, reads  # reads of the endpoint rows, not the batch's own spine row
+        assert "FOR NO KEY UPDATE" in reads[0] and 'ORDER BY "tap_entity"."id" ASC' in reads[0]
+
+    def test_an_edge_whose_endpoint_changed_after_the_lock_is_checked_again(self) -> None:
+        a = make_spine_entity("grid_fixtures__node")
+        edge = Edge(from_entity_id=a.pk, to_entity_id=a.pk, edge_type=LINK)
+        edge._endpoints_locked = (a.pk, a.pk)
+        assert edge.endpoints_still_locked()
+        edge.to_entity_id = uuid.uuid7()
+        assert not edge.endpoints_still_locked()
+        with pytest.raises(ValueError, match="does not exist on the spine"):
+            edge.save()
+
     def test_a_tombstoned_endpoint_is_still_refused(self) -> None:
         a, b = _nodes(2)
         _fresh_batch()
