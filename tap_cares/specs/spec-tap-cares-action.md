@@ -215,7 +215,7 @@ A plugin may also declare run node types of its own and open them inside `act` w
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-action-job-1 | A Run That Owns Itself | Proposed | `ActionJob` inherits `RunMixin`, carries every field in both tables, and is created in one write with `owner_job_id` equal to its own entity id. | Extends `req-tap-cares-run-node-5` to a third type. |
-| req-tap-cares-action-job-2 | Four Parts Recorded | Proposed | After every run the job yields the configuration's entity id, the `history_id` and version read, the action's entity id through `HAS_ACTION_JOB`, and the action's code version. | `req-tap-cares-runconfig-traceability-1`. |
+| req-tap-cares-action-job-2 | Four Parts Recorded | Proposed | After every run whose task started, the job yields the configuration's entity id, the `history_id` and version read, the action's entity id through `HAS_ACTION_JOB`, and the action's code version. A job refused at admission never starts: it carries the configuration's entity id and its `HAS_ACTION_JOB` edge, and a null `history_id`, version and code version, because it bound no revision and ran no code. | `req-tap-cares-runconfig-traceability-1`, `req-tap-cares-runconfig-concurrency-10`. |
 | req-tap-cares-action-job-3 | Owner Of Plugin Runs | Proposed | `open_run` with a live `ActionJob` as `owner_job_id` opens; with a terminal one it is refused; a plugin run abandoned with its `ActionJob` is closed by the same mop-up. | Amends `req-tap-cares-run-node-2`. |
 | req-tap-cares-action-job-4 | Requester Recorded | Proposed | A manual run's job carries `requested_by` equal to the operator who started it, and a scheduled run's the scheduler actor; a manual start with no named principal is refused before any write; no write of the run is attributed to the requester. | `CollectionJob` and `EmissionJob` record no requester today; see Backlog. |
 
@@ -249,7 +249,7 @@ Every action run starts here: the management command, the scheduler and any late
 | req-tap-cares-action-entry-1 | One Entry Point | Proposed | No code path enqueues the action task except `run_action`; the task refuses a job it did not create. | |
 | req-tap-cares-action-entry-2 | Gated | Proposed | A caller without `cares.run_actions` is refused before any write. | |
 | req-tap-cares-action-entry-3 | Job And Task Commit Together | Proposed | An admitted start whose transaction rolls back leaves neither the job nor its task; one that commits leaves both. | `req-tap-cares-runconfig-concurrency-11`. |
-| req-tap-cares-action-entry-4 | Refused At The Limit | Proposed | A start at a declared overlap limit leaves one closed job marked `overlap_refused` naming the blocking job, and no task. | |
+| req-tap-cares-action-entry-4 | Refused At The Limit | Proposed | A start at a declared overlap limit leaves one closed job marked `overlap_refused` naming the blocking job, carrying `run_configuration_id` and a null `run_configuration_history_id`, and no task. | |
 | req-tap-cares-action-entry-5 | One Run Per Idempotency Key | Proposed | Two manual starts carrying the same key open one run. | |
 
 ## Run Phases
@@ -413,7 +413,7 @@ RID: `req-tap-cares-action-series`
 
 Status: `Proposed`
 
-Many actions continue from where the last run ended: a report covers the period since the last report, a sync considers what changed since the last sync. The series is the configuration's, as it is for a collector (`req-tap-cares-runconfig-series`). `ctx.previous_run()` returns the most recently finished `ActionJob` of the same configuration with `status = complete` and `conclusion = complete`, whose recorded revision names the same `secret_ref` as this run's, other than this run, and `None` when there is none. A changed `secret_ref` therefore starts a new series, as it does for a collector: an action never continues from a cursor or a period boundary that another account's run left. A `self_test_only` run is never a previous run.
+Many actions continue from where the last run ended: a report covers the period since the last report, a sync considers what changed since the last sync. The series is the configuration's, as it is for a collector (`req-tap-cares-runconfig-series`). `ctx.previous_run()` returns the most recently finished `ActionJob` of the same configuration with `status = complete` and `conclusion = complete`, that ran at or after the configuration's most recent change of `secret_ref`, other than this run, and `None` when there is none. The boundary is the revision that last changed `secret_ref`: a run recorded at an earlier revision is never returned, even when a later revision names the same envelope again. A changed `secret_ref` therefore starts a new series every time, including a change back to an earlier value: an action never continues from a cursor or a period boundary that another account's run left. A `self_test_only` run is never a previous run.
 
 Core carries nothing else between runs. An action that needs more (a cursor, a period boundary) reads it from what the previous run wrote to the grid: its report, or its run-minted nodes found by its `run_id`. Two configurations of one action are two series, and neither reads the other's.
 
@@ -423,7 +423,7 @@ Core carries nothing else between runs. An action that needs more (a cursor, a p
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-action-series-1 | Previous Run Of The Same Configuration | Proposed | With two configurations of one action, `ctx.previous_run()` returns the latest complete run of the run's own configuration, never the other's, and `None` on a first run. | |
 | req-tap-cares-action-series-2 | Only Complete Runs | Proposed | A run that ended `failed`, `abandoned` or concluded `partial`, and a `self_test_only` run, is never returned. | |
-| req-tap-cares-action-series-3 | New Credential, New Series | Proposed | After a revision changes a configuration's `secret_ref`, the next run's `ctx.previous_run()` is `None`, although earlier complete runs of that configuration exist. | `req-tap-cares-runconfig-series-3`. |
+| req-tap-cares-action-series-3 | New Credential, New Series | Proposed | After a revision changes a configuration's `secret_ref`, the next run's `ctx.previous_run()` is `None`, although earlier complete runs of that configuration exist; this holds when the change restores a `secret_ref` an earlier revision named (A, then B, then A again). | `req-tap-cares-runconfig-series-3`. Stricter than the collector lookup, which matches on the ref alone. |
 
 ## Scheduling
 ----

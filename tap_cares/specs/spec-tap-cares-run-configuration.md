@@ -633,7 +633,7 @@ What that means, rule by rule:
 - **Validation, migration, selection, delivery.** Unchanged. `ActionConfig` carries the same four fields, read as one snapshot at run start (`req-tap-cares-runconfig-delivery`).
 - **Credential.** An action declares `SECRET_KINDS`, as a collector does, or `SECRETS = NO_SECRETS`; a configuration of an action that declares none carries an empty `secret_ref` (`req-tap-cares-runconfig-credential`).
 - **The run record.** An `ActionJob` records the four parts, and every batch the run writes carries `metadata.run_configuration` and the action's identity under `metadata.action`, a reserved key like `collector` and `emitter` (`req-tap-cares-runconfig-traceability`).
-- **The series.** The previous run of an action is the same configuration's last complete run whose recorded revision names the same `secret_ref`, so a new `secret_ref` starts a new series for an action too (`req-tap-cares-runconfig-series`). Core derives no withdrawal candidates for an action, because an action has no reconcile phase.
+- **The series.** The previous run of an action is the same configuration's last complete run at or after the revision that last changed `secret_ref`, so every change of `secret_ref` starts a new series for an action, a change back included (`req-tap-cares-action-series` in `spec-tap-cares-action.md`). Core derives no withdrawal candidates for an action, because an action has no reconcile phase.
 - **Admission.** Two-phase admission, the one occupancy predicate, the idempotency key and the self-test exemption apply to `run_action` (`req-tap-cares-runconfig-concurrency`).
 
 Where collectors and emitters differ, an action follows the collector:
