@@ -122,7 +122,8 @@ def run_emission(
                 )
             batch_id = str(batch.entity_id)
             ctx = replace(ctx, batch_id=batch_id)
-            refusal = check_admission(emitter, configuration)
+            # A self-test takes no slot and is never refused (-concurrency-13, aws-box Q77a).
+            refusal = None if self_test_only else check_admission(emitter, configuration)
             job_id = uuid.uuid7()
             payload: dict[str, Any] = {
                 "name": f"{label} {now.isoformat()}",

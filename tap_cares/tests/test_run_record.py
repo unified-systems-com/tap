@@ -229,13 +229,13 @@ class Capped(CollectorBase):
         SEEN.append(self.config)
 
 
-def _live_run(config_id: uuid.UUID) -> uuid.UUID:
+def _live_run(config_id: uuid.UUID, run_mode: str = "full", node_type: str = "collection_job") -> uuid.UUID:
     """A run of `config_id` still in flight (under ImmediateBackend real runs finish inline)."""
     from tap_grid.services import _create_node_internal
 
     result = _create_node_internal(
-        "collection_job",
-        {"name": "in flight", "status": "running", "run_configuration_id": str(config_id)},
+        node_type,
+        {"name": "in flight", "status": "running", "run_configuration_id": str(config_id), "run_mode": run_mode},
     )
     assert result.success, result.errors
     return uuid.UUID(str(result.entity_id))
@@ -291,6 +291,26 @@ class TestAdmission:
         _live_run(cfg.entity_id)
         refused = run_collection(admission["capped"])
         assert refused.refusal_reason == "overlap_refused" and "max_concurrent_runs" in report_summary(refused)
+
+    @pytest.mark.spec("req-tap-cares-runconfig-concurrency-13")
+    def test_a_self_test_opens_while_a_full_run_holds_the_slot(self, admission):
+        from tap_cares.run_record import configurations_of
+
+        [cfg] = configurations_of(admission["nooverlap"])
+        _live_run(cfg.entity_id)
+        probe = run_collection(admission["nooverlap"], run_mode="self_test_only")
+        assert (probe.refusal_reason, probe.blocked_by_job_id) == ("", None)
+        assert probe.status == "complete"
+
+    @pytest.mark.spec("req-tap-cares-runconfig-concurrency-13")
+    def test_a_live_self_test_does_not_block_a_full_run(self, admission):
+        from tap_cares.run_record import configurations_of, occupying_collection_jobs
+
+        [cfg] = configurations_of(admission["nooverlap"])
+        probe = _live_run(cfg.entity_id, run_mode="self_test_only")
+        assert not occupying_collection_jobs().filter(entity_id=probe).exists()
+        job = run_collection(admission["nooverlap"])
+        assert (job.status, job.refusal_reason) == ("complete", "")
 
     def test_the_same_idempotency_key_returns_the_same_run(self, admission):
         first = run_collection(admission["nooverlap"], idempotency_key="click-1")
@@ -562,7 +582,9 @@ class TestReadinessTakesTheConfiguration:
         # A core-only ending (req-tap-cares-run-report-10): misconfigured, never scopes_undeclared.
         assert (job.conclusion, job.conclusion_reason) == ("failed", "misconfigured")
         assert job.report["scopes_declared"] == "core"
-        assert [e["message_code"] for e in job.report["diagnostics"]["error"]["entries"]] == ["RUN_CONFIGURATION_INVALID"]
+        assert [e["message_code"] for e in job.report["diagnostics"]["error"]["entries"]] == [
+            "RUN_CONFIGURATION_INVALID"
+        ]
 
 
 @pytest.mark.django_db(transaction=True)

@@ -135,3 +135,142 @@ def test_the_record_is_readable_by_the_developer_not_only_the_container(tmp_path
     record.finish_ok()
     for path in (record.path, tmp_path / "logs" / "boot" / "latest.boot-record.json"):
         assert stat.S_IMODE(path.stat().st_mode) == 0o644, path
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_the_record_names_its_half_and_launch(tmp_path, monkeypatch):
+    launch = tmp_path / "launch"
+    launch.write_text("launch-7\n")
+    monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(launch))
+    record = BootRecord("test", base_dir=tmp_path, collections="defer")
+    record.finish_ok()
+    data = _validate(record)
+    assert (data["collections"], data["launch_id"]) == ("defer", "launch-7")
+
+
+@pytest.fixture
+def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A queue tmpfs for this launch, under tmp_path."""
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "launch").write_text("L\n")
+    monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(run / "launch"))
+    monkeypatch.setattr("tap.serving.QUEUE_FIRST_HALF_FILE", str(run / "first-half"))
+    monkeypatch.setattr("django.conf.settings.TAP_TEST_MODE", False)
+    monkeypatch.setattr("django.conf.settings.BASE_DIR", tmp_path)
+    return run
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_the_second_half_reads_exactly_the_run_this_launch_named(staged, tmp_path):
+    """Q78a, Issue# 1593 - tap: an `only` run names nothing, so its failure never hides the first half."""
+    from tap_boot.record import first_half_record, maybe_boot_record
+
+    assert first_half_record() is None
+    defer = maybe_boot_record("test", collections="defer")
+    assert isinstance(defer, BootRecord)
+    defer.finish_ok()
+    found = first_half_record()
+    assert found is not None and (found["run_id"], found["outcome"], found["launch_id"]) == (defer.run_id, "ok", "L")
+    maybe_boot_record("test", collections="only").finish_aborted("collections", "stage 3 not confirmed")
+    retry = first_half_record()
+    assert retry is not None and retry["run_id"] == defer.run_id
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_later_first_half_whose_record_never_got_written_displaces_the_earlier_success(staged, tmp_path):
+    from tap_boot.record import BootRecordUnwritable, first_half_record, maybe_boot_record
+
+    maybe_boot_record("test", collections="defer").finish_ok()
+    boot_dir = tmp_path / "logs" / "boot"
+    saved = tmp_path / "logs" / "boot.saved"
+    boot_dir.rename(saved)
+    boot_dir.write_text("")  # a file where the directory was: the next first half cannot write its record
+    try:
+        with pytest.raises(BootRecordUnwritable):
+            maybe_boot_record("test", collections="defer")
+    finally:
+        boot_dir.unlink()
+        saved.rename(boot_dir)
+    assert first_half_record() is None, "the earlier success must not stand"
+
+
+def test_an_unreadable_first_half_record_is_no_first_half(staged, tmp_path):
+    from tap_boot.record import first_half_record, maybe_boot_record
+
+    defer = maybe_boot_record("test", collections="defer")
+    assert isinstance(defer, BootRecord)
+    defer.finish_ok()
+    defer.path.write_text("{not json")
+    assert first_half_record() is None
+
+
+def test_a_first_half_record_that_cannot_be_written_stops_the_boot(tmp_path):
+    from tap_boot.record import BootRecordUnwritable
+
+    blocker = tmp_path / "file"
+    blocker.write_text("")  # logs/boot cannot be created under a regular file
+    with pytest.raises(BootRecordUnwritable):
+        BootRecord("test", base_dir=blocker, collections="defer", required=True)
+
+
+def test_outside_a_staged_container_the_launch_is_null(tmp_path, monkeypatch):
+    monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(tmp_path / "absent"))
+    record = BootRecord("test", base_dir=tmp_path)
+    assert _validate(record)["launch_id"] is None
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_failed_marker_update_leaves_no_first_half_named(staged, tmp_path, monkeypatch):
+    from tap_boot.record import BootRecordUnwritable, first_half_record, maybe_boot_record
+
+    maybe_boot_record("test", collections="defer").finish_ok()
+
+    def no_tempfile(*args, **kwargs):
+        raise OSError("tmpfs full")
+
+    monkeypatch.setattr("tap_boot.record.tempfile.mkstemp", no_tempfile)
+    with pytest.raises(BootRecordUnwritable):
+        maybe_boot_record("test", collections="defer")
+    assert first_half_record() is None, "the earlier success must not stay named"
+
+
+def test_the_run_file_is_written_last(tmp_path, monkeypatch):
+    """`--collections only` reads the per-run file, so it must not show an outcome whose writes failed."""
+    import os
+
+    record = BootRecord("test", base_dir=tmp_path, collections="defer", required=True)
+    order: list[str] = []
+    real_replace = os.replace
+
+    def spy(src: str, dst: str) -> None:
+        order.append(Path(dst).name)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    record.finish_ok()
+    assert order == ["latest.boot-record.json", record.path.name]
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_defer_attempt_forgets_the_first_half_even_when_it_fails_before_any_record(staged, monkeypatch):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    marker = staged / "first-half"
+    marker.write_text("0190a8a2-0000-7000-8000-000000000001")
+    monkeypatch.delenv("TAP_BOOT_PROFILE", raising=False)
+    with pytest.raises(CommandError, match="A boot profile is required"):
+        call_command("boot", "--collections", "defer")
+    assert not marker.exists()
+
+
+def test_a_resolve_only_check_never_touches_the_first_half(staged, monkeypatch):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    marker = staged / "first-half"
+    marker.write_text("0190a8a2-0000-7000-8000-000000000001")
+    with pytest.raises(CommandError):
+        call_command("boot", "--profile", "no-such-profile", "--collections", "defer", "--check")
+    assert marker.read_text() == "0190a8a2-0000-7000-8000-000000000001"

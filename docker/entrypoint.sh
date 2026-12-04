@@ -573,6 +573,9 @@ if [ ! -d "$(dirname "$STAGE3_FLAG")" ]; then
     exit 1
 fi
 rm -f "$STAGE3_FLAG"
+# This launch's id, beside the flag on the same tmpfs: each boot record carries it, so a
+# `boot --collections only` can tell this launch's first half from an earlier one's (Issue# 1593 - tap).
+cat /proc/sys/kernel/random/uuid > "$(dirname "$STAGE3_FLAG")/launch"
 
 echo "==> Starting Steady Queue stage 2 (preflight worker only)..."
 TAP_QUEUE_SUPERVISOR=preflight uv run python manage.py steady_queue &
