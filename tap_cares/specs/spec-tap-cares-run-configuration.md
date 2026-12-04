@@ -643,7 +643,7 @@ Where collectors and emitters differ, an action follows the collector:
 
 - **No arming.** The arming fields on a configuration stay empty for an action, and no run of an action reads them (`req-tap-cares-runconfig-emitter-arming`).
 - **Schedules.** A schedule on an action's configuration is gated by `cares.manage_schedules` and `cares.toggle_schedules`, and a plugin bundle may seed one; the seed guard's refusal of a bundle schedule that targets an emitter's configuration does not extend to an action's (`req-tap-cares-runconfig-seed-guard-1`, owner ruling 2026-12-04).
-- **Seeds.** A boot profile may seed a configuration of a configurable action, as of a configurable collector (`req-tap-cares-runconfig-boot`). A plugin bundle may not: a configurable component's configurations are an operator's, and the seed guard refuses a bundle that seeds one (`req-tap-cares-runconfig-seed-guard-2`). A bundle seeds only the one configuration of a not-configurable action.
+- **Seeds.** An action follows the collector here too. A boot profile may seed a configuration of a configurable action (`req-tap-cares-runconfig-boot`). Whether a plugin bundle may is stated two ways in this spec for a configurable collector (`-boot-3` allows it; `-seed-guard-2` and the guard as built refuse it), which is Issue# 1622 - tap. Until that is settled the guard's rule holds for an action: a bundle seeds only the one configuration of a not-configurable action.
 - **Capability.** Running an action's configuration needs `cares.run_actions`; writing it needs `cares.configure` (`req-tap-cares-runconfig-capabilities`).
 
 ### Acceptance Criteria
