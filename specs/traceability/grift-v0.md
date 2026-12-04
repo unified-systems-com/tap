@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 5 |
-| unbuilt | 9 |
+| mapped | 6 |
+| unbuilt | 8 |
 | retired | 1 |
 | unaccounted | 8 |
 | 0-ACID (payable) | 8 |
@@ -19,3 +19,4 @@
 | `req-grift-export` | Implemented | Tested | — | `req-grift-export-1`, `req-grift-export-2`, `req-grift-export-3`, `req-grift-export-4`, `req-grift-export-5`, `req-grift-export-6` |
 | `req-grift-header-versions` | In Development | Verified | `build_header` | `req-grift-header-versions-8` |
 | `req-grift-retirement` | Implemented | Tested | — | `req-grift-retirement-1`, `req-grift-retirement-2`, `req-grift-retirement-3` |
+| `req-grift-yield` | In Development | Verified | `resolve_write_identity` | `req-grift-yield-13` |
