@@ -972,8 +972,13 @@ def _copy_keys_to_spine(objs: Iterable[Any], using: str | None = None) -> None:
     in the database the row came from (``using``, else the row's own).
 
     The stored keys are read once per database and compared in memory, so only a row whose key
-    differs costs a statement (req-grid-service-batch-setbased rule 18). The write keeps its own
-    "where it differs" condition, so a key another writer set in between is not written twice.
+    differs costs a statement (req-grid-service-batch-setbased rule 18). A row is skipped only when
+    the read found it holding the derived key; one the read did not return under the id given (an
+    id not yet coerced to the column's type, say) still gets the conditional write it always got.
+
+    Skipping on the read is safe because a spine key is derived from the typed row alone, and every
+    caller has written or locked that typed row in this transaction before calling: no other
+    transaction can move its constituting columns, and so its key, until this one ends.
     """
     derived: dict[str, dict[Any, Any]] = {}
     for obj in objs:
@@ -985,8 +990,9 @@ def _copy_keys_to_spine(objs: Iterable[Any], using: str | None = None) -> None:
         spine = Entity.objects.using(alias)
         stored = dict(spine.filter(pk__in=list(keys)).values_list("pk", "natural_key"))
         for entity_id, key in keys.items():
-            if entity_id in stored and stored[entity_id] != key:
-                spine.filter(pk=entity_id).exclude(natural_key=key).update(natural_key=key)
+            if entity_id in stored and stored[entity_id] == key:
+                continue
+            spine.filter(pk=entity_id).exclude(natural_key=key).update(natural_key=key)
 
 
 class BaseModelQuerySet(_GuardedWriteQuerySet["BaseModel"]):

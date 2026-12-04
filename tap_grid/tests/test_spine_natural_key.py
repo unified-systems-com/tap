@@ -315,15 +315,35 @@ class TestTheWritePaths:
 
     def test_bulk_key_maintenance_still_corrects_a_differing_key(self) -> None:
         """Among rows that are right, the one whose key moved is written, and only that one."""
+        from django.test.utils import CaptureQueriesContext
+
         from tap_grid.write_guard import unguarded_write
 
         same = _panel("bulk-same")
         moved = _panel("bulk-moves")
         moved.slug = "bulk-moved"
-        with unguarded_write():
+        with unguarded_write(), CaptureQueriesContext(connection) as captured:
             Panel.objects.bulk_update([same, moved], ["slug"])
         assert Entity.objects.get(pk=same.entity_id).natural_key == "bulk-same"
         assert Entity.objects.get(pk=moved.entity_id).natural_key == "bulk-moved"
+        spine_writes = [q["sql"] for q in captured if q["sql"].startswith(f'UPDATE "{Entity._meta.db_table}"')]
+        assert len(spine_writes) == 1, spine_writes
+
+    def test_key_maintenance_writes_a_row_given_under_an_uncoerced_id(self) -> None:
+        """An id the read does not return as given (a string for a UUID column) is still written."""
+        from tap_grid.models import _copy_keys_to_spine
+        from tap_grid.read_guard import unguarded_read
+        from tap_grid.write_guard import unguarded_write
+
+        panel = _panel("id-as-text")
+        with unguarded_write():
+            Entity.objects.filter(pk=panel.entity_id).update(natural_key="stale")
+        row = SimpleNamespace(
+            entity_id=str(panel.entity_id), derive_natural_key=lambda: "id-as-text", _state=SimpleNamespace(db=None)
+        )
+        with unguarded_write(), unguarded_read():
+            _copy_keys_to_spine([row])
+        assert Entity.objects.get(pk=panel.entity_id).natural_key == "id-as-text"
 
     def test_a_tombstone_keeps_its_key(self) -> None:
         """-25 (anchore b): retirement never nulls the key; the indexes are not partial."""
