@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/94bed70dc99e (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/f0db29a17724 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/94bed70dc99e (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/f0db29a17724 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -1055,12 +1055,13 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
 
 
 def _retained_key_problems(profile: BootProfile) -> list[str]:
-    """Profile entries whose key a grid row of another kind also holds (req-tap-cares-action-node-4).
+    """Profile entries whose key a grid row of another kind holds (req-tap-cares-action-node-4).
 
     The offline check reads the registries. A component node outlives its plugin, so a key can be
-    registered as one kind and still held on the grid by a retained row of another. The
-    configuration service finds a component by its key over the grid rows and refuses one that two
-    kinds hold; this reads the same rows and says so before any population step writes.
+    registered as one kind and still held on the grid by a retained row of another. One such row
+    is enough: the entry's own kind may have no row yet on the first boot after the key changed
+    kind, and its node, once written, would make the configuration service see two and refuse.
+    This reads the same rows that service reads and says so before any population step writes.
     """
     from tap_cares.models import Action, Collector, Emitter
 
@@ -1075,12 +1076,12 @@ def _retained_key_problems(profile: BootProfile) -> list[str]:
             )
             if exists
         ]
-        if len(held_by) > 1:
+        others = [kind for kind in held_by if kind != entry.component_type]
+        if others:
             problems.append(
-                f"{entry.label}: {entry.component!r} is held on the grid by more than one kind "
-                f"({', '.join(held_by)}); a registry key names one component. One of those nodes is "
-                "likely left from a plugin that registered the key as another kind "
-                "(req-tap-cares-action-node-4)"
+                f"{entry.label}: {entry.component!r} is named as a {entry.component_type} and is held on the "
+                f"grid as {' and '.join(others)}; a registry key names one component. That node is likely "
+                "left from a plugin that registered the key as another kind (req-tap-cares-action-node-4)"
             )
     return problems
 

@@ -169,10 +169,19 @@ class TestOfflinePreflight:
         profile = _profile(_entry())
         assert _retained_key_problems(profile) == []  # nothing on the grid holds the key yet
         with pytest.MonkeyPatch.context() as patch:
+            # First boot after the key changed kind: the collector's node is still there and the
+            # action's has not been written. One row of another kind is enough.
+            patch.setattr(Collector.objects, "filter", held(Collector, "collector_registry"))
+            [problem] = _retained_key_problems(profile)
+        assert "is named as a action and is held on the grid as collector" in problem
+        with pytest.MonkeyPatch.context() as patch:
             patch.setattr(Collector.objects, "filter", held(Collector, "collector_registry"))
             patch.setattr(Action.objects, "filter", held(Action, "action_registry"))
             [problem] = _retained_key_problems(profile)
-        assert "held on the grid by more than one kind (collector, action)" in problem
+        assert "held on the grid as collector" in problem
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Action.objects, "filter", held(Action, "action_registry"))
+            assert _retained_key_problems(profile) == []  # its own kind's row is not a collision
         assert _configuration_problems(profile) == []  # the registries alone cannot see it
 
     def test_an_unknown_component_type_is_refused_not_read_as_an_emitter(self, actions: None):

@@ -503,8 +503,12 @@ def action_has_self_test(cls: type) -> bool:
 
 
 def _is_async(function: Any) -> bool:
-    """True for a coroutine or async-generator function: calling one runs nothing until awaited."""
-    return inspect.iscoroutinefunction(function) or inspect.isasyncgenfunction(function)
+    """True for a coroutine, async-generator or generator function: calling one runs none of its body."""
+    return (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    )
 
 
 def _takes_one_argument(bound: Any) -> bool:
@@ -551,7 +555,9 @@ def action_class_problems(cls: type) -> list[str]:
         elif not _takes_arguments(act, 2):
             problems.append("act must take exactly one argument beside self, the run's context: act(self, ctx)")
         elif _is_async(act):
-            problems.append("act is async; core calls act(self, ctx) directly and does not await it")
+            problems.append(
+                "act is async or a generator; core calls act(self, ctx) directly and neither awaits nor iterates it"
+            )
     own = cls.__dict__.get("ACTION_VERSION")
     if "ACTION_VERSION" not in cls.__dict__:
         problems.append("ACTION_VERSION is not declared in the class's own body")
@@ -578,7 +584,9 @@ def action_class_problems(cls: type) -> list[str]:
     elif action_has_self_test(cls) and not _takes_one_argument(cls.self_test):
         problems.append("self_test must take exactly one argument beside cls, the run's config: self_test(cls, config)")
     elif action_has_self_test(cls) and _is_async(static_self_test.__func__):
-        problems.append("self_test is async; core calls self_test(cls, config) directly and does not await it")
+        problems.append(
+            "self_test is async or a generator; core calls self_test(cls, config) directly and neither awaits nor iterates it"
+        )
     elif action_has_self_test(cls) and declared_none:
         problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
     elif not action_has_self_test(cls) and not declared_none:

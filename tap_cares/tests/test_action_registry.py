@@ -210,7 +210,7 @@ class TestAsyncHooksAreRefused:
             (FakeActionDeclarations, ActionBase),
             {"ACTION_VERSION": 1, "RUN_CONFIGURATION": NOT_CONFIGURABLE, "act": act},
         )
-        assert any("act is async" in p for p in action_class_problems(cls))
+        assert any("act is async or a generator" in p for p in action_class_problems(cls))
 
     @pytest.mark.spec("req-tap-cares-action-class-1")
     def test_an_async_self_test_is_refused(self):
@@ -227,7 +227,21 @@ class TestAsyncHooksAreRefused:
                 "act": lambda self, ctx: None,
             },
         )
-        assert any("self_test is async" in p for p in action_class_problems(cls))
+        assert any("self_test is async or a generator" in p for p in action_class_problems(cls))
+
+
+class TestGeneratorHooksAreRefused:
+    @pytest.mark.spec("req-tap-cares-action-class-1")
+    def test_a_generator_act_is_refused(self):
+        def act(self: Any, ctx: Any) -> Any:
+            yield None
+
+        cls = type(
+            "GeneratorAct",
+            (FakeActionDeclarations, ActionBase),
+            {"ACTION_VERSION": 1, "RUN_CONFIGURATION": NOT_CONFIGURABLE, "act": act},
+        )
+        assert any("act is async or a generator" in p for p in action_class_problems(cls))
 
 
 class TestAKeyAnActionHoldsIsRefusedToTheOtherKinds:
