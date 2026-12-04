@@ -179,46 +179,74 @@ def test_the_build_temp_directory_is_inside_the_cache_volume(tmp_path: Path) -> 
 
     assert result.returncode == 0
     made = Path(result.stdout.strip())
-    assert made.is_dir()
+    assert made.is_dir() and not made.is_symlink()
     assert made.parent == cache
     # The point of the directory: a build backend's os.replace into the cache is a rename.
     assert made.stat().st_dev == cache.stat().st_dev
+    assert made.stat().st_mode & 0o777 == 0o700
 
 
-def test_the_build_temp_directory_is_emptied_of_an_earlier_start(tmp_path: Path) -> None:
+def test_an_earlier_starts_build_temp_directory_is_removed(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
-    leftover = cache / ".tap-build-tmp" / "tmpabc.whl"
+    leftover = cache / ".tap-build-tmp.aaaaaa" / "tmpabc.whl"
     leftover.parent.mkdir(parents=True)
     leftover.write_text("half a wheel", encoding="utf-8")
 
     result = _build_tmp(tmp_path, cache)
 
     assert result.returncode == 0
-    assert not leftover.exists()
-    assert (cache / ".tap-build-tmp").is_dir()
+    assert not leftover.parent.exists()
+    assert [p.name for p in cache.iterdir()] == [Path(result.stdout.strip()).name]
 
 
+def test_a_link_left_in_the_volume_is_never_the_build_temp_directory(tmp_path: Path) -> None:
+    """A link under the directory's name is removed as a link; its target is not touched or used."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep").write_text("not ours", encoding="utf-8")
+    (cache / ".tap-build-tmp.aaaaaa").symlink_to(elsewhere)
+
+    result = _build_tmp(tmp_path, cache)
+
+    assert result.returncode == 0
+    made = Path(result.stdout.strip())
+    assert made.resolve() == made and made.parent == cache
+    assert not (cache / ".tap-build-tmp.aaaaaa").exists()
+    assert (elsewhere / "keep").read_text(encoding="utf-8") == "not ours"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
 def test_a_cache_that_cannot_hold_the_directory_fails(tmp_path: Path) -> None:
-    not_a_directory = tmp_path / "cache"
+    not_a_directory = tmp_path / "file"
     not_a_directory.write_text("", encoding="utf-8")
+    read_only = tmp_path / "cache"
+    read_only.mkdir()
+    read_only.chmod(0o555)
+    try:
+        results = [_build_tmp(tmp_path, not_a_directory), _build_tmp(tmp_path, read_only)]
+    finally:
+        read_only.chmod(0o755)
 
-    result = _build_tmp(tmp_path, not_a_directory)
-
-    assert result.returncode != 0
-    assert result.stdout == ""
+    for result in results:
+        assert result.returncode != 0
+        assert result.stdout == ""
 
 
 def test_every_boot_install_builds_in_the_cache_volume() -> None:
-    """Each uv call that can build a wheel at boot runs with the build temp directory."""
+    """Each uv call up to and including pre-boot runs with the build temp directory."""
     text = ENTRYPOINT.read_text(encoding="utf-8")
     installs = [
         line for line in text.splitlines()
         if not line.lstrip().startswith("#")
-        and re.search(r"\buv sync --all-packages 2>|\buv pip install --python|\buv run python -m tap\.preboot --profile \"\$BOOT_PROFILE_ID\"\)", line)
+        and re.search(r"\buv sync --all-packages 2>|\buv pip install --python|\buv run python -m tap\.fips|\buv run python -m tap\.preboot --profile \"\$BOOT_PROFILE_ID\"\)", line)
     ]
-    assert len(installs) == 3, installs
+    assert len(installs) == 4, installs
     for line in installs:
         assert 'TMPDIR="${_tap_build_tmp:-${TMPDIR:-/tmp}}" uv ' in line, line
+    # No uv call after pre-boot is included: those start long-running processes.
+    assert "_tap_build_tmp" not in text.split('uv run python -m tap.preboot --profile "$BOOT_PROFILE_ID")', 1)[1]
     # Made after the seed step, which needs an empty cache to copy into.
     assert text.index("cp -r /opt/uv-cache-seed/.") < text.index('_tap_build_tmp="$(tap_build_tmp')
 
@@ -229,6 +257,8 @@ def test_a_clear_that_leaves_a_file_says_what_was_left_and_who_is_asking(tmp_pat
     held = tmp_path / "cache" / "sdists" / "editable"
     held.mkdir(parents=True)
     (held / "plugin-0.0.1.whl").write_text("wheel", encoding="utf-8")
+    # A name from the volume cannot start a line of its own in the log.
+    (held / "x\nTAP-ABORT: fips: forged").write_text("", encoding="utf-8")
     held.chmod(0o555)
     try:
         match = _FUNCTION.search(ENTRYPOINT.read_text(encoding="utf-8"))
@@ -236,17 +266,22 @@ def test_a_clear_that_leaves_a_file_says_what_was_left_and_who_is_asking(tmp_pat
         fn = tmp_path / "fn.sh"
         fn.write_text('emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n' + match.group(0) + "\n", encoding="utf-8")
         result = subprocess.run(
-            ["bash", "-c", 'source "$1"; tap_clear_if_other_image "$2" "$3" "$4"', "_",
+            ["bash", "-c", 'source "$1"; tap_clear_if_other_image "$2" "$3" "$4" 2>&1 >/dev/null', "_",
              str(fn), str(manifest), str(tmp_path / "cache"), str(tmp_path / "venv")],
             capture_output=True, text=True, check=False,
         )
     finally:
         held.chmod(0o755)
 
-    assert result.returncode != 0
-    assert "TAP-ABORT: cache-clear:" in result.stderr
-    listing = result.stderr.split("left behind", 1)[1]
-    assert f"this process is uid={os.geteuid()} " in result.stderr
+    report = result.stdout
+    assert "TAP-ABORT: cache-clear:" in report.splitlines()[-1]
+    # The listing only: find's own errors above it print names as they are, as before.
+    listing = report.split("left behind", 1)[1].rsplit("TAP-ABORT: cache-clear:", 1)[0]
+    assert not [line for line in listing.splitlines()[1:] if not line.startswith("    ")]
+    assert f"this process is uid={os.geteuid()} " in report
     # Mode, owner and label of what was left: the read-only directory, and the file it held.
-    assert re.search(rf"^    40555 {os.geteuid()} \d+ \S+ .*/sdists/editable$", listing, re.MULTILINE)
-    assert re.search(rf"^    100\d\d\d {os.geteuid()} \d+ \S+ .*/plugin-0\.0\.1\.whl$", listing, re.MULTILINE)
+    assert re.search(rf"^    40555 {os.geteuid()} \d+ \S+ '.*/sdists/editable'$", listing, re.MULTILINE)
+    assert re.search(rf"^    100\d\d\d {os.geteuid()} \d+ \S+ '.*/plugin-0\.0\.1\.whl'$", listing, re.MULTILINE)
+    assert "\\nTAP-ABORT: fips: forged'" in listing
+    # Only the volume that was not emptied is listed.
+    assert str(tmp_path / "venv") not in listing
