@@ -34,6 +34,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from tap.registry import ScopedRegistry, validate_scoped_token
 from tap_auth.enforcement import requires_capability
+from tap_cares.actions.base import ActionBase
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.emitters.base import EmitterBase
 from tap_cares.exceptions import (
@@ -267,7 +268,7 @@ def get_collector(collector_key: str) -> type[CollectorBase]:
         return collector_registry.get(collector_key)
     except KeyError:
         raise CollectorNotFoundError(
-            f"No collector registered for key '{collector_key}'. " f"Registered: {collector_registry.keys()}"
+            f"No collector registered for key '{collector_key}'. Registered: {collector_registry.keys()}"
         ) from None
 
 
@@ -452,3 +453,97 @@ def reconcile_emitter_nodes() -> dict[str, int]:
             f"(batch errors={[(e.code, e.message) for e in result.errors]}; op errors={failed})"
         )
     return summary
+
+
+# --- Actions (spec-tap-cares-action.md) ---------------------------------------------------------
+#
+# The emitter's dual existence, copied as it stands: `register_action` at ready() writes no grid
+# node (req-tap-cares-action-node-1).
+
+action_registry: ScopedRegistry[type[ActionBase]] = ScopedRegistry(
+    "action",
+    validate_key=_validate_collector_token,
+    validate_scope=_validate_collector_token,
+    title="Action Registry",
+    description="Scoped registry of registered tap_cares action classes.",
+)
+
+_ACTION_NODE_METADATA: dict[str, dict[str, str]] = {}
+
+
+def action_has_self_test(cls: type) -> bool:
+    """True when `cls` implements `self_test` itself rather than inheriting ActionBase's refusal."""
+    return getattr(cls.self_test, "__func__", None) is not ActionBase.self_test.__func__  # type: ignore[attr-defined]
+
+
+def action_class_problems(cls: type) -> list[str]:
+    """Every reason registration refuses `cls` as an action (req-tap-cares-action-class-1, -2).
+
+    Each missing declaration is named, and so is each choice made both ways: nothing is inferred
+    from silence. The run-configuration and overlap declarations are `check_declaration`'s.
+    """
+    from datetime import timedelta
+
+    from tap_cares.emitters.base import NO_SELF_TEST
+    from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
+
+    if not (isinstance(cls, type) and issubclass(cls, ActionBase)):
+        return [f"{cls!r} must be a subclass of ActionBase"]
+    problems: list[str] = []
+    own = cls.__dict__.get("ACTION_VERSION")
+    if "ACTION_VERSION" not in cls.__dict__:
+        problems.append("ACTION_VERSION is not declared in the class's own body")
+    elif type(own) is not int or own < 1:
+        problems.append(f"ACTION_VERSION is {own!r}; it must be an integer of 1 or more")
+    deadline = getattr(cls, "DEADLINE", None)
+    if not isinstance(deadline, timedelta) or deadline <= timedelta(0):
+        problems.append(f"DEADLINE is {deadline!r}; it must be a positive timedelta the author chooses")
+    if hasattr(cls, "SECRET_KIND") or hasattr(cls, "SECRET_SCHEMA"):
+        problems.append("it declares SECRET_KIND / SECRET_SCHEMA; an action declares a SECRET_KINDS mapping")
+    if not hasattr(cls, "SECRET_KINDS") and not hasattr(cls, "SECRETS"):
+        problems.append("it declares neither SECRET_KINDS nor SECRETS = NO_SECRETS; nothing is inferred from silence")
+    elif hasattr(cls, "SECRET_KINDS") and not cls.SECRET_KINDS and not hasattr(cls, "SECRETS"):
+        problems.append("SECRET_KINDS is empty; an action with no envelope kind declares SECRETS = NO_SECRETS")
+    declared_none = getattr(cls, "SELF_TEST", None) is NO_SELF_TEST
+    if action_has_self_test(cls) and declared_none:
+        problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
+    if not action_has_self_test(cls) and not declared_none:
+        problems.append("it neither implements self_test(cls, config) nor declares SELF_TEST = NO_SELF_TEST")
+    try:
+        check_declaration(cls)
+    except ConfigurationDeclarationError as exc:
+        problems.append(str(exc))
+    return problems
+
+
+def register_action(
+    key: str,
+    cls: type[ActionBase],
+    *,
+    scope: str,
+    name: str,
+    description: str,
+) -> None:
+    """Register an action: the read-only half of dual existence (req-tap-cares-action-node-1).
+
+    Writes no grid node (req-tap-plugin-load-v0-ready-readonly). `scope` is the plugin's stable
+    slug, never inferred. Refuses, naming every problem, a class `action_class_problems` rejects.
+    A class may be registered under several keys.
+    """
+    problems = action_class_problems(cls)
+    if problems:
+        raise ImproperlyConfigured(f"register_action {scope}:{key}: " + "; ".join(problems))
+    action_registry.register(key, cls, scope=scope)
+    _ACTION_NODE_METADATA[f"{scope}:{key}"] = {"name": name, "description": description}
+
+
+def get_action(action_key: str) -> type[ActionBase]:
+    """Return the action class registered under 'scope:key'."""
+    from tap_cares.exceptions import ActionNotFoundError
+
+    try:
+        return action_registry.get(action_key)
+    except KeyError:
+        raise ActionNotFoundError(
+            f"No action registered for key '{action_key}'. Registered: {action_registry.keys()}"
+        ) from None
