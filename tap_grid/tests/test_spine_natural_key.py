@@ -329,6 +329,27 @@ class TestTheWritePaths:
         spine_writes = [q["sql"] for q in captured if q["sql"].startswith(f'UPDATE "{Entity._meta.db_table}"')]
         assert len(spine_writes) == 1, spine_writes
 
+    def test_key_maintenance_reads_in_chunks_under_the_bind_parameter_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """More rows than one statement may bind are read in chunks, and each still gets its key."""
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid import set_lookup
+        from tap_grid.models import _copy_keys_to_spine
+        from tap_grid.read_guard import unguarded_read
+        from tap_grid.write_guard import unguarded_write
+
+        panels = [_panel(f"chunked-{index}") for index in range(5)]
+        with unguarded_write():
+            Entity.objects.filter(pk=panels[4].entity_id).update(natural_key="stale")
+        monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", 2)
+        with unguarded_write(), unguarded_read(), CaptureQueriesContext(connection) as captured:
+            _copy_keys_to_spine(panels)
+        reads = [q["sql"] for q in captured if q["sql"].startswith("SELECT")]
+        assert len(reads) == 3, reads
+        assert all(Entity.objects.get(pk=p.entity_id).natural_key == p.slug for p in panels)
+
     def test_key_maintenance_writes_a_row_given_under_an_uncoerced_id(self) -> None:
         """An id the read does not return as given (a string for a UUID column) is still written."""
         from tap_grid.models import _copy_keys_to_spine

@@ -986,9 +986,16 @@ def _copy_keys_to_spine(objs: Iterable[Any], using: str | None = None) -> None:
         if entity_id is not None:
             alias = using or obj._state.db or "default"
             derived.setdefault(alias, {})[entity_id] = obj.derive_natural_key()
+    from tap_grid.set_lookup import MAX_BIND_PARAMETERS
+
     for alias, keys in derived.items():
         spine = Entity.objects.using(alias)
-        stored = dict(spine.filter(pk__in=list(keys)).values_list("pk", "natural_key"))
+        ids = list(keys)
+        stored: dict[Any, Any] = {}
+        # One statement per chunk under the backend's bind-parameter bound, as the set lookups read.
+        for start in range(0, len(ids), MAX_BIND_PARAMETERS):
+            chunk = ids[start : start + MAX_BIND_PARAMETERS]
+            stored.update(spine.filter(pk__in=chunk).values_list("pk", "natural_key"))
         for entity_id, key in keys.items():
             if entity_id in stored and stored[entity_id] == key:
                 continue
