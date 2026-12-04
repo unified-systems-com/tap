@@ -10,6 +10,7 @@ tap/tests/test_guards_sarif.py
 tap/tests/test_requirement_dispositions.py
 tap/tests/test_requirement_evidence.py
 tap/tests/test_sbom_oob.py
+tap_ai/tests/test_app.py
 tap_boot/tests/test_guards_command.py
 tap_cares/tests/test_collection_job_model.py
 tap_cares/tests/test_run_report.py
