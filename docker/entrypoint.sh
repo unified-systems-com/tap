@@ -164,7 +164,9 @@ TAP_LEFT_BEHIND
         for entry in "$cache"/* "$cache"/.[!.]* "$cache"/..?*; do
           [[ -e "$entry" || -L "$entry" ]] || continue
           [[ "$entry" == "$hold" ]] && continue
-          mv -- "$entry" "$slot/" || aside=0
+          # The first entry that cannot be moved ends the attempt. What was moved before it
+          # stays set aside: the start stops either way, and moving it back could fail too.
+          mv -- "$entry" "$slot/" || { aside=0; break; }
         done
         rmdir "$slot" 2>/dev/null || true
         listing="$(ls -A -- "$cache")" && [[ "$listing" == ".tap-left-behind" ]] || aside=0
@@ -179,6 +181,14 @@ TAP_LEFT_BEHIND
     fi
   fi
   printf '%s\n' "$image_id"
+}
+
+# tap_cache_is_empty <uv cache dir>
+#   True when the cache holds nothing, or only what a clear set aside (.tap-left-behind). That
+#   directory is not cache content: uv reads its own named buckets and nothing else at the
+#   cache's top level, so the seed may be copied in beside it.
+tap_cache_is_empty() {
+  [[ -z "$(ls -A -- "$1" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]
 }
 
 # Build temp directory inside the uv cache volume (Issue# 1626 - tap). A build backend may write
@@ -339,8 +349,7 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
 _tap_image_stamp="${UV_CACHE_DIR}/.tap-image-id"
 _tap_image_id="$(tap_clear_if_other_image /opt/uv-cache-seed.manifest.json "${UV_CACHE_DIR}" /app/.venv)"
 
-# Empty but for what a clear set aside (.tap-left-behind), which is not cache content.
-if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]; then
+if tap_cache_is_empty "${UV_CACHE_DIR}"; then
   if [[ -d /opt/uv-cache-seed && -f /opt/uv-cache-seed.manifest.json ]]; then
     # Verifier is taken from the TREE when running under the dev bind mount is
     # impossible here: this script itself runs from /app (compose entrypoint), but

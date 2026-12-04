@@ -362,10 +362,69 @@ def test_a_cache_entry_that_cannot_even_be_moved_stops_the_start(tmp_path: Path)
     assert not (cache / ".tap-left-behind").exists()
 
 
-def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty() -> None:
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
+def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty(tmp_path: Path) -> None:
     text = ENTRYPOINT.read_text(encoding="utf-8")
-    assert """if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]; then""" in text
-    assert text.count('ls -A "${UV_CACHE_DIR}"') == 1
+    match = re.search(r"^tap_cache_is_empty\(\) \{.*?^\}$", text, re.DOTALL | re.MULTILINE)
+    assert match, "tap_cache_is_empty() not found in docker/entrypoint.sh"
+    fn = tmp_path / "empty.sh"
+    fn.write_text(match.group(0) + "\n", encoding="utf-8")
+
+    def is_empty(cache: Path) -> bool:
+        run = subprocess.run(["bash", "-c", 'source "$1"; tap_cache_is_empty "$2"', "_", str(fn), str(cache)], check=False)
+        return run.returncode == 0
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    assert is_empty(cache)
+    (cache / ".tap-left-behind" / "abc123" / "sdists").mkdir(parents=True)
+    assert is_empty(cache)
+    (cache / "wheels-v8").mkdir()
+    assert not is_empty(cache)
+    # The seed step asks this function and nothing else.
+    assert 'if tap_cache_is_empty "${UV_CACHE_DIR}"; then' in text
+    assert 'ls -A "${UV_CACHE_DIR}"' not in text
+
+
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-3")
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
+def test_a_move_that_fails_ends_the_attempt_and_stops_the_start(tmp_path: Path) -> None:
+    """Two entries are left; the second cannot be moved. The first stays set aside, and the start stops."""
+    manifest = _setup(tmp_path, stamp="a" * 64, cached=False)
+    cache = tmp_path / "cache"
+    held = [_hold_a_file(cache / name) for name in ("a-first", "b-second")]
+    # A stand-in mv that refuses one entry, as a label on a directory would.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    real_mv = shutil.which("mv")
+    (bin_dir / "mv").write_text(
+        f'#!/bin/sh\ncase "$2" in */b-second) echo "mv: refused" >&2; exit 1;; esac\nexec {real_mv} "$@"\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "mv").chmod(0o755)
+    match = _FUNCTION.search(ENTRYPOINT.read_text(encoding="utf-8"))
+    assert match
+    fn = tmp_path / "fn.sh"
+    fn.write_text('emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n' + match.group(0) + "\n", encoding="utf-8")
+    try:
+        result = subprocess.run(
+            ["bash", "-c", 'PATH="$5:$PATH"; source "$1"; tap_clear_if_other_image "$2" "$3" "$4"', "_",
+             str(fn), str(manifest), str(cache), str(tmp_path / "venv"), str(bin_dir)],
+            capture_output=True, text=True, check=False,
+        )
+        moved = [p.parent.name for p in cache.glob(".tap-left-behind/*/*") if p.is_dir()]
+        moved_names = sorted(p.name for p in cache.glob(".tap-left-behind/*/*"))
+        top = sorted(p.name for p in cache.iterdir())
+    finally:
+        for stuck in list(cache.glob(".tap-left-behind/*/*/sdists/editable")) + list(cache.glob("*/sdists/editable")):
+            stuck.chmod(0o755)
+    del held, moved
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "TAP-ABORT: cache-clear:" in result.stderr.splitlines()[-1]
+    assert moved_names == ["a-first"]
+    assert top == [".tap-left-behind", "b-second"]
 
 
 @pytest.mark.spec("req-dev-multisession-volumes-one-image-6")
