@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 14 |
+| mapped | 15 |
 | unbuilt | 7 |
 | retired | 1 |
 | 0-ACID (payable) | 0 |
@@ -27,3 +27,4 @@
 | `req-tap-serving-static` | Implemented | Tested | — | `req-tap-serving-static-1`, `req-tap-serving-static-2`, `req-tap-serving-static-3` |
 | `req-tap-serving-static-unhashed` | Implemented | Tested | — | `req-tap-serving-static-unhashed-1` |
 | `req-tap-serving-unprivileged` | Implemented | Tested | — | `req-tap-serving-unprivileged-1`, `req-tap-serving-unprivileged-3` |
+| `req-tap-serving-upload-gate` | Implemented | Verified | `UploadGateHandler` | `req-tap-serving-upload-gate-1`, `req-tap-serving-upload-gate-2`, `req-tap-serving-upload-gate-3`, `req-tap-serving-upload-gate-4`, `req-tap-serving-upload-gate-5`, `req-tap-serving-upload-gate-6`, `req-tap-serving-upload-gate-7` |
