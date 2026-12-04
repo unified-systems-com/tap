@@ -17,7 +17,8 @@ database refuses a write. `grid.search.run` runs every Search mode, and a `modul
 code that can still write through the default connection (tap#1454): the tool's `read` class says
 what it is for, not what the database enforces. No row, byte, rate or time bound is set for the CLI
 (the owner has not set `TAP_AI_BOUNDS`), and `grid.search.run` runs a Search unpaginated, so a large
-answer comes back whole. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
+answer comes back whole, unless the Search declares a `max_limit`: then a result over it is refused
+with `result_too_large` (never cut), and the remedy is narrower inputs or `grid.query` with a `LIMIT`. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
 
 This skill grants no shell command in `allowed-tools`, so every `scripts/dc exec` below goes
 through the host's normal approval. A wildcard over `manage.py agent_tools` would also match

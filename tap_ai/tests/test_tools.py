@@ -381,6 +381,47 @@ class TestSearches:
         assert err.code is ErrorCode.AMBIGUOUS
         assert str(twin.entity_id) in err.details["entity_ids"]
 
+    @pytest.mark.spec("req-tap-ai-search-2")
+    def test_max_limit_refuses_a_larger_result_whole(self, admin: CallerContext) -> None:
+        """req-tap-ai-search-2 (Q16): over the Search's declared max_limit the run is refused, never cut;
+        at the limit, or with no max_limit, every row comes back."""
+        from tap_grid.registry import register_search_runner, search_runner_registry
+
+        def counter(search: Any, inputs: dict[str, Any], *, db_alias: str, layer: str) -> dict[str, Any]:
+            return {"nodes": [], "edges": [], "rows": [{"n": i} for i in range(inputs["n"])]}
+
+        with isolated_registry(search_runner_registry):
+            register_search_runner("tap_ai_test_counter", counter, scope="tap_ai.tests")
+            schema = {"type": "object", "properties": {"n": {"type": "integer", "default": 3}}}
+            capped = Search.objects.create(
+                name="ai-test capped",
+                search_type="module",
+                root="node",
+                definition={"runner_key": "tap_ai_test_counter"},
+                input_schema=schema,
+                default_limit=1,  # a page size, not a cap: never applied to a whole run
+                max_limit=2,
+            )
+            err = _refusal("grid.search.run", {"name": "ai-test capped", "inputs": {"n": 3}}, admin)
+            assert err.code is ErrorCode.RESULT_TOO_LARGE
+            assert (err.details["bound"], err.details["limit"], err.details["produced"]) == ("max_limit", 2, 3)
+            assert "grid.query" in err.message and str(capped.entity_id) in err.message
+            assert "rows" not in err.details
+
+            at_limit = _call("grid.search.run", {"name": "ai-test capped", "inputs": {"n": 2}}, admin)
+            assert at_limit["rows"] == [{"n": 0}, {"n": 1}]
+
+            Search.objects.create(
+                name="ai-test uncapped",
+                search_type="module",
+                root="node",
+                definition={"runner_key": "tap_ai_test_counter"},
+                input_schema=schema,
+                default_limit=1,
+            )
+            whole = _call("grid.search.run", {"name": "ai-test uncapped", "inputs": {"n": 5}}, admin)
+            assert whole["counts"]["rows"] == 5
+
     def test_not_found_and_selector_required(self, admin: CallerContext) -> None:
         assert _refusal("grid.search.describe", {"name": "no such search"}, admin).code is ErrorCode.NOT_FOUND
         assert _refusal("grid.search.describe", {}, admin).code is ErrorCode.INVALID_INPUT

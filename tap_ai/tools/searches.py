@@ -6,7 +6,7 @@ What this does not claim: a ``module`` runner is handed the read-only alias, but
 code writing through the default connection (tap#1454). The ``read`` class describes what a Search
 is for; it is not an enforced boundary for module runners.
 
-TAP-IMPLEMENTS: req-tap-ai-search@c06c1e94a7c7/54e5bbd86355 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-search@93dd373ab711/1ab8b8bc42e0 (surface) —
     the three Search tools' declarations and bodies; run calls execute_search whole, every mode.
 """
 
@@ -33,6 +33,23 @@ _SELECTOR_PROPERTIES: dict[str, Any] = {
 _ONE_SELECTOR = [{"required": ["name"]}, {"required": ["entity_id"]}]
 
 _MODES = ["gryphon", "orm", "module"]
+
+# What to do when a whole Search result is over a bound: a stored Search's text cannot be edited
+# from here, so the remedy is narrower inputs or an ad-hoc query with a LIMIT.
+_RUN_REMEDY = (
+    "Narrow the Search's inputs (add filters), or ask grid.query the same question with a LIMIT under the bound."
+)
+
+
+def _primary_count(search: Search, envelope: dict[str, Any]) -> int:
+    """How many results ``max_limit`` counts: the projected rows when the Search projects, else its
+    primary side (nodes for a node-rooted Search, edges for an edge-rooted one), the side the Search
+    service pages and clamps."""
+    rows = envelope.get("rows") or []
+    if rows:
+        return len(rows)
+    side = "edges" if search.root == "edge" else "nodes"
+    return len(envelope.get(side) or [])
 
 
 def _summary(search: Search) -> dict[str, Any]:
@@ -189,6 +206,21 @@ def _run(inputs: dict[str, Any]) -> ToolResult:
         ) from exc
     except SearchExecutionError as exc:
         raise ToolError(ErrorCode.EXECUTION_FAILED, str(exc)) from exc
+    if search.max_limit is not None:
+        # The Search's declared cap (owner ruling Q16, 2026-12-03): the run stays whole, so a result
+        # over it is refused, never cut. Counted after the run: a page of max_limit + 1 is not the
+        # same query (the service clamps any page to max_limit, Gryphon pages after it has run, and a
+        # module runner is handed the limit to interpret as it likes).
+        produced = _primary_count(search, envelope)
+        if produced > search.max_limit:
+            raise ToolError(
+                ErrorCode.RESULT_TOO_LARGE,
+                f"Search {search.name!r} ({search.entity_id}) produced {produced} results, over its declared "
+                f"max_limit of {search.max_limit}; nothing is returned. {_RUN_REMEDY}",
+                bound="max_limit",
+                limit=search.max_limit,
+                produced=produced,
+            )
     output, rows = from_service(envelope)
     return ToolResult(output={"search": _summary(search), **output}, rows=rows)
 
@@ -198,8 +230,8 @@ SEARCH_RUN = Tool(
     description=(
         "Run a stored Search by name or entity id with inputs, validated against its input_schema with "
         "defaults filled as a page fills them, and return every row it produces: the same rows a page "
-        "gets. The result is always whole; one over the configured size bound is refused with "
-        "result_too_large."
+        "gets. The result is always whole: one over the Search's own max_limit, or over a configured "
+        "size bound, is refused with result_too_large, never cut."
     ),
     input_schema={
         "type": "object",
@@ -227,6 +259,7 @@ SEARCH_RUN = Tool(
     capability=READ_CAPABILITY,
     tool_class=ToolClass.READ,
     fn=_run,
+    over_bound_remedy=_RUN_REMEDY,
 )
 
 TOOLS = (SEARCH_LIST, SEARCH_DESCRIBE, SEARCH_RUN)

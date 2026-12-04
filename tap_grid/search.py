@@ -201,7 +201,7 @@ class AmbiguousSearchName(LookupError):
 def find_search(*, name: str | None = None, entity_id: str | None = None) -> Search:
     """One live stored Search, by entity id (authoritative) or by name (fails loud on zero or several).
 
-    TAP-IMPLEMENTS: req-tap-ai-search@c06c1e94a7c7/6e46a897bf57 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-search@93dd373ab711/6e46a897bf57 (derivation) —
         the selection rule describe and run share: name or entity id, a shared name refused with its ids.
 
     A Search name is not unique (Searches are keyless: a plugin's declaration carries the entity id),
