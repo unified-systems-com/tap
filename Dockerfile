@@ -175,10 +175,10 @@ RUN for i in 1 2 3; do \
     libldap-2.7=2.7.2-r1 \
     curl \
     tzdata \
-    openssl-4.0=4.0.3-r8 \
+    openssl-4.0=4.0.4-r0 \
     build-base \
     rust \
-    openssl-4.0-dev=4.0.3-r8 \
+    openssl-4.0-dev=4.0.4-r0 \
     pkgconf \
     python-3.14-dev=3.14.10_git20261125-r0 \
     postgresql-18-dev=18.7-r0 \
