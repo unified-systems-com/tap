@@ -61,6 +61,50 @@ from tap.secrets_root import host_default as host_default_secrets_root  # re-exp
 #: ``tap.secret_sources.DISK_SOURCE`` without importing it on the disk path.
 DISK_SOURCE = "disk"
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+
+#: Stage-0's git runs with system and global configuration ignored and HTTP redirects refused,
+#: so the host the token is bound to (``_bind_token_to_host``) is the host git actually talks
+#: to: no ``url.*.insteadOf`` rewrite, credential helper or redirect can move the request.
+_GIT_HARDENING = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "http.followRedirects",
+    "GIT_CONFIG_VALUE_0": "false",
+}
+
+#: The only variables stage-0's git inherits from its caller (Issue# 1576 - tap). An allowlist,
+#: because git and libcurl honour many variables that can move or weaken a credentialed request:
+#: injected configuration (``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_KEY_n``), a template whose
+#: config lands in the scratch repository (``GIT_TEMPLATE_DIR``), proxies (``https_proxy`` and
+#: kin), and TLS trust (``GIT_SSL_NO_VERIFY``, ``GIT_SSL_CAINFO``). None is inherited; an egress
+#: proxy, if one is ever needed, is a declaration of its own, never an ambient variable.
+_INHERITED_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
+
+
+#: The oldest git that honours ``GIT_CONFIG_GLOBAL`` and ``GIT_CONFIG_COUNT``, which carry the
+#: hardening above. An older git ignores both silently, so stage-0 refuses it (Issue# 1576 - tap).
+_GIT_HARDENING_MIN = (2, 31)
+_GIT_VERSION_RE = re.compile(r"\Agit version (\d+)\.(\d+)")
+
+
+def _require_hardening_git(env: dict[str, str]) -> None:
+    """Refuse a git too old to honour stage-0's hardening, before any credentialed fetch."""
+    out = _git(["version"], env).stdout.decode(errors="replace").strip()
+    match = _GIT_VERSION_RE.match(out)
+    if match is None or (int(match[1]), int(match[2])) < _GIT_HARDENING_MIN:
+        floor = ".".join(map(str, _GIT_HARDENING_MIN))
+        raise BootPointerError(
+            f"stage-0 needs git {floor} or newer, which honours GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT; "
+            f"this host has {out!r}"
+        )
+
+
+def _hardened_env(overlay: dict[str, str]) -> dict[str, str]:
+    """The complete environment stage-0's git runs in: the allowlisted caller variables, the
+    askpass overlay and ``_GIT_HARDENING`` (Issue# 1576 - tap)."""
+    inherited = {k: os.environ[k] for k in _INHERITED_ENV if k in os.environ}
+    return {**inherited, **overlay, **_GIT_HARDENING}
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 __all__ = [
@@ -267,7 +311,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@72b6c855b534/8819c8a41133 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@c11e8f01bb11/8cd0f369121c (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
@@ -297,13 +341,15 @@ def stage0_fetch(
     token = _resolve_token(credential, secrets_root)
     _bind_token_to_host(token, git_ref.url)
     with _git_askpass(token) as overlay:
-        env = {**os.environ, **overlay}
+        env = _hardened_env(overlay)
+        _require_hardening_git(env)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
             _git(
                 [
                     "clone",
                     "--quiet",
+                    "--template=",  # no template: its config would land in the clone as local config
                     "--depth",
                     "1",
                     "--branch",
@@ -378,11 +424,18 @@ def standalone_fetch(
     token = _resolve_token(credential, secrets_root)
     _bind_token_to_host(token, repo_url)
     with _git_askpass(token) as overlay:
-        env = {**os.environ, **overlay}
+        env = _hardened_env(overlay)
+        _require_hardening_git(env)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
-            _git(["init", "--quiet", str(clone)], env)
-            _git(["-C", str(clone), "fetch", "--quiet", "--depth", "1", "--filter=blob:none", repo_url, commit], env)
+            _git(["init", "--quiet", "--template=", str(clone)], env)  # no template config
+            # A named remote, so the blobless fetch leaves a promisor remote git can lazily
+            # fetch the one record blob from on `show`.
+            _git(["-C", str(clone), "remote", "add", "origin", repo_url], env)
+            _git(["-C", str(clone), "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit], env)
+            kind = _git(["-C", str(clone), "cat-file", "-t", commit], env).stdout.decode().strip()
+            if kind != "commit":
+                raise BootPointerError(f"{commit} is a {kind or 'missing object'}, not a commit")
             record_bytes = _git(["-C", str(clone), "show", f"{commit}:{rel.as_posix()}"], env).stdout
 
     computed = canonical_digest_bytes(record_bytes)
@@ -425,7 +478,9 @@ def main(argv: list[str] | None = None) -> int:
     standalone = parser.add_argument_group(
         "standalone record", "fetch a record from a plain repository by path at a full commit (instead of a pointer)"
     )
-    standalone.add_argument("--repo", help="the record repository's https URL")
+    standalone.add_argument(
+        "--repo", help="the record repository's https URL (or file:// for a local repository, never with a credential)"
+    )
     standalone.add_argument("--path", help="the record's path inside the repository")
     standalone.add_argument("--commit", help="the full 40-hex commit")
     standalone.add_argument("--sha256", help="the record's canonical sha256 (64 hex)")
