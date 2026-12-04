@@ -24,7 +24,19 @@ The doctrine:
 ## Prior Art
 
 - **OAuth 2.1 and the MCP authorization specification** — authorization code with PKCE for public clients, refresh token rotation, protected-resource metadata (RFC 9728) for discovery, resource indicators (RFC 8707) for audience binding, and Client ID Metadata Documents (CIMD) or dynamic registration (RFC 7591) for client registration.
-- **django-allauth `allauth.idp.oidc`** — this inventory was read in the stack's installed 65.20.1 on 2026-11-30, and is **stale** (Codex review, PR 1453; owner ruling 2026-12-01, Q119c). Upstream's changelog, read 2026-12-01, records that 65.22.0 (2026-11-11) redeems authorization codes atomically and stores them in the database, revokes the grant's access and refresh tokens when a code is reused, limits token revocation to the authenticated client's tokens and revokes a grant's access tokens with its refresh token, and accepts only `S256` for PKCE; and that 65.23.0 (2026-11-25) requires CIMD client metadata URLs to be on hosts listed in `IDP_OIDC_CIMD_ALLOWED_HOSTS` (empty by default) and makes supported and default scopes configurable, with breaking changes to the default scopes a token gets. Neither release lists refresh-token replay detection. The 65.20.1 reading follows as it was taken; it is redone against the release TAP moves to at the start of the OAuth phase (`req-tap-auth-oauth-phase-order`), and each "TAP adds" below is re-checked then: it supports the authorization code (with `code_challenge`), device code, refresh token (rotated by default) and client credentials grants; token introspection and revocation; dynamic client registration and CIMD (both off by default); resource indicators; tokens stored as hashes; and a Ninja `TokenAuth` class. Its token types are initial access, access, refresh and authorization code only, tokens are minted only inside a grant (`save_bearer_token`), and `validate_bearer_token` refuses a token with no client.
+- **django-allauth `allauth.idp.oidc`** — the inventory below was redone on 2026-12-04 against the 65.23.0 source (the sdist whose sha256 `uv.lock` records), read without running it, and replaces the 65.20.1 reading of 2026-11-30 (owner ruling 2026-12-01, Q119c). 65.23.0 reached `uv.lock` through a routine lockfile refresh (5b813168), not a reviewed bump. The reviewed release is **65.23.1** (owner ruling 2026-12-04, Q20a): `pyproject.toml` pins `>=65.23.1,<65.24`, so patch releases arrive through lockfile refreshes and a minor release needs a reviewed bump and a new inventory. The 65.23.1 delta was read in full (10 files, about 180 changed lines, no migration) and is noted where it changes an item; the sdist `uv.lock` records for 65.23.1 is the one read. Upstream supplies:
+  - *Grants:* the authorization code, refresh, client credentials, implicit, hybrid and device code grants, each allowed **per client** by the client's grant and response types, with no global switch; the password grant always refused; discovery advertising every grant and the device endpoint whatever a client allows. A CIMD client chooses its own grant and response types in its metadata document.
+  - *PKCE:* `S256` only, refused before any `plain` fallback; required for **public** clients only (a confidential client may omit it). CIMD clients are always public.
+  - *Codes:* stored in the database, locked and redeemed atomically; a reused code revokes every token of its grant (`grant_id`).
+  - *Refresh:* rotated by default; every code, access token and refresh token of one grant carries the same `grant_id`, kept across rotation. No replay detection (a rotated token is deleted, so a replay is just an unknown token), and the refresh lookup takes no lock, so two concurrent refreshes of one token are expected (read, not run) to both succeed.
+  - *Revocation:* limited to the calling client's tokens; revoking a refresh token also revokes its grant's access tokens. Introspection is off unless enabled. A deactivated user's tokens fail at use (`is_active` is checked on every bearer and refresh use); 65.23.1 also fails a user's tokens and codes after a password change.
+  - *Registration:* dynamic registration off by default (and then only with an initial access token); CIMD off by default, and on only for hosts in `IDP_OIDC_CIMD_ALLOWED_HOSTS` (an exact hostname match, `*` allowing every host). A CIMD client already saved is returned without rechecking that list, and a failed refetch returns the stale row. The fetcher is a plain `requests.get` with no redirects, a 2048-byte response cap and a 1-second per-socket-operation timeout (allauth's constants, not a total time cap), rate-limited per IP and cached for an hour; it does no address check and does not bind resolution to the connection.
+  - *Scopes:* any scope string, with `IDP_OIDC_SCOPE_CHOICES` (default openid, profile, email) and default-scope settings; since 65.23.0 a CIMD or dynamically registered client that names no scope gets every supported scope. Authorization checks scopes against the client's own list only; no hook sees the user's capabilities.
+  - *Resource indicators:* validated and stored on the code and its tokens, and checked only by the Ninja `TokenAuth` and DRF classes (not by `validate_bearer_token`), by URL prefix with an exact host and port; a token with no resource passes that check everywhere.
+  - *Consent:* a screen naming the client, the site and the scope labels (not the client's host), skipped when the client has `skip_consent` or on `prompt=none` when earlier tokens cover the scopes; an anonymous request goes to `LOGIN_URL` and returns.
+  - *Storage and signing:* tokens stored as SHA-256 digests; access tokens opaque by default; ID tokens signed RS256 only, with RSA keys whose size is not checked, supplied by settings or by the adapter's `list_private_keys` and `get_signing_key`. Default lifetimes: access 3600 s, refresh never, authorization code 60 s, ID token 300 s, device code 300 s.
+  - *Routes:* OpenID discovery (carrying the RFC 8414 fields) and JWKS under `.well-known/`; authorize, device, logout, token, revoke, device code and userinfo always mounted; introspection and registration only when enabled. No RFC 9728 protected-resource metadata and no `/.well-known/oauth-authorization-server`. The issuer defaults to the request's host.
+  - *Hooks:* the OIDC adapter covers ids, hashing, the issuer, claims, resource validation, server metadata, the CIMD host check, signing keys, introspection and default scopes. There is no hook for consent, a per-user scope check, refresh, PKCE policy or general client validation.
 - **GitHub's fine-grained tokens and OAuth apps** — a user-visible list of authorized applications with per-application revoke.
 - **Claude Code's MCP client** (its MCP documentation, read 2026-11-30) — on a 401 it discovers the authorization server through RFC 9728, then RFC 8414 or `WWW-Authenticate`; it registers by dynamic registration, CIMD or a pre-registered client id; it stores and refreshes tokens itself. Its documentation does not state whether it sends PKCE or resource indicators.
 
@@ -43,7 +55,7 @@ The doctrine:
 | req-tap-auth-oauth-login-wall | [Machine Endpoints Answer Machines](#machine-endpoints-answer-machines) | Proposed | Discovery, token, JWKS and revocation endpoints and agent endpoints are exempt from the login wall and answer with JSON or 401 |
 | req-tap-auth-oauth-revoke | [See And Revoke](#see-and-revoke) | Proposed | A page listing a user's authorized clients with revoke; admins revoke for anyone; deactivation revokes everything |
 | req-tap-auth-oauth-lifetimes | [Lifetimes Measured, Not Defaulted](#lifetimes-measured-not-defaulted) | Proposed | Access and refresh token lifetimes are required settings with no default; the server stays off until both are set |
-| req-tap-auth-oauth-phase-order | [OAuth Phase Order And Open Items](#oauth-phase-order-and-open-items) | Proposed | The OAuth phase starts by moving django-allauth to a current reviewed release and redoing the upstream inventory, then proves one real client through OAuth, `/mcp` and one tool before building the rest; open items listed, not designed (added 2026-12-01, Q119c) |
+| req-tap-auth-oauth-phase-order | [OAuth Phase Order And Open Items](#oauth-phase-order-and-open-items) | Proposed | The OAuth phase starts by moving django-allauth to a current reviewed release and redoing the upstream inventory (done 2026-12-04: 65.23.1, Q20a), then proves one real client through OAuth, `/mcp` and one tool before building the rest; open items listed, not designed (added 2026-12-01, Q119c) |
 
 ---
 
@@ -58,10 +70,10 @@ TAP issues tokens to agents through `allauth.idp.oidc`, configured by `tap_auth`
 #### Implementation
 
 - **Enabled per install,** as an explicit boot-profile setting; an install that does not declare it has no authorization server and no agent endpoints.
-- **The issuer** is the instance's single canonical public origin, the same origin passkeys are bound to (`TAP_PASSKEY_ORIGIN`), so a user logs in at the authorize step on the origin their passkey works on.
-- **The signing key** for ID tokens is an install secret resolved through the runtime secrets resolver, never in code or settings files; rotation uses allauth's list of private keys.
+- **The issuer** is the instance's single canonical public origin, the same origin passkeys are bound to (`TAP_PASSKEY_ORIGIN`), so a user logs in at the authorize step on the origin their passkey works on. allauth derives the issuer from the request's host, so TAP overrides the adapter's `get_issuer` (inventory 2026-12-04).
+- **The signing key** for ID tokens is an install secret resolved through the runtime secrets resolver, never in code or settings files, supplied through the adapter's `list_private_keys` and `get_signing_key`; rotation uses allauth's list of private keys. allauth signs RS256 only and does not check key size, so TAP refuses an RSA key below 2048 bits.
 - **Access tokens are opaque** (allauth's default), checked against the stored hash, so revocation takes effect on the next call.
-- **The route surface** grows by allauth's idp routes; `req-tap-auth-allauth-surface`'s disposition table and route inventory are amended to list them, each with its disposition, and `assert_allauth_apps_accounted()` (which today fails closed on any unmounted allauth sub-app) learns `allauth.idp.oidc` as accounted, installed only when the server is enabled.
+- **The route surface** grows by allauth's idp routes, including the device, logout and userinfo routes allauth always mounts, each given a disposition (TAP keeps a blocked route's name, because allauth's views reverse it); `req-tap-auth-allauth-surface`'s disposition table and route inventory are amended to list them, each with its disposition, and `assert_allauth_apps_accounted()` (which today fails closed on any unmounted allauth sub-app) learns `allauth.idp.oidc` as accounted, installed only when the server is enabled.
 - **FIPS first.** Before the server is enabled on any instance, its signing and hashing are confirmed under `TAP_FIPS=1`: ID tokens signed with an approved algorithm and key size, and token hashing on an approved digest. This was not run when the spec was written.
 
 #### Acceptance Criteria
@@ -83,11 +95,11 @@ Status: `Proposed`
 
 #### Implementation
 
-- **Authorization code with PKCE** is the only way to obtain a token. PKCE is required for every client, with the `S256` method only.
+- **Authorization code with PKCE** is the only way to obtain a token. PKCE is required for every client, with the `S256` method only. allauth supplies `S256`-only but requires PKCE of public clients only, so TAP adds the requirement for confidential clients, or admits public clients only; which is settled in step 3 (inventory 2026-12-04).
 - **Refresh tokens** are issued with the access token and rotated on every use.
-- **Replay revokes the family.** Presenting a refresh token that has already been rotated revokes every access and refresh token descended from it, so a thief who refreshed first loses the stolen successor when the real client next refreshes. A read of allauth 65.20.1's `validate_refresh_token` found no lineage tracking, and the 65.22 and 65.23 changelogs list code-replay revocation but not refresh-token replay, so TAP expects to add this. What counts as replay evidence, how rotation is made atomic so two concurrent refreshes are not mistaken for a replay or both honoured, and whether the family is one grant or every grant of the user and client pair are OAuth-phase open items (`req-tap-auth-oauth-phase-order`), settled against the upgraded release.
-- **Off:** client credentials (its tokens carry no user, and every TAP call needs a named one), implicit and resource-owner password.
-- **Device code is off in phase 1.** It would let an agent on a machine without a browser log in, but whether the MCP clients TAP targets use it is unconfirmed; it is a backlog item with that reason.
+- **Replay revokes the family.** Presenting a refresh token that has already been rotated revokes every access and refresh token descended from it, so a thief who refreshed first loses the stolen successor when the real client next refreshes. A read of allauth 65.20.1's `validate_refresh_token` found no lineage tracking, and the 65.22 and 65.23 changelogs list code-replay revocation but not refresh-token replay, and the 65.23.0 inventory confirms it: no replay detection, and a refresh lookup with no lock. So TAP adds it, with a wrapper around the token view, since no adapter hook reaches refresh. allauth's `grant_id`, which every token of one grant carries across rotation, is the candidate family key. What counts as replay evidence, how rotation is made atomic so two concurrent refreshes are not mistaken for a replay or both honoured, and whether the family is one grant or every grant of the user and client pair are OAuth-phase open items (`req-tap-auth-oauth-phase-order`), settled against the upgraded release.
+- **Off:** client credentials (its tokens carry no user, and every TAP call needs a named one), implicit, hybrid and resource-owner password. allauth refuses only the password grant itself; the others are allowed per client, and a CIMD client sets its own, so TAP enforces this list for every client, CIMD clients included, and trims discovery to the grants it allows (inventory 2026-12-04).
+- **Device code is off in phase 1.** It would let an agent on a machine without a browser log in, but whether the MCP clients TAP targets use it is unconfirmed; it is a backlog item with that reason. allauth always mounts the device routes, so TAP blocks them.
 
 #### Acceptance Criteria
 
@@ -110,11 +122,11 @@ An agent is an OAuth client. TAP learns about it in one of two ways, and neither
 
 #### Implementation
 
-- **CIMD only with a declared host allowlist.** A client identified by an `https` URL is accepted by fetching its metadata document, which is a server-side fetch to an address the requester chose. So CIMD is on only when the install declares the hosts allowed to identify clients; with no list declared, CIMD is off. In 65.20.1, allauth's `is_cimd_url_allowed` accepted every structurally valid URL, so this spec had TAP's adapter override it; 65.23.0 adds `IDP_OIDC_CIMD_ALLOWED_HOSTS` upstream, so after the upgrade the declared list is expected to become that setting, confirmed in the redone inventory.
-- **No private addresses, and no second lookup.** The host must resolve only to global addresses, and the fetch must connect to an address that was checked, either by pinning the connection to the validated address or by verifying the connected peer, so a host that resolves globally when checked and to loopback or private space when fetched (DNS rebinding) is refused. Whether allauth's fetcher binds resolution to connection is part of the redone inventory; if it does not, TAP supplies the binding. allauth's fetcher refuses redirects and caps the response size and fetch time (its constants, read in 65.20.1); TAP relies on those and records them as allauth's, not TAP's, numbers.
+- **CIMD only with a declared host allowlist.** A client identified by an `https` URL is accepted by fetching its metadata document, which is a server-side fetch to an address the requester chose. So CIMD is on only when the install declares the hosts allowed to identify clients; with no list declared, CIMD is off. The declared list is allauth's `IDP_OIDC_CIMD_ALLOWED_HOSTS` with `IDP_OIDC_CIMD_ENABLED` (confirmed in 65.23.0: an exact hostname match, where `*` allows every host). allauth does not recheck the list for a CIMD client already saved, so TAP refuses a saved CIMD client whose host is no longer declared, and retires saved CIMD clients when CIMD is turned off.
+- **No private addresses, and no second lookup.** The host must resolve only to global addresses, and the fetch must connect to an address that was checked, either by pinning the connection to the validated address or by verifying the connected peer, so a host that resolves globally when checked and to loopback or private space when fetched (DNS rebinding) is refused. allauth's fetcher (65.23.0) does neither: it checks no address and does not bind resolution to the connection, so TAP supplies both. It refuses redirects and caps the response at 2048 bytes with a 1-second per-socket-operation timeout, which is not a total time cap; TAP relies on those and records them as allauth's, not TAP's, numbers.
 - **Admin-registered clients.** An admin registers a client (name, redirect URIs, public or confidential) through the admin or a management command; an agent configured with that client id uses it.
 - **Dynamic client registration off.** An open registration endpoint lets anyone who can reach the instance create clients, a known abuse path.
-- **Consent always shown** for every client, admin-registered or CIMD: the consent screen names the client, its host and the capabilities it asks for. Phase 1 has no first-party client that skips consent.
+- **Consent always shown** for every client, admin-registered or CIMD: the consent screen names the client, its host and the capabilities it asks for. Phase 1 has no first-party client that skips consent. allauth skips consent for a client with `skip_consent` and on `prompt=none`, and its screen does not show the host, so TAP refuses both skips and overrides the template.
 
 #### Acceptance Criteria
 
@@ -185,7 +197,7 @@ Status: `Proposed`
 
 #### Implementation
 
-- **Resource indicators.** A token is issued for this instance's `/mcp` endpoint, named as its resource, and its stored resources are checked on every call, as allauth's resource check does.
+- **Resource indicators.** A token is issued for this instance's `/mcp` endpoint, named as its resource, and its stored resources are checked on every call. allauth's check lives only in its Ninja and DRF classes, matches by URL prefix, and passes a token that has no resource, so TAP's middleware makes the check itself and refuses a token with no resource (inventory 2026-12-04).
 - **The concrete identifier is settled in the OAuth phase** (owner ruling 2026-12-01, Q119c): the exact resource URI for `/mcp` (scheme, origin, path, trailing slash, which 65.21.1 began accepting), what the protected-resource metadata advertises, and whether any later agent route shares it or has its own. This spec says only that there is one and that a token is refused outside it.
 - **Refused elsewhere.** A token presented to a resource it was not issued for is refused with `401`, so a token leaked from one instance or endpoint cannot be replayed at another.
 - **Unverified:** whether the targeted MCP clients send resource indicators is not documented; the thin-slice step of the OAuth phase confirms it against a real client, and if one does not, the instance binds the token to `/mcp` at issue.
@@ -258,6 +270,7 @@ The login wall redirects an anonymous request to the login page. A machine endpo
 #### Implementation
 
 - **Exempt:** the authorization server and protected-resource discovery documents, the token, JWKS, revocation and introspection endpoints (introspection stays off unless an install turns it on), and `tap_ai`'s agent endpoints.
+- **Protected-resource metadata is TAP's.** allauth serves OpenID discovery and JWKS but no RFC 9728 protected-resource metadata and no `/.well-known/oauth-authorization-server`, so TAP serves the first and adds the second only if a targeted client needs it.
 - **Answers:** discovery and JWKS return JSON to anyone; token and revocation follow OAuth's error format; an agent endpoint without a valid token returns `401` with `WWW-Authenticate`, never a redirect.
 - **Not exempt:** the authorize and consent pages, which are where the user logs in.
 
@@ -282,7 +295,7 @@ Logging out of an agent clears its copy of the token but does not revoke it at T
 
 - **A page** under `/auth/` lists the signed-in user's authorized clients with their capabilities, first and last use, and a revoke action that revokes every token for that client.
 - **Admins** can list and revoke any user's clients, capability-gated and audited like session invalidation (`req-tap-auth-sessions`).
-- **Deactivation** of a user revokes all of their tokens (`req-tap-auth-deactivation`).
+- **Deactivation** of a user revokes all of their tokens (`req-tap-auth-deactivation`). allauth already refuses a deactivated user's tokens at use; TAP's deactivation also deletes them, so the page shows nothing live.
 
 #### Acceptance Criteria
 
@@ -299,7 +312,7 @@ RID: `req-tap-auth-oauth-lifetimes`
 
 Status: `Proposed`
 
-allauth defaults access tokens to an hour and refresh tokens to never expiring. Those are allauth's numbers, not TAP's, and no limit is set here without the owner's approval.
+allauth defaults access tokens to an hour, refresh tokens to never expiring, authorization codes to 60 seconds and ID tokens to 300 seconds (65.23.0). Those are allauth's numbers, not TAP's, and no limit is set here without the owner's approval.
 
 #### Implementation
 
@@ -324,7 +337,7 @@ This spec was written against django-allauth 65.20.1, and two later releases cha
 
 #### Implementation
 
-- **Step 1: upgrade, then re-inventory.** Move django-allauth from 65.20.1 to a current reviewed release (65.23.0 was the latest on 2026-12-01) as a reviewed dependency change, then redo this spec's "upstream supplies / TAP adds" inventory against it: grants, PKCE, code and refresh rotation and replay, revocation scope, CIMD host allowlisting and fetch behaviour, scope configuration and its changed defaults, resource indicators. Each requirement here that says TAP adds something is amended to say whether it still does.
+- **Step 1: upgrade, then re-inventory.** *Done 2026-12-04:* django-allauth is pinned to the reviewed release line `>=65.23.1,<65.24` (Q20a), and *Prior Art* holds the inventory redone against 65.23.0 plus the 65.23.1 delta. A later minor release repeats this step. As written on 2026-12-01: move django-allauth from 65.20.1 to a current reviewed release (65.23.0 was the latest on 2026-12-01) as a reviewed dependency change, then redo this spec's "upstream supplies / TAP adds" inventory against it: grants, PKCE, code and refresh rotation and replay, revocation scope, CIMD host allowlisting and fetch behaviour, scope configuration and its changed defaults, resource indicators. Each requirement here that says TAP adds something is amended to say whether it still does.
 - **Step 2: one real client, end to end.** Before the rest of the OAuth surface is built and before the other tools are carried over `/mcp`, one real MCP client completes the authorization code flow, reaches `/mcp` with its token, calls one registry tool, and the call reaches the service layer as the delegated agent actor (`req-tap-ai-mcp-3`). This settles the client questions this spec leaves unverified: PKCE, resource indicators, and how the client registers.
 - **Step 3: the rest,** with the open items below settled first, each by amending this spec.
 - **Open items, to be settled in the OAuth phase:**
@@ -337,7 +350,7 @@ This spec was written against django-allauth 65.20.1, and two later releases cha
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-oauth-phase-order-1 | Upgrade First | Proposed | No OAuth-phase code merges before django-allauth is on the reviewed release and this spec's inventory names that release. | |
+| req-tap-auth-oauth-phase-order-1 | Upgrade First | Proposed | No OAuth-phase code merges before django-allauth is on the reviewed release and this spec's inventory names that release. | 2026-12-04: met for 65.23.1 (`pyproject.toml` `>=65.23.1,<65.24`; inventory in *Prior Art*). |
 | req-tap-auth-oauth-phase-order-2 | One Client Before The Rest | Proposed | The first OAuth-phase change that exposes `/mcp` carries one tool, and its test or recorded run shows a real client's token reaching the service layer as the delegated agent actor. | |
 | req-tap-auth-oauth-phase-order-3 | Open Items Settled In The Spec | Proposed | Each open item above is resolved by an amendment to this spec before the code it governs merges. | |
 

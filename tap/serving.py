@@ -527,6 +527,10 @@ QUEUE_LAUNCH_FILE = "/run/tap-queue/launch"
 #: whose record never got written, or cannot be read, stops the second half (Q78a, Issue# 1593 - tap).
 QUEUE_FIRST_HALF_FILE = "/run/tap-queue/first-half"
 
+#: The lock a `boot --collections defer` or `only` holds for its whole run, on the same tmpfs, so
+#: the two halves of a split boot never overlap (Issue# 1596 - tap).
+QUEUE_SPLIT_BOOT_LOCK_FILE = "/run/tap-queue/split-boot.lock"
+
 #: The steady_queue dispatcher polls the ready set on its own connection.
 QUEUE_DISPATCHERS = 1
 
