@@ -62,7 +62,7 @@ def from_service(envelope: dict[str, Any]) -> tuple[dict[str, Any], int]:
     rows = list(envelope.get("rows") or [])
     nodes = list(envelope.get("nodes") or [])
     edges = list(envelope.get("edges") or [])
-    columns = list(rows[0].keys()) if rows else []
+    columns = list(next(iter(rows), {}).keys())  # row keys are uniform: Gryphon refuses ragged rows
     output = {
         "nodes": nodes,
         "edges": edges,
