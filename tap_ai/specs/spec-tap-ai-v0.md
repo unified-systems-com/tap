@@ -14,7 +14,7 @@ This spec defines phase 1 of agent access: **remote reading of the grid**. It is
 - The HTTP API was effectively unused: 12 calls to `/api/v1` in three weeks.
 - Asked what they wished existed, the sessions converged on five reads: run a Gryphon query or a stored Search by name, describe the schema, show what a run wrote, and list the loaded plugins.
 
-So phase 1 ships those five reads as supported tools in `tap_ai`, plus a sixth that teaches an agent Gryphon's dialect, defined once and reachable through two doors: an in-container CLI that development sessions use at once, and an MCP endpoint at `/mcp` that remote agents reach through OAuth (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). Both doors are part of `tap_ai`, in core. The evidence is developer-shaped, and a deployed user asks about content, not code, so phase 1 is judged against written user questions and every call is logged so later phases are designed from real use.
+So phase 1 ships those five reads as supported tools in `tap_ai`, plus a sixth that teaches an agent Gryphon's dialect, defined once and reachable through two doors: an in-container CLI that development sessions use at once, and an MCP endpoint at `/mcp` that remote agents reach through OAuth (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). The CLI is part of `tap_ai`, in core, and ships first. The MCP endpoint is planned as a plugin built on `tap_ai`'s registry, not as core code (owner ruling 2026-12-03, Q6, which replaces the 2026-12-01 ruling that placed it in core): `tap_ai` holds the underlying mechanism, today the tool registry and later the model-access layer the in-app agent needs, and the AI-specific integrations, MCP first and whatever protocol follows it, build on that mechanism from outside core. The evidence is developer-shaped, and a deployed user asks about content, not code, so phase 1 is judged against written user questions and every call is logged so later phases are designed from real use.
 
 **What phase 1 does not promise (owner rulings 2026-12-01, Q119b-e; 2026-12-02, Q120).** It makes no cursor-paging promise, because Gryphon materialises the whole result before any slice is taken (tap#1455); a result over a bound is refused with a remedy, never cut short. And run inspection returns the run report and the results a run minted, not a reconstructed history of persistent assets. Each of these is named again where it applies.
 
@@ -26,7 +26,7 @@ The doctrine:
 
 |   |   |   |
 | :---: | --- | --- |
-| 1. | One Registry | Every agent tool is declared once in `tap_ai`, with described input and output schemas and a required capability; the CLI and MCP adapters carry the same tools. |
+| 1. | One Registry | Every agent tool is declared once in `tap_ai`, with described input and output schemas and a required capability; the CLI carries them, and the MCP plugin will carry the same tools. |
 | 2. | Named, Bounded Caller | Every call runs as a named actor through the service layer; no superuser default, no `acting_as` workaround, no raw SQL. |
 | 3. | The Reads Agents Need | Gryphon, stored Searches, the schema, run inspection and loaded plugins: the reads development agents already improvise, plus help with Gryphon's dialect for an agent that has never seen its source. |
 | 4. | Read Only | Phase 1 registers no write tool; writes and GRIFT are phase 2 under `req-ai-readonly-v0`. |
@@ -35,33 +35,33 @@ The doctrine:
 
 ## Prior Art
 
-- **Model Context Protocol (MCP)** — tools with JSON Schema inputs and outputs, listed per session and filtered by what the caller may do; the protocol `tap_ai`'s `/mcp` endpoint speaks.
+- **Model Context Protocol (MCP)** — tools with JSON Schema inputs and outputs, listed per session and filtered by what the caller may do; the protocol the MCP plugin's `/mcp` endpoint will speak.
 - **GitHub's and Neo4j's MCP servers** — a read-only mode in which write tools are never listed; Neo4j's note that only enforcement in the data layer truly holds, which TAP has in the read-only Gryphon role.
 - **Supabase's MCP guidance** — read-only mode reduces but does not remove the risk of instructions hidden in data reaching an agent that can also send data out.
 - **`kubectl` and `gh` with `--output json`** — one command surface for people and scripts, with structured output as a first-class format rather than parsed text.
 - **TAP's own declarative registries** — capabilities, roles and reserved URL prefixes are declared by their owning app and synced, not hand-listed; tools follow the same pattern.
-- **The 2026-08 internal assessment** (`docs/misc/doc-ai-mcp-affordance-assessment.md`) recommended an MCP adapter in front of the REST API. This spec reverses it: the REST API has no write or schema surface and accepts no machine credential, and a remote adapter could not forward a user's token under MCP's authorization rules, so tools call the service layer in-process instead, and the MCP endpoint is part of the app rather than an adapter in front of it.
+- **The 2026-08 internal assessment** (`docs/misc/doc-ai-mcp-affordance-assessment.md`) recommended an MCP adapter in front of the REST API. This spec reverses it: the REST API has no write or schema surface and accepts no machine credential, and a remote adapter could not forward a user's token under MCP's authorization rules, so tools call the service layer in-process instead, and the MCP endpoint calls the registry in-process rather than sitting in front of the REST API. That holds with the endpoint in a plugin (Q6, 2026-12-03): the plugin runs in the same process as the registry.
 
 ## Requirements
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-tap-ai-app | [The tap_ai App](#the-tap_ai-app) | Proposed | A new core Django app owning the registry, the tools, both adapters, call logging and the acceptance set; what the build adds to make it an installed app |
-| req-tap-ai-registry | [One Tool Registry](#one-tool-registry) | Proposed | Tools declared once in `tap_ai`, with described schemas, a required capability and a read class; adapters only carry them |
-| req-tap-ai-caller | [Named Caller, No Bypass](#named-caller-no-bypass) | Proposed | Every call binds a named actor and goes through the service layer; no superuser default, no `acting_as` workaround, no raw SQL tool |
-| req-tap-ai-query | [Gryphon Query Tool](#gryphon-query-tool) | Proposed | Run a Gryphon query with parameters on the read-only role; rows as JSON; no paging in phase 1, and a result over a bound is refused with a named remedy (changed 2026-12-01, Q119b) |
-| req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Proposed | List, describe (with `input_schema`) and run stored Searches by name, every mode (`gryphon`, `orm`, `module`) through the CLI; which modes `/mcp` runs is set in the OAuth phase (changed 2026-12-02, Q120c) |
-| req-tap-ai-schema | [Schema Describe Tool](#schema-describe-tool) | Proposed | Entity types, fields with descriptions, edge types with their endpoints, under `grid.discover` |
-| req-tap-ai-run-inspect | [Run Inspect Tool](#run-inspect-tool) | Proposed | A run's sealed report (conclusion, scopes, counts, diagnostics) and the results it minted (`run_id`), by run, job or run configuration; no history of persistent assets; depends on the run report (tap#1447) (changed 2026-12-01, Q119d) |
-| req-tap-ai-plugins | [Loaded Plugins Tool](#loaded-plugins-tool) | Proposed | The plugins this instance loaded, with release, commit and source identity |
-| req-tap-ai-dialect | [Gryphon Dialect Help](#gryphon-dialect-help) | Proposed | Grammar notes and worked examples for an agent that has not seen Gryphon's source; every example is executed by a test (added 2026-12-01, Q119e) |
-| req-tap-ai-cli | [CLI Adapter](#cli-adapter) | Proposed | `manage.py agent_tools` lists, describes and calls tools with JSON output, as an explicitly selected named actor |
-| req-tap-ai-mcp | [MCP Endpoint](#mcp-endpoint) | Proposed | An MCP Streamable HTTP endpoint at `/mcp`, in `tap_ai`, carrying the registry's tools to OAuth-authenticated agents |
-| req-tap-ai-bounds | [Bounds Required, Values Measured](#bounds-required-values-measured) | Proposed | Rows, bytes, rate, concurrency and statement time are required settings with no default; the MCP endpoint refuses to start while any is unset; a result over a bound is refused with a remedy, never truncated (changed 2026-12-01, Q119b) |
-| req-tap-ai-audit | [Every Call Logged](#every-call-logged) | Proposed | One structured log record per call with actor, delegator, client, tool, sizes, duration and outcome; reads are not grid nodes |
-| req-tap-ai-skill | [Agents Steered To The Tools](#agents-steered-to-the-tools) | Proposed | A repo skill makes the tools the first choice for grid reads in development sessions |
+| req-tap-ai-app | [The tap_ai App](#the-tap_ai-app) | Implemented | A new core Django app owning the registry, the tools, the CLI adapter, call logging and the acceptance set; what the build adds to make it an installed app (changed 2026-12-03, Q6: the MCP adapter is a plugin) |
+| req-tap-ai-registry | [One Tool Registry](#one-tool-registry) | Implemented | Tools declared once in `tap_ai`, with described schemas, a required capability and a read class; adapters only carry them |
+| req-tap-ai-caller | [Named Caller, No Bypass](#named-caller-no-bypass) | Implemented | Every call binds a named actor and goes through the service layer; no superuser default, no `acting_as` workaround, no raw SQL tool |
+| req-tap-ai-query | [Gryphon Query Tool](#gryphon-query-tool) | Implemented | Run a Gryphon query with parameters on the read-only role; rows as JSON; no paging in phase 1, and a result over a bound is refused with a named remedy (changed 2026-12-01, Q119b) |
+| req-tap-ai-search | [Stored Search Tools](#stored-search-tools) | Implemented | List, describe (with `input_schema`) and run stored Searches by name, every mode (`gryphon`, `orm`, `module`) through the CLI; which modes `/mcp` runs is set with the MCP plugin and the OAuth phase (changed 2026-12-02, Q120c) |
+| req-tap-ai-schema | [Schema Describe Tool](#schema-describe-tool) | Implemented | Entity types, fields with descriptions, edge types with their endpoints, under `grid.discover` |
+| req-tap-ai-run-inspect | [Run Inspect Tool](#run-inspect-tool) | Implemented | A run's sealed report (conclusion, scopes, counts, diagnostics) and the results it minted (`run_id`), by run, job or run configuration; no history of persistent assets; built in the step 2 PR on the run report that landed in tap PR 1459 (changed 2026-12-03, Q5; tap#1447 closed) |
+| req-tap-ai-plugins | [Loaded Plugins Tool](#loaded-plugins-tool) | Implemented | The plugins this instance loaded, with release, commit and source identity |
+| req-tap-ai-dialect | [Gryphon Dialect Help](#gryphon-dialect-help) | Implemented | Grammar notes and worked examples for an agent that has not seen Gryphon's source; every example is executed by a test (added 2026-12-01, Q119e) |
+| req-tap-ai-cli | [CLI Adapter](#cli-adapter) | Implemented | `manage.py agent_tools` lists, describes and calls tools with JSON output, as an explicitly selected named actor |
+| req-tap-ai-mcp | [MCP Endpoint](#mcp-endpoint) | Proposed | An MCP Streamable HTTP endpoint at `/mcp`, planned as a plugin on the registry, carrying the registry's tools to OAuth-authenticated agents; specified in the plugin's own spec (changed 2026-12-03, Q6: was in `tap_ai`) |
+| req-tap-ai-bounds | [Bounds Required, Values Measured](#bounds-required-values-measured) | In Development | Rows, bytes, rate, concurrency and statement time are required settings with no default; a network adapter such as the MCP plugin refuses to start while any is unset; a result over a bound is refused with a remedy, never truncated (changed 2026-12-01, Q119b) |
+| req-tap-ai-audit | [Every Call Logged](#every-call-logged) | Implemented | One structured log record per call with actor, delegator, client, tool, sizes, duration and outcome; reads are not grid nodes |
+| req-tap-ai-skill | [Agents Steered To The Tools](#agents-steered-to-the-tools) | Implemented | A repo skill makes the tools the first choice for grid reads in development sessions |
 | req-tap-ai-acceptance | [Accepted Against User Questions](#accepted-against-user-questions) | Proposed | A written set of user questions over demo grids, each answered through the tools alone with its evidence cited (changed 2026-12-01, Q119e) |
-| req-tap-ai-read-only | [Read Only In Phase 1](#read-only-in-phase-1) | Proposed | The registry refuses a write-class tool until `req-ai-readonly-v0` is amended |
+| req-tap-ai-read-only | [Read Only In Phase 1](#read-only-in-phase-1) | Implemented | The registry refuses a write-class tool until `req-ai-readonly-v0` is amended |
 
 ---
 
@@ -69,24 +69,24 @@ The doctrine:
 ----
 RID: `req-tap-ai-app`
 
-Status: `Proposed`
+Status: `Implemented`
 
 `tap_ai` is a new first-party Django app, peer to `tap_grid`, `tap_cares` and `tap_auth`, and the home `req-ai-surface` names for TAP's AI integration. This spec reconciles with that requirement rather than duplicating it: `req-ai-surface` states what the app is for (read-only graph reasoning, capability-gated, actor-bound), and this spec is the first slice of how.
 
 #### Implementation
 
-- **It owns:** the tool registry, the five phase 1 read tools and the Gryphon dialect help, the CLI adapter (`manage.py agent_tools`), the MCP endpoint at `/mcp`, the call log records, the agent-steering skill and the acceptance question set.
+- **It owns:** the tool registry, the five phase 1 read tools and the Gryphon dialect help, the CLI adapter (`manage.py agent_tools`), the call log records, the agent-steering skill and the acceptance question set.
+- **It does not own the MCP endpoint** (owner ruling 2026-12-03, Q6). `/mcp` is planned as a plugin that calls the registry, so `tap_ai` stays the mechanism and each AI protocol integration sits on top of it. The plugin brings its own MCP library, which is how a plugin already brings the client library for the system it reaches (`req-tap-cares-v0-emitter`), so core takes no MCP dependency.
 - **It does not own:** authentication. Tokens, the OAuth server, the token middleware, the delegated agent actor and the agent reader role are `tap_auth` (`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`). Graph, Search, run and plugin data stay with their owning apps; `tap_ai` calls their service functions.
-- **An inbound endpoint is not an outbound transport.** The principle that core ships no transports (`req-tap-cares-v0-emitter`: collectors and emitters bring their own client libraries for the systems they reach) is about outbound calls to outside systems. `/mcp` is an inbound server endpoint, like the web UI and `tap_api`, and the owner placed it in core.
-- **What the build adds** to make it a real app: `tap_ai/apps.py` and the package, an `INSTALLED_APPS` entry, `/mcp` reserved through the `reserved_url_prefixes` registry (`req-tap-auth-app` describes the mechanism), the MCP library as a reviewed core dependency, a Subsystems row in `architecture.md` (which today says there is no `tap_ai` app) through the `update-architecture` skill, and the skill wired by `wire-skills`. This spec adds only the `tap_ai/specs/` folder.
-- **Later slices** live in this app too: the in-app chat agent and its model providers, and phase 2's write tools.
+- **What the build adds** to make it a real app: `tap_ai/apps.py` and the package, an `INSTALLED_APPS` entry, a Subsystems row in `architecture.md` (which today says there is no `tap_ai` app) through the `update-architecture` skill, and the skill wired by `wire-skills`. This spec adds only the `tap_ai/specs/` folder.
+- **Later slices** live in this app too: the in-app chat agent and the model-access layer under it (a provider-neutral layer of the LiteLLM kind; which one is open), and phase 2's write tools. Integrations that speak a particular AI protocol, MCP first, are plugins on top of that mechanism (Q6, 2026-12-03).
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-app-1 | Installed Core App | Proposed | `tap_ai` is in `INSTALLED_APPS`, has an `architecture.md` Subsystems row, and reserves `/mcp`. | |
-| req-tap-ai-app-2 | No Auth Logic | Proposed | `tap_ai` contains no token validation, OAuth or role logic; it reads the caller `tap_auth` bound. | |
+| req-tap-ai-app-1 | Installed Core App | Implemented | `tap_ai` is in `INSTALLED_APPS` and has an `architecture.md` Subsystems row. | Changed 2026-12-03 (Q6): `/mcp` is reserved by the MCP plugin, not by `tap_ai`. |
+| req-tap-ai-app-2 | No Auth Logic | Implemented | `tap_ai` contains no token validation, OAuth or role logic; it reads the caller `tap_auth` bound. | |
 
 ---
 
@@ -94,26 +94,26 @@ Status: `Proposed`
 ----
 RID: `req-tap-ai-registry`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Agent tools live in one transport-neutral registry in `tap_ai`. The phase 1 tools are `tap_ai` code too. Each calls the service functions of the app that owns the data it reads (`tap_grid` for queries, Searches and the schema, `tap_cares` for runs, `tap_plugins` for plugins) and holds no data logic of its own.
 
 #### Implementation
 
 - **A tool declaration** carries: a dotted name (`grid.query`, `grid.search.run`); a description written for a model to read; an input JSON Schema and an output JSON Schema, every property described (`req-ai-machine-legible`); the capability the call requires; its class (`read` in phase 1); and the service-layer function it calls.
-- **Calls run in-process.** An adapter resolves the caller, binds it into `CallerContext`, validates the input against the tool's schema, calls the tool's function, and validates the output against its output schema before returning it. No adapter reaches a tool through HTTP or through another adapter.
+- **Calls run in-process.** An adapter resolves the caller, binds it into `CallerContext`, validates the input against the tool's schema, calls the tool's function, and validates the output against its output schema before returning it. No adapter reaches a tool through HTTP or through another adapter. An output that fails its schema is refused with a generic message and the failing schema path, never jsonschema's own message, which quotes the rejected value.
 - **Listing is filtered.** `list` returns only the tools whose required capability the caller holds after every narrowing (a token's scopes, `req-tap-auth-oauth-scopes`). A tool the caller cannot use is absent, not listed and then refused.
-- **Errors are typed.** A refused call returns the service layer's typed error (denial, not found, invalid input, bound exceeded, unsupported Search mode) with a stable code and, for a denial, the missing capability's name. A refusal that the caller can work around names the remedy.
+- **Errors are typed.** A refused call returns the service layer's typed error (denial, not found, invalid input, bound exceeded, unsupported Search mode) with a stable code and, for a denial, the missing capability's name. A refusal that the caller can work around names the remedy. An unknown tool name is refused with `unknown_tool`, listing as `known` only the tools the caller's own filtered `list` shows.
 - **Others contribute later.** Phase 1 registers only `tap_ai`'s own tools. Another app or a plugin declaring tools into the registry is phase 2, under the plugin-capability mechanism.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-registry-1 | Declared Once | Proposed | Each phase 1 tool is declared once in `tap_ai`, with a described input and output schema, a required capability and a class; the CLI and the MCP endpoint list the same tool set from the same registry. | |
-| req-tap-ai-registry-2 | Schemas Enforced Both Ways | Proposed | An input that fails the tool's schema is refused before the tool runs; an output that fails its schema is a server error, not a returned result. | |
-| req-tap-ai-registry-3 | Listing Follows Capability | Proposed | A caller without a tool's capability does not see it in `list`, and calling it by name returns the typed denial naming the capability. | |
-| req-tap-ai-registry-4 | No Tool Logic In Adapters | Proposed | Neither the CLI nor the MCP endpoint contains query, Search, schema, run or plugin logic; each only resolves the caller, validates and calls the registry. | |
+| req-tap-ai-registry-1 | Declared Once | Implemented | Each phase 1 tool is declared once in `tap_ai`, with a described input and output schema, a required capability and a class; the CLI, and the MCP plugin once built, list the same tool set from the same registry. | |
+| req-tap-ai-registry-2 | Schemas Enforced Both Ways | Implemented | An input that fails the tool's schema is refused before the tool runs; an output that fails its schema is a server error, not a returned result. | |
+| req-tap-ai-registry-3 | Listing Follows Capability | Implemented | A caller without a tool's capability does not see it in `list`, and calling it by name returns the typed denial naming the capability. | |
+| req-tap-ai-registry-4 | No Tool Logic In Adapters | Implemented | Neither the CLI nor the MCP plugin contains query, Search, schema, run or plugin logic; each only resolves the caller, validates and calls the registry. | |
 
 ---
 
@@ -121,13 +121,13 @@ Agent tools live in one transport-neutral registry in `tap_ai`. The phase 1 tool
 ----
 RID: `req-tap-ai-caller`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Every tool call runs as a named actor through the service layer (`req-tap-auth-actor-model`, `req-tap-auth-service-boundary`). This is the requirement the 2026-11-30 assessment makes load-bearing: agents reached for the superuser because no supported read existed.
 
 #### Implementation
 
-- **The MCP endpoint** binds the delegated agent actor that `spec-tap-auth-agent-oauth-v0.md` resolves from the token (`req-tap-auth-oauth-delegated-actor`).
+- **The MCP endpoint** (the MCP plugin) binds the delegated agent actor that `spec-tap-auth-agent-oauth-v0.md` resolves from the token (`req-tap-auth-oauth-delegated-actor`).
 - **The CLI adapter** binds the actor its caller names explicitly (`req-tap-ai-cli`). It has no default actor, and naming the superuser is not a shortcut: a call is authorized exactly as that user's UI request would be.
 - **Reads go through the canonical read path.** Graph reads use Gryphon or a stored Search on the read-only role (`req-grid-search-canonical-read`, `req-grid-search-readonly.sec`); registry and run reads use their owning app's service functions. No tool issues raw SQL, and no tool reads `Entity.objects` or `Edge.objects` outside those functions.
 - **No `acting_as` in tools.** A tool never switches identity; `acting_as` stays reserved for program actors at a no-request boundary and for delegation, as `req-tap-auth-actor-model` says.
@@ -136,9 +136,9 @@ Every tool call runs as a named actor through the service layer (`req-tap-auth-a
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-caller-1 | Bound Actor Required | Proposed | A tool call with no resolvable actor is refused with `missing_actor` before the tool runs, through both adapters. | |
-| req-tap-ai-caller-2 | Same Answer As The UI | Proposed | The same query run as the same user through a tool and through the UI's Search path returns the same rows, and a user lacking `grid.read` is denied both. | |
-| req-tap-ai-caller-3 | No Raw Reads | Proposed | A source scan finds no raw SQL, no `connection.cursor`, no `acting_as` and no direct `Entity.objects` or `Edge.objects` read in any tool function. | |
+| req-tap-ai-caller-1 | Bound Actor Required | Implemented | A tool call with no resolvable actor is refused with `missing_actor` before the tool runs, through both adapters. | |
+| req-tap-ai-caller-2 | Same Answer As The UI | Implemented | The same query run as the same user through a tool and through the UI's Search path returns the same rows, and a user lacking `grid.read` is denied both. | |
+| req-tap-ai-caller-3 | No Raw Reads | Implemented | A source scan finds no raw SQL, no `connection.cursor`, no `acting_as` and no direct `Entity.objects` or `Edge.objects` read in any tool function. | |
 
 ---
 
@@ -146,7 +146,7 @@ Every tool call runs as a named actor through the service layer (`req-tap-auth-a
 ----
 RID: `req-tap-ai-query`
 
-Status: `Proposed`
+Status: `Implemented`
 
 `grid.query` runs a Gryphon query with parameters and returns its rows. It is the tool agents already improvise most often, as `execute_gryphon_raw` inside a shell script.
 
@@ -164,10 +164,10 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-query-1 | Rows From Gryphon | Proposed | Within the bounds, `grid.query` returns the same rows as Gryphon's executor for the same query and parameters, all of them, in one response. | Changed 2026-12-01 (Q119b): was paged by cursor. |
-| req-tap-ai-query-2 | Read-Only By Role | Proposed | A query is executed on the `search_readonly` connection; a write attempted through it is refused by the database. | |
-| req-tap-ai-query-3 | Errors Passed Through | Proposed | A query Gryphon rejects returns Gryphon's error code and remedy, and nothing executes. | |
-| req-tap-ai-query-4 | Over A Bound, Refused With A Remedy | Proposed | A query whose result exceeds the row or byte bound returns `result_too_large` naming the bound, the produced size and the remedy (narrow the query or add `LIMIT`), and no rows; the same query with a `LIMIT` under the bound succeeds. | Added 2026-12-01 (Q119b). |
+| req-tap-ai-query-1 | Rows From Gryphon | Implemented | Within the bounds, `grid.query` returns the same rows as Gryphon's executor for the same query and parameters, all of them, in one response. | Changed 2026-12-01 (Q119b): was paged by cursor. |
+| req-tap-ai-query-2 | Read-Only By Role | Implemented | A query is executed on the `search_readonly` connection; a write attempted through it is refused by the database. | |
+| req-tap-ai-query-3 | Errors Passed Through | Implemented | A query Gryphon rejects returns Gryphon's error code and remedy, and nothing executes. | |
+| req-tap-ai-query-4 | Over A Bound, Refused With A Remedy | Implemented | A query whose result exceeds the row or byte bound returns `result_too_large` naming the bound, the produced size and the remedy (narrow the query or add `LIMIT`), and no rows; the same query with a `LIMIT` under the bound succeeds. | Added 2026-12-01 (Q119b). |
 
 ---
 
@@ -175,15 +175,16 @@ Status: `Proposed`
 ----
 RID: `req-tap-ai-search`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Stored Searches (`req-grid-search-obj`) are TAP's named, reviewed queries, the same ones pages and panels run. Three tools expose them: `grid.search.list`, `grid.search.describe` and `grid.search.run`.
 
 #### Implementation
 
-- **`grid.search.list`** returns each visible Search's name, description, owning plugin and mode (`gryphon`, `orm` or `module`), filterable by plugin and by text.
+- **`grid.search.list`** returns each visible Search's entity id, name, description, mode (`gryphon`, `orm` or `module`) and root, filterable by text and by mode. A Search's names are not unique, so `describe` and `run` select by name or entity id, and refuse a name several Searches share as `ambiguous`, listing their entity ids.
+- **No owning plugin in phase 1** (owner ruling 2026-12-03, Q3). An earlier draft returned each Search's owning plugin and filtered by it, but no Search records one: Searches are keyless entities that plugin bundles seed, with no plugin field. The gap is backlogged as tap#1559.
 - **`grid.search.describe`** returns one Search's description, its `input_schema` with defaults, and its result columns, so an agent learns how to call it without reading code.
-- **`grid.search.run`** runs a Search by name with inputs, validated against its `input_schema` with defaults filled exactly as the UI path fills them, and returns its rows under the same bound rule as `grid.query`: all of them, or `result_too_large` with the remedy. There is no paging in phase 1 (tap#1455).
+- **`grid.search.run`** runs a Search by name with inputs, validated against its `input_schema` with defaults filled exactly as the UI path fills them, and returns the whole result under the same bound rule as `grid.query`: all of it, or `result_too_large` with the remedy. A Search's declared `max_limit` is honoured as a cap, not a page: a run whose result is over it (counted as the projected rows, else the Search's primary side) is refused with `result_too_large` naming `max_limit`, the limit, the size produced and the remedy (narrow the inputs, or ask `grid.query` with a `LIMIT`), and never cut. A Search with no `max_limit` returns everything. `default_limit` is a page size and is not applied. There is no paging in phase 1 (tap#1455). (2026-12-03, owner ruling Q16: the ignored max_limit was a bug.)
 - **Every Search mode runs through the CLI** (owner ruling 2026-12-02, Q120c, replacing Q119a's Gryphon-only rule). `gryphon`, `orm` and `module` Searches all run through the Search service, so a Search returns the same rows to an agent as to a page.
 - **The CLI is inside the trust perimeter.** Its callers are agents and people already inside the container (*Named Caller, No Bypass* and *CLI Adapter*), so the tool gives them the internal capabilities the platform has rather than limiting them in the name of security. Security restrictions go where callers come from outside the perimeter: `/mcp`, in the OAuth phase.
 - **What this spec does not claim.** A `module` runner is handed the `search_readonly` alias (`tap_grid/search.py`, `_execute_module_search`), but nothing stops its code from writing through the default connection (tap#1454). The tool's `read` class describes what a Search is for; it is not an enforced boundary for module runners. Whether `/mcp` runs `module` Searches before tap#1454 lands is decided with the rest of `/mcp`'s restrictions in the OAuth phase.
@@ -193,10 +194,10 @@ Stored Searches (`req-grid-search-obj`) are TAP's named, reviewed queries, the s
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-search-1 | Describe Without Code | Proposed | `grid.search.describe` returns the Search's description, `input_schema` and defaults, and result columns. | |
-| req-tap-ai-search-2 | Same Rows As A Page | Proposed | For a Search of any mode within the bounds, `grid.search.run` with the same inputs returns the same rows as the Search service called by a page, defaults included. | Changed 2026-12-02 (Q120c): every mode, replacing Q119a's Gryphon-only rule. |
-| req-tap-ai-search-3 | Inputs Validated | Proposed | An input that fails the Search's `input_schema` is refused before the runner is invoked, with the schema error. | |
-| req-tap-ai-search-4 | Every Mode Through The CLI | Proposed | Through the CLI, `grid.search.run` runs a `gryphon`, an `orm` and a `module` Search and returns each one's rows; none is refused for its mode. | Changed 2026-12-02 (Q120c): was "non-Gryphon Searches refused" (Q119a). No read-only enforcement for module runners is claimed (tap#1454). |
+| req-tap-ai-search-1 | Describe Without Code | Implemented | `grid.search.describe` returns the Search's description, `input_schema` and defaults, and result columns. | |
+| req-tap-ai-search-2 | Same Rows As A Page | Implemented | For a Search of any mode within the bounds, `grid.search.run` with the same inputs returns the whole result, the same rows as the Search service gives a page, defaults included; a result over the Search's declared `max_limit` is refused with `result_too_large` naming it, never truncated, and a Search with no `max_limit` returns everything. | Changed 2026-12-02 (Q120c): every mode, replacing Q119a's Gryphon-only rule. Changed 2026-12-03 (owner ruling Q16: the ignored max_limit was a bug). |
+| req-tap-ai-search-3 | Inputs Validated | Implemented | An input that fails the Search's `input_schema` is refused before the runner is invoked, with the schema error. | |
+| req-tap-ai-search-4 | Every Mode Through The CLI | Implemented | Through the CLI, `grid.search.run` runs a `gryphon`, an `orm` and a `module` Search and returns each one's rows; none is refused for its mode. | Changed 2026-12-02 (Q120c): was "non-Gryphon Searches refused" (Q119a). No read-only enforcement for module runners is claimed (tap#1454). |
 
 ---
 
@@ -204,13 +205,13 @@ Stored Searches (`req-grid-search-obj`) are TAP's named, reviewed queries, the s
 ----
 RID: `req-tap-ai-schema`
 
-Status: `Proposed`
+Status: `Implemented`
 
 `grid.schema.describe` tells an agent what the grid can hold: entity types, their fields with descriptions, edge types and which types they connect. In the assessment, agents learned these shapes by reading model code and GRIFT seed files by hand.
 
 #### Implementation
 
-- **Without arguments** it lists entity and edge types with their descriptions and owning plugins. **With a type name** it returns that type's fields (name, JSON type, description, whether required), its natural key, its declared inbound and outbound edges, and its default dimensions.
+- **Without arguments** it lists entity and edge types with their descriptions and owning plugins. **With a type name** it returns that type's fields (name, JSON type, description, whether required), its natural key (as `identity`: the key fields, or keyless with the reason), its declared inbound and outbound edges, and its default dimensions.
 - **Source:** the grid registry (`req-grid-registry`) and each model's declared field schema. It reads the registry, never graph data.
 - **Capability:** `grid.discover`, which is less sensitive than `grid.read` and which the agent reader role holds (`req-tap-auth-oauth-agent-role`).
 
@@ -218,8 +219,8 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-schema-1 | Types And Edges | Proposed | The tool lists every registered entity and edge type with its description and owning plugin, and for one type returns its fields with descriptions, natural key and declared edges. | |
-| req-tap-ai-schema-2 | Discovery Only | Proposed | The tool requires `grid.discover`, returns no node or edge data, and a caller without `grid.discover` cannot list it. | |
+| req-tap-ai-schema-1 | Types And Edges | Implemented | The tool lists every registered entity and edge type with its description and owning plugin, and for one type returns its fields with descriptions, natural key and declared edges. | |
+| req-tap-ai-schema-2 | Discovery Only | Implemented | The tool requires `grid.discover`, returns no node or edge data, and a caller without `grid.discover` cannot list it. | |
 
 ---
 
@@ -227,11 +228,11 @@ Status: `Proposed`
 ----
 RID: `req-tap-ai-run-inspect`
 
-Status: `Proposed`
+Status: `Implemented`
 
 `cares.run.inspect` answers "how did this run go, and what did it produce?" — the read three of the six surveyed sessions asked for. Phase 1 answers it from two things only (owner ruling 2026-12-01, Q119d): the run's sealed report and the results the run minted.
 
-**It depends on the run report.** The report contract is `req-tap-cares-run-report` and `req-tap-cares-run-report-pointers` in `tap_cares/specs/spec-tap-cares-run.md`, Proposed and tracked by tap#1447. This tool is not built before that contract lands; until then there is no stored report for it to return.
+**It depends on the run report.** The report contract is `req-tap-cares-run-report` and `req-tap-cares-run-report-pointers` in `tap_cares/specs/spec-tap-cares-run.md`, tracked by tap#1447. That contract landed in tap PR 1459 (v0.6.4), and the tool is built on it (owner ruling 2026-12-03, Q5: run inspect ships in the step 2 PR of tap#1452).
 
 #### Implementation
 
@@ -241,14 +242,23 @@ Status: `Proposed`
 - **No history of persistent assets.** The tool does not report which persistent entities a run created, re-observed or retired. That history is not stored in a form that can be read back per run: `last_observed_batch_id` moves on every later observation, and the spine's pointers name the current state, not the state a past run left. A per-run answer has to be derived from batch events, which is a backlog item (see *Backlog*), not a phase 1 promise.
 - **Capability:** `grid.read`.
 
+> **Decisions the build made (2026-12-03), where the text above left them open.** The read is `inspect_runs` in `tap_cares/services/run_inspect.py`, gated on `grid.read`, and the tool calls only that.
+>
+> - **By job:** a job id returns that job's own run first, then every other run whose `owner_job_id` names it (a plugin's run node), oldest started first. A job is itself a run (`req-tap-cares-run-collection-job`), so a run id and a job id name the same row for a job; the job selector adds the runs it owns.
+> - **By run:** a run id resolves against every installed type carrying `RunMixin`, plugin run types included.
+> - **By configuration:** `count` is required with a configuration id and has no default; it is refused with any other selector. A retired configuration's runs are still returned. The order is the run-configuration pages' (`enqueued_at`, newest first).
+> - **Which types are run-minted:** the node types that declare `run_id` in their `NATURAL_KEY` (`req-tap-cares-run-id-1`), read from the model registry. Minted nodes are read with one Gryphon query per run and type on the read-only role, in the requested return layer (`lite`, `full` or `extended`, default `full`).
+> - **The row bound counts runs plus minted nodes**, the number of things the answer holds. Over it, the refusal names this tool's remedy (fewer runs, the `lite` layer, or `grid.query` on `run_id` for one large run) rather than the query remedy.
+> - **Lifecycle fields beside the report:** the run's type, owner job id, `started_at` and `finished_at`, as stored. Nothing else is read off the run row.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-run-inspect-1 | The Sealed Report | Proposed | For a closed run, the tool returns its status, conclusion, conclusion reason and sealed report, byte-for-byte as stored on the run, including per-scope status for a partial run. | Changed 2026-12-01 (Q119d): batches now come only as the report's own pointers. Depends on tap#1447. |
-| req-tap-ai-run-inspect-2 | Run-Minted Results | Proposed | The tool returns exactly the nodes carrying the run's `run_id`, within the bounds, or `result_too_large` with a remedy. | Changed 2026-12-01 (Q119d): was created, re-observed and retired counts per batch. |
-| req-tap-ai-run-inspect-3 | By Configuration | Proposed | Given a run configuration id and a count, the tool returns that many of the configuration's most recent runs, newest first, within the row bound. | Changed 2026-12-01 (Q119b): was paged. |
-| req-tap-ai-run-inspect-4 | No Persistent History Claimed | Proposed | The tool's output schema has no field for created, re-observed or retired persistent entities, and inspecting run A after run B has re-observed A's assets returns A's report and minted results unchanged. | Added 2026-12-01 (Q119d). |
+| req-tap-ai-run-inspect-1 | The Sealed Report | Implemented | For a closed run, the tool returns its status, conclusion, conclusion reason and sealed report, byte-for-byte as stored on the run, including per-scope status for a partial run. | Changed 2026-12-01 (Q119d): batches now come only as the report's own pointers. Depends on tap#1447. |
+| req-tap-ai-run-inspect-2 | Run-Minted Results | Implemented | The tool returns exactly the nodes carrying the run's `run_id`, within the bounds, or `result_too_large` with a remedy. | Changed 2026-12-01 (Q119d): was created, re-observed and retired counts per batch. |
+| req-tap-ai-run-inspect-3 | By Configuration | Implemented | Given a run configuration id and a count, the tool returns that many of the configuration's most recent runs, newest first, within the row bound. | Changed 2026-12-01 (Q119b): was paged. |
+| req-tap-ai-run-inspect-4 | No Persistent History Claimed | Implemented | The tool's output schema has no field for created, re-observed or retired persistent entities, and inspecting run A after run B has re-observed A's assets returns A's report and minted results unchanged. | Added 2026-12-01 (Q119d). |
 
 ---
 
@@ -256,13 +266,14 @@ Status: `Proposed`
 ----
 RID: `req-tap-ai-plugins`
 
-Status: `Proposed`
+Status: `Implemented`
 
 `plugins.list` reports which plugins this instance loaded and from what code, so an agent can say which version produced the data it reads.
 
 #### Implementation
 
-- **Output per plugin:** slug, release, commit, source hash, the entity types, Searches, collectors and emitters it registers, and whether it is enabled.
+- **Output per plugin:** slug, name, distribution, release, commit, source kind and install mode, whether it is loaded, the plugins it depends on, and a count of what it registers on each surface (entity types, Searches, collectors, emitters and the rest).
+- **The commit identifies the code** (owner ruling 2026-12-03, Q4). An earlier draft asked for a source hash too. The install registry keeps the commit from the PEP 610 record but no hash: a wheelhouse sha256 is checked at pre-boot and not kept. The commit names the exact code for every install TAP runs today. A wheelhouse install shows no commit.
 - **Source:** the install registry and the boot record (`req-tap-plugin-arch-install-registry`, `req-boot-report`); the tool reads them, it does not import plugin modules to find out.
 - **Capability:** `plugins.read`.
 
@@ -270,7 +281,7 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-plugins-1 | What Is Loaded | Proposed | The tool lists every installed plugin with its slug, release, commit and source hash, matching the install registry, and with what each registers. | |
+| req-tap-ai-plugins-1 | What Is Loaded | Implemented | The tool lists every installed plugin with its slug, release and commit, matching the install registry, and with what each registers. | Changed 2026-12-03 (Q4): source hash dropped; the commit identifies the code. |
 
 ---
 
@@ -278,7 +289,7 @@ Status: `Proposed`
 ----
 RID: `req-tap-ai-dialect`
 
-Status: `Proposed`
+Status: `Implemented`
 
 `grid.query.help` teaches Gryphon to an agent that has never seen its source (owner ruling 2026-12-01, Q119e). Gryphon looks like Cypher and is not Cypher: it refuses constructs Cypher accepts, and the development sessions learned its dialect by reading the parser. A remote agent cannot.
 
@@ -295,8 +306,8 @@ Status: `Proposed`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-dialect-1 | Notes And Examples | Proposed | The tool returns grammar notes, the differences from Cypher and the common refusals with remedies, and worked examples; with a topic it returns that topic alone. | |
-| req-tap-ai-dialect-2 | Examples Executed | Proposed | A test parses and executes every worked example against a fixture grid and fails if any is refused or its answer shape differs. | |
+| req-tap-ai-dialect-1 | Notes And Examples | Implemented | The tool returns grammar notes, the differences from Cypher and the common refusals with remedies, and worked examples; with a topic it returns that topic alone. | |
+| req-tap-ai-dialect-2 | Examples Executed | Implemented | A test parses and executes every worked example against a fixture grid and fails if any is refused or its answer shape differs. | |
 
 ---
 
@@ -304,7 +315,7 @@ Status: `Proposed`
 ----
 RID: `req-tap-ai-cli`
 
-Status: `Proposed`
+Status: `Implemented`
 
 The CLI adapter is the first door. It runs inside the stack, needs no network credential, and replaces the shell scripts development sessions write today. It is the local adapter the layer 2 design already planned, built first.
 
@@ -313,16 +324,16 @@ The CLI adapter is the first door. It runs inside the stack, needs no network cr
 - **Command:** `manage.py agent_tools list`, `manage.py agent_tools describe <tool>`, and `manage.py agent_tools call <tool> --input '<json>'` (or `--input-file`).
 - **Actor:** the caller names it with `--user-id` (authoritative) or `--email` (a lookup that fails loud on zero or several matches), the selector convention of `req-tap-auth-user-lookup`. There is no default actor and no flag that skips authorization.
 - **The trust boundary is the container.** The CLI does not authenticate its invoker: whoever can run `manage.py` inside the stack already holds the database credentials and `manage.py shell`, so naming any user, the superuser included, grants nothing that access did not already grant. The CLI makes that access named, schema-checked and logged; it is not a boundary against it, and it is never reachable from outside the container. It does not refuse superuser or admin actors (owner ruling 2026-12-02, Q120b): whoever is on the host already owns the system, so a refusal would limit internal callers without protecting anything. A formal security design comes when TAP starts making security guarantees, and the restrictions it brings apply where callers come from outside the perimeter, at `/mcp`.
-- **Output:** JSON on stdout, exactly the tool's output schema; errors as a JSON error object on stdout with a non-zero exit code; nothing else on stdout.
-- **Bounds:** the CLI runs under the read-only role's limits and the same per-call row and byte bounds as the MCP endpoint, once those are set (`req-tap-ai-bounds`); until they are, it returns whole results under the role's existing statement limits. It never truncates and never pages.
+- **Output:** JSON on stdout, exactly the tool's output schema; errors as a JSON error object on stdout with a non-zero exit code; nothing else on stdout. Stdout is the registry's one canonical encoding (compact, sorted keys, ASCII-only, strict JSON with no `NaN` or `Infinity`, no trailing newline), the same encoding the byte bound measures, so the bytes a caller receives are the bytes the bound admitted. Input is strict JSON too: a non-finite number, an integer past the interpreter's digit limit, or nesting past its recursion limit is refused as `invalid_input`.
+- **Bounds:** the CLI runs under the read-only role's limits and the same per-call row and byte bounds the registry applies to every adapter, once those are set (`req-tap-ai-bounds`); until they are, it returns whole results under the role's existing statement limits. It never truncates and never pages.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-cli-1 | List, Describe, Call | Proposed | `agent_tools list`, `describe` and `call` return JSON matching the registry's tool set, schemas and outputs. | |
-| req-tap-ai-cli-2 | Explicit Actor | Proposed | A call without `--user-id` or `--email` is refused; an `--email` matching zero or several users is refused; the call is authorized as the named user. | |
-| req-tap-ai-cli-3 | Machine-Clean Output | Proposed | Stdout carries only the JSON result or JSON error; a failure exits non-zero. | |
+| req-tap-ai-cli-1 | List, Describe, Call | Implemented | `agent_tools list`, `describe` and `call` return JSON matching the registry's tool set, schemas and outputs. | |
+| req-tap-ai-cli-2 | Explicit Actor | Implemented | A call without `--user-id` or `--email` is refused; an `--email` matching zero or several users is refused; the call is authorized as the named user. | |
+| req-tap-ai-cli-3 | Machine-Clean Output | Implemented | Stdout carries only the JSON result or JSON error; a failure exits non-zero. | |
 
 ---
 
@@ -332,11 +343,14 @@ RID: `req-tap-ai-mcp`
 
 Status: `Proposed`
 
-The second door: an MCP server inside `tap_ai`, speaking Streamable HTTP at `/mcp`, that carries the registry's tools to remote agents authenticated by OAuth. It is in core from the start (owner ruling 2026-12-01), not a plugin.
+The second door: an MCP server speaking Streamable HTTP at `/mcp`, that carries the registry's tools to remote agents authenticated by OAuth.
+
+**Planned as a plugin (owner ruling 2026-12-03, Q6).** The 2026-12-01 ruling placed this endpoint in `tap_ai`, in core. The 2026-12-03 ruling replaces it: phase 1 ships the CLI first, and MCP is introduced later as a plugin built on the registry. `tap_ai` holds the mechanism and MCP is one integration on top of it, so the next protocol does not need core changes. The plugin gets its own spec in its own repository when it is taken up, and that spec carries the acceptance criteria below. This section keeps what any such plugin must honour, so the registry, the bounds and the OAuth design stay aimed at it.
 
 #### Implementation
 
-- **Transport:** MCP Streamable HTTP at `/mcp`, using a reviewed MCP library as a core dependency.
+- **Transport:** MCP Streamable HTTP at `/mcp`, using a reviewed MCP library that the plugin brings, not a core dependency. The plugin reserves `/mcp` through the `reserved_url_prefixes` registry (`req-tap-auth-app` describes the mechanism).
+- **Through the registry only.** The plugin lists and calls tools only through `tap_ai.registry` (`req-tap-ai-registry-4`), so a tool is never re-implemented in the plugin.
 - **Authentication** is `tap_auth`'s token middleware, which binds the delegated agent actor before the endpoint runs (`req-tap-auth-oauth-middleware`). The endpoint never reads a token itself.
 - **Discovery:** an unauthenticated request gets `401` with a `WWW-Authenticate` header naming the protected-resource metadata, so MCP clients find TAP's authorization server.
 - **Its resource identifier** (the concrete audience a token for `/mcp` carries) is settled in the OAuth phase, with the delegated execution context, not here (owner ruling 2026-12-01, Q119c; `spec-tap-auth-agent-oauth-v0.md`, *OAuth Phase Order And Open Items*).
@@ -352,13 +366,15 @@ The second door: an MCP server inside `tap_ai`, speaking Streamable HTTP at `/mc
 | req-tap-ai-mcp-2 | Discoverable 401 | Proposed | An unauthenticated request to `/mcp` gets `401` with a `WWW-Authenticate` header pointing at the protected-resource metadata, and no redirect. | |
 | req-tap-ai-mcp-3 | Real Client | Proposed | Claude Code connects to `/mcp` through the OAuth flow on a demo instance and answers an acceptance question through it. | This is the OAuth phase's first step, done with one tool before the rest are carried over `/mcp` (`req-tap-auth-oauth-phase-order`). |
 
+These three criteria move to the MCP plugin's spec when it is written (Q6, 2026-12-03); nothing in core implements them.
+
 ---
 
 ### Bounds Required, Values Measured
 ----
 RID: `req-tap-ai-bounds`
 
-Status: `Proposed`
+Status: `In Development`
 
 Every resource bound on the tools is a required setting with no default. The values are measured on real grids and brought to the owner before they are set, under the rule that no limit is chosen arbitrarily.
 
@@ -368,16 +384,16 @@ Every resource bound on the tools is a required setting with no default. The val
 - **This spec sets no value.** Each value is set by the owner from a measurement, with what breaks if it is wrong either way, under the standing rule that no limit is chosen without that approval.
 - **Over a bound, refused with a remedy.** A result over the row or byte bound is refused with `result_too_large`, naming the bound, the size produced and what to do (narrow the query, add `LIMIT`, ask for fewer runs). No tool truncates a result or returns part of one. A rate or concurrency refusal names when to retry.
 - **What the bounds do not bound, in phase 1.** The row and byte bounds limit what a call returns, not what it executes: Gryphon materialises the whole result before its size is known (tap#1455), so one call over the bound still spends database time, worker memory and serialization before it is refused. Statement time bounds the database side and the rate and concurrency bounds limit how often it can happen; worker memory per call is not bounded until tap#1455. This is a known, named risk, weighed when the owner sets the values and before `/mcp` is exposed, not a property this spec claims.
-- **Unset means not exposed.** The MCP endpoint refuses to start while any bound is unset, and says which. The CLI runs before they are set, inside the container, under the read-only role's existing limits.
-- **Measured through the CLI, before the network.** The values come from timing the acceptance questions (`req-tap-ai-acceptance`) through the CLI and from the development sessions' own use of it on the demo grids, recorded with the measurement, and are set by the owner before the OAuth phase first serves `/mcp`.
+- **Unset means not exposed.** A network adapter (the MCP plugin) refuses to start while any bound is unset, and says which; `tap_ai.bounds` reports the missing ones so the plugin does not re-derive them. The CLI runs before they are set, inside the container, under the read-only role's existing limits.
+- **Measured through the CLI, before the network.** The values come from timing the acceptance questions (`req-tap-ai-acceptance`) through the CLI and from the development sessions' own use of it on the demo grids, recorded with the measurement, and are set by the owner before the MCP plugin first serves `/mcp`.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-bounds-1 | No Defaults | Proposed | Each bound is a setting with no default value; a test asserts none is set in code. | |
-| req-tap-ai-bounds-2 | Network Waits For Values | Proposed | The MCP endpoint refuses to start while any bound is unset, naming the missing ones. | |
-| req-tap-ai-bounds-3 | Refused, Never Truncated | Proposed | For every tool that returns rows, a result over the row or byte bound returns `result_too_large` with the bound, the produced size and a remedy, and no partial result. | Added 2026-12-01 (Q119b). |
+| req-tap-ai-bounds-1 | No Defaults | Implemented | Each bound is a setting with no default value; a test asserts none is set in code. | |
+| req-tap-ai-bounds-2 | Network Waits For Values | In Development | A network adapter refuses to start while any bound is unset, naming the missing ones; core supplies the list of missing bounds. | Changed 2026-12-03 (Q6): the adapter is the MCP plugin. Traceability 2026-12-03: core's half (`tap_ai.bounds.missing`) is built; the refusing adapter is the unbuilt MCP plugin. |
+| req-tap-ai-bounds-3 | Refused, Never Truncated | Implemented | For every tool that returns rows, a result over the row or byte bound returns `result_too_large` with the bound, the produced size and a remedy, and no partial result. | Added 2026-12-01 (Q119b). |
 
 ---
 
@@ -385,13 +401,13 @@ Every resource bound on the tools is a required setting with no default. The val
 ----
 RID: `req-tap-ai-audit`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Every tool call writes one structured log record. Reads are frequent, so they are logged rather than stored as grid nodes; the log is how phase 2 is designed from real use.
 
 #### Implementation
 
-- **The record:** the actor and, for a delegated call, the human it acts for and the OAuth client; the adapter; the tool; the input's size; a random per-call correlation id; the rows and bytes returned; the duration; the outcome and error code.
+- **The record:** the actor and, for a delegated call, the human it acts for and the OAuth client; the adapter; the tool (its registered name, or the fixed `<unknown>` when the caller named no registered tool, because an unregistered name is caller text); the input's size; a random per-call correlation id; the rows and bytes returned; the duration; the outcome and error code.
 - **Not the content, and no fingerprint of it.** The record holds sizes, never the query text's literals, any returned value, or an unkeyed hash of the input: Gryphon parameters can carry low-entropy values a plain hash would let anyone holding the log confirm by guessing. If repeated queries ever need counting, a keyed fingerprint is proposed then, with its key management. The record passes through the secret masker like every log record (`req-tap-auth-logging`).
 - **Machine-legible.** It uses the structured message object with a stable code, so usage can be counted by tool, actor and outcome.
 
@@ -399,8 +415,8 @@ Every tool call writes one structured log record. Reads are frequent, so they ar
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-audit-1 | One Record Per Call | Proposed | Each call through either adapter, allowed or refused, writes exactly one record with actor, delegator, client, adapter, tool, sizes, duration and outcome. | |
-| req-tap-ai-audit-2 | No Content Logged | Proposed | The record contains no query literal, no returned value and no hash of the input; a test with a secret-shaped input finds neither it nor its SHA-256 anywhere in the log. | Changed 2026-12-01: input hash dropped (AI review of f0d544f9). |
+| req-tap-ai-audit-1 | One Record Per Call | Implemented | Each call through either adapter, allowed or refused, writes exactly one record with actor, delegator, client, adapter, tool, sizes, duration and outcome. | Traceability 2026-12-03: every call that reaches `tap_ai.registry.call` is logged there; a CLI `call` refused before it (no or unknown actor, ambiguous email, unreadable or invalid JSON input) is logged by `audit.log_refused_before_call`, so it too writes exactly one record. `list` and `describe` are not tool calls. |
+| req-tap-ai-audit-2 | No Content Logged | Implemented | The record contains no query literal, no returned value and no hash of the input; a test with a secret-shaped input finds neither it nor its SHA-256 anywhere in the log. | Changed 2026-12-01: input hash dropped (AI review of f0d544f9). |
 
 ---
 
@@ -408,7 +424,7 @@ Every tool call writes one structured log record. Reads are frequent, so they ar
 ----
 RID: `req-tap-ai-skill`
 
-Status: `Proposed`
+Status: `Implemented`
 
 A repo skill makes the tools the first choice for grid reads in development sessions, so the supported path becomes the habit (`req-ai-operable-procedures`).
 
@@ -423,7 +439,7 @@ A repo skill makes the tools the first choice for grid reads in development sess
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-skill-1 | Skill Present | Proposed | The skill exists, is wired by `wire-skills`, maps question kinds to tools, and names shell scripts, raw SQL and `acting_as` as the paths it replaces for grid reads. | |
+| req-tap-ai-skill-1 | Skill Present | Implemented | The skill exists, is wired by `wire-skills`, maps question kinds to tools, and names shell scripts, raw SQL and `acting_as` as the paths it replaces for grid reads. | |
 
 ---
 
@@ -457,7 +473,7 @@ Development agents check code; a deployed user asks about content. Phase 1 is ac
   14. **Cited evidence.** For one failing KSI from question 1, which entities and which query or Search support the claim? A passing answer cites them so a person can re-run it.
   15. **A git-serious roadmap question,** against a git-serious grid of our own org's CI/CD (`step-products-git-serious-self`): which workflows failed most often over the grid's recorded window, on which jobs and branches, and is the data current?
 - **Passing** means an agent using only the phase 1 tools, as a user holding the agent reader role, answers each question correctly against its demo grid, with each call logged. **Every answer cites its evidence:** the queries or Searches it ran and the entity ids behind each claim, so a person can check it rather than trust it.
-- **Timed.** A first run through the CLI is timed and sized, and feeds `req-tap-ai-bounds` before `/mcp` is served; the final run goes through `/mcp`.
+- **Timed.** A first run through the CLI is timed and sized, and feeds `req-tap-ai-bounds` before `/mcp` is served; the final run goes through `/mcp`, once the MCP plugin exists.
 
 #### Acceptance Criteria
 
@@ -472,7 +488,7 @@ Development agents check code; a deployed user asks about content. Phase 1 is ac
 ----
 RID: `req-tap-ai-read-only`
 
-Status: `Proposed`
+Status: `Implemented`
 
 Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GRIFT import are phase 2, when they will run under the delegated agent actor through the service layer.
 
@@ -485,13 +501,14 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-ai-read-only-1 | No Write Tool | Proposed | Registering a tool of class `write` fails at startup with a named error citing `req-ai-readonly-v0`. | |
+| req-tap-ai-read-only-1 | No Write Tool | Implemented | Registering a tool of class `write` fails at startup with a named error citing `req-ai-readonly-v0`. | |
 
 ---
 
 ## Out Of Scope
 
 - **Writes and GRIFT import** — phase 2, after `req-ai-readonly-v0` is amended.
+- **The MCP endpoint in core** — planned as a plugin on the registry instead (Q6, 2026-12-03); see *MCP Endpoint*.
 - **The in-app chat agent** — step 2 of the AI integration, which calls the same registry in-process; its provider and model questions are open.
 - **Instance management and development tools** (layers 2 and 3) — database diagnostics, GRIFT import benchmarking, plugin installation. The sessions asked for some of these; they belong to operator and developer surfaces, never to the grid-user tools.
 - **Personal access tokens** — deferred until a non-interactive caller such as CI needs one (`spec-tap-auth-agent-oauth-v0.md`).
@@ -508,17 +525,18 @@ Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GR
 ## Build Order
 
 1. The `tap_ai` app and registry, with `grid.query`, `grid.query.help`, the Search tools (every mode), the schema and plugin tools, the CLI, the skill and call logging.
-2. `cares.run.inspect`, once the run report contract (tap#1447) has landed.
+2. `cares.run.inspect`, on the run report contract that landed in tap PR 1459; folded into step 1's PR (Q5, 2026-12-03).
 3. The acceptance questions run through the CLI, timed and sized; the owner sets every bound from those measurements (`req-tap-ai-bounds`). `/mcp` cannot start before this, by design.
-4. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
-5. The remaining tools carried over the MCP endpoint at `/mcp`.
-6. The final acceptance run, through `/mcp` (`req-tap-ai-mcp-3`, `req-tap-ai-acceptance-2`).
+4. The MCP plugin's spec, in its own repository, on the registry (Q6, 2026-12-03).
+5. The OAuth phase in `tap_auth`, in the order `req-tap-auth-oauth-phase-order` fixes: django-allauth moved to a current reviewed release and the upstream inventory redone; then one real client through OAuth, the plugin's `/mcp` and one tool to the service layer; then the rest of the OAuth surface, with its open items settled.
+6. The remaining tools carried over `/mcp`.
+7. The final acceptance run, through `/mcp` (`req-tap-ai-mcp-3`, `req-tap-ai-acceptance-2`).
 
 ## Relationship To Other Specs
 
 - **`specs/spec-ai-integration.md`** — the AI posture and the phase plan; `req-ai-surface` names this app, and this spec is its phase 1 slice.
 - **`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`** — how a remote agent authenticates: OAuth, the token middleware, the delegated agent actor and the agent reader role.
-- **`tap_cares/specs/spec-tap-cares-v0.md`** — where "core ships no transport" is stated, for outbound collector and emitter calls; `/mcp` is inbound.
+- **`tap_cares/specs/spec-tap-cares-v0.md`** — where "core ships no transport" is stated, for outbound collector and emitter calls; the MCP plugin brings its own MCP library in the same way.
 - **`tap_auth/specs/spec-tap-auth-v0.md`** — the actor model, capabilities and policy every call obeys.
 - **`tap_grid/specs/spec-grid-search.md`** — stored Searches and the read-only role the query and Search tools run on.
 - **`tap_cares/specs/spec-tap-cares-run.md`** — the run report that run inspection returns (`req-tap-cares-run-report`, tap#1447) and the `run_id` stamp it finds minted results by.

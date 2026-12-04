@@ -197,7 +197,7 @@ The assistants TAP builds toward, named so scope stays honest — **not all are 
   - *Onboarding concierge / assistant* — what a user meets when the instance is up and configured; grows in complexity and customization over time (the "AI Onboard" item from `step-rampart-first-paying-customer`, now Superseded; the demand survived the step and folds into the adoption ladder).
   - *Assessment / analysis helper* — summarizes findings, explains KSI/compliance status, answers "why does this matter."
   - *Plugin-development assistant* — the in-app descendant of the beanbag: helps author/adapt plugins (the "plugin-dev plugin"). Deep/agentic; mostly `req-ai-agentic-future`.
-- **External (partner / third-party AI integrating with TAP).** A user's or partner's AI reaching TAP through an API/MCP surface. **Phase 1 builds it, read only**, in `tap_ai` (`tap_ai/specs/spec-tap-ai-v0.md`, 2026-11-30 and 2026-12-01): it is the first role with a specified surface, ahead of the integrated roles, because the agents that build TAP already need it.
+- **External (partner / third-party AI integrating with TAP).** A user's or partner's AI reaching TAP through an API/MCP surface. **Phase 1 builds it, read only**, in `tap_ai` (`tap_ai/specs/spec-tap-ai-v0.md`, 2026-11-30 and 2026-12-01), with the MCP endpoint planned as a plugin on `tap_ai`'s registry (2026-12-03): it is the first role with a specified surface, ahead of the integrated roles, because the agents that build TAP already need it.
 
 Each role, when built, obeys `req-ai-readonly-v0` (v0) and names its consumer/surface (`req-ai-name-the-consumer`).
 
@@ -218,7 +218,7 @@ Status: `Proposed`
 
 `tap_ai` is the sixth scaffolding app (per CLAUDE.md build order) — the **read-only graph-reasoning surface**: RAG + graph traversal + summarization/suggestion over the TAP graph, exposed to the integrated assistants.
 
-**Specified 2026-12-01.** `tap_ai` is a core Django app, and its spec is `tap_ai/specs/spec-tap-ai-v0.md`. Its first slice is the read path itself: a capability-gated tool registry over the service layer, served to external agents through a CLI and `/mcp`. The integrated assistants (the guide, the in-app chat) call the same registry in-process in later slices, so this requirement's read-only, actor-bound surface is built once.
+**Specified 2026-12-01.** `tap_ai` is a core Django app, and its spec is `tap_ai/specs/spec-tap-ai-v0.md`. Its first slice is the read path itself: a capability-gated tool registry over the service layer, served to external agents through a CLI and, later, `/mcp`. **Mechanism in core, integrations on top (owner ruling 2026-12-03).** `tap_ai` holds the underlying mechanism: the tool registry now, and the model-access layer (of the LiteLLM kind) when the in-app agent needs one. Integrations that speak a particular AI protocol, MCP first and whatever comes after it, are plugins built on that mechanism, so a new protocol does not change core. The integrated assistants (the guide, the in-app chat) call the same registry in-process in later slices, so this requirement's read-only, actor-bound surface is built once.
 
 #### Implementation
 
@@ -291,7 +291,7 @@ The deeper, tool-using, **writing** AI is named here and deferred: agentic assis
 - **`spec-tap-flaw-v0.md`** — Paladin + `flaw_class`/`flaw_tags` shaped for AI on-call routing.
 - **`spec-tap-auth-v0.md`** — the actor model + capability system that bounds an AI actor (delegated on-behalf-of, least privilege, no bypass) when AI eventually acts.
 - **`spec-tap-cares-secrets.md`** — where `tap_ai`'s provider credentials resolve (consumer-scoped, off-grid).
-- **`tap_ai/specs/spec-tap-ai-v0.md`** — the `tap_ai` app's first slice: the tool registry, the five read tools and Gryphon dialect help, the CLI adapter, the `/mcp` endpoint, call logging and the user-question acceptance set.
+- **`tap_ai/specs/spec-tap-ai-v0.md`** — the `tap_ai` app's first slice: the tool registry, the five read tools and Gryphon dialect help, the CLI adapter, what the planned MCP plugin's `/mcp` endpoint must honour, call logging and the user-question acceptance set.
 - **`tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`** — how an external agent authenticates: TAP as OAuth authorization server, the token middleware, the delegated agent actor and the agent reader role.
 - **`plan/road-products.md`** / **`plan/product-map.md`** — the first AI integration is a launch-ready gate item; the concierge/onboard and agentic paths are later steps.
 

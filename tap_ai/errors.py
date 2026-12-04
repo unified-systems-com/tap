@@ -1,0 +1,59 @@
+"""Typed tool errors (req-tap-ai-registry: "Errors are typed").
+
+Every refusal an adapter returns is a :class:`ToolError` with a stable ``code``. The codes are
+the contract an agent branches on; the message is for a person or a model to read.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Any
+
+
+class ErrorCode(StrEnum):
+    """The stable codes a tool call can be refused with."""
+
+    MISSING_ACTOR = "missing_actor"
+    """No named actor is bound (req-tap-ai-caller-1)."""
+    INACTIVE_ACTOR = "inactive_actor"
+    """The named actor is disabled or deactivated."""
+    CAPABILITY_DENIED = "capability_denied"
+    """The actor lacks the tool's capability; ``capability`` names it (req-tap-ai-registry-3)."""
+    UNKNOWN_TOOL = "unknown_tool"
+    """No tool of that name is registered."""
+    INVALID_INPUT = "invalid_input"
+    """The input fails the tool's input schema, or a Search's ``input_schema`` (req-tap-ai-registry-2)."""
+    NOT_FOUND = "not_found"
+    """The thing the input names (a Search, a type, a run) does not exist."""
+    AMBIGUOUS = "ambiguous"
+    """A name the input gives matches more than one thing; the remedy is to select by id."""
+    QUERY_REJECTED = "query_rejected"
+    """Gryphon refused the query; its own message and remedy are passed through (req-tap-ai-query-3)."""
+    EXECUTION_FAILED = "execution_failed"
+    """The service layer raised while executing; nothing is returned."""
+    RESULT_TOO_LARGE = "result_too_large"
+    """The result exceeds a row or byte bound; never truncated (req-tap-ai-bounds-3)."""
+    OUTPUT_SCHEMA_VIOLATION = "output_schema_violation"
+    """The tool produced output its own schema rejects: a server error, never a result (req-tap-ai-registry-2)."""
+
+
+class ToolError(Exception):
+    """A refused tool call, with a stable code and the details an agent needs to act on it."""
+
+    def __init__(self, code: ErrorCode, message: str, **details: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details
+
+    def as_dict(self) -> dict[str, Any]:
+        """The JSON error object both adapters return."""
+        return {"error": {"code": self.code.value, "message": self.message, **self.details}}
+
+
+class ToolDeclarationError(Exception):
+    """A tool declaration the registry refuses at registration (start-up), never at call time."""
+
+
+class ReadOnlyViolation(ToolDeclarationError):
+    """A ``write``-class tool was registered while ``req-ai-readonly-v0`` stands (req-tap-ai-read-only-1)."""

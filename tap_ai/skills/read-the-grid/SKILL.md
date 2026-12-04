@@ -1,0 +1,100 @@
+---
+name: read-the-grid
+description: Read a running TAP grid through the supported agent tools — `manage.py agent_tools` inside the stack — instead of `manage.py shell` scripts, raw SQL or `acting_as` to the superuser. Use whenever you need to know what a live grid holds — a query, a stored Search, the schema, how a collector or emitter run went, the loaded plugins — while building or debugging in a session. NOT for database administration (locks, plans, test databases), which stays a developer's job, and NOT for writes (phase 1 is read only).
+allowed-tools: Read
+---
+
+# Read the grid through the agent tools
+
+> **Skill source-of-truth.** Canonical location: `tap_ai/skills/read-the-grid/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_ai/specs/spec-tap-ai-v0.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
+
+The agent tools are the supported way to read a live grid. They run as a named user, through the
+same service layer and capability checks as the UI, and every call is logged. They replace the
+one-off `manage.py shell` scripts sessions used to write.
+
+**What "read" does and does not promise.** `grid.query` runs on the read-only database role, so the
+database refuses a write. `grid.search.run` runs every Search mode, and a `module` Search runs plugin
+code that can still write through the default connection (tap#1454): the tool's `read` class says
+what it is for, not what the database enforces. No row, byte, rate or time bound is set for the CLI
+(the owner has not set `TAP_AI_BOUNDS`), and `grid.search.run` runs a Search unpaginated, so a large
+answer comes back whole, unless the Search declares a `max_limit`: then a result over it is refused
+with `result_too_large` (never cut), and the remedy is narrower inputs or `grid.query` with a `LIMIT`. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
+
+This skill grants no shell command in `allowed-tools`, so every `scripts/dc exec` below goes
+through the host's normal approval. A wildcard over `manage.py agent_tools` would also match
+Django's own `--settings` and `--pythonpath` options, which load other code, and a wildcard cannot
+exclude them. Do not pass them.
+
+## Best practices for TAP
+
+The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best-practices-for-tap). For this skill, lead with:
+
+- **Read the graph through Gryphon** (11): the query and Search tools are Gryphon and the Search service, not a way around them.
+- **Name the evidence behind every claim** (12): cite the tool call and the entity ids behind each answer.
+
+## Step 1 — name the actor
+
+Every call names who it runs as. There is no default.
+
+```bash
+scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <id> list
+```
+
+- `--user-id` is authoritative. `--email` works only when exactly one user has that address.
+- Run as the user whose view you need. A viewer sees what a viewer sees; that is the point.
+- The CLI does not refuse the superuser or an admin: whoever can run `manage.py` already owns the
+  stack (owner ruling Q120b). Naming one is allowed, but it is a choice — say which user you ran as.
+- `list` shows only the tools that user may call.
+
+## Step 2 — pick the tool for the question
+
+| You want to know… | Tool |
+| --- | --- |
+| What types exist, what fields a type has, which edges connect what | `grid.schema.describe` (no input lists types; `{"type": "<slug>"}` describes one) |
+| How to write a Gryphon query (it is not Cypher) | `grid.query.help` — call it before your first query |
+| An ad-hoc question about the graph | `grid.query` with `{"query": "...", "params": {...}}` |
+| Whether a named, reviewed query already answers it | `grid.search.list` (filter with `text` or `mode`), then `grid.search.describe` |
+| The answer a page shows | `grid.search.run` by `name` or `entity_id`, with `inputs` |
+| How a collector or emitter run went, and what it minted | `cares.run.inspect` with `{"run_id": ...}`, `{"job_id": ...}`, or `{"run_configuration_id": ..., "count": N}` |
+| Which plugin versions produced the data | `plugins.list` |
+
+```bash
+scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <id> \
+  call grid.query --input '{"query": "MATCH (b:batch) RETURN b.name AS name ORDER BY name LIMIT 5"}'
+```
+
+`describe <tool>` prints a tool's input and output schemas. Use `--input-file` for long input.
+
+**Reading a run.** `cares.run.inspect` returns each run's `status`, `conclusion` and reason, its
+sealed `report` exactly as stored (scopes, counts, diagnostics, pointers), and the nodes the run
+minted (by their `run_id`). `status = complete` only means the code finished: read `conclusion`.
+It does not say which persistent entities a run created, re-observed or retired — that history is
+not stored per run, so do not claim it from this tool.
+
+## Step 3 — read the answer, and the refusals
+
+Stdout is exactly one JSON document; logs go to stderr. A refusal is `{"error": {"code": ...}}` with
+a non-zero exit. The codes you will meet:
+
+- `query_rejected` — Gryphon refused the query. Its message names the fix (for example, a per-type
+  field is `<var>.data.<field>`, and projection-mode `ORDER BY` names a RETURN alias). Fix the query;
+  `grid.query.help` has the dialect.
+- `result_too_large` — the result is over a configured bound. Nothing is returned, never a partial
+  list. Narrow the query (a tighter `WHERE`, fewer `RETURN` columns) or add a `LIMIT`, and say in your
+  answer that you did. Do not retry the same query. For `cares.run.inspect`, ask for fewer runs or
+  the `lite` layer; the message names the remedy.
+- `ambiguous` — several Searches share the name; call again with one of the `entity_ids` given.
+- `not_found` — the Search, type, run, job or run configuration the input names does not exist.
+- `capability_denied` — the user you named lacks the capability the error names.
+- `invalid_input` — the input fails the tool's schema or the Search's `input_schema`.
+
+A Gryphon wrong answer or crash is a defect: run `gryphon-defect-response`.
+
+## What this replaces, for grid reads
+
+- `manage.py shell` scripts calling `execute_gryphon_raw` or the ORM.
+- `acting_as(...)` to the superuser or admin to get past the identity model.
+- Raw SQL against grid tables.
+
+Database administration — lock views, query plans, index checks, test databases — is out of scope
+and stays a developer's job.
