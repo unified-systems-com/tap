@@ -204,6 +204,8 @@ Beside the mixin's fields it carries:
 
 Edges: one inbound `HAS_ACTION_JOB` from its `Action`, written by `run_action`; and, for a scheduled run, one inbound `TRIGGERED_ACTION` from the `ScheduleFire`.
 
+**The edges are as protected as the ones they mirror, and no more.** `HAS_ACTION_JOB` and `TRIGGERED_ACTION` are written only by `run_action` and the scheduler, but, like `HAS_COLLECTION_JOB`, `TRIGGERED_JOB` and `TRIGGERED_EMISSION` today, nothing yet refuses another writer holding `grid.write` from creating one. The scheduler's overlap count and a run's trigger provenance read these edges, so a forged one could misstate either. Enforcing internal-only edges is one piece of work for all of them (`req-tap-cares-scheduler-backlog`, Issue# 1612 - tap), not a rule for the action's edges alone.
+
 **What started a run is an inbound edge to the job.** A manual run sets `manual_run`. A scheduled run has its `TRIGGERED_ACTION` edge. A run started by another component's run will be recorded the same way, by an inbound edge from the record of what started it, when chains are specified. `ActionJob` carries no field for it.
 
 A plugin may also declare run node types of its own and open them inside `act` with `open_run(..., owner_job_id=<the ActionJob's id>)`, as a collector's plugin may.
@@ -215,7 +217,7 @@ A plugin may also declare run node types of its own and open them inside `act` w
 | req-tap-cares-action-job-1 | A Run That Owns Itself | Proposed | `ActionJob` inherits `RunMixin`, carries every field in both tables, and is created in one write with `owner_job_id` equal to its own entity id. | Extends `req-tap-cares-run-node-5` to a third type. |
 | req-tap-cares-action-job-2 | Four Parts Recorded | Proposed | After every run the job yields the configuration's entity id, the `history_id` and version read, the action's entity id through `HAS_ACTION_JOB`, and the action's code version. | `req-tap-cares-runconfig-traceability-1`. |
 | req-tap-cares-action-job-3 | Owner Of Plugin Runs | Proposed | `open_run` with a live `ActionJob` as `owner_job_id` opens; with a terminal one it is refused; a plugin run abandoned with its `ActionJob` is closed by the same mop-up. | Amends `req-tap-cares-run-node-2`. |
-| req-tap-cares-action-job-4 | Requester Recorded | Proposed | A manual run's job carries `requested_by` equal to the operator who started it, and a scheduled run's the scheduler actor; a manual start with no named principal is refused before any write; no write of the run is attributed to the requester. | Raised by the Codex review of PR# 1608 - tap. `CollectionJob` and `EmissionJob` record no requester today; see Backlog. |
+| req-tap-cares-action-job-4 | Requester Recorded | Proposed | A manual run's job carries `requested_by` equal to the operator who started it, and a scheduled run's the scheduler actor; a manual start with no named principal is refused before any write; no write of the run is attributed to the requester. | `CollectionJob` and `EmissionJob` record no requester today; see Backlog. |
 
 ## `run_action`, The Sole Entry Point
 ----
@@ -279,7 +281,7 @@ The task body runs as the `tap_cares.action` program actor, whoever triggered th
 | req-tap-cares-action-execution-4 | Exception Closes Failed | Proposed | An exception raised in `act` closes the job `failed` with redacted failure text and a sealed report holding what the context recorded before the raise. | |
 | req-tap-cares-action-execution-5 | Undeclared Scopes Fail | Proposed | An `act` that returns without declaring scopes or declaring none concludes `failed` with `scopes_undeclared`. | |
 | req-tap-cares-action-execution-6 | No Automatic Retry | Proposed | Nothing re-enqueues a `failed` or `abandoned` action run. | |
-| req-tap-cares-action-execution-7 | One Job Executes Once | Proposed | When the same job's task is delivered to two workers, exactly one claims `task_started_at` and runs; the other exits without constructing the action class or writing anything. | The emitter's claim (`tap_cares/emission.py`, `_run_emission_job`). Raised by the Codex review of PR# 1608 - tap. |
+| req-tap-cares-action-execution-7 | One Job Executes Once | Proposed | When the same job's task is delivered to two workers, exactly one claims `task_started_at` and runs; the other exits without constructing the action class or writing anything. | The emitter's claim (`tap_cares/emission.py`, `_run_emission_job`). |
 
 ## The Action Context
 ----
@@ -317,7 +319,7 @@ Status: `Proposed`
 | req-tap-cares-action-context-1 | Batches Carry Identity | Proposed | Every batch imported through `ctx.submit_grift`, and the lifecycle batch, carries `metadata.action` with the action's entity id and code version and `metadata.run_configuration` with the entity id, `history_id` and version; a document that sets either key itself is refused. | `req-tap-cares-runconfig-traceability-2`. |
 | req-tap-cares-action-context-2 | Rejected Batch Aborts | Proposed | A batch GRIFT rejects raises from `ctx.submit_grift` by default and writes nothing; the run closes `failed`. | The collector's default. |
 | req-tap-cares-action-context-3 | Core Holds The Report | Proposed | Core reads nothing about the run off the action instance; a run that raises still seals a report holding what `ctx.report` recorded. | |
-| req-tap-cares-action-context-4 | Effects Announced First | Proposed | A run that stores one file through `ctx.files` and submits no batch ends with `effects_recorded = 1`; the count is committed before the file operation starts, so a run killed during the operation still shows it. | Raised by the AI and Codex reviews of PR# 1608 - tap. |
+| req-tap-cares-action-context-4 | Effects Announced First | Proposed | A run that stores one file through `ctx.files` and submits no batch ends with `effects_recorded = 1`; the count is committed before the file operation starts, so a run killed during the operation still shows it. | |
 | req-tap-cares-action-context-5 | Closed Run Refuses Every Context Mutation | Proposed | After a run is closed from outside, `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` raise `RunClosed` and change nothing; a call that announced its effect before the close completes. | |
 | req-tap-cares-action-context-6 | File Batches Carry Identity | Proposed | The batch written by a `ctx.files` call carries `metadata.action` and `metadata.run_configuration`; a direct grid write inside `act` lands on the lifecycle batch, which carries them too. | |
 
@@ -352,7 +354,7 @@ An action's writes are ordinary grid writes by the action actor. Core places no 
 | req-tap-cares-action-writes-2 | Persistent Nodes Unstamped | Proposed | A node of a type without `run_id` is written unchanged, and writing it again with the same natural key updates the one row. | |
 | req-tap-cares-action-writes-3 | No Reconcile Phase | Proposed | Core retires nothing on an action's behalf: no entity is removed because a run did not mention it, and the action actor does not hold `grid.reconcile`. An action removes only what it names, in a GRIFT `deletes` section or a delete verb. | |
 | req-tap-cares-action-writes-4 | Visible On Commit | Proposed | A node written by a run's first batch is readable while the run is `running` and after it is closed `failed` or `abandoned`. | |
-| req-tap-cares-action-writes-5 | Stale Decision Rejected | Proposed | A batch whose removal or update carries an `entity_expected_version` older than the row's current version is rejected whole, and the run closes `failed` unless the action catches the rejection and decides again. | Raised by the Codex review of PR# 1608 - tap. |
+| req-tap-cares-action-writes-5 | Stale Decision Rejected | Proposed | A batch whose removal or update carries an `entity_expected_version` older than the row's current version is rejected whole, and the run closes `failed` unless the action catches the rejection and decides again. | |
 
 ## Secrets And Outbound Calls
 ----
@@ -377,7 +379,7 @@ This is accepted (owner rulings 2026-12-04) because an installed plugin is alrea
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-action-secrets-1 | Declared Kinds Only | Proposed | A configuration of an action naming an envelope of a kind the action does not declare is refused at save, and at run start the run ends `misconfigured`. | |
-| req-tap-cares-action-secrets-2 | What Core Keeps Secret | Proposed | Core stores no envelope value on the job, the configuration or the `Action` node; the sealed report masks every envelope value and every value the action registered with `mask_value`; log lines written through TAP's scrubbing formatter are masked the same way. What the action itself puts in a GRIFT document, a service-layer write, a file or an outbound request is not inspected by core: keeping secrets out of those is the author's obligation. | `req-tap-cares-secrets-redaction`. Split into core guarantee and author obligation after the AI review of PR# 1608 - tap. |
+| req-tap-cares-action-secrets-2 | What Core Keeps Secret | Proposed | Core stores no envelope value on the job, the configuration or the `Action` node; the sealed report masks every envelope value and every value the action registered with `mask_value`; log lines written through TAP's scrubbing formatter are masked the same way. What the action itself puts in a GRIFT document, a service-layer write, a file or an outbound request is not inspected by core: keeping secrets out of those is the author's obligation. | `req-tap-cares-secrets-redaction`. |
 | req-tap-cares-action-secrets-3 | Risk Named | Proposed | This spec names unarmed, unrecorded outbound calls by actions as an accepted risk and points to the Backlog item that would close it. | `req-sec-honest-risk`. |
 
 ## Deadline And Abandonment
@@ -392,7 +394,7 @@ Core cannot stop the thread of an abandoned run. Such a run keeps its overlap sl
 
 **What the abandon does not stop.** A mutation announced before the abandon finishes. A still-running thread that bypasses the context, calling a service-layer verb or the file gateway directly, is not refused by core in the first version. Both are named limitations; core cannot stop the thread, and a cooperative stop signal is Backlog (`req-tap-cares-run-backlog`).
 
-`on_abort(self, run)` is the optional clean-up hook of `req-tap-cares-run-abort-cleanup`, under the same rules: only for a run closed from outside that recorded an effect, dispatched through the pending-row outbox, refused if the code changed, never retried once started. An action's recorded effect is `effects_recorded > 0`.
+`on_abort(self, run)` is the optional clean-up hook of `req-tap-cares-run-abort-cleanup`, under the same rules: only for a run closed from outside that recorded an effect, dispatched through the pending-row outbox, refused if the code changed, never retried once started. An action's recorded effect is `effects_recorded > 0`. The clean-up is given the configuration revision and `secret_ref` the abandoned run recorded, and is refused (`cleanup_status = refused`, never retried) when the configuration's current revision or `secret_ref` differs from them, as an emitter's is (`req-tap-cares-v0-emitter-23`). Replacing the credential stored at the same `secret_ref` is rotation and does not refuse it; pointing the configuration at another envelope does, so a clean-up never acts on a different account from the one the run touched.
 
 ### Acceptance Criteria
 
@@ -402,7 +404,8 @@ Core cannot stop the thread of an abandoned run. Such a run keeps its overlap sl
 | req-tap-cares-action-deadline-2 | Dead Worker Closes The Run | Proposed | An `ActionJob` whose task's process died is closed `abandoned` by the mop-up, and the next start of its configuration is admitted. | |
 | req-tap-cares-action-deadline-3 | Late Mutation Refused | Proposed | A batch submitted, a file stored or an effect announced through the context by a run already closed `abandoned` is refused and changes nothing. | A write that bypasses the context is not refused; the spec names that limitation. |
 | req-tap-cares-action-deadline-4 | Clean-Up Hook | Proposed | An abandoned run with `effects_recorded > 0` whose class overrides `on_abort` gets one clean-up task, including a run whose only effect was a stored file; one that recorded none, or whose class does not override it, gets none. | |
-| req-tap-cares-action-deadline-5 | Queue Wait Is Not Run Time | Proposed | A job that waited in the queue longer than its `DEADLINE` before its task started is not abandoned for it: `deadline_at` is `task_started_at + DEADLINE`. | Raised by the Codex review of PR# 1608 - tap. |
+| req-tap-cares-action-deadline-5 | Queue Wait Is Not Run Time | Proposed | A job that waited in the queue longer than its `DEADLINE` before its task started is not abandoned for it: `deadline_at` is `task_started_at + DEADLINE`. | |
+| req-tap-cares-action-deadline-6 | Clean-Up Bound To The Run's Configuration | Proposed | With a run abandoned after an effect, changing the configuration's `secret_ref` or settings before the clean-up task runs leaves `cleanup_status = refused` and the hook uncalled; replacing the credential stored at the unchanged `secret_ref` does not refuse it. | The emitter's rule, `req-tap-cares-v0-emitter-23`. |
 
 ## Runs Of One Configuration Are A Series
 ----
@@ -420,7 +423,7 @@ Core carries nothing else between runs. An action that needs more (a cursor, a p
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-action-series-1 | Previous Run Of The Same Configuration | Proposed | With two configurations of one action, `ctx.previous_run()` returns the latest complete run of the run's own configuration, never the other's, and `None` on a first run. | |
 | req-tap-cares-action-series-2 | Only Complete Runs | Proposed | A run that ended `failed`, `abandoned` or concluded `partial`, and a `self_test_only` run, is never returned. | |
-| req-tap-cares-action-series-3 | New Credential, New Series | Proposed | After a revision changes a configuration's `secret_ref`, the next run's `ctx.previous_run()` is `None`, although earlier complete runs of that configuration exist. | `req-tap-cares-runconfig-series-3`. Raised by the AI review of PR# 1608 - tap. |
+| req-tap-cares-action-series-3 | New Credential, New Series | Proposed | After a revision changes a configuration's `secret_ref`, the next run's `ctx.previous_run()` is `None`, although earlier complete runs of that configuration exist. | `req-tap-cares-runconfig-series-3`. |
 
 ## Scheduling
 ----
@@ -467,7 +470,7 @@ All are grid-wide. There is no per-action gate in the first version; grants scop
 | req-tap-cares-action-capabilities-1 | Run Is Gated | Proposed | An actor with `cares.run_actions` can run any configuration of any action; one without it can run none. | |
 | req-tap-cares-action-capabilities-2 | Existing Gates Cover Configuration And Schedules | Proposed | Writing an action's configuration requires `cares.configure`; scheduling it requires `cares.manage_schedules`; pausing it requires `cares.toggle_schedules`; no new capability gates either. | |
 | req-tap-cares-action-capabilities-3 | Actor Role As Listed | Proposed | The `tap_cares.action` role holds exactly the capabilities listed, is assignable to programs only, and its description states that the grant is global and interim. | |
-| req-tap-cares-action-capabilities-4 | Control Records Stay Closed | Proposed | A batch written as the `tap_cares.action` actor that creates or changes a `Schedule`, writes a `SCHEDULED_TARGET` edge, writes a `RunConfiguration` or its `CONFIGURES` edge, or sets an arming field is refused whole. | Enforced today for any actor without the capability by the batch-close checks in `tap_cares/schedule_consistency.py` and `tap_cares/run_configuration_consistency.py`. Raised by the AI review of PR# 1608 - tap. |
+| req-tap-cares-action-capabilities-4 | Control Records Stay Closed | Proposed | A batch written as the `tap_cares.action` actor that creates or changes a `Schedule`, writes a `SCHEDULED_TARGET` edge, writes a `RunConfiguration` or its `CONFIGURES` edge, or sets an arming field is refused whole. | Enforced today for any actor without the capability by the batch-close checks in `tap_cares/schedule_consistency.py` and `tap_cares/run_configuration_consistency.py`. |
 
 ## Operator Surfaces
 ----
@@ -502,7 +505,7 @@ Core's fixture vocabulary ships one small action that exercises every part of th
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-action-sample-1 | Runs From A Schedule | Proposed | On a stack booted with the test profile, the sample action's schedule produces a `complete` `ActionJob` with one result node stamped with the job's id, and a second run's node names the first run as its previous run. | The done-test for the subsystem. |
 | req-tap-cares-action-sample-2 | Not In A Production Profile | Proposed | No shipped production boot profile enables the sample action. | |
-| req-tap-cares-action-sample-3 | Converges After A Half Run | Proposed | A run of the sample made to fail after its first batch commits leaves that batch visible and the job `failed`; the next run completes and leaves the grid as a single clean run would, apart from run records and run-minted results. | Raised by the Codex review of PR# 1608 - tap. |
+| req-tap-cares-action-sample-3 | Converges After A Half Run | Proposed | A run of the sample made to fail after its first batch commits leaves that batch visible and the job `failed`; the next run completes and leaves the grid as a single clean run would, apart from run records and run-minted results. | |
 | req-tap-cares-action-sample-4 | Stale Write Conflicts | Proposed | With the sample's persistent node changed by another writer between the sample's read and its write, the sample's version-conditional batch is rejected and nothing of it is written. | |
 | req-tap-cares-action-sample-5 | Two Configurations Keep Apart | Proposed | With two configurations of the sample, a run of one neither changes nor removes the persistent node the other maintains. | |
 
