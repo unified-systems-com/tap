@@ -228,9 +228,12 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   that, and core does not check it. Ordered phases are separate calls in your order
   (shared records, then slices, then the run node or seal). Deduplicate shared records before
   slicing and put them in the earlier phase. Each document core takes comes back with its own
-  outcome, in input order, and the call returns only when nothing is in flight, so you can gate a
-  seal on all of them committing. A call that stops early (a rejection under `abort`, a dead
-  worker) stops reading your iterable and says so; documents it never took have no outcome. When it ships, `import_workers` is declared on the run configuration,
+  outcome, in input order, and the call returns only when nothing is in flight. A call that stops
+  early (a rejection under `abort`, a dead worker, the deadline, a cancelled run) stops reading
+  your iterable and says so; documents it never took have no outcome. So gate a seal or a
+  watermark on both things: the call did not stop early, and every outcome committed or was
+  skipped. Never gate on the outcomes alone: an early stop can return only committed outcomes
+  with the rest of your iterable unread. When it ships, `import_workers` is declared on the run configuration,
   and 1 runs inline, which is what your tests will use.
 - **Never** create a process pool, fork, open your own database connection, leave a thread
   running after `run()` returns (except one abandoned at a `run_with_ceiling` deadline), or hold
