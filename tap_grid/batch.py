@@ -48,14 +48,25 @@ _HELD_BATCH: ContextVar[Batch | None] = ContextVar("tap_grid_held_batch", defaul
 def batch_row_held(batch_id: str) -> Iterator[None]:
     """Read the batch's row once and let every event recorded inside the block name it.
 
-    `write_batch` opens this after the batch row exists, inside its transaction, so the row cannot
-    go away under it: a batch is never deleted while one of its own writes is in flight, and a
-    rollback discards the events with it. Without it, `record_batch_event` read the same row once
+    `write_batch` opens this after the batch row exists, inside its transaction, and holds the row
+    with FOR KEY SHARE, so a concurrent delete of the batch waits for the call to finish rather
+    than leave events naming a row that is gone; a rollback discards the events with it. Without it, `record_batch_event` read the same row once
     per operation, which was one extra statement for every row a collector wrote.
     """
+    from django.db import connection
+
     from tap_grid.models import Batch
 
-    token = _HELD_BATCH.set(cast("Batch | None", Batch.objects.filter(entity_id=batch_id).first()))
+    row = cast("Batch | None", Batch.objects.filter(entity_id=batch_id).first())
+    if row is not None:
+        # FOR KEY SHARE until the call's transaction ends: a concurrent delete of the batch waits
+        # instead of leaving the held row pointing at nothing, and ordinary updates of the batch
+        # (closing it, its counts) are not blocked. A row deleted before this lock is not held.
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT 1 FROM "{Batch._meta.db_table}" WHERE "id" = %s FOR KEY SHARE', [row.pk])
+            if cursor.fetchone() is None:
+                row = None
+    token = _HELD_BATCH.set(row)
     try:
         yield
     finally:

@@ -977,6 +977,22 @@ class TestBatchRowReadOncePerCall:
             )
 
         assert reads(30) == reads(3)
+        assert len(get_batch_events(str(batch.entity_id))) == 33  # both calls recorded into the joined batch
+
+    def test_the_held_row_is_locked_against_delete_only(self, django_user_model):
+        """The held row takes FOR KEY SHARE: it blocks a delete of the batch, not an update of it."""
+        from django.db import connection, transaction
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid.batch import batch_row_held
+
+        user = django_user_model.objects.create_user(username="held-row-lock")
+        batch = create_batch(name="locked", source="test", actor=user)
+        with transaction.atomic(), CaptureQueriesContext(connection) as captured:
+            with batch_row_held(str(batch.entity_id)):
+                pass
+        locks = [q["sql"] for q in captured.captured_queries if "FOR KEY SHARE" in q["sql"]]
+        assert len(locks) == 1 and '"tap_batch"' in locks[0]
 
     def test_outside_a_call_the_event_reads_its_own_batch(self, django_user_model):
         """`record_batch_event` called on its own still finds the batch it names, and None for one that is not there."""
