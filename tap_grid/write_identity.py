@@ -47,7 +47,8 @@ def collector_write_scope(registry_key: str) -> Iterator[None]:
             collector's version is not part of its identity.
 
     Raises:
-        ValueError: The key does not name both a plugin and a collector.
+        ValueError: The key does not name both a plugin and a collector, or a scope for a
+            different collector is already held.
     """
     plugin, separator, collector = registry_key.partition(":")
     if not separator or not plugin or not collector:
@@ -55,7 +56,21 @@ def collector_write_scope(registry_key: str) -> Iterator[None]:
             f"a collector's write identity needs '<plugin slug>:<collector name>', got {registry_key!r} "
             "(req-grift-yield rule 1)"
         )
-    token = _COLLECTOR_RUN.set({"kind": COLLECTOR, "plugin": plugin, "collector": collector})
+    identity = {"kind": COLLECTOR, "plugin": plugin, "collector": collector}
+    active = _COLLECTOR_RUN.get()
+    if active is not None:
+        # The scope already held is authoritative: the runner set it from the Collector node core
+        # started. Entering it again for the same collector changes nothing; another collector's
+        # key is refused, never recorded, because a recorded identity is not restamped.
+        if active != identity:
+            raise ValueError(
+                f"a collector write scope for {registry_key!r} cannot be entered inside the scope of "
+                f"{active['plugin']}:{active['collector']}: a run writes as the collector core started "
+                "(req-grift-yield rule 1)"
+            )
+        yield
+        return
+    token = _COLLECTOR_RUN.set(identity)
     try:
         yield
     finally:

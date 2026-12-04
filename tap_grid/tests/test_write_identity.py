@@ -157,6 +157,19 @@ class TestResolution:
             pass
 
     @RECORDED
+    def test_a_held_scope_is_authoritative(self) -> None:
+        """The runner's scope wins: the same collector re-enters as a no-op, another is refused."""
+        with collector_write_scope("plug:coll"):
+            with collector_write_scope("plug:coll"):
+                assert resolve_write_identity(None)["collector"] == "coll"
+            # Leaving the inner entry does not end the outer one.
+            assert resolve_write_identity(None) == {"kind": "collector", "plugin": "plug", "collector": "coll"}
+            with pytest.raises(ValueError, match="cannot be entered inside the scope of plug:coll"):
+                with collector_write_scope("other:coll"):
+                    pass
+            assert resolve_write_identity(None)["plugin"] == "plug"
+
+    @RECORDED
     def test_same_source(self) -> None:
         a = {"kind": "collector", "plugin": "p", "collector": "c"}
         user = {"kind": "user", "user": "7"}
