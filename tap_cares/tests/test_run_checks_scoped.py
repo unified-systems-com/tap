@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
 from django.db import models
 from django.db.models.signals import pre_save
 
@@ -23,7 +22,6 @@ def _receivers(sender: Any) -> list[Any]:
     return list(sync)
 
 
-@pytest.mark.spec("req-grid-service-batch-setbased-21")
 def test_every_concrete_run_type_has_both_checks() -> None:
     types = run_types()
     assert {model.__name__ for model in types} >= {"CollectionJob", "EmissionJob"}
@@ -33,7 +31,6 @@ def test_every_concrete_run_type_has_both_checks() -> None:
             assert check in connected, f"{model.__name__} lost {check.__name__}"
 
 
-@pytest.mark.spec("req-grid-service-batch-setbased-21")
 def test_no_other_model_has_either_check() -> None:
     from django.apps import apps
 
@@ -74,7 +71,6 @@ def test_a_run_type_prepared_later_is_connected_as_it_is_prepared() -> None:
         apps.clear_cache()
 
 
-@pytest.mark.spec("req-grid-service-batch-setbased-21")
 def test_a_run_type_is_known_by_its_mixin_and_never_by_its_name() -> None:
     """A run type whose name begins like a history model's still gets both checks, and is swept."""
 
