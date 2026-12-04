@@ -73,16 +73,19 @@ _GIT_HARDENING = {
     "GIT_CONFIG_VALUE_0": "false",
 }
 
+#: The only variables stage-0's git inherits from its caller (Issue# 1576 - tap). An allowlist,
+#: because git and libcurl honour many variables that can move or weaken a credentialed request:
+#: injected configuration (``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_KEY_n``), a template whose
+#: config lands in the scratch repository (``GIT_TEMPLATE_DIR``), proxies (``https_proxy`` and
+#: kin), and TLS trust (``GIT_SSL_NO_VERIFY``, ``GIT_SSL_CAINFO``). None is inherited; an egress
+#: proxy, if one is ever needed, is a declaration of its own, never an ambient variable.
+_INHERITED_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
+
 
 def _hardened_env(overlay: dict[str, str]) -> dict[str, str]:
-    """The environment stage-0's git runs in: the caller's, minus any configuration it injects
-    (``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_KEY_n``/``VALUE_n``), plus the askpass overlay and
-    ``_GIT_HARDENING`` (Issue# 1576 - tap)."""
-    inherited = {
-        k: v
-        for k, v in os.environ.items()
-        if k != "GIT_CONFIG_PARAMETERS" and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
-    }
+    """The complete environment stage-0's git runs in: the allowlisted caller variables, the
+    askpass overlay and ``_GIT_HARDENING`` (Issue# 1576 - tap)."""
+    inherited = {k: os.environ[k] for k in _INHERITED_ENV if k in os.environ}
     return {**inherited, **overlay, **_GIT_HARDENING}
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
@@ -290,7 +293,7 @@ def stage0_fetch(
 ) -> Path:
     """Fetch the pointer's boot record into ``out_dir`` and return the staged record path.
 
-    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@d5fdb6a4cf47/f16833ecf998 (derivation) — the pointer
+    TAP-IMPLEMENTS: req-boot-bootstrap-stage0@81854f693be3/c9276b49e6b3 (derivation) — the pointer
         fetch: the git arm pulls only the record out of the artifact without installing it, and the
         local-path arm returns the file as-is; every pointer resolution routes through here (the
         deployment-pinned standalone mode is ``standalone_fetch``, which shares its token handling).
@@ -327,6 +330,7 @@ def stage0_fetch(
                 [
                     "clone",
                     "--quiet",
+                    "--template=",  # no template: its config would land in the clone as local config
                     "--depth",
                     "1",
                     "--branch",
@@ -404,7 +408,7 @@ def standalone_fetch(
         env = _hardened_env(overlay)
         with tempfile.TemporaryDirectory(prefix="tap-stage0-", dir=str(out_dir)) as tmp:
             clone = Path(tmp) / "repo"
-            _git(["init", "--quiet", str(clone)], env)
+            _git(["init", "--quiet", "--template=", str(clone)], env)  # no template config
             # A named remote, so the blobless fetch leaves a promisor remote git can lazily
             # fetch the one record blob from on `show`.
             _git(["-C", str(clone), "remote", "add", "origin", repo_url], env)

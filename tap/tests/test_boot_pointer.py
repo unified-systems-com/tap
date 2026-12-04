@@ -431,9 +431,20 @@ def test_an_empty_or_failed_store_fetch_never_falls_back_to_inline_data(tmp_path
 
 @pytest.mark.spec("req-boot-bootstrap-stage0-7")
 def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'url.https://evil.example/.insteadof'='https://github.com/'")
-    monkeypatch.setenv("GIT_CONFIG_KEY_1", "http.proxy")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "http://evil.example:3128")
+    hostile = {
+        "GIT_CONFIG_PARAMETERS": "'url.https://evil.example/.insteadof'='https://github.com/'",
+        "GIT_CONFIG_KEY_1": "http.proxy",
+        "GIT_CONFIG_VALUE_1": "http://evil.example:3128",
+        "GIT_TEMPLATE_DIR": "/tmp/evil-template",
+        "GIT_SSL_NO_VERIFY": "1",
+        "GIT_SSL_CAINFO": "/tmp/evil-ca.pem",
+        "https_proxy": "http://evil.example:3128",
+        "HTTPS_PROXY": "http://evil.example:3128",
+        "ALL_PROXY": "http://evil.example:3128",
+        "XDG_CONFIG_HOME": "/tmp/evil-xdg",
+    }
+    for key, value in hostile.items():
+        monkeypatch.setenv(key, value)
     seen: list[dict[str, str]] = []
 
     def fake_git(args: list[str], env: dict[str, str]) -> Any:
@@ -446,7 +457,7 @@ def test_stage0_git_ignores_system_and_global_config_and_redirects(tmp_path: Pat
     env = seen[0]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_CONFIG_GLOBAL"] == os.devnull
     assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("http.followRedirects", "false")
-    assert "GIT_CONFIG_PARAMETERS" not in env and "GIT_CONFIG_KEY_1" not in env and "GIT_CONFIG_VALUE_1" not in env
+    assert not set(hostile) & set(env), "no caller variable outside the allowlist reaches git"
 
 
 @pytest.mark.spec("req-boot-bootstrap-stage0-8")
@@ -457,3 +468,18 @@ def test_standalone_fetch_refuses_an_object_that_is_not_a_commit(tmp_path: Path)
         boot_pointer.standalone_fetch(
             f"file://{repo}", "sandbox.boot.json", tree.stdout.strip(), canonical_digest_bytes(_RECORD), tmp_path / "o"
         )
+
+
+@pytest.mark.spec("req-boot-bootstrap-stage0-7")
+def test_a_caller_git_template_cannot_rewrite_the_fetch(tmp_path: Path, monkeypatch) -> None:
+    """Issue# 1576 - tap: a template's `url.*.insteadOf` would otherwise land in the scratch repo."""
+    repo, sha = _make_plain_repo(tmp_path / "real", {"sandbox.boot.json": _RECORD})
+    decoy, _decoy_sha = _make_plain_repo(tmp_path / "decoy", {"sandbox.boot.json": _RECORD.replace(b"{", b"{ ", 1)})
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "config").write_text(f'[url "file://{decoy}"]\n\tinsteadOf = file://{repo}\n')
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(template))
+    staged = boot_pointer.standalone_fetch(
+        f"file://{repo}", "sandbox.boot.json", sha, canonical_digest_bytes(_RECORD), tmp_path / "o"
+    )
+    assert staged.read_bytes() == _RECORD
