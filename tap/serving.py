@@ -30,6 +30,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import sys
 from dataclasses import dataclass
 
@@ -573,6 +574,10 @@ TRUSTED_PROXY_HEADER_ENV = "TAP_SECURE_PROXY_SSL_HEADER"
 #: refused: they would let any client claim HTTPS.
 TRUSTED_PROXY_IPS_ENV = "TAP_TRUSTED_PROXY_IPS"
 
+#: A request header in Django's META form. Anything else (`REMOTE_ADDR`, `wsgi.url_scheme`)
+#: would let the middleware drop non-header request data, or name a header no proxy sends.
+_META_HEADER = re.compile(r"\AHTTP_[A-Z0-9_]+\Z")
+
 
 class TrustedProxyError(ValueError):
     """The trusted-proxy declaration is malformed or half-declared."""
@@ -606,7 +611,7 @@ class TrustedProxy:
 def trusted_proxy() -> TrustedProxy | None:
     """The trusted-proxy declaration, or None when no proxy is trusted.
 
-    TAP-IMPLEMENTS: req-tap-serving-proxy@13a87f554374/cba261c6d13d (derivation) — the one place the trusted proxy is
+    TAP-IMPLEMENTS: req-tap-serving-proxy@13a87f554374/1537c59213ca (derivation) — the one place the trusted proxy is
         decided; gunicorn's `secure_scheme_headers`/`forwarded_allow_ips` and Django's
         `SECURE_PROXY_SSL_HEADER` plus its peer check all read this.
 
@@ -622,6 +627,11 @@ def trusted_proxy() -> TrustedProxy | None:
     header, value = header.strip(), value.strip()
     # Strip FIRST, then reject either side empty: an empty secure value would match a request
     # carrying an empty forwarded header, so any client could assert HTTPS.
+    if header and not _META_HEADER.match(header):
+        raise TrustedProxyError(
+            f"{TRUSTED_PROXY_HEADER_ENV}: {header!r} is not a request header in Django's META form "
+            "(HTTP_ followed by upper-case letters, digits and underscores, e.g. HTTP_X_FORWARDED_PROTO)"
+        )
     if not header or not value:
         raise TrustedProxyError(
             f"{TRUSTED_PROXY_HEADER_ENV} must be 'HEADER_NAME,value' with both parts non-empty after "

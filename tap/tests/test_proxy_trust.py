@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -60,6 +61,8 @@ def test_a_full_declaration_parses() -> None:
         (HEADER, "0.0.0.0/0"),
         (HEADER, "::/0"),
         (HEADER, "not-an-address"),
+        ("REMOTE_ADDR,1.2.3.4", PROXY),  # not a request header
+        ("X-Forwarded-Proto,https", PROXY),  # wire form, not META form
     ],
 )
 def test_a_half_or_open_declaration_is_refused(header: str, ips: str) -> None:
@@ -79,6 +82,18 @@ def test_gunicorn_reads_the_same_declaration_as_django() -> None:
     conf = _gunicorn_conf(HEADER, PROXY)
     assert conf.secure_scheme_headers == {"X-FORWARDED-PROTO": "https"}
     assert conf.forwarded_allow_ips == PROXY
+    assert conf.forwarder_headers == "", "a declared proxy is trusted for the scheme, never the path"
+
+
+@pytest.mark.spec("req-tap-serving-proxy-1")
+def test_the_codespace_declares_its_forwarder_as_the_trusted_peer() -> None:
+    """The Codespace sets the header; without peers it would now refuse to start."""
+    text = (Path(__file__).resolve().parents[2] / "scripts" / "codespace-env").read_text()
+    header = re.search(r"^TAP_SECURE_PROXY_SSL_HEADER=(.+)$", text, re.M)
+    ips = re.search(r"^TAP_TRUSTED_PROXY_IPS=(.+)$", text, re.M)
+    assert header and ips
+    proxy = _declared(header.group(1), ips.group(1))
+    assert proxy is not None and proxy.trusts("172.17.0.1")
 
 
 def _is_secure(settings: Any, *, peer: str, header: str | None, ips: str | None) -> bool:

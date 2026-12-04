@@ -351,6 +351,10 @@ CSRF_TRUSTED_ORIGINS=${forwarded_origin},http://localhost:${web_port},http://127
 # Believe the forwarder's protocol header, so secure cookies are set and
 # request.is_secure() tells the truth behind TLS termination.
 TAP_SECURE_PROXY_SSL_HEADER=HTTP_X_FORWARDED_PROTO,https
+# ... and only from the forwarder (tap#503: the header and its peers are one declaration).
+# Inside a Codespace the only thing that reaches the container is the port forwarder, arriving
+# from the Docker network, so the private ranges keep exactly the trust the header alone had.
+TAP_TRUSTED_PROXY_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,::1
 
 # This instance's public identity, used to derive provider callback URLs.
 TAP_BASE_URL=${forwarded_origin}

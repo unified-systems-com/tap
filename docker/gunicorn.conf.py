@@ -214,6 +214,10 @@ header_map = "drop"
 _proxy = serving.trusted_proxy()
 secure_scheme_headers = {_proxy.wire_header: _proxy.value} if _proxy else {}
 forwarded_allow_ips = ",".join(str(n) for n in _proxy.peers) if _proxy else "127.0.0.1,::1"
+#: A declared proxy is trusted for the scheme and nothing else. gunicorn's default
+#: `SCRIPT_NAME,PATH_INFO` would let the same peers rewrite the request path; TAP is served at
+#: the root and no proxy sets a forwarded path, so the list is empty (tap#503).
+forwarder_headers = ""
 
 #: PROXY protocol, off. gunicorn defaults: `"off"` / loopback. Stated for the same reason:
 #: enabling it makes gunicorn parse a PROXY header from the peer and TRUST the client address
@@ -509,10 +513,6 @@ LIBRARY_DEFAULTS_ACKNOWLEDGED = {
         "reload_engine",
         "reload_extra_files",
     ),
-    # Unreachable unless a peer is trusted: `gunicorn/http/message.py` reads it only for a peer
-    # inside `forwarded_allow_ips`. TAP sets no forwarded path (SCRIPT_NAME / PATH_INFO), so
-    # the default stays. `secure_scheme_headers` left this group for an assignment (tap#503).
-    "proxy_unreachable": ("forwarder_headers",),
 }
 
 #: Why an acknowledged default is NOT compared by value. Three states, never two: a default
@@ -579,7 +579,6 @@ LIBRARY_DEFAULTS_OBSERVED = {
     "dogstatsd_tags": "",
     "enable_backlog_metric": False,
     "enable_stdio_inheritance": False,
-    "forwarder_headers": "SCRIPT_NAME,PATH_INFO",
     "initgroups": False,
     "keyfile": None,
     "logconfig": None,
