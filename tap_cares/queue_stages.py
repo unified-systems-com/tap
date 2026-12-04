@@ -34,6 +34,15 @@ def stage3_fired_at(flag: str | None = None) -> datetime | None:
         return None
 
 
+def current_launch_id(path: str | None = None) -> str | None:
+    """This container launch's id (the entrypoint writes it at start), or None outside a staged container."""
+    try:
+        value = Path(path or serving.QUEUE_LAUNCH_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
 def stage3_missing(hostname: str | None = None) -> list[str]:
     """What stage 3 still lacks on ``hostname`` (default: this host) for THIS launch, by name;
     empty when stage 3 is up. "Not fired" when the flag does not exist."""

@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import uuid
 from collections.abc import Iterator
@@ -38,7 +39,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BootRecord", "NullBootRecord", "maybe_boot_record"]
+__all__ = [
+    "BootRecord",
+    "BootRecordUnwritable",
+    "NullBootRecord",
+    "clear_first_half",
+    "first_half_record",
+    "maybe_boot_record",
+]
 
 RECORD_VERSION = 1
 LATEST_BASENAME = "latest.boot-record.json"
@@ -73,23 +81,44 @@ class NullBootRecord:
         return
 
 
+class BootRecordUnwritable(RuntimeError):
+    """A required record (the first half of a split boot) could not be written."""
+
+
 class BootRecord(NullBootRecord):
     """Incremental writer for one boot run's record (req-boot-obs-record-1/-2)."""
 
-    def __init__(self, profile_id: str | None, *, base_dir: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        profile_id: str | None,
+        *,
+        base_dir: Path | str | None = None,
+        collections: str | None = None,
+        required: bool = False,
+        run_id: str | None = None,
+    ) -> None:
         from django.conf import settings
 
-        self.run_id = str(uuid.uuid7())
+        from tap_cares.queue_stages import current_launch_id
+
+        self.run_id = run_id or str(uuid.uuid7())
         base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
         self._dir = base / "logs" / "boot"
         self.path = self._dir / f"{self.run_id}.boot-record.json"
         self._latest = self._dir / LATEST_BASENAME
         self._broken = False
+        # The first half of a split boot is what `--collections only` trusts, so its record is
+        # load-bearing: a write failure stops that boot instead of disabling the record (Q78a).
+        self._required = required
         self._data: dict[str, Any] = {
             "record_version": RECORD_VERSION,
             "run_id": self.run_id,
             "grid_id": getattr(settings, "TAP_GRID_ID", "") or "",
             "profile": profile_id,
+            # Which half of a split boot this was (`boot --collections`), and the container launch it
+            # ran in: `--collections only` requires an `ok` defer record from this launch (Issue# 1593 - tap).
+            "collections": collections,
+            "launch_id": current_launch_id(),
             "started_at": _now(),
             "finished_at": None,
             "outcome": "running",
@@ -151,7 +180,9 @@ class BootRecord(NullBootRecord):
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
             payload = json.dumps(self._data, indent=2, default=str)
-            for target in (self.path, self._latest):
+            # The per-run file last: `--collections only` reads it, so it shows an outcome only
+            # once every write of that outcome has succeeded.
+            for target in (self._latest, self.path):
                 fd, tmp_name = tempfile.mkstemp(dir=self._dir, suffix=".tmp")
                 try:
                     with os.fdopen(fd, "w") as fh:
@@ -164,12 +195,76 @@ class BootRecord(NullBootRecord):
                 except BaseException:
                     Path(tmp_name).unlink(missing_ok=True)
                     raise
-        except OSError:
+        except OSError as exc:
+            if self._required:
+                raise BootRecordUnwritable(f"the boot record {self.path} cannot be written: {exc}") from exc
             self._broken = True
             logger.warning("[cbe0] boot record disabled for this run: cannot write %s", self.path, exc_info=True)
 
 
-def maybe_boot_record(profile_id: str | None) -> BootRecord | NullBootRecord:
+_RUN_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def clear_first_half() -> None:
+    """Forget this launch's first half: a defer attempt starts here, so whatever happens next, an
+    earlier success can no longer satisfy `--collections only` (Q78a). A failure stops the boot."""
+    from tap import serving
+
+    marker = Path(serving.QUEUE_FIRST_HALF_FILE)
+    if not marker.parent.is_dir():
+        return
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as exc:
+        raise BootRecordUnwritable(f"cannot clear this launch's first half in {marker}: {exc}") from exc
+
+
+def mark_first_half(run_id: str) -> None:
+    """Name ``run_id`` as this launch's first half, before its record exists (Q78a).
+
+    Outside a staged container (no queue tmpfs) there is no launch to bind, and `--collections
+    only` refuses anyway, so nothing is written. Inside one, a failed write stops the boot."""
+    from tap import serving
+
+    marker = Path(serving.QUEUE_FIRST_HALF_FILE)
+    if not marker.parent.is_dir():
+        return
+    clear_first_half()  # a failed write below must not leave the previous first half named
+    try:
+        fd, tmp = tempfile.mkstemp(dir=marker.parent, prefix=".first-half.", suffix=".tmp")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(run_id)
+        os.replace(tmp, marker)
+    except OSError as exc:
+        raise BootRecordUnwritable(f"cannot name this launch's first half in {marker}: {exc}") from exc
+
+
+def first_half_record(base_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """The record of the run this launch named as its first half, or None if none was named or its
+    record is missing or unreadable. What `boot --collections only` checks (Q78a).
+
+    The name sits on the queue tmpfs, which a restart empties, and is written before the record:
+    so a first half whose record never got written still displaces an earlier success, and an
+    `only` run, which names nothing, never displaces the first half its retry needs."""
+    from django.conf import settings
+
+    from tap import serving
+
+    try:
+        run_id = Path(serving.QUEUE_FIRST_HALF_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not _RUN_ID.match(run_id):
+        return None
+    base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
+    try:
+        doc = json.loads((base / "logs" / "boot" / f"{run_id}.boot-record.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return doc if isinstance(doc, dict) and doc.get("run_id") == run_id else None
+
+
+def maybe_boot_record(profile_id: str | None, *, collections: str | None = None) -> BootRecord | NullBootRecord:
     """A real record in normal operation; a no-op one under the test runner.
 
     The test suite drives `run_boot` directly and repeatedly against the mounted
@@ -181,4 +276,8 @@ def maybe_boot_record(profile_id: str | None) -> BootRecord | NullBootRecord:
 
     if getattr(settings, "TAP_TEST_MODE", False):
         return NullBootRecord()
-    return BootRecord(profile_id)
+    if collections != "defer":
+        return BootRecord(profile_id, collections=collections)
+    run_id = str(uuid.uuid7())
+    mark_first_half(run_id)
+    return BootRecord(profile_id, collections=collections, required=True, run_id=run_id)

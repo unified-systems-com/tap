@@ -449,6 +449,8 @@ Registration refuses a class that lacks either. They replace the Backlog `max_co
 
 **Manual runs.** A manual Run request carries a client-generated idempotency key, stored in an `idempotency_key` column on the job (`CollectionJob`, `EmissionJob`) that is unique per configuration (owner ruling 2026-11-27); a second request with the same key returns the run the first one opened. The landing page disables Run while the limit is reached and names the blocking run (`req-tap-cares-runconfig-web`).
 
+**Self-tests take no slot and are never refused (owner ruling 2026-12-03, aws-box Q77a).** A `self_test_only` run, of a collector or an emitter, is a readiness probe and not a run of the configuration's work (the same ruling that keeps it out of the run streak, cares-config Q28a). It skips admission, so it is never refused at a limit, and it does not occupy capacity, so it never blocks a full run. Readiness has to be knowable while work is in flight: the staged queue start holds full runs until stage 3, and stage 3 waits on the boot preflight's self-tests (`req-tap-aws-runtime-8`, Issue# 1591 - tap).
+
 Further tighten-only knobs (a cap across configurations, rate limits) are Backlog (`req-tap-cares-runconfig-backlog`).
 
 ### Acceptance Criteria
@@ -467,6 +469,7 @@ Further tighten-only knobs (a cap across configurations, rate limits) are Backlo
 | req-tap-cares-runconfig-concurrency-10 | Refusal Enqueues Nothing | In Development | A refused start leaves one closed job marked `overlap_refused` naming the blocking job, carrying `run_configuration_id` and a null `run_configuration_history_id`, and no enqueued task; an admitted start's job is the one the worker snapshots. | Two-phase admission. |
 | req-tap-cares-runconfig-concurrency-11 | Job And Task Commit Together | In Development | An admitted start whose transaction rolls back after the job is created leaves neither the job nor its task; one that commits leaves both; no `on_commit` callback enqueues it. | Owner ruling 2026-11-27. |
 | req-tap-cares-runconfig-concurrency-12 | Stranded Reservation Frees The Slot | In Development | A job its task has not started (`running`, `task_started_at` empty) with no task row (a crash between admission and enqueue), or whose task's claiming process died before the task started it, is closed `abandoned` by the run mop-up with a named reason, and the next start of that configuration is admitted; such a job whose task is queued and unclaimed, or claimed by a live process, is left alone. | Owner ruling 2026-11-27. States per tap#1447 step 2. |
+| req-tap-cares-runconfig-concurrency-13 | Self-Tests Take No Slot | In Development | With a full run of a configuration live and its component forbidding overlap, a `self_test_only` run of that configuration opens and is queued; a live `self_test_only` run does not block a full run, and neither the admission count nor the scheduler's overlap count includes it; the same for an emitter. | Owner ruling 2026-12-03 (aws-box Q77a), Issue# 1591 - tap. |
 
 ## Capabilities
 ----

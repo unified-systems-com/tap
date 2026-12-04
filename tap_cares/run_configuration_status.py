@@ -467,8 +467,7 @@ def active_runs_of(schedule: Any) -> int:
     emission or one abandoned for its deadline whose task still runs (req-tap-cares-run-mopup-4).
     The scheduler's overlap check and the pages both read this one count.
     """
-    from tap_cares.models import CollectionJob
-    from tap_cares.run_record import live_emission_jobs, occupying_statuses
+    from tap_cares.run_record import live_emission_jobs, occupying_collection_jobs
     from tap_grid.models import Edge
 
     fire_ids = Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
@@ -479,5 +478,5 @@ def active_runs_of(schedule: Any) -> int:
             from_entity_id__in=list(fire_ids), edge_type__in=("TRIGGERED_JOB", "TRIGGERED_EMISSION")
         ).values_list("to_entity_id", flat=True)
     )
-    collections = CollectionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses()).count()
+    collections = occupying_collection_jobs().filter(entity_id__in=ids).count()
     return int(collections) + int(live_emission_jobs().filter(entity_id__in=ids).count())

@@ -827,9 +827,18 @@ def test_a_deferred_boot_preflights_but_fires_no_collection(monkeypatch):
     assert [c["run_mode"] for c in calls] == ["self_test_only"], "the preflight runs, the collection waits"
 
 
+_LAUNCH = "launch-1"
+
+
 def _stage3(monkeypatch, missing: list[str] | None = None) -> None:
-    """Stand in for this launch's stage-3 confirmation (tap_cares.queue_stages)."""
+    """Stand in for this launch's stage-3 confirmation and launch id (tap_cares.queue_stages)."""
     monkeypatch.setattr("tap_cares.queue_stages.stage3_missing", lambda hostname=None: list(missing or []))
+    monkeypatch.setattr("tap_cares.queue_stages.current_launch_id", lambda path=None: _LAUNCH)
+
+
+def _first_half(**changes: Any) -> dict[str, Any]:
+    """The boot record of this launch's successful defer half of the test profile, with ``changes``."""
+    return {"collections": "defer", "profile": "test", "outcome": "ok", "launch_id": _LAUNCH, **changes}
 
 
 @pytest.mark.django_db
@@ -838,7 +847,11 @@ def test_collections_only_fires_just_the_collections(monkeypatch):
     fake_fire, calls = _mode_aware_fire()
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
     _stage3(monkeypatch)
-    run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+    run_boot(
+        _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+        collections="only",
+        prior_record=_first_half(),
+    )
     assert [c["run_mode"] for c in calls] == ["self_test_only", "full"], "preflight again, then the collection"
 
 
@@ -849,7 +862,11 @@ def test_collections_only_refuses_until_stage_three_is_confirmed(monkeypatch):
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
     _stage3(monkeypatch, ["stage 3 not fired"])
     with pytest.raises(BootError, match="needs stage 3 confirmed; missing: stage 3 not fired"):
-        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+            collections="only",
+            prior_record=_first_half(),
+        )
     assert calls == []
 
 
@@ -865,7 +882,11 @@ def test_collections_only_runs_the_posture_gate_first(monkeypatch):
 
     monkeypatch.setattr("tap_boot.orchestrator._phase_posture", unsafe)
     with pytest.raises(BootError, match="posture unsafe"):
-        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+            collections="only",
+            prior_record=_first_half(),
+        )
     assert calls == []
 
 
@@ -881,7 +902,11 @@ def test_collections_only_runs_the_typed_table_gate(monkeypatch):
 
     monkeypatch.setattr("tap_boot.orchestrator._phase_spine_columns", missing_columns)
     with pytest.raises(BootError, match="spine columns"):
-        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+            collections="only",
+            prior_record=_first_half(),
+        )
     assert calls == []
 
 
@@ -906,6 +931,7 @@ def test_collections_only_finalizes_its_record_on_an_unexpected_error(monkeypatc
             _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
             collections="only",
             record=Recorder(),
+            prior_record=_first_half(),
         )
     assert Recorder.aborted == ("collections", "database went away")
 
@@ -921,8 +947,49 @@ def test_collections_only_never_fires_a_collector_that_is_not_ready_now(monkeypa
         run_boot(
             _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full"), on_failure=on_failure),
             collections="only",
+            prior_record=_first_half(),
         )
     assert [c["run_mode"] for c in calls] == ["self_test_only"]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-aws-runtime-8")
+@pytest.mark.parametrize(
+    ("prior", "reason"),
+    [
+        (None, "this launch named no first half"),
+        (_first_half(outcome="aborted"), "did not succeed"),
+        (_first_half(collections="run"), "was not a --collections defer run"),
+        (_first_half(profile="other"), "of profile 'other'"),
+        (_first_half(launch_id="an-earlier-launch"), "not run in this container launch"),
+    ],
+)
+def test_collections_only_refuses_without_this_launchs_successful_first_half(monkeypatch, prior, reason):
+    fake_fire, calls = _mode_aware_fire()
+    monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
+    _stage3(monkeypatch)
+    with pytest.raises(BootError, match=reason):
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+            collections="only",
+            prior_record=prior,
+        )
+    assert calls == []
+
+
+@pytest.mark.django_db
+def test_collections_only_with_no_profile_finalizes_its_record():
+    from tap_boot.record import NullBootRecord
+
+    class Recorder(NullBootRecord):
+        aborted: tuple[str, str] | None = None
+
+        def finish_aborted(self, domain, reason, *, data=None):
+            Recorder.aborted = (domain, reason)
+
+    with pytest.raises(BootError, match="needs a profile"):
+        run_boot(None, collections="only", record=Recorder())
+    assert Recorder.aborted == ("collections", "boot --collections only needs a profile")
 
 
 @pytest.mark.django_db
@@ -931,7 +998,11 @@ def test_a_failed_deferred_collection_aborts_under_abort(monkeypatch):
     monkeypatch.setattr("tap_cares.services.fire_collector_and_await", fake_fire)
     _stage3(monkeypatch)
     with pytest.raises(BootError, match="Deferred collection failed"):
-        run_boot(_profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")), collections="only")
+        run_boot(
+            _profile(FireCollectorStep(key=_TEST_COLLECTOR, enabled=True, run_mode="full")),
+            collections="only",
+            prior_record=_first_half(),
+        )
 
 
 def test_an_unknown_collections_mode_is_refused():
