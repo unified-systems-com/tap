@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5be09909546f (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/994769c55ff7 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/5be09909546f (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/994769c55ff7 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -185,8 +185,8 @@ def run_boot(
 ) -> None:
     """Stand the instance up: auth phase, then (if the profile has steps) population.
 
-    ``collections`` is one of `COLLECTIONS_MODES`; `only` requires ``prior_record`` (this
-    launch's newest record that is not an `only` run) to be an `ok` defer run of the same profile in this container
+    ``collections`` is one of `COLLECTIONS_MODES`; `only` requires ``prior_record`` (the record
+    of the run this launch named as its first half) to be an `ok` defer run of the same profile in this container
     launch, re-runs the pre-write gates, requires stage 3, re-runs the collector preflight and
     fires just the profile's enabled fire-collector steps (see `_run_deferred_collections`).
 
@@ -528,13 +528,13 @@ def _reconcile_collectors(say: Echo) -> None:
 
 
 def _first_half_problem(profile: BootProfile, prior: Mapping[str, Any] | None) -> str | None:
-    """Why ``prior`` (this launch's newest boot record that is not an `only` run,
-    `tap_boot.record.latest_first_half`) is not a successful defer half of ``profile``, or None
+    """Why ``prior`` (the record of the run this launch named as its first half,
+    `tap_boot.record.first_half_record`) is not a successful defer half of ``profile``, or None
     when it is (Q78a, Issue# 1593 - tap)."""
     from tap_cares.queue_stages import current_launch_id
 
     if prior is None:
-        return "no boot record of this launch, other than --collections only runs, could be read"
+        return "this launch named no first half, or its record is missing or unreadable"
     if prior.get("collections") != COLLECTIONS_DEFER:
         return f"the last boot was not a --collections defer run (it was {prior.get('collections')!r})"
     if prior.get("profile") != profile.profile_id:
@@ -559,8 +559,8 @@ def _run_deferred_collections(
     The second half of a `defer` boot: the box's host runs it once stage 3 is confirmed, so the
     default worker exists and a collection can finish. Honours the profile's `on_failure`.
 
-    It refuses unless the first half succeeded: this launch's newest record that is not an `only`
-    run must be an `ok` `defer` run of the same profile (Q78a). The first half's seed and
+    It refuses unless the first half succeeded: the run this launch named as its first half must
+    have an `ok` `defer` record of the same profile (Q78a). The first half's seed and
     configuration steps are what it does not repeat, so a failed first half must stop it.
 
     It grants nothing a full `run` boot would not, and it re-checks rather than trusts the first

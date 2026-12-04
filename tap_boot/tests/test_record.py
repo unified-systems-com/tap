@@ -148,26 +148,61 @@ def test_the_record_names_its_half_and_launch(tmp_path, monkeypatch):
     assert (data["collections"], data["launch_id"]) == ("defer", "launch-7")
 
 
-def _write(base: Path, run_id: str, **doc: Any) -> None:
-    d = base / "logs" / "boot"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{run_id}.boot-record.json").write_text(json.dumps({"run_id": run_id, **doc}))
+@pytest.fixture
+def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A queue tmpfs for this launch, under tmp_path."""
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "launch").write_text("L\n")
+    monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(run / "launch"))
+    monkeypatch.setattr("tap.serving.QUEUE_FIRST_HALF_FILE", str(run / "first-half"))
+    monkeypatch.setattr("django.conf.settings.TAP_TEST_MODE", False)
+    monkeypatch.setattr("django.conf.settings.BASE_DIR", tmp_path)
+    return run
 
 
 @pytest.mark.spec("req-tap-aws-runtime-8")
-def test_the_first_half_is_this_launchs_newest_record_that_is_not_an_only_run(tmp_path):
-    """A failed `only` must not hide the defer half from its retry (Q78a, Issue# 1593 - tap)."""
-    from tap_boot.record import latest_first_half
+def test_the_second_half_reads_exactly_the_run_this_launch_named(staged, tmp_path):
+    """Q78a, Issue# 1593 - tap: an `only` run names nothing, so its failure never hides the first half."""
+    from tap_boot.record import first_half_record, maybe_boot_record
 
-    _write(tmp_path, "a", launch_id="L", collections="defer", outcome="ok", started_at="2026-12-04T01:00:00Z")
-    _write(tmp_path, "b", launch_id="L", collections="only", outcome="aborted", started_at="2026-12-04T02:00:00Z")
-    _write(tmp_path, "c", launch_id="OLD", collections="defer", outcome="ok", started_at="2026-12-04T03:00:00Z")
-    first = latest_first_half("L", base_dir=tmp_path)
-    assert first is not None and first["run_id"] == "a"
-    _write(tmp_path, "d", launch_id="L", collections="defer", outcome="running", started_at="2026-12-04T04:00:00Z")
-    later = latest_first_half("L", base_dir=tmp_path)
-    assert later is not None and later["run_id"] == "d", "a later, unfinished defer is the state"
-    assert latest_first_half(None, base_dir=tmp_path) is None
+    assert first_half_record() is None
+    defer = maybe_boot_record("test", collections="defer")
+    assert isinstance(defer, BootRecord)
+    defer.finish_ok()
+    found = first_half_record()
+    assert found is not None and (found["run_id"], found["outcome"], found["launch_id"]) == (defer.run_id, "ok", "L")
+    maybe_boot_record("test", collections="only").finish_aborted("collections", "stage 3 not confirmed")
+    retry = first_half_record()
+    assert retry is not None and retry["run_id"] == defer.run_id
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_later_first_half_whose_record_never_got_written_displaces_the_earlier_success(staged, tmp_path):
+    from tap_boot.record import BootRecordUnwritable, first_half_record, maybe_boot_record
+
+    maybe_boot_record("test", collections="defer").finish_ok()
+    boot_dir = tmp_path / "logs" / "boot"
+    saved = tmp_path / "logs" / "boot.saved"
+    boot_dir.rename(saved)
+    boot_dir.write_text("")  # a file where the directory was: the next first half cannot write its record
+    try:
+        with pytest.raises(BootRecordUnwritable):
+            maybe_boot_record("test", collections="defer")
+    finally:
+        boot_dir.unlink()
+        saved.rename(boot_dir)
+    assert first_half_record() is None, "the earlier success must not stand"
+
+
+def test_an_unreadable_first_half_record_is_no_first_half(staged, tmp_path):
+    from tap_boot.record import first_half_record, maybe_boot_record
+
+    defer = maybe_boot_record("test", collections="defer")
+    assert isinstance(defer, BootRecord)
+    defer.finish_ok()
+    defer.path.write_text("{not json")
+    assert first_half_record() is None
 
 
 def test_a_first_half_record_that_cannot_be_written_stops_the_boot(tmp_path):

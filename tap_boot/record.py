@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import uuid
 from collections.abc import Iterator
@@ -38,7 +39,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BootRecord", "BootRecordUnwritable", "NullBootRecord", "latest_first_half", "maybe_boot_record"]
+__all__ = ["BootRecord", "BootRecordUnwritable", "NullBootRecord", "first_half_record", "maybe_boot_record"]
 
 RECORD_VERSION = 1
 LATEST_BASENAME = "latest.boot-record.json"
@@ -87,12 +88,13 @@ class BootRecord(NullBootRecord):
         base_dir: Path | str | None = None,
         collections: str | None = None,
         required: bool = False,
+        run_id: str | None = None,
     ) -> None:
         from django.conf import settings
 
         from tap_cares.queue_stages import current_launch_id
 
-        self.run_id = str(uuid.uuid7())
+        self.run_id = run_id or str(uuid.uuid7())
         base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
         self._dir = base / "logs" / "boot"
         self.path = self._dir / f"{self.run_id}.boot-record.json"
@@ -191,31 +193,51 @@ class BootRecord(NullBootRecord):
             logger.warning("[cbe0] boot record disabled for this run: cannot write %s", self.path, exc_info=True)
 
 
-def latest_first_half(launch_id: str | None, base_dir: Path | str | None = None) -> dict[str, Any] | None:
-    """The newest record of launch ``launch_id`` that is not a `--collections only` run, or None.
+_RUN_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
-    What `boot --collections only` checks (Q78a). It reads the per-run files, not the `latest`
-    pointer: an `only` run rewrites `latest`, so after a failed `only` a retry would otherwise
-    find that run and refuse. A first-half boot whose record could not be written stopped before
-    doing anything (its record is required), so the newest record that exists is the true state."""
+
+def mark_first_half(run_id: str) -> None:
+    """Name ``run_id`` as this launch's first half, before its record exists (Q78a).
+
+    Outside a staged container (no queue tmpfs) there is no launch to bind, and `--collections
+    only` refuses anyway, so nothing is written. Inside one, a failed write stops the boot."""
+    from tap import serving
+
+    marker = Path(serving.QUEUE_FIRST_HALF_FILE)
+    if not marker.parent.is_dir():
+        return
+    try:
+        fd, tmp = tempfile.mkstemp(dir=marker.parent, prefix=".first-half.", suffix=".tmp")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(run_id)
+        os.replace(tmp, marker)
+    except OSError as exc:
+        raise BootRecordUnwritable(f"cannot name this launch's first half in {marker}: {exc}") from exc
+
+
+def first_half_record(base_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """The record of the run this launch named as its first half, or None if none was named or its
+    record is missing or unreadable. What `boot --collections only` checks (Q78a).
+
+    The name sits on the queue tmpfs, which a restart empties, and is written before the record:
+    so a first half whose record never got written still displaces an earlier success, and an
+    `only` run, which names nothing, never displaces the first half its retry needs."""
     from django.conf import settings
 
-    if not launch_id:
+    from tap import serving
+
+    try:
+        run_id = Path(serving.QUEUE_FIRST_HALF_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not _RUN_ID.match(run_id):
         return None
     base = Path(base_dir) if base_dir is not None else Path(settings.BASE_DIR)
-    newest: dict[str, Any] | None = None
-    for path in (base / "logs" / "boot").glob("*.boot-record.json"):
-        if path.name == LATEST_BASENAME:
-            continue
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except OSError, ValueError:
-            continue
-        if not isinstance(doc, dict) or doc.get("launch_id") != launch_id or doc.get("collections") == "only":
-            continue
-        if newest is None or str(doc.get("started_at", "")) > str(newest.get("started_at", "")):
-            newest = doc
-    return newest
+    try:
+        doc = json.loads((base / "logs" / "boot" / f"{run_id}.boot-record.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return doc if isinstance(doc, dict) and doc.get("run_id") == run_id else None
 
 
 def maybe_boot_record(profile_id: str | None, *, collections: str | None = None) -> BootRecord | NullBootRecord:
@@ -230,4 +252,8 @@ def maybe_boot_record(profile_id: str | None, *, collections: str | None = None)
 
     if getattr(settings, "TAP_TEST_MODE", False):
         return NullBootRecord()
-    return BootRecord(profile_id, collections=collections, required=collections == "defer")
+    if collections != "defer":
+        return BootRecord(profile_id, collections=collections)
+    run_id = str(uuid.uuid7())
+    mark_first_half(run_id)
+    return BootRecord(profile_id, collections=collections, required=True, run_id=run_id)

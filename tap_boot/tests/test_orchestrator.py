@@ -957,7 +957,7 @@ def test_collections_only_never_fires_a_collector_that_is_not_ready_now(monkeypa
 @pytest.mark.parametrize(
     ("prior", "reason"),
     [
-        (None, "no boot record of this launch"),
+        (None, "this launch named no first half"),
         (_first_half(outcome="aborted"), "did not succeed"),
         (_first_half(collections="run"), "was not a --collections defer run"),
         (_first_half(profile="other"), "of profile 'other'"),

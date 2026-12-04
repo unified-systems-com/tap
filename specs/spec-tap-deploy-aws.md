@@ -715,12 +715,14 @@ host, and only the trigger for the last one differs:
 So the box boots in two halves: before the gate, `manage.py boot --collections defer` runs every
 phase, the collector preflight included, and records each fire step as deferred; once stage 3 is
 confirmed, the host runs `manage.py boot --collections only`, which fires just those steps. The
-second half is bound to the first (ruled 2026-12-03, Q78a, Issue# 1593 - tap): it refuses unless this
-launch's newest boot record that is not itself a `--collections only` run is an `ok`
-`--collections defer` run of the same profile, so a failed second half can be retried. The
-entrypoint writes a launch id onto the queue tmpfs at each start, and every boot record carries
-it. The first half's record is required: if it cannot be written the boot stops, so the newest
-record always reflects what the first half did. The binding matters because the second half does not repeat the first
+second half is bound to the first (ruled 2026-12-03, Q78a, Issue# 1593 - tap): each `--collections defer` boot
+first writes its run id onto the queue tmpfs as this launch's first half, then writes its record,
+which is required: if it cannot be written the boot stops. `--collections only` reads exactly that
+run's record and refuses unless it is an `ok` defer run of the same profile carrying this launch's
+id. A first half whose record never got written, or cannot be read, therefore stops the second
+half instead of letting an earlier success stand, and a failed second half names nothing, so it
+can be retried. The entrypoint writes the launch id onto the same tmpfs at each start, and every
+boot record carries it. The binding matters because the second half does not repeat the first
 half's seed and configuration steps, so a first half that failed must stop it. It also re-checks
 rather than trusts: it runs the same pre-write gates every boot runs (posture, plugin data, the
 file store, the typed tables' columns), refuses unless stage 3 is confirmed for this launch, and

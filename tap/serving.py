@@ -522,6 +522,11 @@ QUEUE_STAGE3_FLAG = "/run/tap-queue/stage3"
 #: one left by an earlier launch (req-tap-aws-runtime-8, Issue# 1593 - tap).
 QUEUE_LAUNCH_FILE = "/run/tap-queue/launch"
 
+#: The run id of this launch's latest `boot --collections defer`, written on the same tmpfs BEFORE
+#: that boot's record. `boot --collections only` reads exactly that run's record, so a first half
+#: whose record never got written, or cannot be read, stops the second half (Q78a, Issue# 1593 - tap).
+QUEUE_FIRST_HALF_FILE = "/run/tap-queue/first-half"
+
 #: The steady_queue dispatcher polls the ready set on its own connection.
 QUEUE_DISPATCHERS = 1
 
