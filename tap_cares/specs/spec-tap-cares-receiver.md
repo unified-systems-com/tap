@@ -379,7 +379,7 @@ Status: `Proposed`
 
 Two fields, never one mixed status (Q23a):
 
-- **Desired state**, set by an operator: `active` or `inactive`, on the receiver's run configuration. A receiver installs `inactive`, and seeding never activates.
+- **Desired state**, set by an operator: `active` or `inactive`, in the `desired_state` field of the receiver's run configuration. A receiver installs `inactive`, and seeding never activates.
 - **Observed health**, reported by the system: `ok`, `degraded` or `failed`, with a reason, on the `Receiver` node.
 
 **Activation is modelled on emitter arming** (`req-tap-cares-runconfig-emitter-arming`, Q23b). `manage.py activate_receiver <run configuration entity id> --on|--off --as <username>` calls `activate_receiver` / `deactivate_receiver`, the one writer of the activation fields. It is gated by a new capability, `cares.activate_receivers`, that no program actor holds, and writes on a batch of its own whose metadata is the audit record (operator, shell OS user, receiver, before, after). Activating binds:
@@ -475,7 +475,7 @@ The change that lands this spec amends, in the same pull request, the specs belo
 | Spec | Amendment |
 | --- | --- |
 | `spec-tap-cares-run.md` | The `owner_job_id` meaning and the owner-job rule (`req-tap-cares-run-node-2`, and the overlap paragraph that restates it) name `ReceptionJob` beside `CollectionJob`, `EmissionJob` and `ActionJob`; a new criterion after the action's grants `ReceptionJob` the self-owning bootstrap of `req-tap-cares-run-node-5`; the mop-up names a reception's run, swept by its `deadline_at` |
-| `spec-tap-cares-run-configuration.md` | The `CONFIGURES` diagram and `req-tap-cares-runconfig-edge-1` name `Receiver` as a fourth target; the field table gains the activation fields beside the arming fields, written only by `activate_receiver` |
+| `spec-tap-cares-run-configuration.md` | The `CONFIGURES` diagram and `req-tap-cares-runconfig-edge-1` name `Receiver` as a fourth target. The activation and limit fields (`desired_state`, `activated_*`, `receiver_limits`) are specified here, in `req-tap-cares-receiver-activation` and `-limits`; the run-configuration field table is not edited, because its requirement is already claimed by code and its text is fingerprinted |
 
 **The scheduler is not amended to admit receivers.** Receivers are not schedulable. `spec-tap-cares-scheduler.md` and `req-tap-cares-v0-scheduler-1` keep their lists of schedulable targets without receivers, and a schedule whose target configuration `CONFIGURES` a `Receiver` stays refused (`req-tap-cares-receiver-shape-3`).
 

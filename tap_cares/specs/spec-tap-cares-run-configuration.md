@@ -99,7 +99,7 @@ RID: `req-tap-cares-runconfig-edge`
 Status: `Proposed`
 
 ```text
-RunConfiguration --CONFIGURES--> Collector | Emitter | Action
+RunConfiguration --CONFIGURES--> Collector | Emitter | Action | Receiver
 ```
 
 `CONFIGURES` is declared by `tap_cares` through the `add-edge` skill. It is naked (no `property_schema`). Every `RunConfiguration` has exactly one, to the component it configures. A configurable component may have any number of configurations; until it has one it cannot be run. A not-configurable component has exactly one (`req-tap-cares-runconfig-not-configurable`).
@@ -108,7 +108,7 @@ RunConfiguration --CONFIGURES--> Collector | Emitter | Action
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-runconfig-edge-1 | Exactly One Target | Proposed | A `RunConfiguration` with no `CONFIGURES` edge, or with two, is refused at the close of the write that would leave it so; the target is a `Collector`, an `Emitter` or an `Action` and nothing else. | |
+| req-tap-cares-runconfig-edge-1 | Exactly One Target | Proposed | A `RunConfiguration` with no `CONFIGURES` edge, or with two, is refused at the close of the write that would leave it so; the target is a `Collector`, an `Emitter`, an `Action` or a `Receiver` and nothing else. | `Receiver` added by `req-tap-cares-receiver-amendments` (owner ruling 2026-12-04, Q29a). A receiver's configuration is activated rather than armed or scheduled (`req-tap-cares-receiver-activation` in `spec-tap-cares-receiver.md`). |
 | req-tap-cares-runconfig-edge-2 | Many Per Component | Proposed | Two configurations of one configurable collector, or of one configurable emitter, each with its own settings, can both exist and each can run. | Issue# 907 - tap reason 3: two accounts on one grid. |
 | req-tap-cares-runconfig-edge-3 | Binding Is Fixed | Proposed | A configuration's `CONFIGURES` edge is written once, when the configuration is created, and is never retargeted or replaced; a write that would point an existing configuration at another component is refused, whatever capabilities the actor holds. To configure a different component, create a new configuration. So what a schedule dispatches changes only through `SCHEDULED_TARGET` writes, which the schedule gates cover. | Closes a path around the schedule gates (unified AI review of PR# 1388 - tap). |
 
