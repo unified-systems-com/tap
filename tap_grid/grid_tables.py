@@ -23,8 +23,12 @@ non-BaseModel plugin model claiming ``"spine"``, the door
 The consumer relationship, pinned by test (tap_grid/tests/test_grid_tables.py):
 the read backstop guards every classified table, ``Entity`` included, and the
 history table of each (simple_history's ``Historical*`` tables, which carry no
-classification of their own); the search role is granted the classified tables
-only. Hence ``search_role_grant_tables() == read_guarded_tables() - history_tables()``.
+classification of their own). The search role is granted the granted model tables
+plus those models' history tables (req-grid-history-read-capability.sec). While every
+classified model is granted, that equals ``read_guarded_tables()``; it is computed per
+granted model so that a later searchable-subset gate narrows both halves together.
+History on the search connection is then gated in code by ``grid.read_history``
+(:mod:`tap_grid.read_guard`), which took over the separation the missing grant gave.
 ``Entity`` was exempt from the read guard until Issue# 963 - tap, on the stated
 ground that the Entity API carried its own gate; that API was removed in
 Issue# 957 - tap, and a full-suite run with the spine guarded broke no
@@ -71,7 +75,7 @@ def _declaring_class(model: type[models.Model]) -> type:
 def classified_models() -> dict[type[models.Model], str]:
     """Every loaded, concrete, classified model, mapped to its role.
 
-    TAP-IMPLEMENTS: req-grid-table-classification.sec@9fa6a57ec171/f4b1ca0afdf2 (derivation) — the one
+    TAP-IMPLEMENTS: req-grid-table-classification.sec@64c1518c27e3/f4b1ca0afdf2 (derivation) — the one
         derivation of "which tables are grid tables". The ORM read backstop and the
         search-role DB grant both read this; they must never re-derive it, which is the
         divergence that made this the audit's highest-severity finding.
@@ -133,6 +137,20 @@ def grid_tables() -> set[str]:
     return {model._meta.db_table for model in classified_models()}
 
 
+def history_tables_of(models_: Iterable[type[models.Model]]) -> set[str]:
+    """The simple_history tables of ``models_``, from each model's own ``history`` manager.
+
+    A model that keeps no history (``TRACK_HISTORY = False``, or a spine model) contributes
+    nothing. Never a table-name string.
+    """
+    tables: set[str] = set()
+    for model in models_:
+        historical = getattr(getattr(model, "history", None), "model", None)
+        if historical is not None and historical is not model:
+            tables.add(historical._meta.db_table)
+    return tables
+
+
 def history_tables() -> set[str]:
     """The simple_history tables of the classified models.
 
@@ -141,12 +159,7 @@ def history_tables() -> set[str]:
     readable without ``grid.read``. Derived from each model's own ``history``
     manager, never a table-name string.
     """
-    tables: set[str] = set()
-    for model in classified_models():
-        historical = getattr(getattr(model, "history", None), "model", None)
-        if historical is not None and historical is not model:
-            tables.add(historical._meta.db_table)
-    return tables
+    return history_tables_of(classified_models())
 
 
 def read_guarded_tables() -> set[str]:
@@ -154,15 +167,31 @@ def read_guarded_tables() -> set[str]:
     return grid_tables() | history_tables()
 
 
-def search_role_grant_tables() -> set[str]:
-    """Tables the read-only search role may ``SELECT``: every classified table.
+def search_role_granted_models() -> set[type[models.Model]]:
+    """The models whose tables the read-only search role is granted: every classified model.
 
-    Invariant (pinned by test): equals :func:`read_guarded_tables` minus
-    :func:`history_tables`; the search role reads no history. Provisioning additionally reconciles this set against
-    the tables that actually exist in the database before granting
+    The one place a future searchable-subset gate (req-grid-traversal-exec-searchable.sec)
+    would narrow the grant; the history grant follows from this set, never separately.
+    """
+    return set(classified_models())
+
+
+def search_role_grant_tables() -> set[str]:
+    """Tables the read-only search role may ``SELECT``: the granted models' tables and their history.
+
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@e5ef81d2f38a/358ed44fcafa (derivation) — the widened grant,
+        stated per granted model so a narrower grant narrows its history with it.
+
+    Invariant (pinned by test, req-grid-table-classification.sec-5): equals the granted model
+    tables plus :func:`history_tables_of` those models, which while every classified model is
+    granted is :func:`read_guarded_tables`. A history read on the search connection still needs
+    ``grid.read_history`` (:mod:`tap_grid.read_guard`); the grant and that check land together
+    (req-grid-history-read-capability.sec item 8). Provisioning additionally reconciles this set
+    against the tables that actually exist in the database before granting
     (req-grid-table-classification.sec-6, in :mod:`tap_grid.search_role`).
     """
-    return grid_tables()
+    granted = search_role_granted_models()
+    return {model._meta.db_table for model in granted} | history_tables_of(granted)
 
 
 def existing_public_tables(cursor: Any) -> set[str]:

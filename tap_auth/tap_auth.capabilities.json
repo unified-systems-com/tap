@@ -8,6 +8,11 @@
       "risk": "low"
     },
     {
+      "name": "grid.read_history",
+      "description": "Read the history of TAP graph nodes and edges on the search connection: every past version of a row, including values later corrected or removed. Held in addition to grid.read. Required for any history-table read on search_readonly (Gryphon, module Searches, tap_grid.history.timeline()); other connections keep reading history under grid.read alone, for core bookkeeping. Held by tap_viewer, tap_cares.emitter and tap_admin (via '*'). See spec-grid-security req-grid-history-read-capability.sec.",
+      "risk": "low"
+    },
+    {
       "name": "grid.discover",
       "description": "Introspect the grid's type/schema catalog (list and describe node/edge types and service capabilities) — reads the registry, not graph data. Strictly less sensitive than grid.read. Granted to tap_admin via '*'; deliberately NOT yet on grid.read-holding roles (tap_viewer et al.) because v0 has no non-admin discovery consumer — relax on demand when a schema/AI surface needs it.",
       "risk": "low"

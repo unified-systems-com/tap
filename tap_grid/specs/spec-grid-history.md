@@ -19,7 +19,7 @@ Grid history records how TAP's stored graph state changed over time. It exists t
 | --- | --- | :---: | --- |
 | req-grid-history-backend | [History Backend and Independence](#history-backend-and-independence) | Proposed | Initial backend may use `django-simple-history`, but the capability is specified independently of the backend |
 | req-grid-history-query | [Composable History Queries](#composable-history-queries) | Proposed | Query model must support bounded windows and latest-before semantics |
-| req-grid-history-timeline | [One Subject's Timeline](#one-subjects-timeline) | Approved for Development | `timeline()`: one node's or edge's versions in write order, each with its time, actor, batch, event time, values and changed fields; explicit failure states; the call module Searches make and a later Gryphon construct would wrap |
+| req-grid-history-timeline | [One Subject's Timeline](#one-subjects-timeline) | Implemented | `timeline()`: one node's or edge's versions in write order, each with its time, actor, batch, event time, values and changed fields; explicit failure states; the call module Searches make and a later Gryphon construct would wrap |
 | req-grid-history-time | [History Time Semantics](#history-time-semantics) | Proposed | `recorded_at` is system-owned; `observed_at` is source/world time where available |
 | req-grid-history-event-time | [History Rows Carry The Event Time](#history-rows-carry-the-event-time) | In Development | Every history row records the event time its version had (`event_start`, `event_end`, `event_precision`), set when the row is written; history-only, indexed for window search |
 | req-grid-history-version | [Revision Metadata](#revision-metadata) | Implemented | Canonical entities carry a simple revision counter for lifecycle/debug metadata |
@@ -109,7 +109,7 @@ Time-scoped graph traversal should build on these primitives rather than inventi
 ----
 RID: `req-grid-history-timeline`
 
-Status: `Approved for Development`
+Status: `Implemented`
 
 One node's or edge's change history, read back in the order TAP wrote it. Every history-tracked row already has a history row per version (`req-grid-history-optout`, `req-grid-history-version`), but nothing reads them except the backend's own queryset, which `HistoryService.raw_records()` returns and reserves for internals. This requirement is the first read built on the history rows: the first item of `req-grid-history-query`, specified and built on its own, so that a module Search can ask what a row looked like at each of its versions and which fields changed between them. It is a history read, gated by its own capability (rule 7).
 
@@ -117,7 +117,7 @@ One node's or edge's change history, read back in the order TAP wrote it. Every 
 
 Motivated by the FedRAMP VDR export in `fedramp_20x_vdr`. Its Vulnerability Detail Report lists each time a vulnerability's PAIN rating went down (`painReductionEvents`, VER-RPT-VDT), and a method stores its rating on a `vdr_evaluation` that it overwrites in place. The past ratings exist only in that row's history. Approved 2026-12-03 (regscale session, Q127a–c).
 
-What exists today (read on core main, 2026-12-03): `HistoryService.timeline()`, `between()`, `latest_before()` and `as_of()` raise `NotImplementedError` (`tap_grid/history.py`). Gryphon has no construct that reads history. `between`, `latest_before` and `as_of` stay with `req-grid-history-query`.
+Built in `tap_grid/history.py` (`timeline()`, `Timeline`, `HistoryEntry`; `HistoryService.timeline()` delegates), with its tests in `tap_grid/tests/test_history_timeline.py`, together with `req-grid-history-read-capability.sec`. Before it, `HistoryService.timeline()` raised `NotImplementedError`. Gryphon has no construct that reads history. `between`, `latest_before` and `as_of` still raise and stay with `req-grid-history-query`.
 
 #### Implementation
 
@@ -171,18 +171,18 @@ A core `module` Search wrapping the call was considered and not specified. A mod
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-history-timeline-1 | Write Order | Proposed | A node created, changed twice and retired through the service layer has four entries, `created`, `changed`, `changed`, `retired`, with versions 1 to 4 in `history_id` order, and `complete` true. | |
-| req-grid-history-timeline-2 | Values And Changes | Proposed | Each entry's `values` hold the row's fields at that version; `changed` names exactly the fields that differ from the previous version; the first entry lists every field. | |
-| req-grid-history-timeline-3 | Time, Actor, Batch, Event Time | Proposed | Each entry carries the history row's `history_date`, the user's primary key, the batch id and the event-time columns; a row written with no batch has `batch_id` `None`, and one with no user has `actor` `None`. | |
-| req-grid-history-timeline-4 | Field Filter | Proposed | With `fields=["pain"]` on a row whose `pain` changed at version 3 but not at version 2, then retired at version 4 without changing `pain`, the entries are versions 1, 3 and 4, numbered 1, 3 and 4; an unknown field name raises `ValueError` naming it. | |
-| req-grid-history-timeline-5 | Untracked Raises | Proposed | A type declaring `TRACK_HISTORY = False` raises `HistoryNotTracked`. | |
-| req-grid-history-timeline-6 | Unknown Raises | Proposed | An id with no entity row, and a purged subject's id, raise `LookupError` naming the id. | |
-| req-grid-history-timeline-7 | Incomplete Is Stated | Proposed | A subject whose history row count differs from `Entity.version` is returned with `complete` false and both counts, with its entries unchanged. | |
-| req-grid-history-timeline-8 | GRIFT Writes Count | Proposed | A GRIFT import that changes a field adds one entry; a re-import that changes nothing adds none (`req-grid-history-reobservation`). | |
-| req-grid-history-timeline-9 | Edges | Proposed | An edge's timeline is read from the `Edge` history table with the same entry shape. | |
-| req-grid-history-timeline-10 | No Backend Objects | Proposed | Every value in a `Timeline`, its entries and `rows()` is a TAP dataclass, a dict, a list or a JSON scalar or datetime; none is a simple-history record, queryset or model. | |
-| req-grid-history-timeline-11 | History Read | Proposed | A caller holding `grid.read` but not `grid.read_history` is refused with `PermissionDenied` naming the capability before any statement; a caller holding both gets the timeline; the read runs on `search_readonly` through the history manager of a model in `grid_tables.history_tables()`. | |
-| req-grid-history-timeline-12 | One Snapshot | Proposed | A timeline read issues exactly one SQL statement for the history rows and both counts (asserted with Django's query capture), and a write committed before or after that statement is wholly included or wholly absent. | |
+| req-grid-history-timeline-1 | Write Order | Implemented | A node created, changed twice and retired through the service layer has four entries, `created`, `changed`, `changed`, `retired`, with versions 1 to 4 in `history_id` order, and `complete` true. | |
+| req-grid-history-timeline-2 | Values And Changes | Implemented | Each entry's `values` hold the row's fields at that version; `changed` names exactly the fields that differ from the previous version; the first entry lists every field. | |
+| req-grid-history-timeline-3 | Time, Actor, Batch, Event Time | Implemented | Each entry carries the history row's `history_date`, the user's primary key, the batch id and the event-time columns; a row written with no batch has `batch_id` `None`, and one with no user has `actor` `None`. | |
+| req-grid-history-timeline-4 | Field Filter | Implemented | With `fields=["pain"]` on a row whose `pain` changed at version 3 but not at version 2, then retired at version 4 without changing `pain`, the entries are versions 1, 3 and 4, numbered 1, 3 and 4; an unknown field name raises `ValueError` naming it. | |
+| req-grid-history-timeline-5 | Untracked Raises | Implemented | A type declaring `TRACK_HISTORY = False` raises `HistoryNotTracked`. | |
+| req-grid-history-timeline-6 | Unknown Raises | Implemented | An id with no entity row, and a purged subject's id, raise `LookupError` naming the id. | |
+| req-grid-history-timeline-7 | Incomplete Is Stated | Implemented | A subject whose history row count differs from `Entity.version` is returned with `complete` false and both counts, with its entries unchanged. | |
+| req-grid-history-timeline-8 | GRIFT Writes Count | Implemented | A GRIFT import that changes a field adds one entry; a re-import that changes nothing adds none (`req-grid-history-reobservation`). | |
+| req-grid-history-timeline-9 | Edges | Implemented | An edge's timeline is read from the `Edge` history table with the same entry shape. | |
+| req-grid-history-timeline-10 | No Backend Objects | Implemented | Every value in a `Timeline`, its entries and `rows()` is a TAP dataclass, a dict, a list or a JSON scalar or datetime; none is a simple-history record, queryset or model. | |
+| req-grid-history-timeline-11 | History Read | Implemented | A caller holding `grid.read` but not `grid.read_history` is refused with `PermissionDenied` naming the capability before any statement; a caller holding both gets the timeline; the read runs on `search_readonly` through the history manager of a model in `grid_tables.history_tables()`. | |
+| req-grid-history-timeline-12 | One Snapshot | Implemented | A timeline read issues exactly one SQL statement for the history rows and both counts (asserted with Django's query capture), and a write committed before or after that statement is wholly included or wholly absent. | |
 
 #### Future
 

@@ -231,6 +231,18 @@ def assert_read_authorized(caller_context: CallerContext | None, *, detail: str 
     _raise_unguarded("read", caller_context, detail)
 
 
+def refuse_history_read(caller_context: CallerContext | None, *, detail: str) -> None:
+    """Fail closed on a history read the search connection's backstop refused.
+
+    The decision is the caller's (`tap_grid.read_guard.enforce_search_history_read`, which
+    checks `grid.read` and `grid.read_history` and honours no exemption on that connection,
+    req-grid-history-read-capability.sec); this emits the same `unguarded_operation` security
+    Flaw and raises the same `UnguardedOperation` as the read backstop, with `detail` naming
+    the table and the missing capability.
+    """
+    _raise_unguarded("history read", caller_context, detail)
+
+
 def assert_program_actor(caller_context: CallerContext | None, *, operation: str) -> None:
     """Backstop: `operation` may run only under a named PROGRAM actor, not a human.
 

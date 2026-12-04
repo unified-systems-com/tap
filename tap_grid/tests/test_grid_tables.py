@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
+import tap_grid.grid_tables as gt
 from tap_grid.grid_tables import (
     classified_models,
     grid_tables,
@@ -27,7 +28,7 @@ from tap_grid.grid_tables import (
     search_role_grant_tables,
     spine_models,
 )
-from tap_grid.models import BaseModel, Dimension, Edge, Entity, EntityType
+from tap_grid.models import BaseModel, Dimension, Edge, Entity, EntityType, Search
 
 
 class TestClassificationDeclaration:
@@ -140,11 +141,31 @@ class TestForeignDeclarerFailsClosed:
 
 
 class TestConsumerSetRelationship:
-    """req-grid-table-classification.sec-5: the one deliberate asymmetry, pinned."""
+    """req-grid-table-classification.sec-5: the grant, per granted model, pinned.
 
-    def test_grant_set_is_exactly_guarded_set_minus_history(self):
-        assert search_role_grant_tables() == read_guarded_tables() - history_tables()
+    The search role is granted the granted model tables plus those models' history tables
+    (req-grid-history-read-capability.sec); history on the search connection is gated in code by
+    ``grid.read_history``. While every classified model is granted, that is the read-guarded set.
+    """
+
+    @pytest.mark.spec("req-grid-table-classification.sec-5")
+    def test_grant_set_is_the_granted_models_and_their_history(self):
+        granted = gt.search_role_granted_models()
+        assert granted == set(gt.classified_models())
+        assert search_role_grant_tables() == {m._meta.db_table for m in granted} | gt.history_tables_of(granted)
+        assert search_role_grant_tables() == read_guarded_tables()
         assert grid_tables() <= read_guarded_tables()
+
+    @pytest.mark.spec("req-grid-table-classification.sec-5")
+    def test_a_narrower_grant_narrows_its_history_with_it(self, monkeypatch):
+        """A future searchable-subset gate: an ungranted model's history is not granted either."""
+        dropped = Search
+        kept = set(gt.classified_models()) - {dropped}
+        monkeypatch.setattr(gt, "search_role_granted_models", lambda: kept)
+        grant = search_role_grant_tables()
+        assert dropped._meta.db_table not in grant
+        assert dropped.history.model._meta.db_table not in grant
+        assert Edge.history.model._meta.db_table in grant
 
     def test_entity_is_granted_and_read_guarded(self):
         """Issue# 963 - tap: the spine's read-guard exemption is gone."""
@@ -153,7 +174,7 @@ class TestConsumerSetRelationship:
         assert entity_table in read_guarded_tables()
 
     def test_every_classified_domain_table_has_its_history_guarded(self):
-        """Each BaseModel's simple_history table is read-guarded, and never granted to search.
+        """Each BaseModel's simple_history table is read-guarded, and granted to search with its model.
 
         A type that opts out (``TRACK_HISTORY = False``, req-grid-history-optout) has no history
         model, table or manager, so it has nothing to guard: it is left out the way
@@ -169,7 +190,7 @@ class TestConsumerSetRelationship:
         assert expected
         assert expected == history_tables()
         assert expected <= read_guarded_tables()
-        assert not expected & search_role_grant_tables()
+        assert expected <= search_role_grant_tables()
 
     def test_entity_type_catalog_is_in_both_sets(self):
         catalog_table = EntityType._meta.db_table

@@ -142,8 +142,9 @@ class TestHistoryServiceRawRecords:
         records = get_historical_records(character)
         assert len(list(records)) >= 1
 
-    def test_history_service_timeline_raises_not_implemented(self):
-        """HistoryService.timeline() is backlogged — raises NotImplementedError."""
+    @pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+    def test_history_service_timeline_delegates_to_timeline(self):
+        """HistoryService.timeline() is the module timeline() for its instance (req-grid-history-timeline)."""
         from tap_plugin.grid_fixtures.models import ConstrainedTarget
 
         from tap_grid.tests.support import make_spine_entity
@@ -152,5 +153,4 @@ class TestHistoryServiceRawRecords:
         location = ConstrainedTarget.objects.create(entity=entity, description="A place")
 
         svc = get_history_service(location)
-        with pytest.raises(NotImplementedError):
-            svc.timeline()
+        assert [e.change for e in svc.timeline().entries] == ["created"]

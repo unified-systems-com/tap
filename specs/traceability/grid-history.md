@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 4 |
-| unbuilt | 5 |
+| mapped | 5 |
+| unbuilt | 4 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -15,4 +15,5 @@
 | `req-grid-history-event-time` | In Development | Implemented | `fill_history_row`, `missing_columns` | — |
 | `req-grid-history-optout` | Implemented | Verified | `TapHistoricalRecords.finalize`, `history_agreement_problems` | `req-grid-history-optout-1`, `req-grid-history-optout-10`, `req-grid-history-optout-2`, `req-grid-history-optout-3`, `req-grid-history-optout-4`, `req-grid-history-optout-5`, `req-grid-history-optout-6`, `req-grid-history-optout-7`, `req-grid-history-optout-8`, `req-grid-history-optout-9` |
 | `req-grid-history-reobservation` | In Development | Implemented | `classify` | — |
+| `req-grid-history-timeline` | Implemented | Verified | `timeline` | `req-grid-history-timeline-1`, `req-grid-history-timeline-10`, `req-grid-history-timeline-11`, `req-grid-history-timeline-12`, `req-grid-history-timeline-2`, `req-grid-history-timeline-3`, `req-grid-history-timeline-4`, `req-grid-history-timeline-5`, `req-grid-history-timeline-6`, `req-grid-history-timeline-7`, `req-grid-history-timeline-8`, `req-grid-history-timeline-9` |
 | `req-grid-history-version` | Implemented | Tested | — | `req-grid-history-version-5`, `req-grid-history-version-6`, `req-grid-history-version-7`, `req-grid-history-version-8` |

@@ -44,6 +44,14 @@ backstops rather than tracking "was authorize() called":
 guarded too, since Issue# 963 - tap: the spine's exemption rested on an Entity API
 that no longer exists, and history is graph data. Not covered here (named open
 edge): the ctx-None infrastructure zone above. See req-tap-auth-orm-read-backstop.
+
+**History on the search connection** (req-grid-history-read-capability.sec). The
+search role is granted the history tables, so on the ``search_readonly`` alias a read
+that touches a history table needs ``grid.read_history`` on top of ``grid.read``, and
+neither exemption above applies there: a statement with no CallerContext, or one run
+inside ``unguarded_read()``, is refused like a caller without the capability. Every
+other connection keeps the predicate above, so core bookkeeping that reads history on
+the default connection under ``grid.read`` is unchanged.
 """
 
 from __future__ import annotations
@@ -53,6 +61,8 @@ import contextvars
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
+
+from tap.db_aliases import SEARCH_READONLY
 
 if TYPE_CHECKING:
     from tap_grid.caller_context import CallerContext
@@ -115,6 +125,34 @@ def _actor_may_read(ctx: CallerContext) -> bool:
         _read_guard_bypass.reset(token)
 
     _read_grant_memo.set((ctx, allowed))
+    return allowed
+
+
+# Per-context memo of the grid.read_history decision, keyed like `_read_grant_memo`.
+_history_grant_memo: contextvars.ContextVar[tuple[object, bool] | None] = contextvars.ContextVar(
+    "history_grant_memo",
+    default=None,
+)
+
+
+def _actor_may_read_history(ctx: CallerContext) -> bool:
+    """Memoized: the active actor holds both ``grid.read`` and ``grid.read_history``."""
+    memo = _history_grant_memo.get()
+    if memo is not None and memo[0] is ctx:
+        return memo[1]
+
+    from tap_auth import policy
+    from tap_auth.capabilities import READ_HISTORY_CAPABILITY
+
+    allowed = _actor_may_read(ctx)
+    if allowed:
+        token = _read_guard_bypass.set(True)
+        try:
+            allowed = policy.can(ctx, READ_HISTORY_CAPABILITY)
+        finally:
+            _read_guard_bypass.reset(token)
+
+    _history_grant_memo.set((ctx, allowed))
     return allowed
 
 
@@ -200,6 +238,68 @@ def _guarded_regex() -> re.Pattern[str]:
     return _guarded_regex_cache
 
 
+_history_regex_cache: re.Pattern[str] | None = None
+
+
+def _history_regex() -> re.Pattern[str]:
+    """Compiled alternation matching a quoted history-table identifier in SQL.
+
+    From ``tap_grid.grid_tables.history_tables`` (every classified model's history table),
+    cached like :func:`_guarded_regex`.
+    """
+    global _history_regex_cache
+    if _history_regex_cache is not None:
+        return _history_regex_cache
+
+    from tap_grid.grid_tables import history_tables
+
+    tables = sorted(history_tables())
+    # An install with no history table matches nothing (the empty alternation would match "").
+    _history_regex_cache = re.compile(f'"({"|".join(re.escape(t) for t in tables)})"' if tables else r"(?!)")
+    return _history_regex_cache
+
+
+def _is_read(sql: str) -> bool:
+    head = sql[:8].lstrip().upper()
+    return head.startswith("SELECT") or head.startswith("WITH")
+
+
+def _history_tables_in(sql: str) -> list[str]:
+    """The history tables a read statement names, sorted; empty for a write or no history table."""
+    if not _is_read(sql):
+        return []
+    return sorted(set(_history_regex().findall(sql)))
+
+
+def enforce_search_history_read(sql: str) -> None:
+    """Refuse a history-table read on the search connection unless the caller holds ``grid.read_history``.
+
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@e5ef81d2f38a/dda406882d87 (enforcement) — the check that binds
+        the capability where Searches run, with no bypass and no context-less exemption.
+
+    Called by the statement wrapper for every statement on ``search_readonly``. The bypass
+    flag and an absent CallerContext are deliberately NOT honoured here (item 7). On refusal
+    it uses the backstop's existing failure: the ``unguarded_operation`` security Flaw and
+    ``UnguardedOperation``, naming the table and the missing capability.
+    """
+    from tap_grid.caller_context import get_caller_context
+
+    ctx = get_caller_context()
+    if ctx is not None and _actor_may_read_history(ctx):
+        return
+    tables = _history_tables_in(sql)
+    if not tables:
+        return
+
+    from tap_auth.capabilities import READ_HISTORY_CAPABILITY
+    from tap_auth.enforcement import refuse_history_read
+
+    refuse_history_read(
+        ctx,
+        detail=f"search_readonly history read of {', '.join(tables)} without {READ_HISTORY_CAPABILITY}",
+    )
+
+
 def _is_guarded_read(sql: str) -> bool:
     """True iff `sql` is a read statement touching a guarded table.
 
@@ -208,8 +308,7 @@ def _is_guarded_read(sql: str) -> bool:
     for a context that lacks `grid.read`, so the table scan is off the hot path for
     authorized callers.
     """
-    head = sql[:8].lstrip().upper()
-    if not (head.startswith("SELECT") or head.startswith("WITH")):
+    if not _is_read(sql):
         return False
     return _guarded_regex().search(sql) is not None
 
@@ -227,7 +326,14 @@ def _read_sql_wrapper(
     absent-context short-circuit first, then the memoized capability check. Only a
     context that lacks `grid.read` reaches the SQL/table inspection — and it is
     blocked on the first guarded read it attempts.
+
+    On the ``search_readonly`` alias a history-table read is checked first, against
+    ``grid.read_history``, ignoring the bypass and the absent-context zone
+    (:func:`enforce_search_history_read`).
     """
+    connection = context.get("connection") if isinstance(context, dict) else None
+    if getattr(connection, "alias", None) == SEARCH_READONLY:
+        enforce_search_history_read(sql)
     if not _read_guard_bypass.get():
         from tap_grid.caller_context import get_caller_context
 
