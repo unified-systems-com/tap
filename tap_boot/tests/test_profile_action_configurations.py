@@ -17,7 +17,7 @@ import pytest
 
 from tap.jsonfiles import JsonFileError, load_json_file
 from tap.pytest_harness import isolated_registry
-from tap_boot.orchestrator import BootError, _configuration_problems, run_boot
+from tap_boot.orchestrator import BootError, _configuration_problems, _retained_key_problems, run_boot
 from tap_boot.profile import _SCHEMA_PATH, BootProfile, BootProfileError, ProfileConfiguration, _parse
 from tap_cares.registry import _ACTION_NODE_METADATA, action_registry, register_action
 from tap_cares.tests.fakes import ACTION_SCOPE, ConfigurableAction, FixedAction
@@ -149,6 +149,31 @@ class TestOfflinePreflight:
             collector_registry.register("conf", HappyCollector, scope=ACTION_SCOPE)
             [problem] = _configuration_problems(_profile(_entry()))
         assert "more than one kind" in problem and "collector, action" in problem
+
+    @pytest.mark.django_db
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_a_key_a_retained_row_of_another_kind_holds_is_refused_before_population(self, actions: None):
+        """A collector node left on the grid shares the key of a now-registered action."""
+        from types import SimpleNamespace
+
+        from tap_cares.models import Action, Collector
+
+        def held(model: Any, field: str) -> Any:
+            real = model.objects.filter
+
+            def lookup(*args: Any, **kwargs: Any) -> Any:
+                return SimpleNamespace(exists=lambda: True) if kwargs.get(field) == CONF else real(*args, **kwargs)
+
+            return lookup
+
+        profile = _profile(_entry())
+        assert _retained_key_problems(profile) == []  # nothing on the grid holds the key yet
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Collector.objects, "filter", held(Collector, "collector_registry"))
+            patch.setattr(Action.objects, "filter", held(Action, "action_registry"))
+            [problem] = _retained_key_problems(profile)
+        assert "held on the grid by more than one kind (collector, action)" in problem
+        assert _configuration_problems(profile) == []  # the registries alone cannot see it
 
     def test_an_unknown_component_type_is_refused_not_read_as_an_emitter(self, actions: None):
         with pytest.raises(BootError, match="is not collector, emitter or action"):

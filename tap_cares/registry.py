@@ -120,6 +120,7 @@ def register_collector(
     if not (isinstance(cls, type) and issubclass(cls, CollectorBase)):
         raise ImproperlyConfigured(f"register_collector: {cls!r} must be a subclass of CollectorBase.")
 
+    _refuse_key_another_kind_holds("register_collector", "collector", f"{scope}:{key}")
     # In-memory registration of the runner class (validates the token format and
     # raises on a duplicate before anything is recorded).
     collector_registry.register(key, cls, scope=scope)
@@ -336,6 +337,29 @@ def _self_test_problems(cls: type) -> list[str]:
     return []
 
 
+def kinds_holding(registry_key: str, *, besides: str) -> list[str]:
+    """The component kinds, other than `besides`, that hold `registry_key` in their registry."""
+    return [
+        kind
+        for kind, registry in (
+            ("collector", collector_registry),
+            ("emitter", emitter_registry),
+            ("action", action_registry),
+        )
+        if kind != besides and registry.get_optional(registry_key) is not None
+    ]
+
+
+def _refuse_key_another_kind_holds(caller: str, kind: str, registry_key: str) -> None:
+    """One registry key names one component, whichever kind registers first (req-tap-cares-action-node-4)."""
+    held_by = kinds_holding(registry_key, besides=kind)
+    if held_by:
+        raise ImproperlyConfigured(
+            f"{caller} {registry_key}: the key is already registered as {' and '.join(held_by)}; "
+            "a registry key names one component"
+        )
+
+
 def register_emitter(
     key: str,
     cls: type[EmitterBase],
@@ -355,6 +379,7 @@ def register_emitter(
     problems = emitter_class_problems(cls)
     if problems:
         raise ImproperlyConfigured(f"register_emitter {scope}:{key}: " + "; ".join(problems))
+    _refuse_key_another_kind_holds("register_emitter", "emitter", f"{scope}:{key}")
     emitter_registry.register(key, cls, scope=scope)
     _EMITTER_NODE_METADATA[f"{scope}:{key}"] = {"name": name, "description": description}
 
@@ -477,6 +502,11 @@ def action_has_self_test(cls: type) -> bool:
     return getattr(cls.self_test, "__func__", None) is not ActionBase.self_test.__func__  # type: ignore[attr-defined]
 
 
+def _is_async(function: Any) -> bool:
+    """True for a coroutine or async-generator function: calling one runs nothing until awaited."""
+    return inspect.iscoroutinefunction(function) or inspect.isasyncgenfunction(function)
+
+
 def _takes_one_argument(bound: Any) -> bool:
     """True when the bound callable can be called with exactly one positional argument."""
     try:
@@ -520,6 +550,8 @@ def action_class_problems(cls: type) -> list[str]:
             problems.append(f"act is {act!r}; it must be a method act(self, ctx)")
         elif not _takes_arguments(act, 2):
             problems.append("act must take exactly one argument beside self, the run's context: act(self, ctx)")
+        elif _is_async(act):
+            problems.append("act is async; core calls act(self, ctx) directly and does not await it")
     own = cls.__dict__.get("ACTION_VERSION")
     if "ACTION_VERSION" not in cls.__dict__:
         problems.append("ACTION_VERSION is not declared in the class's own body")
@@ -545,6 +577,8 @@ def action_class_problems(cls: type) -> list[str]:
         )
     elif action_has_self_test(cls) and not _takes_one_argument(cls.self_test):
         problems.append("self_test must take exactly one argument beside cls, the run's config: self_test(cls, config)")
+    elif action_has_self_test(cls) and _is_async(static_self_test.__func__):
+        problems.append("self_test is async; core calls self_test(cls, config) directly and does not await it")
     elif action_has_self_test(cls) and declared_none:
         problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
     elif not action_has_self_test(cls) and not declared_none:
@@ -573,11 +607,7 @@ def register_action(
     problems = action_class_problems(cls)
     # One registry key names one component: the configuration service, the form and a boot profile
     # entry find a component by its key, and a key held by two kinds would let one be read as the other.
-    held_by = [
-        kind
-        for kind, registry in (("collector", collector_registry), ("emitter", emitter_registry))
-        if registry.get_optional(f"{scope}:{key}") is not None
-    ]
+    held_by = kinds_holding(f"{scope}:{key}", besides="action")
     if held_by:
         problems.append(f"the key is already registered as {' and '.join(held_by)}; a registry key names one component")
     if problems:

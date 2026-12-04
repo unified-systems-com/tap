@@ -199,6 +199,69 @@ class TestRunnableShape:
         assert any("self_test(cls, config)" in p for p in action_class_problems(cls))
 
 
+class TestAsyncHooksAreRefused:
+    @pytest.mark.spec("req-tap-cares-action-class-1")
+    def test_an_async_act_is_refused(self):
+        async def act(self: Any, ctx: Any) -> None:
+            return None
+
+        cls = type(
+            "AsyncAct",
+            (FakeActionDeclarations, ActionBase),
+            {"ACTION_VERSION": 1, "RUN_CONFIGURATION": NOT_CONFIGURABLE, "act": act},
+        )
+        assert any("act is async" in p for p in action_class_problems(cls))
+
+    @pytest.mark.spec("req-tap-cares-action-class-1")
+    def test_an_async_self_test_is_refused(self):
+        async def self_test(cls: Any, config: Any) -> None:
+            return None
+
+        cls = type(
+            "AsyncSelfTest",
+            (FakeActionDeclarations, ActionBase),
+            {
+                "ACTION_VERSION": 1,
+                "RUN_CONFIGURATION": NOT_CONFIGURABLE,
+                "self_test": classmethod(self_test),
+                "act": lambda self, ctx: None,
+            },
+        )
+        assert any("self_test is async" in p for p in action_class_problems(cls))
+
+
+class TestAKeyAnActionHoldsIsRefusedToTheOtherKinds:
+    """req-tap-cares-action-node-4 holds whichever kind registers first."""
+
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_a_collector_cannot_take_a_key_an_action_holds(self, actions: None):
+        from tap_cares.registry import collector_registry, register_collector
+        from tap_cares.tests.fakes import ACTION_SCOPE, HappyCollector
+
+        with isolated_registry(collector_registry), pytest.raises(ImproperlyConfigured) as raised:
+            register_collector("conf", HappyCollector, scope=ACTION_SCOPE, name="n", description="d")
+        assert "already registered as action" in str(raised.value)
+        assert f"{ACTION_SCOPE}:conf" not in collector_registry.keys()
+
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_an_emitter_cannot_take_a_key_an_action_holds(self, actions: None):
+        from tap_cares.emitters import EmitterBase
+        from tap_cares.registry import emitter_registry, register_emitter
+        from tap_cares.tests.fakes import ACTION_SCOPE, FakeEmitterDeclarations
+
+        class HappyEmitter(FakeEmitterDeclarations, EmitterBase):
+            EMITTER_VERSION: ClassVar[int] = 1
+            RUN_CONFIGURATION = NOT_CONFIGURABLE
+
+            def emit(self, ctx: Any) -> None:
+                return None
+
+        with isolated_registry(emitter_registry), pytest.raises(ImproperlyConfigured) as raised:
+            register_emitter("conf", HappyEmitter, scope=ACTION_SCOPE, name="n", description="d")
+        assert "already registered as action" in str(raised.value)
+        assert f"{ACTION_SCOPE}:conf" not in emitter_registry.keys()
+
+
 class TestOneKeyOneComponent:
     @pytest.mark.spec("req-tap-cares-action-node-4")
     def test_an_action_cannot_take_a_key_a_collector_holds(self):

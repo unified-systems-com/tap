@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/d704e5193554 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/94bed70dc99e (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/d704e5193554 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/94bed70dc99e (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -1032,6 +1032,7 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     )
     # The profile's own configurations, offline, before any grid write (req-tap-cares-runconfig-boot-1).
     entry_problems = _configuration_problems(profile)
+    entry_problems += _retained_key_problems(profile)
     sections = []
     if problems:
         sections.append(
@@ -1051,6 +1052,37 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     logger.info("[8e0f] boot population plan: %d step(s) (%d disabled, skipped)", len(plan), skipped)
     say(f"Population plan: {len(plan)} step(s) to apply ({skipped} disabled).")
     return plan
+
+
+def _retained_key_problems(profile: BootProfile) -> list[str]:
+    """Profile entries whose key a grid row of another kind also holds (req-tap-cares-action-node-4).
+
+    The offline check reads the registries. A component node outlives its plugin, so a key can be
+    registered as one kind and still held on the grid by a retained row of another. The
+    configuration service finds a component by its key over the grid rows and refuses one that two
+    kinds hold; this reads the same rows and says so before any population step writes.
+    """
+    from tap_cares.models import Action, Collector, Emitter
+
+    problems: list[str] = []
+    for entry in profile.enabled_configurations:
+        held_by = [
+            kind
+            for kind, exists in (
+                ("collector", Collector.objects.filter(collector_registry=entry.component).exists()),
+                ("emitter", Emitter.objects.filter(emitter_registry=entry.component).exists()),
+                ("action", Action.objects.filter(action_registry=entry.component).exists()),
+            )
+            if exists
+        ]
+        if len(held_by) > 1:
+            problems.append(
+                f"{entry.label}: {entry.component!r} is held on the grid by more than one kind "
+                f"({', '.join(held_by)}); a registry key names one component. One of those nodes is "
+                "likely left from a plugin that registered the key as another kind "
+                "(req-tap-cares-action-node-4)"
+            )
+    return problems
 
 
 def _configuration_problems(profile: BootProfile) -> list[str]:
