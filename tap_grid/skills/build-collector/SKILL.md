@@ -216,6 +216,8 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   service call from a thread or process you made. The actor, write scope and derivation trust live
   in context variables a new thread does not inherit on our Python build, and the run context is
   not safe for concurrent callers. Hand results back to the run thread and submit from there.
+  The one exception is `ctx.cancel_event`: your thread may read it to stop a fetch early when the
+  run is cancelled (`req-tap-cares-cancel-threads`). It reads the event and nothing else.
 - **Declare fetch concurrency; never infer it.** One required setting per vendor surface, with no
   default (tenable's `detail_concurrency`). 1 is a fine value with a reason: Qualys allows 2
   concurrent calls per API per subscription, shared with every other integration, so qualys is
