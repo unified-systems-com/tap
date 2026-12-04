@@ -149,9 +149,9 @@ class CollectionContext(RunContext):
         document = stamp_document(document, stamp)
 
         # The batch this import opens is recorded as this collector's (req-grift-yield rule 1). The
-        # scope is entered here and offered nowhere on the context, so collector code has no method
-        # that marks one of its other writes as a collector's. A context built with no registry key
-        # (a test's bare context) names no collector, and its import is the acting user's.
+        # runner already holds the scope around the whole run; entering it here too covers a context
+        # used outside the runner. The context offers no method for it. A context built with no
+        # registry key (a test's bare context) names no collector, and its import is the acting user's.
         identity_scope = collector_write_scope(self._registry_key) if self._registry_key else contextlib.nullcontext()
         with collector_derivation_scope(), identity_scope:
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector

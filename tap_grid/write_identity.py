@@ -7,8 +7,8 @@ carried are labels and decide nothing here.
 
 Three kinds are recorded, and a batch written before identities were recorded holds ``None``:
 
-- ``{"kind": "collector", "plugin": <slug>, "collector": <name>}``: a batch a collector run
-  imported through ``submit_grift``;
+- ``{"kind": "collector", "plugin": <slug>, "collector": <name>}``: a batch a collector's code
+  opened during its run, by ``submit_grift`` or by a service call of its own;
 - ``{"kind": "user", "user": <user id>}``: any other write, identified by the acting user, a named
   program actor included;
 - ``{"kind": "none"}``: a write with no collector run and no acting user.
@@ -38,9 +38,9 @@ _COLLECTOR_RUN: contextvars.ContextVar[dict[str, str] | None] = contextvars.Cont
 def collector_write_scope(registry_key: str) -> Iterator[None]:
     """Batches opened inside this block are a collector run's, identified by its plugin slug and name.
 
-    Entered only by the collector runner (``tap_cares``), around a run's GRIFT import
-    (``CollectionContext.submit_grift``); a test pins the callers, so a second writer cannot claim a
-    collector's identity unnoticed.
+    Entered only by the collector runner (``tap_cares``): around the collector's construction and
+    ``run``, and around a GRIFT import (``CollectionContext.submit_grift``). A test pins the
+    callers, so a second writer cannot claim a collector's identity unnoticed.
 
     Args:
         registry_key: The collector's ``<plugin slug>:<collector name>`` registry key. The
@@ -72,7 +72,7 @@ def resolve_write_identity(actor: Any) -> dict[str, str]:
     Returns:
         The identity to record on the batch.
 
-    TAP-IMPLEMENTS: req-grift-yield@603806157a72/6370ce2e92b2 (derivation) — the one place a write's
+    TAP-IMPLEMENTS: req-grift-yield@f5a3454039cf/6370ce2e92b2 (derivation) — the one place a write's
         source is decided, from the write boundary and never from the document.
     """
     run = _COLLECTOR_RUN.get()

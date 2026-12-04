@@ -1,4 +1,4 @@
-"""A batch a collector run imports is recorded as the collector's (``req-grift-yield`` rule 1).
+"""A batch a collector's code opens during its run is recorded as the collector's (``req-grift-yield`` rule 1).
 
 Runs a real collector run and the real importer.
 """
@@ -64,10 +64,10 @@ class TestACollectorRunsBatchIsTheCollectors:
         assert job.status == "complete", job.status
         imported = cast("Batch", Batch.all_objects.get(entity_id=SUBMITTED[0]))
         assert imported.write_identity == {"kind": "collector", "plugin": SCOPE, "collector": "identity"}
-        # Rule 1 names only the imported batch as the collector's: a service call the collector's code
-        # makes outside `submit_grift` is the acting user's, here the collector program actor.
+        # Rule 1: a batch the collector's code opens by a service call of its own is the collector's
+        # too, not the shared collector program actor's.
         direct = cast("Batch", Batch.all_objects.get(entity_id=DIRECT[0]))
-        assert direct.write_identity == {"kind": "user", "user": str(get_builtin_actor(COLLECTOR).pk)}
+        assert direct.write_identity == imported.write_identity
         # The run's own bookkeeping batch is core's write, made as the collector program actor.
         assert produced_batches(job.entity_id)
         lifecycle = Batch.all_objects.filter(source__startswith="tap_cares").exclude(entity_id=SUBMITTED[0])

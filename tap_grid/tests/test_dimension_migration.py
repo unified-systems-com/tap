@@ -164,8 +164,8 @@ class TestTheTrustHatchHasOneCaller:
         "_DERIVATION_TRUSTED": {"tap_grid/dimension_map.py", "tap_grid/grift/importer.py"},
         "_SEAL": {"tap_grid/dimension_map.py"},
         # The scope in which a batch is recorded as a collector's, and its flag (req-grift-yield
-        # rule 1, ACID -13): the module that owns them and the collector runner's import, no one else.
-        "collector_write_scope": {"tap_grid/write_identity.py", "tap_cares/run_context.py"},
+        # rule 1, ACID -13): the module that owns them and the collector runner (its run and its import), no one else.
+        "collector_write_scope": {"tap_grid/write_identity.py", "tap_cares/run_context.py", "tap_cares/tasks.py"},
         "_COLLECTOR_RUN": {"tap_grid/write_identity.py"},
     }
 
