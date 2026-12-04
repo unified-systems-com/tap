@@ -347,7 +347,9 @@ def _statement_text(sql: Any, connection: Any, cursor: Any = None) -> str:
     ``TypeError``: a statement a check cannot read is refused, never passed through unchecked.
     """
     if isinstance(sql, str):
-        return sql
+        # A str subclass can override __str__; str.__str__ copies the data it actually carries
+        # into a plain str, which is then both checked and executed.
+        return str.__str__(sql)
     raw = getattr(connection, "connection", None)
     raw_cursor = getattr(cursor, "cursor", None)
     if isinstance(sql, (bytes, bytearray, memoryview)):
@@ -388,9 +390,9 @@ def _read_sql_wrapper(
         # Rendered only when a check needs the text, and then that text is what executes, so
         # the check and the driver see the same statement. A plain string is never rewritten.
         nonlocal statement
-        if not isinstance(statement, str):
+        if type(statement) is not str:
             statement = _statement_text(sql, connection, context.get("cursor") if isinstance(context, dict) else None)
-        return str(statement)
+        return statement
 
     if getattr(connection, "alias", None) == SEARCH_READONLY:
         enforce_search_history_read(inspected())

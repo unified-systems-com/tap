@@ -449,6 +449,36 @@ class TestSearchConnection:
             read_guard._read_sql_wrapper(execute, object(), None, False, context)
         assert len(executed) == 1
 
+    def test_a_str_subclass_cannot_show_the_check_other_text(self, as_actor: Any) -> None:
+        """A str subclass whose __str__ lies is checked, and executed, as the data it carries."""
+        table = Edge.history.model._meta.db_table
+
+        class Disguised(str):
+            def __str__(self) -> str:
+                return "SELECT 1"
+
+        executed: list[Any] = []
+
+        def execute(statement: Any, *_: Any) -> None:
+            executed.append(statement)
+
+        as_actor("ds-reader", caps.READ_CAPABILITY)
+        with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+            read_guard._read_sql_wrapper(
+                execute, Disguised(f"SELECT 1 FROM {table}"), None, False, {"connection": connections[SEARCH_READONLY]}
+            )
+        as_actor("ds-nocap")
+        with pytest.raises(UnguardedOperation, match="unguarded read"):
+            read_guard._read_sql_wrapper(
+                execute, Disguised('SELECT 1 FROM "tap_entity"'), None, False, {"connection": connections["default"]}
+            )
+        assert executed == []
+        as_actor("ds-historian", caps.READ_CAPABILITY, caps.READ_HISTORY_CAPABILITY)
+        read_guard._read_sql_wrapper(
+            execute, Disguised(f"SELECT 1 FROM {table}"), None, False, {"connection": connections[SEARCH_READONLY]}
+        )
+        assert executed == [f"SELECT 1 FROM {table}"] and type(executed[0]) is str
+
     def test_a_statement_nothing_inspects_is_passed_through_untouched(self, as_actor: Any) -> None:
         """On the default connection, for a caller holding grid.read, the caller's own object runs."""
         from psycopg import sql
