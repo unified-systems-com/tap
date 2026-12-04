@@ -28,7 +28,8 @@ plus those models' history tables (req-grid-history-read-capability.sec). While 
 classified model is granted, that equals ``read_guarded_tables()``; it is computed per
 granted model so that a later searchable-subset gate narrows both halves together.
 History on the search connection is then gated in code by ``grid.read_history``
-(:mod:`tap_grid.read_guard`), which took over the separation the missing grant gave.
+(:mod:`tap_grid.read_guard`). The grant is the boundary; the capability check is in-code
+detection of an upstream caller reading history it does not hold, not a second boundary.
 ``Entity`` was exempt from the read guard until Issue# 963 - tap, on the stated
 ground that the Entity API carried its own gate; that API was removed in
 Issue# 957 - tap, and a full-suite run with the spine guarded broke no
@@ -179,7 +180,7 @@ def search_role_granted_models() -> set[type[models.Model]]:
 def search_role_grant_tables() -> set[str]:
     """Tables the read-only search role may ``SELECT``: the granted models' tables and their history.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@98e55ca7fd95/358ed44fcafa (derivation) — the widened grant,
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@ebbb190b719b/358ed44fcafa (derivation) — the widened grant,
         stated per granted model so a narrower grant narrows its history with it.
 
     Invariant (pinned by test, req-grid-table-classification.sec-5): equals the granted model

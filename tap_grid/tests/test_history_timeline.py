@@ -404,6 +404,20 @@ class TestSearchConnection:
             read_guard._read_sql_wrapper(execute, statement, None, False, context)
         assert len(executed) == len(spellings) + 1
 
+    @pytest.mark.spec("req-grid-history-read-capability.sec-3")
+    def test_a_composed_statement_is_inspected_not_crashed_on(self, as_actor: Any) -> None:
+        """A ``psycopg.sql.Composable`` reaches the wrapper unrendered; it is checked like text."""
+        from psycopg import sql
+
+        as_actor("cp-reader", caps.READ_CAPABILITY)
+        assert Search.objects.using(SEARCH_READONLY).count() >= 0  # opens the connection
+        with connections[SEARCH_READONLY].cursor() as cursor:
+            cursor.execute(sql.SQL("SELECT {}").format(sql.Literal(1)))
+            assert cursor.fetchone() == (1,)
+            history = sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(Edge.history.model._meta.db_table))
+            with pytest.raises(UnguardedOperation, match=caps.READ_HISTORY_CAPABILITY):
+                cursor.execute(history)
+
     @pytest.mark.spec("req-grid-history-read-capability.sec-4")
     def test_other_connections_keep_grid_read_alone(self, as_actor: Any) -> None:
         as_actor("dc-reader", caps.READ_CAPABILITY)

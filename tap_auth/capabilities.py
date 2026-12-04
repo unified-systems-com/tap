@@ -139,6 +139,7 @@ for _constant in (
     PURGE_CAPABILITY,
     IMPORT_GRIFT_CAPABILITY,
     READ_CAPABILITY,
+    READ_HISTORY_CAPABILITY,
     DISCOVER_CAPABILITY,
 ):
     if _constant not in _BY_NAME:

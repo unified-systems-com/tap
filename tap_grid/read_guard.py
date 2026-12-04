@@ -294,7 +294,7 @@ def _history_tables_in(sql: str) -> list[str]:
 def enforce_search_history_read(sql: str) -> None:
     """Refuse a history-table read on the search connection unless the caller holds ``grid.read_history``.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@98e55ca7fd95/1c025d1a2665 (enforcement) — the check that binds
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@ebbb190b719b/1c025d1a2665 (enforcement) — the check that binds
         the capability where Searches run, with no bypass and no context-less exemption.
 
     Called by the statement wrapper for every statement on ``search_readonly``. The bypass
@@ -336,6 +336,25 @@ def _is_guarded_read(sql: str) -> bool:
     return _guarded_regex().search(sql) is not None
 
 
+def _statement_text(sql: Any, connection: Any) -> str:
+    """The statement as text, for inspection only: what is executed is always the original.
+
+    Django hands a wrapper whatever the caller passed, which may be a ``psycopg.sql.Composable``
+    rather than a string. Such a statement is rendered against the driver connection; one that
+    cannot be rendered is inspected through ``str()``, whose output names the identifiers it holds.
+    """
+    if isinstance(sql, str):
+        return sql
+    as_string = getattr(sql, "as_string", None)
+    raw = getattr(connection, "connection", None)
+    if as_string is not None and raw is not None:
+        try:
+            return str(as_string(raw))
+        except Exception:  # noqa: BLE001 - inspection only; fall back to the repr below
+            pass
+    return str(sql)
+
+
 def _read_sql_wrapper(
     execute: Any,
     sql: str,
@@ -355,13 +374,14 @@ def _read_sql_wrapper(
     (:func:`enforce_search_history_read`).
     """
     connection = context.get("connection") if isinstance(context, dict) else None
+    text = _statement_text(sql, connection)
     if getattr(connection, "alias", None) == SEARCH_READONLY:
-        enforce_search_history_read(sql)
+        enforce_search_history_read(text)
     if not _read_guard_bypass.get():
         from tap_grid.caller_context import get_caller_context
 
         ctx = get_caller_context()
-        if ctx is not None and not _actor_may_read(ctx) and _is_guarded_read(sql):
+        if ctx is not None and not _actor_may_read(ctx) and _is_guarded_read(text):
             enforce_managed_read("orm sql read")
     return execute(sql, params, many, context)
 
