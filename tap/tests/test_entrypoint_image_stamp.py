@@ -14,6 +14,7 @@ asserted, including the ones that must leave things alone.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -152,3 +153,100 @@ def test_a_valid_foreign_stamp_is_logged_as_a_short_prefix_only(tmp_path: Path) 
 
     assert "stamp aaaaaaaaaaaa," in result.stderr
     assert "a" * 13 not in result.stderr
+
+
+# --- Issue# 1626 - tap: a wheel copied in from /tmp keeps the old container's label -------------
+
+_BUILD_TMP = re.compile(r"^tap_build_tmp\(\) \{.*?^\}$", re.DOTALL | re.MULTILINE)
+
+
+def _build_tmp(tmp: Path, cache: Path) -> subprocess.CompletedProcess[str]:
+    match = _BUILD_TMP.search(ENTRYPOINT.read_text(encoding="utf-8"))
+    assert match, "tap_build_tmp() not found in docker/entrypoint.sh"
+    fn = tmp / "build_tmp.sh"
+    fn.write_text(match.group(0) + "\n", encoding="utf-8")
+    return subprocess.run(
+        ["bash", "-c", 'source "$1"; tap_build_tmp "$2"', "_", str(fn), str(cache)],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def test_the_build_temp_directory_is_inside_the_cache_volume(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+
+    result = _build_tmp(tmp_path, cache)
+
+    assert result.returncode == 0
+    made = Path(result.stdout.strip())
+    assert made.is_dir()
+    assert made.parent == cache
+    # The point of the directory: a build backend's os.replace into the cache is a rename.
+    assert made.stat().st_dev == cache.stat().st_dev
+
+
+def test_the_build_temp_directory_is_emptied_of_an_earlier_start(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    leftover = cache / ".tap-build-tmp" / "tmpabc.whl"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("half a wheel", encoding="utf-8")
+
+    result = _build_tmp(tmp_path, cache)
+
+    assert result.returncode == 0
+    assert not leftover.exists()
+    assert (cache / ".tap-build-tmp").is_dir()
+
+
+def test_a_cache_that_cannot_hold_the_directory_fails(tmp_path: Path) -> None:
+    not_a_directory = tmp_path / "cache"
+    not_a_directory.write_text("", encoding="utf-8")
+
+    result = _build_tmp(tmp_path, not_a_directory)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+
+
+def test_every_boot_install_builds_in_the_cache_volume() -> None:
+    """Each uv call that can build a wheel at boot runs with the build temp directory."""
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    installs = [
+        line for line in text.splitlines()
+        if not line.lstrip().startswith("#")
+        and re.search(r"\buv sync --all-packages 2>|\buv pip install --python|\buv run python -m tap\.preboot --profile \"\$BOOT_PROFILE_ID\"\)", line)
+    ]
+    assert len(installs) == 3, installs
+    for line in installs:
+        assert 'TMPDIR="${_tap_build_tmp:-${TMPDIR:-/tmp}}" uv ' in line, line
+    # Made after the seed step, which needs an empty cache to copy into.
+    assert text.index("cp -r /opt/uv-cache-seed/.") < text.index('_tap_build_tmp="$(tap_build_tmp')
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes through a read-only directory")
+def test_a_clear_that_leaves_a_file_says_what_was_left_and_who_is_asking(tmp_path: Path) -> None:
+    manifest = _setup(tmp_path, stamp="a" * 64)
+    held = tmp_path / "cache" / "sdists" / "editable"
+    held.mkdir(parents=True)
+    (held / "plugin-0.0.1.whl").write_text("wheel", encoding="utf-8")
+    held.chmod(0o555)
+    try:
+        match = _FUNCTION.search(ENTRYPOINT.read_text(encoding="utf-8"))
+        assert match
+        fn = tmp_path / "fn.sh"
+        fn.write_text('emit_abort() { echo "TAP-ABORT: $1: $2" >&2; }\n' + match.group(0) + "\n", encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; tap_clear_if_other_image "$2" "$3" "$4"', "_",
+             str(fn), str(manifest), str(tmp_path / "cache"), str(tmp_path / "venv")],
+            capture_output=True, text=True, check=False,
+        )
+    finally:
+        held.chmod(0o755)
+
+    assert result.returncode != 0
+    assert "TAP-ABORT: cache-clear:" in result.stderr
+    listing = result.stderr.split("left behind", 1)[1]
+    assert f"this process is uid={os.geteuid()} " in result.stderr
+    # Mode, owner and label of what was left: the read-only directory, and the file it held.
+    assert re.search(rf"^    40555 {os.geteuid()} \d+ \S+ .*/sdists/editable$", listing, re.MULTILINE)
+    assert re.search(rf"^    100\d\d\d {os.geteuid()} \d+ \S+ .*/plugin-0\.0\.1\.whl$", listing, re.MULTILINE)

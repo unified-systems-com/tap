@@ -117,11 +117,56 @@ tap_clear_if_other_image() {
       left="${left:+${left} and }venv (${venv})"
     fi
     if [[ -n "$left" ]]; then
+      # What was left, with its owner, mode and SELinux label, beside this process's own, so a
+      # report carries the cause (Issue# 1626 - tap). python3, because the image's ls has no -Z.
+      python3 - "$cache" "$venv" >&2 <<'TAP_LEFT_BEHIND' || true
+import os, sys
+
+def label(path):
+    try:
+        return os.getxattr(path, "security.selinux", follow_symlinks=False).rstrip(b"\0").decode()
+    except OSError:
+        return "-"
+
+try:
+    with open("/proc/self/attr/current") as handle:
+        own = handle.read().rstrip("\0\n") or "-"
+except OSError:
+    own = "-"
+print(f"==> cache-clear: this process is uid={os.geteuid()} gid={os.getegid()} label={own}; left behind (mode uid gid label path):")
+for top in sys.argv[1:]:
+    for parent, dirs, files in os.walk(top):
+        for name in sorted(dirs + files):
+            path = os.path.join(parent, name)
+            try:
+                st = os.lstat(path)
+                print(f"    {st.st_mode:o} {st.st_uid} {st.st_gid} {label(path)} {path}")
+            except OSError as exc:
+                print(f"    ? ? ? ? {path} ({exc.strerror})")
+TAP_LEFT_BEHIND
       emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
       return 1
     fi
   fi
   printf '%s\n' "$image_id"
+}
+
+# Build temp directory inside the uv cache volume (Issue# 1626 - tap). A build backend may write
+# its wheel in the temp directory and move it into the cache: hatchling does (mkstemp, then
+# os.replace). From /tmp that move crosses filesystems, so it becomes shutil.copy2, which copies
+# extended attributes, and the wheel lands in the volume carrying the SELinux label of this
+# container's own root filesystem. A later container may not delete it, and the clear above
+# aborts. With the temp directory on the cache's filesystem the move is a rename and the wheel
+# takes the volume's label like every other file there.
+#
+# tap_build_tmp <uv cache dir>
+#   Prints the directory, created, and emptied of an earlier start's leftovers.
+tap_build_tmp() {
+  local dir="$1/.tap-build-tmp"
+  mkdir -p "$dir" || return 1
+  find "$dir" -mindepth 1 -delete \
+    || echo "==> WARN: could not empty the build temp directory (${dir}); continuing with what is there." >&2
+  printf '%s\n' "$dir"
 }
 # ---------------------------------------------------------------------------
 # Product image (req-tap-bake-immutable-env) — the environment is the image's.
@@ -297,6 +342,11 @@ if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null)" ]]; then
     echo "==> No wheel-cache seed in image — uv will download/compile (slow path, uv.lock hash-verified)."
   fi
 fi
+# After the seed, which wants an empty cache. Used by every install below.
+if ! _tap_build_tmp="$(tap_build_tmp "${UV_CACHE_DIR}")"; then
+  emit_abort build-tmp "could not create a build temp directory inside the uv cache (${UV_CACHE_DIR}); a wheel built in /tmp would be copied in with this container's label (Issue# 1626 - tap)"
+  exit 1
+fi
 fi  # not a product image
 
 # --all-packages installs every workspace member and its deps into the venv,
@@ -319,7 +369,7 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
     # (Issue# 1543 - tap), since the bare uv error reads as a packaging fault and a one-lookup
     # network check passes.
     _tap_sync_err="$(mktemp)"
-    if uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
+    if TMPDIR="${_tap_build_tmp:-${TMPDIR:-/tmp}}" uv sync --all-packages 2>"${_tap_sync_err}"; then _tap_sync_rc=0; else _tap_sync_rc=$?; fi
     cat "${_tap_sync_err}" >&2
     if [[ "${_tap_sync_rc}" -ne 0 ]]; then
         if grep -qE 'dns error|failed to lookup address information' "${_tap_sync_err}"; then
@@ -369,7 +419,7 @@ if [ -n "${TAP_SECRET_SOURCE_DISTS:-}" ]; then
     # --python names the venv DIRECTORY outright — both uv-pip env discovery and
     # the interpreter-path form mistarget the seeded venv's symlinked python on
     # the CI runner (see tap/preboot.py _VENV_DIR).
-    uv pip install --python /app/.venv ${TAP_SECRET_SOURCE_DISTS} || { emit_abort preboot "secret-source provider install failed"; exit 1; }
+    TMPDIR="${_tap_build_tmp:-${TMPDIR:-/tmp}}" uv pip install --python /app/.venv ${TAP_SECRET_SOURCE_DISTS} || { emit_abort preboot "secret-source provider install failed"; exit 1; }
 fi
 
 # ---------------------------------------------------------------------------
@@ -396,7 +446,7 @@ fi
 BOOT_PROFILE_ID="${TAP_BOOT_PROFILE:-core_dev}"
 
 echo "==> Pre-boot: installing declared plugins + pre-migrate snapshot (profile: ${BOOT_PROFILE_ID})..."
-if ! TAP_PLUGINS="$(uv run python -m tap.preboot --profile "$BOOT_PROFILE_ID")"; then
+if ! TAP_PLUGINS="$(TMPDIR="${_tap_build_tmp:-${TMPDIR:-/tmp}}" uv run python -m tap.preboot --profile "$BOOT_PROFILE_ID")"; then
     # tap.preboot already emits its own `TAP-ABORT: preboot: …` on a PrebootError;
     # this covers the case where the process died without one (e.g. uv itself failed).
     emit_abort preboot "pre-boot stage failed; aborting standup before migrate (DB untouched)"
