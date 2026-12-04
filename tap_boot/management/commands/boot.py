@@ -1,6 +1,6 @@
 """`manage.py boot` — the canonical TAP standup (req-boot-app).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/52d2662bebfa (surface) — the one canonical standup
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/b4da198fd4b2 (surface) — the one canonical standup
     command; dev and customer deployments both enter here.
 
 One explicit command stands a fresh, migrated database up to a populated, usable
@@ -31,6 +31,7 @@ from django.core.management.base import BaseCommand, CommandError
 from tap.logging import abort
 from tap_auth.sync import AuthSyncError
 from tap_boot.orchestrator import (
+    COLLECTIONS_DEFER,
     COLLECTIONS_MODES,
     COLLECTIONS_ONLY,
     COLLECTIONS_RUN,
@@ -39,7 +40,7 @@ from tap_boot.orchestrator import (
     run_boot,
 )
 from tap_boot.profile import BootProfileError, load_profile
-from tap_boot.record import BootRecordUnwritable, first_half_record, maybe_boot_record
+from tap_boot.record import BootRecordUnwritable, clear_first_half, first_half_record, maybe_boot_record
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,16 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         profile_id = (options["profile"] or os.environ.get("TAP_BOOT_PROFILE") or "").strip()
 
+        # A real first-half attempt forgets the previous first half before anything else can fail,
+        # so no failure below leaves an earlier success eligible for --collections only (Q78a).
+        # A resolve-only --check is not an attempt and touches nothing.
+        if options["collections"] == COLLECTIONS_DEFER and not options["check"]:
+            try:
+                clear_first_half()
+            except BootRecordUnwritable as exc:
+                abort(logger, "boot", str(exc))
+                raise CommandError(str(exc)) from exc
+
         profile = None
         if profile_id:
             try:
@@ -89,7 +100,9 @@ class Command(BaseCommand):
                 # Even a run that dies at profile load leaves its record
                 # (req-boot-obs-record-1) — the evidence must exist when things broke.
                 try:
-                    maybe_boot_record(profile_id, collections=options["collections"]).finish_aborted(
+                    # A --check is resolve-only: its record never names a first half.
+                    mode = None if options["check"] else options["collections"]
+                    maybe_boot_record(profile_id, collections=mode).finish_aborted(
                         "boot", f"profile load failed: {exc}"
                     )
                 except BootRecordUnwritable as record_exc:

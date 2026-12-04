@@ -39,7 +39,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BootRecord", "BootRecordUnwritable", "NullBootRecord", "first_half_record", "maybe_boot_record"]
+__all__ = [
+    "BootRecord",
+    "BootRecordUnwritable",
+    "NullBootRecord",
+    "clear_first_half",
+    "first_half_record",
+    "maybe_boot_record",
+]
 
 RECORD_VERSION = 1
 LATEST_BASENAME = "latest.boot-record.json"
@@ -173,7 +180,9 @@ class BootRecord(NullBootRecord):
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
             payload = json.dumps(self._data, indent=2, default=str)
-            for target in (self.path, self._latest):
+            # The per-run file last: `--collections only` reads it, so it shows an outcome only
+            # once every write of that outcome has succeeded.
+            for target in (self._latest, self.path):
                 fd, tmp_name = tempfile.mkstemp(dir=self._dir, suffix=".tmp")
                 try:
                     with os.fdopen(fd, "w") as fh:
@@ -196,6 +205,20 @@ class BootRecord(NullBootRecord):
 _RUN_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
+def clear_first_half() -> None:
+    """Forget this launch's first half: a defer attempt starts here, so whatever happens next, an
+    earlier success can no longer satisfy `--collections only` (Q78a). A failure stops the boot."""
+    from tap import serving
+
+    marker = Path(serving.QUEUE_FIRST_HALF_FILE)
+    if not marker.parent.is_dir():
+        return
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as exc:
+        raise BootRecordUnwritable(f"cannot clear this launch's first half in {marker}: {exc}") from exc
+
+
 def mark_first_half(run_id: str) -> None:
     """Name ``run_id`` as this launch's first half, before its record exists (Q78a).
 
@@ -206,6 +229,7 @@ def mark_first_half(run_id: str) -> None:
     marker = Path(serving.QUEUE_FIRST_HALF_FILE)
     if not marker.parent.is_dir():
         return
+    clear_first_half()  # a failed write below must not leave the previous first half named
     try:
         fd, tmp = tempfile.mkstemp(dir=marker.parent, prefix=".first-half.", suffix=".tmp")
         with os.fdopen(fd, "w") as fh:

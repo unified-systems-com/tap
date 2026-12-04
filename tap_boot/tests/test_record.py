@@ -218,3 +218,59 @@ def test_outside_a_staged_container_the_launch_is_null(tmp_path, monkeypatch):
     monkeypatch.setattr("tap.serving.QUEUE_LAUNCH_FILE", str(tmp_path / "absent"))
     record = BootRecord("test", base_dir=tmp_path)
     assert _validate(record)["launch_id"] is None
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_failed_marker_update_leaves_no_first_half_named(staged, tmp_path, monkeypatch):
+    from tap_boot.record import BootRecordUnwritable, first_half_record, maybe_boot_record
+
+    maybe_boot_record("test", collections="defer").finish_ok()
+
+    def no_tempfile(*args, **kwargs):
+        raise OSError("tmpfs full")
+
+    monkeypatch.setattr("tap_boot.record.tempfile.mkstemp", no_tempfile)
+    with pytest.raises(BootRecordUnwritable):
+        maybe_boot_record("test", collections="defer")
+    assert first_half_record() is None, "the earlier success must not stay named"
+
+
+def test_the_run_file_is_written_last(tmp_path, monkeypatch):
+    """`--collections only` reads the per-run file, so it must not show an outcome whose writes failed."""
+    import os
+
+    record = BootRecord("test", base_dir=tmp_path, collections="defer", required=True)
+    order: list[str] = []
+    real_replace = os.replace
+
+    def spy(src: str, dst: str) -> None:
+        order.append(Path(dst).name)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    record.finish_ok()
+    assert order == ["latest.boot-record.json", record.path.name]
+
+
+@pytest.mark.spec("req-tap-aws-runtime-8")
+def test_a_defer_attempt_forgets_the_first_half_even_when_it_fails_before_any_record(staged, monkeypatch):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    marker = staged / "first-half"
+    marker.write_text("0190a8a2-0000-7000-8000-000000000001")
+    monkeypatch.delenv("TAP_BOOT_PROFILE", raising=False)
+    with pytest.raises(CommandError, match="A boot profile is required"):
+        call_command("boot", "--collections", "defer")
+    assert not marker.exists()
+
+
+def test_a_resolve_only_check_never_touches_the_first_half(staged, monkeypatch):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    marker = staged / "first-half"
+    marker.write_text("0190a8a2-0000-7000-8000-000000000001")
+    with pytest.raises(CommandError):
+        call_command("boot", "--profile", "no-such-profile", "--collections", "defer", "--check")
+    assert marker.read_text() == "0190a8a2-0000-7000-8000-000000000001"
