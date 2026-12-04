@@ -366,3 +366,31 @@ def test_the_seed_treats_a_cache_holding_only_set_aside_entries_as_empty() -> No
     text = ENTRYPOINT.read_text(encoding="utf-8")
     assert """if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null | grep -vxF '.tap-left-behind')" ]]; then""" in text
     assert text.count('ls -A "${UV_CACHE_DIR}"') == 1
+
+
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-6")
+def test_the_seed_is_copied_and_stamped_only_after_it_verifies() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    verify = text.index("if python3 /usr/local/lib/tap/seed_manifest.py verify /opt/uv-cache-seed /opt/uv-cache-seed.manifest.json; then")
+    refuse = text.index('emit_abort seed-verify "', verify)
+    no_manifest = text.index("elif [[ -d /opt/uv-cache-seed ]]; then", refuse)
+    end = text.index("fi  # not a product image", no_manifest)
+    copy = 'cp -r /opt/uv-cache-seed/. "${UV_CACHE_DIR}/"'
+    stamp = """printf '%s\\n' "${_tap_image_id}" > "${_tap_image_stamp}\""""
+    # One copy and one stamp in the whole script, both in the branch where verification passed.
+    assert text.count(copy) == 1 and verify < text.index(copy) < text.index(stamp) < refuse
+    assert text.count(stamp) == 1
+    # A seed that fails verification stops the start.
+    assert re.search(r"emit_abort seed-verify [^\n]*\n\s*exit 1\n", text[refuse:no_manifest])
+    # A seed with no manifest is reported and not copied.
+    assert "cp " not in text[no_manifest:end]
+
+
+@pytest.mark.spec("req-dev-multisession-volumes-one-image-7")
+def test_one_service_mounts_the_uv_cache() -> None:
+    mounts = []
+    for compose in sorted(REPO_ROOT.glob("docker-compose*.yml")):
+        for line in compose.read_text(encoding="utf-8").splitlines():
+            if re.match(r"\s*-\s*uv_cache:", line):
+                mounts.append((compose.name, line.strip()))
+    assert mounts == [("docker-compose.yml", "- uv_cache:/home/nonroot/.cache/uv")]
