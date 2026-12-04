@@ -171,7 +171,9 @@ A checkpoint is a place where a run's code asks whether it should go on. There a
 - **Every context call that mutates.** Submitting a batch, recording a send, storing a file, announcing an effect. Each already locks the run's row and refuses a run that is no longer `running` (`req-tap-cares-run-helper`, `req-tap-cares-v0-emitter`, `req-tap-cares-action-context`). Each now also reads the request under that lock.
 - **`ctx.check_cancel()`.** A call with no other effect, for loops that go a long time between mutations: once per page fetched, per item evaluated, per model turn. It costs one read of the run's row.
 
-When a checkpoint finds a request, it writes `cancel_acknowledged_at` if it is empty, sets `ctx.cancel_event` (`req-tap-cares-cancel-threads`) and raises `RunCancelled`. Core's task body catches it and closes the run.
+When a checkpoint finds a request, it marks the run's context acknowledged, sets `ctx.cancel_event` (`req-tap-cares-cancel-threads`), writes `cancel_acknowledged_at` if it is empty and raises `RunCancelled`. Core's task body catches it and closes the run.
+
+**The acknowledgement does not depend on that write surviving.** A checkpoint can run inside a transaction the component opened, and `RunCancelled` rolls that transaction back, the acknowledgement's write with it. So the fact is held in core's own context object first, which no rollback touches. The close reads it from there, decides the ending from it (`req-tap-cares-cancel-outcome`), and writes `cancel_acknowledged_at` in the close's own write if the earlier one was lost.
 
 **One family of exceptions.** `RunEnded` derives from `BaseException`, so a component's `except Exception` does not swallow it. It has two subclasses: `RunCancelled`, raised at a checkpoint that finds a cancel request, and `RunClosed`, raised by a context call on a run that was closed from outside (a passed deadline, a dead owner). A component that needs to release something on the way out catches `RunEnded` once and re-raises it.
 
@@ -187,6 +189,7 @@ When a checkpoint finds a request, it writes `cancel_acknowledged_at` if it is e
 | req-tap-cares-cancel-checkpoints-2 | Explicit Check | Proposed | `ctx.check_cancel()` returns with no request on the run and raises `RunCancelled` with one; it writes nothing but the acknowledgement. | |
 | req-tap-cares-cancel-checkpoints-3 | Not Swallowed By `except Exception` | Proposed | A component that wraps its loop in `except Exception` still ends `cancelled` when a checkpoint raises. | |
 | req-tap-cares-cancel-checkpoints-4 | Acknowledged Once | Proposed | `cancel_acknowledged_at` is written by the first checkpoint that sees the request and not changed by later ones. | |
+| req-tap-cares-cancel-checkpoints-5 | Acknowledgement Survives A Rollback | Proposed | A checkpoint that raises inside a transaction the component opened, whose rollback discards the acknowledgement's write, still leaves the run closed `cancelled` with `cancel_acknowledged_at` set, including when the component swallows `RunCancelled` and returns. | |
 
 ## A Component's Own Threads
 ----
@@ -337,7 +340,7 @@ Status: `Proposed`
 
 When a worker process is told to stop, its task threads are not signalled, and the queue releases their jobs for another worker to pick up (`req-tap-cares-run-graceful-close`). A run is left `running` until the mop-up finds its worker dead.
 
-With checkpoints, a stopping worker can tell its runs. The worker process sets a process-local flag when it begins to stop. Every checkpoint reads that flag, with no database read, and on finding it set writes a cancel request for its own run with `cancel_reason = worker_shutdown` and core's program actor as requester, then raises `RunCancelled` as for any request. The run closes itself `cancelled` on the way out, and the released task finds a terminal job at its claim (`req-tap-cares-cancel-queued`).
+With checkpoints, a stopping worker can tell its runs. The worker process sets a process-local flag when it begins to stop. Every checkpoint reads that flag, with no database read. On finding it set, it writes a cancel request for its own run with `cancel_reason = worker_shutdown` and core's program actor as requester, but only if the run carries no request already: an operator's earlier request is kept exactly as it was written (`req-tap-cares-cancel-request`), and the checkpoint acknowledges that one. Either way it then raises `RunCancelled` as for any request. The run closes itself `cancelled` on the way out, and the released task finds a terminal job at its claim (`req-tap-cares-cancel-queued`).
 
 A run that does not reach a checkpoint before the process exits is closed by the mop-up as today. Core adds no shutdown grace period.
 
@@ -347,7 +350,7 @@ This delivers the cooperative stop signal the run convention listed as deferred 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-cancel-shutdown-1 | Stopping Worker Cancels Its Runs | Proposed | After a worker begins to stop, the next checkpoint of each run in it raises `RunCancelled`, and the run closes `cancelled` with `cancel_reason = worker_shutdown`. | Depends on reading the queue worker's stop state from a task thread; to be confirmed against the queue library at build. |
+| req-tap-cares-cancel-shutdown-1 | Stopping Worker Cancels Its Runs | Proposed | After a worker begins to stop, the next checkpoint of each run in it raises `RunCancelled` and the run closes `cancelled`: with `cancel_reason = worker_shutdown` when it carried no request, and with its existing request unchanged, requester and reason included, when it did. | Depends on reading the queue worker's stop state from a task thread; to be confirmed against the queue library at build. |
 | req-tap-cares-cancel-shutdown-2 | Released Task Does Not Rerun | Proposed | A task the queue releases during shutdown and delivers to another worker exits at the claim when its job is terminal or requested. | |
 | req-tap-cares-cancel-shutdown-3 | No Grace Period | Proposed | No TAP setting makes a stopping worker wait for its runs. | `req-tap-cares-run-graceful-close-2` stands. |
 
@@ -377,11 +380,22 @@ Terminate ends a run by ending the worker process that executes it.
 
 **Only where the process exists for exactly that run.** A run can be terminated when its worker process executes that one run and then exits, taking no other task in its lifetime. A process that merely runs one task at a time is not enough: between the check and the signal it could finish this run and start another, and the signal would end the wrong one. In a worker with a thread pool, killing the process fails every other run in it, so `terminate_run` refuses there and names the other runs. Restarting such a worker by hand remains the operator's last resort, with the collateral it has today (`req-tap-cares-run-graceful-close`).
 
-**Compare, then kill.** At the start claim the task records which worker process holds the run. `terminate_run`, under the run's row lock, checks that the run is still `running`, that a cancel was requested first, that the recorded process still claims this run's task, and that the process is one that exits after this run. Only then does it signal the process, with a signal the process cannot handle, because a graceful stop would release the task to be run again. The signal is sent from the host that runs the worker.
+**Two transactions, and the signal inside the second.**
 
-**The request is written before the signal.** In the same locked transaction as the checks, and before it signals anything, `terminate_run` writes a terminate request on the run: `terminate_requested_at`, `terminate_requested_by` (the terminating principal, who need not be the one who cancelled) and `terminate_target`, the identity of the process it is about to signal. After the signal call returns it writes `terminate_outcome`: `signalled` when the operating system accepted the signal, `signal_failed` with the error when it did not. That record is what lets anything afterwards tell a termination from a crash.
+1. *Record the intent.* Under the run's row lock, `terminate_run` checks that the run is still `running`, that a cancel was requested first, that the process recorded at the start claim still claims this run's task, and that the process is one that exits after this run. It writes the terminate request: `terminate_requested_at`, `terminate_requested_by` (the terminating principal, who need not be the one who cancelled), `terminate_target` (the identity of that process) and `terminate_outcome = pending`. It commits. The intent is now durable whatever happens to the caller.
+2. *Signal and record the outcome.* It takes the run's row lock again, repeats the checks, and while holding the lock sends the process a signal it cannot handle, because a graceful stop would release the task to be run again. It writes `terminate_outcome`: `signalled` when the operating system accepted the signal, `signal_failed` with the error when it did not, or `not_signalled` when the repeated checks no longer held. It commits. The signal is sent from the host that runs the worker.
 
-**What follows.** The database rolls back the run's open transaction. The queue's supervisor marks the task failed and starts a replacement worker. The mop-up, finding the run's process gone, reads the run's row: if it carries a terminate request whose `terminate_target` is that process and whose `terminate_outcome` is `signalled`, it closes the run `cancelled` with `closed_by = terminate` and a core-written report. In every other case (no terminate request, one naming another process, one whose outcome is `signal_failed`, or one with no outcome because `terminate_run` died before recording it) the run is closed `abandoned` as today, with the requests left on the record. Core claims a termination only where it knows the signal was delivered to the process that died; it does not claim to know the signal was the cause. A terminate request whose process is still alive leaves the run `running` and is shown as "terminate requested, not confirmed". If the run recorded an effect, its clean-up hook is dispatched through the outbox as after an abandonment.
+The mop-up needs the same row lock to close the run, so it cannot observe the process's death between the signal and the outcome: it waits for the second transaction and then reads a settled outcome.
+
+**What follows.** The database rolls back the run's open transaction. The queue's supervisor marks the task failed and starts a replacement worker. The mop-up, finding the run's process gone, reads the run's row:
+
+| Terminate request on the run | The mop-up closes the run |
+| --- | --- |
+| target is the dead process, outcome `signalled` | `cancelled`, `closed_by = terminate`, core-written report |
+| target is the dead process, outcome `pending` (the caller died during the second transaction, so whether the signal was sent is unknown) | `abandoned`, with a core diagnostic `TERMINATE_OUTCOME_UNRECORDED` and the request left on the record |
+| outcome `signal_failed` or `not_signalled`, or a target that is another process, or no request | `abandoned`, as today, with any requests left on the record |
+
+Core claims a termination only where it knows the signal was delivered to the process that died; it does not claim to know the signal was the cause. A terminate request whose process is still alive leaves the run `running` and is shown as "terminate requested, not confirmed". If the run recorded an effect, its clean-up hook is dispatched through the outbox as after an abandonment.
 
 **What terminate does not do.** It runs none of the run's own clean-up, it does not stop work the run started elsewhere (a vendor job, a model call, a child process), and it does not revert committed batches.
 
@@ -395,8 +409,8 @@ Terminate ends a run by ending the worker process that executes it.
 | req-tap-cares-cancel-terminate-2 | Cancel First | Proposed | `terminate_run` on a run with no cancel request is refused. | |
 | req-tap-cares-cancel-terminate-3 | Compare And Kill | Proposed | When the recorded process no longer claims the run's task, `terminate_run` signals nothing and reports why; when it does, exactly that process is signalled and no other run ends. A test finishes the run after the terminate request commits and before the signal: the process has exited or is exiting and no other run is affected. | Holds because an eligible process takes no second task. |
 | req-tap-cares-cancel-terminate-4 | Closed As Cancelled By Terminate | Proposed | A run whose process is gone and whose terminate request names that process closes `cancelled` with `closed_by = terminate` and its open transaction rolled back; the terminating principal is the one on the terminate request. | |
-| req-tap-cares-cancel-terminate-5 | Request Written Before The Signal | Proposed | `terminate_run` commits `terminate_requested_at`, `terminate_requested_by` and `terminate_target` before it signals; a run whose process dies with a cancel request and no terminate request is closed `abandoned`, not `cancelled`. | |
-| req-tap-cares-cancel-terminate-6 | Failed Signal Is Not A Termination | Proposed | When the signal call fails, `terminate_outcome` is `signal_failed`, the run stays `running`, and if its process later dies the run is closed `abandoned`, not `cancelled`. | |
+| req-tap-cares-cancel-terminate-5 | Intent Committed, Then Signal Under The Lock | Proposed | `terminate_run` commits the request with `terminate_outcome = pending` in one transaction, then signals and writes the outcome in a second that holds the run's row lock; a mop-up pass started after the signal and before the outcome is written waits on the lock and then closes the run from the settled outcome. | |
+| req-tap-cares-cancel-terminate-6 | Only A Delivered Signal Is A Termination | Proposed | With outcome `signal_failed` or `not_signalled` the run stays `running`, and if its process later dies it is closed `abandoned`; with outcome still `pending` when the process is found dead it is closed `abandoned` with `TERMINATE_OUTCOME_UNRECORDED`; a run whose process dies with a cancel request and no terminate request is closed `abandoned`. | |
 
 ## Capabilities
 ----
@@ -443,9 +457,10 @@ Status: `Proposed`
 
 | Spec | Amendment |
 | --- | --- |
-| `spec-tap-cares-run.md` | Five states; the request fields and the two new `closed_by` values on `RunMixin`; the failure kind `cancelled` renamed `interrupted`; the clean-up hook also follows a cancel and waits for the run's task to stop; "a cooperative stop signal" leaves the deferred list |
+| `spec-tap-cares-run.md` | A pointer to the fifth state as new `-lifecycle-5`, with the built four-state criterion left as it is until the cancel build; the two new `closed_by` values named; a pointer on `failure_kind` to its coming rename (`cancelled` to `interrupted`); the clean-up hook also follows a cancel and waits for the run's execution to end; "a cooperative stop signal" leaves the deferred list. The request fields join the mixin's table with the build |
 | `spec-tap-cares-action.md` | `ctx.check_cancel()` and `ctx.cancel_event` join the context; the start claim also refuses a run with a cancel request; `ctx.previous_run()` is evaluated as of the revision the run pinned at its start, never from the configuration's live history |
 | `spec-tap-cares-scheduler.md` | The overlap count treats a `cancelled` run as terminal and a run with a request on it as live |
+| `spec-tap-cares-run-configuration.md` | A correction unrelated to cancelling, carried here because it was found while this change was open: `req-tap-cares-runconfig-action` said a plugin bundle may seed a configuration of a configurable action. `req-tap-cares-runconfig-seed-guard-2` already refuses that for every configurable component, so the sentence was wrong when it merged. It now says only a boot profile may, and `-action-4` says the guard refuses it. No behaviour changes |
 
 The collector spec already says core ends import workers when "the run is cancelled" (`req-tap-cares-collector-parallel`); this spec is what defines that. Its thread rules gain the `ctx.cancel_event` exception in a change of their own. The emitter's `record_send` and the collector's context calls become checkpoints under `req-tap-cares-cancel-checkpoints` here; their own sections, and the run list in `spec-tap-cares-administrivia.md`, are amended with the build, when the behaviour exists.
 

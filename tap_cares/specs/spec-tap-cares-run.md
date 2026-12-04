@@ -58,7 +58,7 @@ A plugin declares each of its run node types as an ordinary `BaseModel` (via `ad
 | `finished_at` | datetime, nullable | Written by the close, whoever makes it |
 | `owner_job_id` | UUID, indexed | The entity id of the tap_cares job executing this run: a `CollectionJob`, an `EmissionJob` or an `ActionJob`. A plain id like core's batch pointers, not a foreign key and not an edge |
 | `closed_by` | short text, nullable | `run` when the run's own code closed it, `mop_up` when the reaper did; `cancel` and `terminate` are added by `spec-tap-cares-run-cancel.md` |
-| `failure_kind` | short text, nullable | An open list. Core uses `error`, `invalid_output`, `abandoned`, `cancelled` and `deadline_exceeded`; a plugin may add its own values and documents them in its spec |
+| `failure_kind` | short text, nullable | An open list. Core uses `error`, `invalid_output`, `abandoned`, `cancelled` and `deadline_exceeded` (`cancelled` here means an interpreter interrupt and is renamed `interrupted` when `req-tap-cares-cancel-vocabulary-2` in `spec-tap-cares-run-cancel.md` is built); a plugin may add its own values and documents them in its spec |
 | `failure` | text, nullable | What went wrong, passed through the secrets redaction (`req-tap-cares-secrets-redaction`) before it is stored. No length cap |
 | `results_written` | integer | Nodes this run created and stamped with its `run_id`, counted by the helper |
 | `cleanup_status` | short text, nullable | `pending`, `enqueued`, `succeeded`, `failed` or `refused` once an abort clean-up is involved (`req-tap-cares-run-abort-cleanup`); empty otherwise |
