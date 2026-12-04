@@ -224,7 +224,9 @@ jobs:
   release-cve-sarif:
     name: cve report ${{ matrix.image }}
     needs: [candidate, release-cve-scan]
-    if: always()
+    # always(): the reports upload even after a failed scan. But only when the candidate job
+    # produced its image list: without it the matrix below cannot be built (PR 1637 review).
+    if: always() && needs.candidate.outputs.images != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

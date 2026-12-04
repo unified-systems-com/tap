@@ -180,6 +180,10 @@ daemon off;
 # container runs as an unprivileged user (Dockerfile USER), so there is nothing to drop.
 worker_processes auto;
 pid ${CONF_DIR}/nginx.pid;
+# Accepted residual (PR 1637 review): nginx's own error lines for an upstream failure carry the
+# request line, query string included, so a backend outage can put a query parameter (e.g. an
+# OIDC code, single-use and short-lived) into the container log even though the access log omits
+# it. Raising the level would drop the upstream errors the operator needs; the log stays on the box.
 error_log stderr notice;
 
 events {
