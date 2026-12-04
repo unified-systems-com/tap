@@ -19,9 +19,19 @@
 # Runtime contract (fixed by the deployment that runs it, tap-deploy-aws): TLS on 8443 (the host
 # publishes 443:8443), the TLS directory a volume at /var/lib/tap-nginx/tls, a fresh P-384 key and
 # self-issued certificate minted there at EVERY start (req-tap-aws-tls-8), and the ALB health path
-# /.tap-nginx/alive answered by nginx itself (req-tap-aws-tls-9). docker/nginx/entrypoint.sh renders
-# the configuration from required environment variables at start and refuses to start on any
-# missing or malformed one, or on any TLS mode other than `tls-self-issued`.
+# /.tap-nginx/alive answered by nginx itself on any Host (req-tap-aws-tls-9). docker/nginx/entrypoint.sh
+# renders the configuration from required environment variables at start (its header lists them)
+# and refuses to start on any missing or malformed one, on any TLS mode other than
+# `tls-self-issued`, or on timeouts out of order. Hardening ruled in aws-box Q87/Q89a/Q89b
+# (2026-12-04): gunicorn is reached by a pinned address (no resolver); only the declared hostname is
+# served and any other Host is closed with 444; the client address comes from X-Forwarded-For only
+# when the ALB's subnets send it, and every forwarded header gunicorn reads is set, never passed
+# through; the commercial PQC/ECDSA/AES-GCM TLS profile; minimal error and maintenance pages; a
+# method allowlist; JSON access logs without query strings.
+#
+# The whole container runs as uid/gid 101 (`USER` in the final stage): no process in it is root.
+# The deployment must make the TLS directory writable by 101 and may run the container read-only
+# with a tmpfs at /run/tap-nginx.
 #
 # No secret enters this image: the only key it ever holds is the one the entrypoint mints at start,
 # into the volume.
@@ -89,8 +99,7 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # nginx.
 #
 # No bash, no tzdata, no gosu: the entrypoint is POSIX sh (busybox, in the base), nginx logs in UTC,
-# and nginx drops its own worker privileges (`user` directive) — the master must stay root to read
-# the root-only key.
+# and nothing needs a privilege change: the container starts as its unprivileged user.
 #
 # Exact revision pins, read from the Wolfi APKINDEX (apk.cgr.dev/chainguard, x86_64 and aarch64),
 # 2026-12-04. Pinning also changes the `apk add` line, so a later bump busts the registry build
@@ -108,22 +117,22 @@ RUN for i in 1 2 3; do \
       sleep $((i*10)); \
     done
 
-# The worker user. nginx is configured with --user=nginx, and Wolfi's package creates no account.
-# The master runs as root (it reads the root-only key and binds the listeners), and every worker,
-# the processes that parse client input, runs as this user (`user nginx nginx;` in the rendered
-# configuration).
+# The one user everything runs as, uid/gid 101 written out so the deployment can give it the TLS
+# directory by number (Wolfi's package creates no account). The listeners are unprivileged ports, so
+# nginx needs no root at all.
 #
-# Writable paths: /run/tap-nginx (the rendered nginx.conf and the pid file, written by the root
-# entrypoint and master) and nginx's temp paths under /var/lib/nginx/tmp, where WORKERS spool
-# buffered request and response bodies (proxy_request_buffering / proxy_buffering on). The TLS
-# directory is created root-owned and 0700, matching what the deployment mounts over it.
-RUN addgroup -S nginx \
- && adduser -S -D -H -h /var/lib/nginx -s /sbin/nologin -G nginx nginx \
+# Writable paths, both owned by 101 and 0700: /run/tap-nginx (the rendered nginx.conf, the pid file
+# and every nginx temp path under tmp/, where buffered request and response bodies spool; a tmpfs
+# when the container is read-only) and the TLS directory, matching what the deployment mounts over it.
+RUN addgroup -S -g 101 nginx \
+ && adduser -S -D -H -u 101 -h /run/tap-nginx -s /sbin/nologin -G nginx nginx \
  && mkdir -p /run/tap-nginx /var/lib/tap-nginx/tls \
-      /var/lib/nginx/tmp/client_body /var/lib/nginx/tmp/proxy \
- && chown -R nginx:nginx /var/lib/nginx/tmp \
- && chmod 0700 /var/lib/nginx/tmp/client_body /var/lib/nginx/tmp/proxy \
- && chmod 0700 /var/lib/tap-nginx/tls
+ && chown 101:101 /run/tap-nginx /var/lib/tap-nginx/tls \
+ && chmod 0700 /run/tap-nginx /var/lib/tap-nginx/tls
+
+# Minimal error and maintenance pages, served by nginx from an internal location: no server name,
+# no version.
+COPY docker/nginx/errors/ /usr/share/tap-nginx/errors/
 
 COPY docker/nginx/entrypoint.sh /usr/local/bin/tap-nginx-entrypoint
 VOLUME /var/lib/tap-nginx/tls
@@ -221,3 +230,5 @@ LABEL org.tap.fips="true"
 # ONE templated FROM (see the fips-0-legacy/fips-0-system aliases above for why).
 # ============================================================================
 FROM fips-${TAP_FIPS}-${TAP_FIPS_ACTIVATION} AS final
+# Set here, last, because the FIPS stages above run fipsinstall and the activation as root.
+USER 101:101

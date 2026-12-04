@@ -99,14 +99,19 @@ jobs:
       commit: ${{ steps.resolve.outputs.commit }}
       sha_tag: ${{ steps.resolve.outputs.sha_tag }}
       version: ${{ steps.resolve.outputs.version }}
+      images: ${{ steps.resolve.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Which images this release carries is read from the candidate's own tree, the same rule
+      # publish-images' `plan` applies: tap-web and tap-db always; tap-nginx (the TLS edge,
+      # req-tap-aws-tls-edge) only when the tree contains docker/nginx/Dockerfile. A candidate from
+      # before the edge existed has no tap-nginx manifest and never will (its backfill builds none),
+      # so waiting for one could only time out (PR# 1637 - tap review). Every image that IS
+      # required is waited for, scanned and attestation-gated exactly as before.
       - name: Resolve the tagged commit and wait for its sha manifests
         id: resolve
-        env:
-          IMAGES: tap-web tap-db tap-nginx
         run: |
           set -euo pipefail
           # Deref annotated tags explicitly — github.sha is the tag object for
@@ -114,6 +119,12 @@ jobs:
           commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
           short="${commit:0:7}"
           version="${GITHUB_REF_NAME#v}"
+          IMAGES="tap-web tap-db"
+          if git cat-file -e "${commit}:docker/nginx/Dockerfile" 2>/dev/null; then
+            IMAGES="${IMAGES} tap-nginx"
+          else
+            echo "::notice::${GITHUB_REF_NAME} (${commit}) predates docker/nginx/Dockerfile; it releases without tap-nginx"
+          fi
           for image in ${IMAGES}; do
             ref="${REGISTRY}/${OWNER}/${image}"
             echo "Waiting for ${ref}:sha-${short}"
@@ -130,6 +141,7 @@ jobs:
             echo "commit=${commit}"
             echo "sha_tag=sha-${short}"
             echo "version=${version}"
+            printf 'images=["%s"]\n' "$(printf '%s' "${IMAGES}" | sed 's/ /","/g')"
           } >> "$GITHUB_OUTPUT"
 
   # THE CVE GATE (req-cicd-base-image-lifecycle-2, tap#526). Read-only by construction: the
@@ -154,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db, tap-nginx]
+        image: ${{ fromJSON(needs.candidate.outputs.images) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -211,7 +223,7 @@ jobs:
   # First-party steps only; this is the one job holding security-events: write.
   release-cve-sarif:
     name: cve report ${{ matrix.image }}
-    needs: release-cve-scan
+    needs: [candidate, release-cve-scan]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -220,7 +232,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db, tap-nginx]
+        image: ${{ fromJSON(needs.candidate.outputs.images) }}
     steps:
       - name: Receive the report
         id: report
@@ -253,7 +265,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [tap-web, tap-db, tap-nginx]
+        image: ${{ fromJSON(needs.candidate.outputs.images) }}
     steps:
       # Read-only clone for the tag→commit deref; the job's only write path is
       # the registry, so the git token has no business persisting on disk.
