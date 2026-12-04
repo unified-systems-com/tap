@@ -336,25 +336,28 @@ def _is_guarded_read(sql: str) -> bool:
     return _guarded_regex().search(sql) is not None
 
 
-def _statement_text(sql: Any, connection: Any) -> str:
-    """The statement as the one text that is both inspected and executed.
+def _statement_text(sql: Any, connection: Any, cursor: Any = None) -> str:
+    """A non-string statement as the text a check inspects, and that then executes.
 
-    Django hands a wrapper whatever the caller passed. A ``str`` is used as is; ``bytes`` are
-    decoded with the driver connection's encoding; a ``psycopg.sql.Composable`` is rendered
-    against the driver connection, once. The wrapper then executes this same text, so what was
-    checked is what runs. Anything else, or a render that fails, raises ``TypeError``: a
-    statement the guards cannot read is refused, never passed through unchecked.
+    Called only when a check needs the text (always on ``search_readonly``; elsewhere only for a
+    caller without ``grid.read``). ``bytes`` are decoded with the driver connection's encoding;
+    a ``psycopg.sql.Composable`` is rendered once against the driver cursor when there is one
+    (so cursor-scoped adapters apply, as in psycopg's own execute), else the connection. The
+    wrapper executes this same text. Anything else, or a render that fails, raises
+    ``TypeError``: a statement a check cannot read is refused, never passed through unchecked.
     """
     if isinstance(sql, str):
         return sql
     raw = getattr(connection, "connection", None)
+    raw_cursor = getattr(cursor, "cursor", None)
     if isinstance(sql, (bytes, bytearray, memoryview)):
         encoding = getattr(getattr(raw, "info", None), "encoding", None) or "utf-8"
         return bytes(sql).decode(encoding)
     as_string = getattr(sql, "as_string", None)
-    if as_string is not None and raw is not None:
+    target = raw_cursor if raw_cursor is not None else raw
+    if as_string is not None and target is not None:
         try:
-            return str(as_string(raw))
+            return str(as_string(target))
         except Exception as exc:
             raise TypeError(f"read guard cannot render a {type(sql).__name__} statement for inspection") from exc
     raise TypeError(f"read guard cannot inspect a statement of type {type(sql).__name__}")
@@ -379,16 +382,25 @@ def _read_sql_wrapper(
     (:func:`enforce_search_history_read`).
     """
     connection = context.get("connection") if isinstance(context, dict) else None
-    text = _statement_text(sql, connection)
+    statement = sql  # what executes: the caller's own object unless it had to be inspected
+
+    def inspected() -> str:
+        # Rendered only when a check needs the text, and then that text is what executes, so
+        # the check and the driver see the same statement. A plain string is never rewritten.
+        nonlocal statement
+        if not isinstance(statement, str):
+            statement = _statement_text(sql, connection, context.get("cursor") if isinstance(context, dict) else None)
+        return str(statement)
+
     if getattr(connection, "alias", None) == SEARCH_READONLY:
-        enforce_search_history_read(text)
+        enforce_search_history_read(inspected())
     if not _read_guard_bypass.get():
         from tap_grid.caller_context import get_caller_context
 
         ctx = get_caller_context()
-        if ctx is not None and not _actor_may_read(ctx) and _is_guarded_read(text):
+        if ctx is not None and not _actor_may_read(ctx) and _is_guarded_read(inspected()):
             enforce_managed_read("orm sql read")
-    return execute(text, params, many, context)
+    return execute(statement, params, many, context)
 
 
 def install_read_sql_guard(connection: Any, **_kwargs: Any) -> None:

@@ -449,6 +449,21 @@ class TestSearchConnection:
             read_guard._read_sql_wrapper(execute, object(), None, False, context)
         assert len(executed) == 1
 
+    def test_a_statement_nothing_inspects_is_passed_through_untouched(self, as_actor: Any) -> None:
+        """On the default connection, for a caller holding grid.read, the caller's own object runs."""
+        from psycopg import sql
+
+        executed: list[Any] = []
+
+        def execute(statement: Any, *_: Any) -> None:
+            executed.append(statement)
+
+        as_actor("pt-reader", caps.READ_CAPABILITY)
+        composed = sql.SQL("SELECT {}").format(sql.Literal(1))
+        read_guard._read_sql_wrapper(execute, composed, None, False, {"connection": connections["default"]})
+        read_guard._read_sql_wrapper(execute, b"SELECT 1", None, False, {"connection": connections["default"]})
+        assert executed[0] is composed and executed[1] == b"SELECT 1"
+
     @pytest.mark.spec("req-grid-history-read-capability.sec-4")
     def test_other_connections_keep_grid_read_alone(self, as_actor: Any) -> None:
         as_actor("dc-reader", caps.READ_CAPABILITY)
