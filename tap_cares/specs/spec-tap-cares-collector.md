@@ -1052,7 +1052,7 @@ Status: `In Development`
 
 Built so far (Issue# 1588 - tap): the call in inline mode, its outcomes, rejection and lazy input (rules 1, 2, 5, 6 and 10), and the two declarations it needs (rule 11). With more than one declared worker the call refuses to run until worker processes are built (rules 7 to 9), and admission does not count workers yet (rule 20).
 
-**Any component that imports, not only a collector.** The call is on the run context every kind of component is given (`RunContext.submit_grift_batches`), so a collector and an action make the same call and a kind that imports no GRIFT is refused it. Where the rules below say "collector" for the actor and scopes a worker enters, read the run's own: the context supplies them. The requirement stays in this spec because the collector is its first consumer. Emitters keep their own threads (Q144c). Ruled by George, make-it-fast, 2026-12-05.
+**Any component that imports, not only a collector.** The call is on the run context every kind of component is given (`RunContext.submit_grift_batches`). A context supplies three things to it: the declared workers, the import of one document as its own kind (its actor, scopes and batch stamp), and the recording of a rejection. The collection context supplies them today. The action context will supply its own when it is built, so an action's batches carry the action's identity and never a collector's; until then an action that calls it is refused, as is any kind that imports no GRIFT. Where the rules below say "collector" for the actor and scopes a worker enters, read the run's own: the context supplies them. The requirement stays in this spec because the collector is its first consumer. Emitters keep their own threads (Q144c). Ruled by George, make-it-fast, 2026-12-05.
 
 A run has two kinds of work that can go in parallel. It **fetches** from a vendor, and it **imports** what it fetched into the grid. They need different tools, and they have different owners.
 
@@ -1078,7 +1078,7 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
 # results:  one GriftBatchOutcome per document core took from the iterable, in input order
 ```
 
-`on_rejection` has no default. The result is a sequence of `GriftBatchOutcome` (`index`, `disposition`, `batch_entity_id`, `result`, `errors`) that also says whether the call stopped early and why (`stopped_early`, `stop_reason`), and offers the two-part gate of rule 3 as `all_landed`. A document that is not exactly one batch is refused before anything of it is imported (`ParallelImportRefused`, carrying the outcomes of the documents already imported): core never splits a document.
+`on_rejection` has no default. The result is a sequence of `GriftBatchOutcome` (`index`, `disposition`, `batch_entity_id`, `result`, `errors`) that also says whether the call stopped early and why (`stopped_early`, `stop_reason`), and offers the two-part gate of rule 3 as `all_landed`. A document that is not exactly one batch, or whose batch names no entity id, is refused before anything of it is imported (`ParallelImportRefused`, carrying the outcomes of the documents already imported): core never splits a document. That is a malformed call, not a rejected import. It ends the call under either `on_rejection`, the malformed document gets no outcome, and no later document is taken (PR# 1694 - tap, Codex).
 
 1. **One call is one phase.**
    - Every document in a call is independent of every other: no document's refs or key endpoints depend on another document in the same call.

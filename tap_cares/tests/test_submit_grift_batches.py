@@ -232,6 +232,21 @@ def test_a_document_that_is_not_one_batch_is_refused_whole_and_says_what_already
     assert [o.disposition for o in outcomes] == ["committed"] and outcomes.stopped_early
 
 
+@pytest.mark.spec("req-tap-cares-collector-parallel-1")
+def test_a_batch_with_no_entity_id_ends_the_call_even_under_return() -> None:
+    """A malformed document is not a rejected import: it gets no outcome and nothing after it is taken."""
+    first, after = _doc(_panel("before-nameless")), _doc(_panel("after-nameless"))
+    nameless = _doc(_panel("nameless"))
+    del nameless["batches"][0]["batch_entity"]["entity_id"]
+    with pytest.raises(ParallelImportRefused, match="names no batch entity id") as raised:
+        _context().submit_grift_batches([first, nameless, after], on_rejection="return")
+    assert _in_grid(first) and not _in_grid(after)
+    assert not Entity.objects.filter(entity_type="panel", name="nameless").exists()
+    outcomes = raised.value.outcomes
+    assert isinstance(outcomes, parallel_import.GriftBatchOutcomes)
+    assert [o.disposition for o in outcomes] == ["committed"] and outcomes.stopped_early
+
+
 def test_a_context_that_imports_no_grift_refuses_the_call() -> None:
     with pytest.raises(ParallelImportRefused, match="imports no GRIFT"):
         RunContext().submit_grift_batches([], on_rejection="abort")

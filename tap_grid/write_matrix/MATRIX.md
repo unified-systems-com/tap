@@ -149,9 +149,11 @@ Everything goes through `tap_grid.services.write_batch`, `tap_grid.grift.grift_i
 
 ## Area B: parallel import (`ctx.submit_grift_batches`)
 
-Not built. Each row is the spec's statement of one situation, written as data (`call` and `outcome`
-in `tap_cares/write_matrix/parallel_import.matrix.toml`). Each is reported as an expected failure
-while `submit_grift_batches` is not defined in `tap_cares`, and fails as a stale tag the day it is.
+Built in stages. Each row is the spec's statement of one situation, written as data (`call` and
+`outcome` in `tap_cares/write_matrix/parallel_import.matrix.toml`). A row marked `built` is run for
+real by `tap_cares/tests/test_write_matrix_parallel_import.py`. A row marked `pending` is an expected
+failure while any definition it waits on is absent from `tap_cares`: the ones its requirement adds
+first, and the later ones its `needs` names. It fails as a stale tag the day all of them exist.
 
 | Id | Area | Situation | How likely, and why | What must hold | Status | Serves |
 | --- | --- | --- | --- | --- | --- | --- |

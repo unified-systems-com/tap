@@ -154,6 +154,15 @@ def test_scenario(scenario: Scenario) -> None:
     )
 
 
+def test_a_built_scenario_belongs_to_a_family_that_has_a_runner() -> None:
+    """A row marked built and run nowhere would read as coverage. Only these families have a runner."""
+    runners = {"parallel_import": "test_write_matrix_parallel_import.py"}
+    for scenario in CORPUS:
+        if scenario.pending is None:
+            assert scenario.family in runners, f"{scenario.id} is marked built and no runner runs {scenario.family}"
+            assert (CARES / "tests" / runners[scenario.family]).exists()
+
+
 def test_a_pending_scenario_waits_on_something_that_does_not_exist_yet() -> None:
     """A requirement built in stages: each pending scenario must still name a definition to come."""
     for scenario in SCENARIOS:

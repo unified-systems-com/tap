@@ -40,7 +40,7 @@ ON_REJECTION = ("return", "abort")
 #: Why a call stopped before the end of its iterable (rule 2). Empty when it did not.
 STOP_REJECTION = "rejection"
 STOP_WORKER_DEATH = "worker_death"
-STOP_DEADLINE = "deadline"
+STOP_DEADLINE = "deadline_exceeded"
 STOP_CANCELLED = "cancelled"
 
 
@@ -110,7 +110,9 @@ def single_batch_id(document: Any, index: int) -> tuple[Any, str]:
     """The document as a mapping, and the entity id of its one batch.
 
     One document is one batch is one transaction (rules 1 and 6): core never splits a document,
-    so one that carries no batch, or several, is refused before anything of it is imported.
+    so one that carries no batch, or several, or a batch with no entity id, is refused before
+    anything of it is imported. That is a malformed call, not a rejected import: it ends the call
+    under either ``on_rejection``, and the refusal carries the outcomes of the documents before it.
     """
     parsed = document
     if isinstance(document, (str, bytes)):
