@@ -572,14 +572,19 @@ class RunConfigurationForm(forms.Form):
 
 
 def _declaration_of(registry_key: str) -> Declaration:
-    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
-    for registry in (collector_registry, emitter_registry):
-        cls = registry.get_optional(registry_key)
-        if cls is not None:
-            return check_declaration(cls)
-    raise LookupError(f"no collector or emitter is registered as {registry_key!r} in this process")
+    held = [
+        cls
+        for cls in (r.get_optional(registry_key) for r in (collector_registry, emitter_registry, action_registry))
+        if cls is not None
+    ]
+    if len(held) > 1:
+        raise LookupError(f"{registry_key!r} is registered as more than one kind; its form cannot be chosen")
+    if held:
+        return check_declaration(held[0])
+    raise LookupError(f"no collector, emitter or action is registered as {registry_key!r} in this process")
 
 
 def form_class_for(
