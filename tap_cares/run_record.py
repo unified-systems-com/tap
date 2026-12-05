@@ -309,6 +309,29 @@ def live_emission_jobs() -> Any:
     return running | EmissionJob.objects.filter(entity_id__in=held)
 
 
+def live_action_jobs() -> Any:
+    """Action jobs that occupy capacity (req-tap-cares-runconfig-concurrency-6, req-tap-cares-action-deadline).
+
+    The emission's predicate, for an action: a job occupies while it is `running`, and also after
+    the mop-up closed it for its deadline while its task is still claimed by a live process. Core
+    cannot stop that thread, so the slot is held until the task has finished. A self-test takes no
+    slot (-concurrency-13). Admission and the scheduler's overlap count both read this.
+    """
+    from tap_cares.models import ActionJob
+    from tap_cares.runs import ClosedBy, RunStatus
+
+    work = ActionJob.objects.exclude(run_mode=SELF_TEST_ONLY)
+    running = work.filter(status=RunStatus.RUNNING.value)  # type: ignore[misc]  # django-stubs: BaseModel manager
+    held = [
+        job.entity_id
+        for job in work.filter(  # type: ignore[misc]  # django-stubs: BaseModel manager
+            status=RunStatus.ABANDONED.value, closed_by=ClosedBy.MOP_UP.value, failure_kind="deadline_exceeded"
+        )
+        if task_still_executing(job)
+    ]
+    return running | ActionJob.objects.filter(entity_id__in=held)
+
+
 def task_still_executing(job: Any) -> bool:
     """Whether `job`'s task is still claimed by a live, heartbeating steady_queue process.
 
@@ -386,10 +409,19 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
             f"checked: {component.problem if component else 'no component'}"
         )
     live: Any
-    if component is not None and component.entity_type == "emitter":
-        live = live_emission_jobs()
-    else:
+    # Each kind is matched explicitly: nothing falls through to the collector's count.
+    kind = component.entity_type if component is not None else ""
+    if kind == "collector":
         live = occupying_collection_jobs()
+    elif kind == "emitter":
+        live = live_emission_jobs()
+    elif kind == "action":
+        live = live_action_jobs()
+    else:
+        raise RunConfigurationSelectionError(
+            f"run configuration {fresh.entity_id} configures a {kind or 'thing of no kind'}, which is not a "
+            "collector, an emitter or an action; its occupancy cannot be counted"
+        )
     within = list(
         live.filter(run_configuration_id=fresh.entity_id).order_by("enqueued_at").values_list("entity_id", flat=True)
     )
@@ -414,37 +446,62 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
 
 RUN_CONFIGURATION_KEY = "run_configuration"
 COLLECTOR_KEY = "collector"
-RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY)
+ACTION_KEY = "action"
+RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY, ACTION_KEY)
 
 
 class ReservedBatchKeyError(ValueError):
-    """A collector's own document set a key that is core's statement about the run."""
+    """A component's own document set a key that is core's statement about the run."""
 
 
 def batch_stamp(config: Any, cls: type, registry_key: str) -> dict[str, Any]:
-    """The two reserved keys every batch a run writes carries: which configuration revision, which code."""
-    identity = code_identity(cls, registry_key) if registry_key else {}
-    return {
-        RUN_CONFIGURATION_KEY: {
-            "entity_id": str(config.run_configuration_entity_id),
-            "history_id": config.run_configuration_history_id,
-            "version": config.run_configuration_version,
-        },
-        COLLECTOR_KEY: {
-            "entity_id": str(config.collector_entity_id),
-            "registry_key": registry_key,
-            "collector_version": identity.get("collector_version"),
-            "plugin_slug": identity.get("plugin_slug", ""),
-            "plugin_release": identity.get("plugin_release", ""),
-        },
+    """The two reserved keys every batch a run writes carries: which configuration revision, which code.
+
+    A collector's batches carry `metadata.collector`, and an action's `metadata.action` in the same
+    shape (req-tap-cares-action-context-1, req-tap-cares-runconfig-action-2). The kind is read from
+    the config the run was given, never guessed: a config of neither kind is refused. An emitter
+    imports no batch through a context, so it has no stamp.
+    """
+    run_configuration = {
+        "entity_id": str(config.run_configuration_entity_id),
+        "history_id": config.run_configuration_history_id,
+        "version": config.run_configuration_version,
     }
+    if hasattr(config, "collector_entity_id"):
+        identity = code_identity(cls, registry_key) if registry_key else {}
+        return {
+            RUN_CONFIGURATION_KEY: run_configuration,
+            COLLECTOR_KEY: {
+                "entity_id": str(config.collector_entity_id),
+                "registry_key": registry_key,
+                "collector_version": identity.get("collector_version"),
+                "plugin_slug": identity.get("plugin_slug", ""),
+                "plugin_release": identity.get("plugin_release", ""),
+            },
+        }
+    if hasattr(config, "action_entity_id"):
+        identity = code_identity(cls, registry_key, version_attr="ACTION_VERSION") if registry_key else {}
+        return {
+            RUN_CONFIGURATION_KEY: run_configuration,
+            ACTION_KEY: {
+                "entity_id": str(config.action_entity_id),
+                "registry_key": registry_key,
+                "action_version": identity.get("action_version"),
+                "plugin_slug": identity.get("plugin_slug", ""),
+                "plugin_release": identity.get("plugin_release", ""),
+            },
+        }
+    raise TypeError(
+        f"{type(config).__name__} is neither a collector's nor an action's config; its batches have no stamp"
+    )
 
 
 def stamp_document(document: Any, stamp: dict[str, Any]) -> Any:
     """A copy of a collector's GRIFT document with `stamp` on every batch's metadata.
 
-    A document that already sets either reserved key on a batch is refused (collector-version-7,
-    runconfig-traceability-2): the key is core's statement, not the author's. Every other
+    A document that already sets a reserved key on a batch is refused (collector-version-7,
+    runconfig-traceability-2, req-tap-cares-action-context-1): the key is core's statement, not
+    the author's, whichever component kind the key names. Every other
     metadata key survives. A document that is not a parsed mapping is returned unchanged, for
     the importer to reject as it would.
     """
@@ -471,7 +528,8 @@ def stamp_document(document: Any, stamp: dict[str, Any]) -> Any:
         if taken:
             raise ReservedBatchKeyError(
                 f"batches[{i}].batch_node.metadata sets {', '.join(taken)}, which core writes for every run "
-                "(req-tap-cares-collector-version-7, req-tap-cares-runconfig-traceability-2)"
+                "(req-tap-cares-collector-version-7, req-tap-cares-runconfig-traceability-2, "
+                "req-tap-cares-action-context-1)"
             )
         node["metadata"] = {**metadata, **stamp}
     return stamped
@@ -707,6 +765,61 @@ def previous_series_job(collector_entity_id: Any, job_entity_id: Any) -> Any:
         if pinned.values_list("secret_ref", flat=True).first() == secret_ref:
             return candidate
     return None
+
+
+def previous_action_job(job_entity_id: Any) -> Any:
+    """The previous complete run of an action run's series, or None (req-tap-cares-action-series).
+
+    The series is the run's configuration, between two changes of `secret_ref`, read from the
+    configuration's history as of the revision this run pinned and never from the live row:
+
+    - it starts at the earliest revision of the unbroken stretch, ending at the pinned revision,
+      that names the pinned revision's `secret_ref`. A run recorded at an earlier revision is never
+      returned, even when a later revision names the same envelope again (-series-3);
+    - it ends before the first later revision that names another `secret_ref`, so a run still in
+      flight when the configuration is pointed elsewhere keeps its own series (-series-4).
+
+    Returned is the most recently finished `ActionJob` of that configuration pinned inside the
+    series with `status = complete` and `conclusion = complete`, other than this run. A
+    `self_test_only` run is never one (-series-2). A run that has pinned no revision has no series.
+    """
+    from tap_cares.models import ActionJob, RunConfiguration
+    from tap_cares.runs import RunConclusion, RunStatus
+
+    this = (
+        ActionJob.objects.filter(entity_id=job_entity_id)
+        .values_list("run_configuration_id", "run_configuration_history_id")  # type: ignore[misc]  # django-stubs
+        .first()
+    )
+    if this is None or this[0] is None or this[1] is None:
+        return None
+    config_id, pinned = this
+    revisions = list(
+        RunConfiguration.history.model.objects.filter(entity_id=config_id)
+        .order_by("history_id")
+        .values_list("history_id", "secret_ref")
+    )
+    refs = dict(revisions)
+    if pinned not in refs:
+        return None  # the pinned revision cannot be found: nothing can show which series this is
+    secret_ref = refs[pinned]
+    start = pinned
+    for history_id, ref in reversed([row for row in revisions if row[0] <= pinned]):
+        if ref != secret_ref:
+            break
+        start = history_id
+    end = next((history_id for history_id, ref in revisions if history_id > pinned and ref != secret_ref), None)
+    candidates: Any = ActionJob.objects.filter(
+        run_configuration_id=config_id,
+        status=RunStatus.COMPLETE.value,
+        conclusion=RunConclusion.COMPLETE.value,  # a good run (req-tap-cares-run-conclusion)
+        run_configuration_history_id__gte=start,
+    ).exclude(entity_id=job_entity_id)
+    # `Any`: django-stubs resolves a chained call against the BaseModel spine, not ActionJob's columns.
+    candidates = candidates.exclude(run_mode=SELF_TEST_ONLY)
+    if end is not None:
+        candidates = candidates.filter(run_configuration_history_id__lt=end)
+    return candidates.order_by("-finished_at", "-entity_id").first()
 
 
 class AccountMismatchError(RuntimeError):
