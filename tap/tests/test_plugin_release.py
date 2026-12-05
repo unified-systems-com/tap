@@ -138,6 +138,17 @@ def test_release_script_writes_the_bare_number_not_the_argument() -> None:
     assert '"$MANIFEST" "$VERSION"' not in script
 
 
+@pytest.mark.spec("req-dev-workspace-release-8")
+def test_release_script_publishes_the_tag_as_the_latest_github_release() -> None:
+    """Structural: after pushing the tag, the script publishes a GitHub Release for that same tag, marked
+    latest, and only for a tag already on the remote (--verify-tag). The plugin nightly resolves "the
+    released plugin" from Release objects, so a tag without one leaves the nightly on a stale release."""
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "release-plugin.sh").read_text(encoding="utf-8")
+    push = script.index('dry git -C "$REPO_DIR" push origin "$TAG"')
+    release = script.index('dry ghp release create "$TAG" --verify-tag --latest')
+    assert push < release
+
+
 # --------------------------------------------------------------------------- bump_profiles
 
 
