@@ -40,6 +40,7 @@ class TestBuiltinKeySingleSource:
         assert actors.BOOTLOADER == sync.ACTOR_BOOTLOADER
         assert actors.SCHEDULER == sync.ACTOR_SCHEDULER
         assert actors.COLLECTOR == sync.ACTOR_COLLECTOR
+        assert actors.RECEIVER == sync.ACTOR_RECEIVER
 
     def test_every_protected_group_key_is_a_role_key(self):
         # The JSON leg: each group's builtin key doubles as its role key in
@@ -54,6 +55,7 @@ class TestBuiltinKeySingleSource:
             sync.GROUP_BOOTLOADER,
             sync.GROUP_SCHEDULER,
             sync.GROUP_COLLECTOR,
+            sync.GROUP_RECEIVER,
         ):
             assert key in ROLES, f"group key {key!r} has no matching role in tap_auth.roles.json"
 
@@ -63,6 +65,7 @@ class TestBuiltinKeySingleSource:
         assert sync.ACTOR_BOOTLOADER == sync.GROUP_BOOTLOADER
         assert sync.ACTOR_SCHEDULER == sync.GROUP_SCHEDULER
         assert sync.ACTOR_COLLECTOR == sync.GROUP_COLLECTOR
+        assert sync.ACTOR_RECEIVER == sync.GROUP_RECEIVER
 
 
 @pytest.mark.django_db
@@ -121,6 +124,7 @@ class TestSyncGroupsAndActors:
             "tap_cares.collector",
             "tap_cares.emitter",
             "tap_cares.action",
+            "tap_cares.receiver",
         }
         assert Group.objects.get(name="tap_admin").permissions.count() == len(ALL_CAPABILITY_NAMES)
         # tap_viewer is the human-only read role: grid.read and grid.read_history, and files.read
@@ -179,9 +183,9 @@ class TestSyncGroupsAndActors:
         sync.sync_auth()
         sync.sync_auth()
         assert User.objects.filter(tap_builtin_key="tap_bootloader").count() == 1
-        # 7 protected groups: tap_admin, tap_viewer (human-membership) + the five
-        # program-actor groups (bootloader, scheduler, collector, emitter, action).
-        assert ProtectedGroup.objects.count() == 7
+        # 8 protected groups: tap_admin, tap_viewer (human-membership) + the six
+        # program-actor groups (bootloader, scheduler, collector, emitter, action, receiver).
+        assert ProtectedGroup.objects.count() == 8
 
     def test_actor_membership_is_authoritative(self):
         """Re-sync removes a stray privileged group from a built-in actor and

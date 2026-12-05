@@ -46,12 +46,14 @@ GROUP_SCHEDULER = "tap_cares.scheduler"
 GROUP_COLLECTOR = "tap_cares.collector"
 GROUP_EMITTER = "tap_cares.emitter"
 GROUP_ACTION = "tap_cares.action"
+GROUP_RECEIVER = "tap_cares.receiver"
 
 ACTOR_BOOTLOADER = "tap_bootloader"
 ACTOR_SCHEDULER = "tap_cares.scheduler"
 ACTOR_COLLECTOR = "tap_cares.collector"
 ACTOR_EMITTER = "tap_cares.emitter"
 ACTOR_ACTION = "tap_cares.action"
+ACTOR_RECEIVER = "tap_cares.receiver"
 ACTOR_TEST = "tap_test"
 
 # Built-in program-actor descriptions, flowed (hard-synced) to User.description so
@@ -84,6 +86,12 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
         "and stored files are attributed to it, regardless of which actor triggered the run "
         "(req-tap-cares-action-capabilities)."
     ),
+    ACTOR_RECEIVER: (
+        "The shared receiver execution actor: after a receiver's authenticator succeeds, the gate "
+        "binds it and every receiver's grid reads, batches and reception records run as it, checked "
+        "once at the top of each batch (req-tap-cares-receiver-actor). Interim and deliberately "
+        "global; per-receiver actors are deferred."
+    ),
     ACTOR_TEST: (
         "Test-only program actor (TAP_TEST_MODE): a tap_admin member used as the authorized actor "
         "for the test suite."
@@ -104,6 +112,7 @@ _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
         GROUP_COLLECTOR,
         GROUP_EMITTER,
         GROUP_ACTION,
+        GROUP_RECEIVER,
     )
 }
 
@@ -318,6 +327,7 @@ def sync_builtin_actors() -> None:
         _ensure_program_actor(ACTOR_COLLECTOR, GROUP_COLLECTOR)
         _ensure_program_actor(ACTOR_EMITTER, GROUP_EMITTER)
         _ensure_program_actor(ACTOR_ACTION, GROUP_ACTION)
+        _ensure_program_actor(ACTOR_RECEIVER, GROUP_RECEIVER)
 
         if getattr(settings, "TAP_TEST_MODE", False):
             # tap_test is a program actor in tap_admin (broad fixture).

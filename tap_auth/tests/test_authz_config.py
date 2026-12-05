@@ -62,6 +62,7 @@ def test_expected_roles_present():
         "tap_cares.collector",
         "tap_cares.action",
         "tap_cares.emitter",
+        "tap_cares.receiver",
         "tap_cares.scheduler",
     }
 
@@ -141,6 +142,15 @@ def test_cares_bundles_are_least_privilege():
     # schedule or start an emitter (req-tap-cares-v0-emitter). It reads history it sends
     # (req-grid-history-read-capability.sec-2).
     assert set(roles.role_capabilities("tap_cares.emitter")) == {"grid.read", "grid.read_history", "grid.write"}
+    # The shared receiver actor holds grid read from the start, writes and imports its batches,
+    # and records its own receptions; nothing else (owner direction 2026-12-05,
+    # req-tap-cares-receiver-actor).
+    assert set(roles.role_capabilities("tap_cares.receiver")) == {
+        "grid.read",
+        "grid.write",
+        "grid.import_grift",
+        "cares.record_receptions",
+    }
 
 
 @pytest.mark.spec("req-tap-cares-action-capabilities-3")

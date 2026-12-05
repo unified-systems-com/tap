@@ -143,6 +143,11 @@
       "risk": "high"
     },
     {
+      "name": "cares.record_receptions",
+      "description": "Write a receiver's own reception records: its ReceptionJob lifecycle and its Receiver node's health (req-tap-cares-receiver-actor, req-tap-cares-receiver-record). Held by the shared tap_cares.receiver program actor beside grid.read, grid.write and grid.import_grift; the batch that writes those records checks it once at its top, as every batch checks its capability. Interim and deliberately global, like the collector's grant; narrowing it to one receiver's own rows is Backlog (owner direction 2026-12-05).",
+      "risk": "medium"
+    },
+    {
       "name": "cares.arm_emitters",
       "description": "Arm or disarm one run configuration of an emitter (req-tap-cares-runconfig-emitter-arming): the operator's approval that this emitter code, this configuration revision and this secret ref may send data off the box. Audited on its own batch naming who armed what. Human-assignable; no program actor holds it.",
       "risk": "high"

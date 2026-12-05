@@ -100,6 +100,18 @@
       "assignable_to": [
         "program"
       ]
+    },
+    "tap_cares.receiver": {
+      "description": "The single shared bundle for ALL receivers in v0 (per-receiver actors are deferred). After a receiver's authenticator succeeds, the receiver gate binds this actor through acting_as and the receiver's handler reads the grid, writes or imports its GRIFT batches, and records its own ReceptionJob lifecycle and health (cares.record_receptions). Permissions are checked once at the top of each batch (write_batch / grift_import), exactly as for collectors, never per operation. Program-only. Holds grid.read from the start so a receiver can resolve what it receives against the grid (owner direction 2026-12-05). Interim and deliberately global: replace this grant with per-receiver actors, a ceiling from each receiver's declared ROLE and a bookkeeping path limited to its own rows once receivers work (req-tap-cares-receiver-lockdown, owner direction 2026-12-05: get the receiver working first, then lock down the security).",
+      "capabilities": [
+        "grid.read",
+        "grid.write",
+        "grid.import_grift",
+        "cares.record_receptions"
+      ],
+      "assignable_to": [
+        "program"
+      ]
     }
   }
 }

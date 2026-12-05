@@ -45,6 +45,7 @@ SCHEDULER = _sync.ACTOR_SCHEDULER
 COLLECTOR = _sync.ACTOR_COLLECTOR
 EMITTER = _sync.ACTOR_EMITTER
 ACTION = _sync.ACTOR_ACTION
+RECEIVER = _sync.ACTOR_RECEIVER
 
 
 def get_builtin_actor(builtin_key: str) -> AbstractUser:
