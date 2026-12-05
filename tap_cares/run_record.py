@@ -42,8 +42,15 @@ class RunConfigurationRefusedAtStart(RuntimeError):
 
 
 def registry_key_of(component: Any) -> str:
-    """A collector's or an emitter's `scope:key`."""
-    return str(getattr(component, "collector_registry", None) or getattr(component, "emitter_registry", ""))
+    """A collector's, an emitter's or an action's `scope:key`.
+
+    Each kind is read from its own registry field; a thing that carries none of the three is not a
+    component, and is refused rather than read as one (req-tap-cares-runconfig-action).
+    """
+    for registry_field in ("collector_registry", "emitter_registry", "action_registry"):
+        if hasattr(component, registry_field):
+            return str(getattr(component, registry_field) or "")
+    raise TypeError(f"{type(component).__name__} is not a collector, an emitter or an action: it has no registry key")
 
 
 def configurations_of(collector: Any) -> list[RunConfiguration]:

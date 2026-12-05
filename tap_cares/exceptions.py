@@ -19,6 +19,12 @@ class EmitterNotFoundError(TapCaresError):
     pass
 
 
+class ActionNotFoundError(TapCaresError):
+    """Raised when an Action's registry key cannot be resolved in action_registry."""
+
+    pass
+
+
 class InvalidCollectorRegistryKeyError(TapCaresError):
     """Raised when a scope or key fails the collector_registry format validator."""
 
