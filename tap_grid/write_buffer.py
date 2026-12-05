@@ -25,6 +25,9 @@ from django.db.models.signals import post_save, pre_save
 
 logger = logging.getLogger(__name__)
 
+# The values an observe stamp sets beside the ids it names: batch, write time, window start, end.
+STAMP_SET_PARAMETERS = 4
+
 # (entity ids, batch, write time, window start, window end) -> None
 StampWriter = Callable[[list[Any], Any, Any, Any, Any], None]
 
@@ -70,27 +73,35 @@ def _receiver_name(receiver: Any) -> str:
     return f"{module}.{name}" if module else str(name)
 
 
-def _is_accounted_for(receiver: Any) -> bool:
+def _is_accounted_for(receiver: Any, signal: Any, sender: Any) -> bool:
     """A receiver the pipeline accounts for itself, so it does not make a type's operations unbuffered.
 
-    Three, each named here and nowhere else:
+    Three, each named here and nowhere else, and each only where it is connected by design:
 
     - simple-history's own recorder, connected to every tracked model's `post_save`;
-    - `fill_history_row`, TAP's filler for the history row the recorder builds;
-    - `live_dimensions.invalidate_entity`, on the spine model. It reads nothing from the grid: it
-      drops an in-process cache, and only when the row is a Dimension's, a type that is never
-      buffered anyway (it overrides `validate`).
+    - `fill_history_row`, TAP's filler for the history row the recorder builds, on the two
+      historical-record signals only;
+    - `live_dimensions.invalidate_entity`, on the spine model only. It reads nothing from the
+      grid: it drops an in-process cache, and only when the row is a Dimension's, a type that is
+      never buffered anyway (it overrides `validate`).
 
-    Any other receiver, core's or a plugin's, counts.
+    Any other receiver counts, and so does one of these found anywhere else: `invalidate_entity`
+    connected for a typed model or for `BatchEvent` is not accounted for.
     """
     from simple_history.models import HistoricalRecords
+    from simple_history.signals import post_create_historical_record, pre_create_historical_record
 
     from tap_grid.live_dimensions import invalidate_entity
+    from tap_grid.models import Entity
     from tap_grid.spine_copies import fill_history_row
 
     if isinstance(getattr(receiver, "__self__", None), HistoricalRecords):
         return True
-    return receiver is invalidate_entity or receiver is fill_history_row
+    if receiver is invalidate_entity:
+        return sender is Entity
+    if receiver is fill_history_row:
+        return signal is pre_create_historical_record or signal is post_create_historical_record
+    return False
 
 
 def connected_receivers(signal: Any, sender: Any) -> list[str]:
@@ -99,7 +110,11 @@ def connected_receivers(signal: Any, sender: Any) -> list[str]:
     The receivers the pipeline accounts for itself are left out (`_is_accounted_for`).
     """
     sync, asynchronous = signal._live_receivers(sender)
-    return sorted(_receiver_name(receiver) for receiver in (*sync, *asynchronous) if not _is_accounted_for(receiver))
+    return sorted(
+        _receiver_name(receiver)
+        for receiver in (*sync, *asynchronous)
+        if not _is_accounted_for(receiver, signal, sender)
+    )
 
 
 def event_receiver() -> str | None:
@@ -161,10 +176,14 @@ def own_behaviour(model: type) -> str | None:
 class FlushFailed(Exception):
     """A pending write failed when written on its own; `index` is its operation's position."""
 
-    def __init__(self, index: int, verb: str, entity_id: Any, cause: BaseException) -> None:
+    def __init__(self, index: int, verb: str, kind: str, entity_id: Any, cause: BaseException) -> None:
         super().__init__(f"the batch's record of {verb} on {entity_id} could not be written; nothing applied")
         self.index = index
         self.verb = verb
+        # Which write failed: "event", "stamp" or "history". The unbuffered pipeline gives a
+        # failed event its own error code and any other failed write the general one, and the
+        # report of a buffered failure must carry the same code (rule 16).
+        self.kind = kind
         self.entity_id = entity_id
         self.cause = cause
 
@@ -271,8 +290,8 @@ class WriteBuffer:
                     with transaction.atomic():
                         _write_one(kind, payload, self._stamp_writer)
                 except Exception as row_failure:
-                    entity_id = payload.entity_id if kind == "event" else payload[0]
-                    raise FlushFailed(index, verb, entity_id, row_failure) from row_failure
+                    entity_id = payload[0] if kind == "stamp" else payload.entity_id
+                    raise FlushFailed(index, verb, kind, entity_id, row_failure) from row_failure
             logger.warning(
                 "[7c1e] a bulk flush of %d pending writes failed and each was then written singly: %r",
                 len(pending),
@@ -301,9 +320,11 @@ def _write_in_bulk(pending: list[tuple[int, str, str, Any]], stamp_writer: Stamp
         if kind == "stamp":
             entity_id, observed_by, when, start, end = payload
             groups.setdefault((observed_by, when, start, end), []).append(entity_id)
+    # The statement also binds the four values it sets, so a chunk of ids leaves room for them.
+    ids_per_statement = max(1, MAX_BIND_PARAMETERS - STAMP_SET_PARAMETERS)
     for (observed_by, when, start, end), entity_ids in groups.items():
-        for first in range(0, len(entity_ids), MAX_BIND_PARAMETERS):
-            stamp_writer(entity_ids[first : first + MAX_BIND_PARAMETERS], observed_by, when, start, end)
+        for first in range(0, len(entity_ids), ids_per_statement):
+            stamp_writer(entity_ids[first : first + ids_per_statement], observed_by, when, start, end)
 
 
 def _write_one(kind: str, payload: Any, stamp_writer: StampWriter) -> None:

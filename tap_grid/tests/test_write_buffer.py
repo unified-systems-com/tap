@@ -209,7 +209,7 @@ def test_the_stamps_are_written_in_chunks_under_the_bind_parameter_bound(monkeyp
 
     assert _run([_create(i, f"n{i}") for i in range(5)], batch=1).success
     # Wide enough for one insert of all five events, narrow enough to split five ids into three.
-    monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", 2)
+    monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", write_buffer.STAMP_SET_PARAMETERS + 2)
     monkeypatch.setattr(write_buffer, "_events_per_statement", lambda: 5)
     with CaptureQueriesContext(connection) as captured:
         result = _run([_observe(i, f"n{i}") for i in range(5)], batch=2)
@@ -234,7 +234,9 @@ def test_a_stamp_that_cannot_be_written_is_reported_on_its_own_operation(monkeyp
     result = _run([_observe(0, "n0"), _observe(1, "n1"), _observe(2, "n2")], batch=2)
     assert not result.success
     assert [r.success for r in result.results] == [True, False]
-    assert result.results[1].errors[0].code == "evidence_not_recorded"
+    # The code the unbuffered pipeline gives a stamp it cannot write, and its own message.
+    assert result.results[1].errors[0].code == "internal_error"
+    assert result.results[1].errors[0].message == "the spine refused the stamp"
     assert not Entity.objects.filter(last_observed_batch_id=_id(9002)).exists()
     assert not _events(2)
 
@@ -322,6 +324,41 @@ def test_a_receiver_on_the_spine_row_or_the_history_row_counts_as_the_types_own(
     assert write_buffer.own_behaviour(PgHub) is None
 
 
+def test_an_accounted_for_receiver_is_exempt_only_where_it_belongs() -> None:
+    from tap_grid.live_dimensions import invalidate_entity
+    from tap_grid.spine_copies import fill_history_row
+
+    assert write_buffer.own_behaviour(PgHub) is None
+    assert write_buffer.event_receiver() is None
+    for receiver, sender in ((invalidate_entity, PgHub), (fill_history_row, PgHub), (invalidate_entity, BatchEvent)):
+        post_save.connect(receiver, sender=sender, dispatch_uid="test.misplaced")
+        try:
+            if sender is BatchEvent:
+                assert write_buffer.event_receiver() is not None
+            else:
+                reason = write_buffer.own_behaviour(PgHub)
+                assert reason is not None and reason.startswith("receiver:"), receiver.__name__
+        finally:
+            post_save.disconnect(sender=sender, dispatch_uid="test.misplaced")
+    assert write_buffer.own_behaviour(PgHub) is None
+
+
+def test_a_stamp_chunk_leaves_room_for_the_values_the_statement_sets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tap_grid import set_lookup
+
+    assert _run([_create(i, f"n{i}") for i in range(5)], batch=1).success
+    bound = write_buffer.STAMP_SET_PARAMETERS + 2
+    monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", bound)
+    monkeypatch.setattr(write_buffer, "_events_per_statement", lambda: 5)
+    with CaptureQueriesContext(connection) as captured:
+        result = _run([_observe(i, f"n{i}", _window(9)) for i in range(5)], batch=2)
+    assert result.success, result.errors
+    stamps = _stamp_updates(captured)
+    # Two ids a statement, so three statements, and none binds more values than the bound.
+    assert len(stamps) == 3
+    assert all(sql.count("::uuid") + sql.count("::timestamptz") <= bound for sql in stamps), stamps
+
+
 def test_a_type_that_overrides_a_hook_is_never_buffered() -> None:
     assert write_buffer.own_behaviour(Dimension) == "hook:validate"
     assert write_buffer.own_behaviour(Edge) is None
@@ -400,7 +437,7 @@ def test_a_failure_of_the_bulk_statement_alone_writes_the_rows_singly_and_the_ba
         result = _run([_create(1, "a"), _create(2, "b"), _create(3, "c")])
     assert result.success, result.errors
     assert _events() == [("create", _id(1)), ("create", _id(2)), ("create", _id(3))]
-    assert [r for r in caplog.records if "[7c1e]" in r.getMessage() and "3 pending writes" in r.getMessage()]
+    assert [r for r in caplog.records if "[7c1e]" in r.getMessage() and "written singly" in r.getMessage()]
 
 
 def test_a_recovered_flush_does_not_rescue_an_operation_that_had_already_failed(
@@ -623,6 +660,24 @@ def _observations_in_two_windows(monkeypatch: pytest.MonkeyPatch) -> list[BatchW
     return [first, second]
 
 
+def _stamp_failure(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
+    """The stamp of the second observation cannot be written; a later operation would fail validation."""
+    import tap_grid.services as services
+
+    pipeline = services._impl
+    real = pipeline._write_observe_stamp
+
+    def failing(entity_ids: list[Any], *args: Any) -> None:
+        if uuid.UUID(_id(1)) in [uuid.UUID(str(e)) for e in entity_ids]:
+            raise RuntimeError("the spine refused the stamp")
+        real(entity_ids, *args)
+
+    first = _run([_create(i, f"n{i}") for i in range(3)], batch=1)
+    monkeypatch.setattr(pipeline, "_write_observe_stamp", failing)
+    bad = WriteOperation(verb="create_node", type_slug=NODE, payload={}, entity_id=_id(8))
+    return [first, _run([_observe(0, "n0"), _observe(1, "n1"), _observe(2, "n2"), bad], batch=2)]
+
+
 def _delete_between(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
     del monkeypatch
     first = _run([_create(1, "old"), _create(2, "kept")], batch=1)
@@ -692,6 +747,7 @@ SCENARIOS: dict[str, Scenario] = {
     "plain creates and an edge": _plain,
     "an unchanged observation, then a changed patch of the same object": _observed_then_changed,
     "unchanged observations in two windows, one object twice": _observations_in_two_windows,
+    "a stamp cannot be written, before a validation failure": _stamp_failure,
     "a delete between creates": _delete_between,
     "a validation failure in the middle": _validation_failure,
     "an event insert fails at an earlier operation than a validation failure": _event_failure_before_a_validation_failure,

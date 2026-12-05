@@ -552,15 +552,19 @@ def _report_flush_failure(
     results: list[WriteResult],
     batch_id: str,
 ) -> None:
-    """End `results` at the operation whose buffered write failed, carrying that failure."""
+    """End `results` at the operation whose buffered write failed, carrying that failure.
+
+    With the code the unbuffered pipeline gives the same failure at that operation: a batch event
+    that cannot be recorded is `evidence_not_recorded`; a stamp or a history row that cannot be
+    written is the pipeline's general `internal_error`, with the cause's own message.
+    """
+    if failed.kind == "event":
+        error = ServiceError(code="evidence_not_recorded", message=str(failed))
+    else:
+        error = ServiceError(code="internal_error", message=str(failed.cause))
     del results[failed.index :]
     results.append(
-        WriteResult(
-            success=False,
-            batch_id=batch_id,
-            operation=operations[failed.index].verb,
-            errors=[ServiceError(code="evidence_not_recorded", message=str(failed))],
-        )
+        WriteResult(success=False, batch_id=batch_id, operation=operations[failed.index].verb, errors=[error])
     )
 
 
