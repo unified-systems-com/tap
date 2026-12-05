@@ -727,6 +727,29 @@ def _stamp_observed(entity: Entity, batch_id: str, collected: Settled) -> None:
     entity.collected_end = collected.end
 
 
+def _record_write_engine(batch_id: str, engine: str, reason: str) -> None:
+    """Record on the batch's own row which engine wrote it and why (rules 3 and 16; ruling Q164).
+
+    Under `write_engine` in the batch's `metadata`, merged into what is there, in one UPDATE.
+    Called only when there is a reason to give (a forced engine, a receiver a bulk insert would
+    have missed), so a batch that ran buffered costs nothing here. A marking the house keeps about
+    its own work, like the observe stamp: no version, no history row.
+    """
+    from django.db.models import Func, JSONField, Value
+    from django.db.models.functions import Coalesce, JSONObject
+
+    from tap_grid.models import Batch
+
+    merged = Func(
+        Coalesce(F("metadata"), Value({}, output_field=JSONField())),
+        JSONObject(write_engine=JSONObject(engine=Value(engine), reason=Value(reason))),
+        template="(%(expressions)s)",
+        arg_joiner=" || ",
+        output_field=JSONField(),
+    )
+    Batch.all_objects.filter(entity_id=batch_id).update(metadata=merged)  # type: ignore[misc]  # the BaseModel manager's stub
+
+
 def _ensure_batch(batch_id: str, user: Any, *, name: str, description: str) -> None:
     """Create the named Batch for batch_id if one does not already exist.
 

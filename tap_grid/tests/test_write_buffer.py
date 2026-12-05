@@ -456,6 +456,56 @@ def test_a_run_row_written_through_a_batch_still_meets_its_checks() -> None:
         assert reason is not None and reason.startswith("receiver:tap_cares.runs."), model.__name__
 
 
+def _recorded_engine(batch: int = 0) -> Any:
+    from tap_grid.models import Batch
+
+    return Batch.all_objects.get(entity_id=_id(9000 + batch)).metadata.get("write_engine")
+
+
+def test_the_batch_row_records_the_engine_only_when_there_is_a_reason(settings: Any) -> None:
+    assert _run([_create(1, "a")], batch=1).success
+    assert _recorded_engine(1) is None
+
+    settings.TAP_GRID_WRITE_ENGINE = write_buffer.ENGINE_PER_ROW
+    assert _run([_create(2, "b")], batch=2).success
+    assert _recorded_engine(2) == {"engine": "per_operation", "reason": "forced"}
+
+    settings.TAP_GRID_WRITE_ENGINE = write_buffer.ENGINE_AUTO
+
+    def audit(sender: Any, **kwargs: Any) -> None:
+        del sender, kwargs
+
+    post_save.connect(audit, sender=BatchEvent, dispatch_uid="test.audit_for_record")
+    try:
+        result = _run([_create(3, "c")], batch=3)
+    finally:
+        post_save.disconnect(sender=BatchEvent, dispatch_uid="test.audit_for_record")
+    assert result.success, result.errors
+    assert _recorded_engine(3) == {"engine": "per_operation", "reason": result.engine_reason}
+    assert result.engine_reason.startswith("receiver:")
+
+
+def test_recording_the_engine_keeps_what_the_batch_metadata_already_held(settings: Any) -> None:
+    from tap_grid.batch import create_batch
+    from tap_grid.models import Batch
+
+    create_batch(entity_id=uuid.UUID(_id(9005)), name="held", source="test", description="d", metadata={"runs": 3})
+    settings.TAP_GRID_WRITE_ENGINE = write_buffer.ENGINE_PER_ROW
+    assert _run([_create(1, "a")], batch=5).success
+    assert Batch.all_objects.get(entity_id=_id(9005)).metadata == {
+        "runs": 3,
+        "write_engine": {"engine": "per_operation", "reason": "forced"},
+    }
+
+
+def test_a_dry_run_records_nothing_on_the_batch_row(settings: Any) -> None:
+    from tap_grid.models import Batch
+
+    settings.TAP_GRID_WRITE_ENGINE = write_buffer.ENGINE_PER_ROW
+    assert _run([_create(1, "a")], batch=6, dry_run=True).success
+    assert not Batch.all_objects.filter(entity_id=_id(9006)).exists()
+
+
 def test_the_set_engine_declines_every_batch_until_it_is_built(settings: Any) -> None:
     settings.TAP_GRID_WRITE_ENGINE = write_buffer.ENGINE_SET
     result = _run([_create(1, "a")])

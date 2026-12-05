@@ -456,6 +456,8 @@ def write_batch(
                 # every row the unbuffered pipeline would have written (rule 16).
                 if _flush_into_results(buffer, operations, results, effective_batch_id):
                     raise _BailOut()
+                if engine_reason:
+                    _impl._record_write_engine(effective_batch_id, "per_operation", engine_reason)
 
             # Pre-commit consistency phase (req-grid-service-batch-precommit-
             # consistency). Drain the deferred hotlink queue; any failure flips
