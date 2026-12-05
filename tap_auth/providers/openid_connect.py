@@ -89,7 +89,7 @@ def _truthy(value: Any) -> bool:
 class OpenIdConnectProvider:
     """openid_connect provider implementation (see module docstring).
 
-    TAP-IMPLEMENTS: req-tap-auth-google-oidc@bb71c050d4c6/fc724c234591 (enforcement) — the declared issuer,
+    TAP-IMPLEMENTS: req-tap-auth-google-oidc@86e2e56debfa/fc724c234591 (enforcement) — the declared issuer,
         declared domain source and PKCE on allauth's stock openid_connect app.
     """
 

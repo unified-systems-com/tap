@@ -180,10 +180,40 @@ class TestDeclaredScopesReachTheIdp:
 
     @pytest.mark.spec("req-tap-auth-google-oidc-13")
     @pytest.mark.parametrize("path", ["/auth/oidc/example-google/login/", "/auth/github/login/"])
-    def test_a_request_supplied_scope_is_refused_before_allauth_sees_it(self, settings, path):
-        """allauth appends ``?scope=a,b`` to the configured scopes; TAP refuses the request."""
+    @pytest.mark.parametrize(
+        "query",
+        ["scope=offline_access", "auth_params=scope%3Doffline_access", "auth_params=redirect_uri%3Dhttps%3A%2F%2Fx"],
+    )
+    def test_request_supplied_authorization_parameters_are_refused(self, settings, path, query):
+        """allauth appends ``?scope=`` and merges ``?auth_params=`` over every generated parameter."""
         settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
         with mock.patch("requests.Session.get", return_value=_discovery_response()):
-            r = Client().post(f"{path}?scope=offline_access", SERVER_NAME="localhost")
+            r = Client().post(f"{path}?{query}", SERVER_NAME="localhost")
         assert r.status_code == 400
         assert "Location" not in r.headers
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_a_script_prefix_does_not_move_the_login_out_from_under_the_check(self, settings):
+        """Django routes on ``path_info``; behind a prefix, ``path`` gains it and ``path_info`` does not."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post(
+                "/auth/oidc/example-google/login/?scope=offline_access",
+                SERVER_NAME="localhost",
+                SCRIPT_NAME="/tap",
+            )
+        assert r.status_code == 400
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_a_body_scope_is_not_read_so_the_declared_set_is_sent(self, settings):
+        """allauth reads ``scope`` and ``auth_params`` from the query string only."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post(
+                "/auth/oidc/example-google/login/",
+                {"scope": "offline_access", "auth_params": "scope=offline_access"},
+                SERVER_NAME="localhost",
+            )
+        assert r.status_code == 302
+        q = urlparse.parse_qs(urlparse.urlparse(r.headers["Location"]).query)
+        assert sorted(q["scope"][0].split(" ")) == sorted(["openid", "email", "profile", "groups"])

@@ -48,11 +48,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The federated login initiations allauth serves (req-tap-auth-google-oidc-13). Its OAuth2
-# providers append a request's own ``?scope=a,b`` to the configured scopes
-# (``OAuth2Provider.get_scope_from_request``), so a crafted sign-in link could ask the IdP for
-# more than the boot record declares. A request there that carries ``scope`` is refused.
+# The federated login initiations allauth serves (req-tap-auth-google-oidc-13). allauth 65's
+# OAuth2 providers read two request-controlled query parameters into the authorization request:
+# ``?scope=a,b`` is appended to the configured scopes (``get_scope_from_request``), and
+# ``?auth_params=k=v&...`` is merged OVER every generated parameter (``get_auth_params_from_request``
+# then ``OAuth2Client.get_redirect_url``'s ``params.update``), scope and redirect_uri included. Both
+# are read from the query string only, never the body. A request carrying either is refused.
+# Matched on ``path_info``, the path Django routes on, so a deployment script prefix cannot move
+# the login view out from under the check.
 _PROVIDER_LOGIN_PATH = re.compile(r"^/auth/(?:oidc/[^/]+|github)/login/$")
+_REQUEST_AUTH_OVERRIDES = ("scope", "auth_params")
 
 
 class CallerContextMiddleware:
@@ -63,9 +68,11 @@ class CallerContextMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        if "scope" in request.GET and _PROVIDER_LOGIN_PATH.match(request.path):
-            logger.warning("[c3a1] login refused: a request-supplied scope on %s", request.path)
-            return HttpResponseBadRequest("A sign-in link cannot choose its own scopes.")
+        if _PROVIDER_LOGIN_PATH.match(request.path_info) and any(
+            name in request.GET for name in _REQUEST_AUTH_OVERRIDES
+        ):
+            logger.warning("[c3a1] login refused: request-supplied authorization parameters on %s", request.path_info)
+            return HttpResponseBadRequest("A sign-in link cannot choose its own scopes or authorization parameters.")
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)
         prior = get_caller_context()

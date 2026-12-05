@@ -432,6 +432,7 @@ class TestScopesDeclared:
             pytest.param(_provider(scopes=["openid", "openid"]), id="duplicate"),
             pytest.param(_provider(scopes=["openid", "email profile"]), id="space"),
             pytest.param(_provider(scopes=["openid", "email\tprofile"]), id="tab"),
+            pytest.param(_provider(scopes=["openid", "email\n"]), id="trailing-newline"),
         ],
     )
     def test_a_missing_or_malformed_scope_list_is_refused_everywhere(self, raw: dict[str, Any]) -> None:

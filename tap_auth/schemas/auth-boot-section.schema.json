@@ -97,7 +97,7 @@
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": {"type": "string", "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"},
+            "items": {"type": "string", "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$", "not": {"pattern": "\\s"}},
             "contains": {"const": "openid"}
           },
           "server_url": {
