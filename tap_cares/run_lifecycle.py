@@ -574,7 +574,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/3a70e91926d6 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/898dcd74ba9a (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -610,12 +610,44 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
                 f"{run_type.__name__} declares ALLOW_OVERLAP and owner job {owner.entity_id} is a "
                 f"{type(owner).__name__}: {COMPONENT_OVERLAP_RULE}"
             )
+    if owner_job_id is not SELF:
+        # The owner is checked before the mop-up, so a refused open writes nothing at all; it is
+        # checked again, under the owner's row lock, in the transaction that writes the open.
+        _live_owner_id(owner_job_id, lock=False)
     _REGISTERED.add(run_type)  # step 1
     if run_type.ALLOW_OVERLAP:
         mop_up(run_type)  # step 2
         with transaction.atomic():
             return _write_open(run_type, owner_job_id, fields)
     return _open_refusing_overlap(run_type, owner_job_id, fields)
+
+
+def _live_owner_id(owner_job_id: Any, *, lock: bool) -> uuid.UUID:
+    """`owner_job_id` as the id of an owner job that is still `running`, or `RunOpenRefused`
+    (req-tap-cares-run-node-2). With `lock`, the owner's row is locked to the end of the caller's
+    transaction."""
+    from tap_cares.runs import RunOpenRefused
+
+    try:
+        owner_id = uuid.UUID(str(owner_job_id))
+    except ValueError:
+        raise RunOpenRefused(f"owner_job_id {owner_job_id!r} is not an entity id") from None
+    owner = None
+    for model in owner_job_types():
+        rows = cast("Any", model).objects
+        owner = (rows.select_for_update() if lock else rows).filter(entity_id=owner_id).first()
+        if owner is not None:
+            break
+    if owner is None:
+        raise RunOpenRefused(
+            f"owner_job_id {owner_id} resolves to no owner job ({', '.join(m.__name__ for m in owner_job_types())}) "
+            "(req-tap-cares-run-node-2)"
+        )
+    if owner.status != RunStatus.RUNNING.value:
+        raise RunOpenRefused(
+            f"owner job {owner_id} is {owner.status}; a run opens only under a live owner job (req-tap-cares-run-node-2)"
+        )
+    return owner_id
 
 
 def _is_uuid(value: Any) -> bool:
@@ -649,23 +681,10 @@ def _write_open(run_type: type[Any], owner_job_id: Any, fields: dict[str, Any]) 
     from tap_grid.services import _create_node_internal
 
     run_id = uuid.uuid7()
-    if owner_job_id is SELF:
-        owner_id = run_id
-    else:
-        try:
-            owner_id = uuid.UUID(str(owner_job_id))
-        except ValueError:
-            raise RunOpenRefused(f"owner_job_id {owner_job_id!r} is not an entity id") from None
-        owner = owner_job(owner_id)
-        if owner is None:
-            raise RunOpenRefused(
-                f"owner_job_id {owner_id} resolves to no owner job ({', '.join(m.__name__ for m in owner_job_types())}) "
-                "(req-tap-cares-run-node-2)"
-            )
-        if owner.status != RunStatus.RUNNING.value:
-            raise RunOpenRefused(
-                f"owner job {owner_id} is {owner.status}; a run opens only under a live owner job (req-tap-cares-run-node-2)"
-            )
+    # The owner's row lock is held from this check through the insert, to the end of the open's
+    # transaction: the owner's close takes the same lock, so a run never opens under an owner that
+    # closed between the check and the write (req-tap-cares-run-node-2).
+    owner_id = run_id if owner_job_id is SELF else _live_owner_id(owner_job_id, lock=True)
     payload = {
         **fields,
         "status": RunStatus.RUNNING.value,
@@ -707,7 +726,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/190dad98129f (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/e0fc498c1812 (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -737,15 +756,21 @@ class RunHandle:
             return False
         try:
             self._close_on_exit(exc)
-        except Exception:
+        except Exception as failed:
             if exc is None:
                 raise
             # Best-effort on the way out (req-tap-cares-run-graceful-close): the run's own exception
-            # is what propagates, and the mop-up is what closes a run this could not.
-            logger.exception(
-                "[c698] %s %s: the close on the way out failed; the mop-up will close it",
+            # is what propagates, and the mop-up is what closes a run this could not. Logged as
+            # scrubbed text only, with no traceback: the close's error chains the run's own
+            # exception, whose text may echo a value only this run's report knows to mask.
+            from tap.secret_masker import safe_exception_text
+
+            logger.error(
+                "[c698] %s %s: the close on the way out failed (%s: %s); the mop-up will close it",
                 _label(self.run_type),
                 self.run_id,
+                type(failed).__name__,
+                safe_exception_text(failed, self.report.redact_values),
             )
         return False
 

@@ -643,3 +643,188 @@ def test_started_together_exactly_one_order_is_observed(types: Any, aborting_own
     finding, probe = types
     run, outcome, batch_id = _race(probe, aborting_owner, hold=None)
     assert _which_order(finding, probe, run, outcome, batch_id) in ("batch first", "abandon first")
+
+
+# ---------------------------------------------------------------------------
+# PR #1671 review, round 1
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-2")
+def test_a_failed_close_on_the_way_out_logs_no_unmasked_chain(
+    types: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex 1: the close's error chains the run's exception; neither reaches the log unmasked."""
+    from tap_cares.run_report import RunReport
+
+    _, probe = types
+    owner = _owner()
+    secret = "report-local-" + uuid.uuid4().hex  # known only to this run's report, not the masker
+    with _collector_actor():
+        run = open_run(probe, owner_job_id=owner, name="probe")
+    run.report = RunReport(redact_values=[{"token": secret}])
+
+    def broken_close(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError(f"close broke near {secret}")
+
+    monkeypatch.setattr(run, "close_sealed", broken_close)
+    raised = RuntimeError(f"the vendor echoed {secret}")
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError) as caught, run:
+        raise raised
+    assert caught.value is raised
+    assert "[c698]" in caplog.text and secret not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.spec("req-tap-cares-run-node-2")
+def test_an_owner_cannot_close_between_the_check_and_the_insert(types: Any) -> None:
+    """Codex 2: the open holds the owner's row lock from its check through the child's insert."""
+    from tap_grid import services
+
+    _, probe = types
+    owner = _owner()
+    in_create, closing = threading.Event(), threading.Event()
+    real_create = services._create_node_internal
+    timeline: dict[str, float] = {}
+
+    def paused_create(*args: Any, **kwargs: Any) -> Any:
+        in_create.set()
+        if closing.wait(timeout=5):
+            time.sleep(0.4)  # the owner's close is now waiting on the row lock
+        result = real_create(*args, **kwargs)
+        timeline["created"] = time.monotonic()
+        return result
+
+    def open_child() -> Any:
+        return open_run(probe, owner_job_id=owner, name="child")
+
+    def close_owner() -> Any:
+        assert in_create.wait(timeout=5)
+        closing.set()
+        wrote = attach_run(CollectionJob, owner).close("complete", conclusion="complete", report={})
+        timeline["closed"] = time.monotonic()
+        return wrote
+
+    outcome: dict[str, Any] = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(services, "_create_node_internal", paused_create)
+        threads = [_in_thread(open_child, outcome, "open"), _in_thread(close_owner, outcome, "close")]
+        for thread in threads:
+            thread.join(timeout=20)
+            assert not thread.is_alive()
+    assert isinstance(outcome["open"], run_lifecycle.RunHandle), outcome["open"]
+    assert outcome["close"] is True and timeline["closed"] > timeline["created"]
+    assert CollectionJob.objects.get(entity_id=owner).status == "complete"
+    assert probe.objects.get(entity_id=outcome["open"].run_id).status == "running"  # the mop-up closes it next
+
+
+@pytest.mark.spec("req-tap-cares-run-node-2")
+def test_a_refused_open_sweeps_nothing(types: Any) -> None:
+    """Codex 3: the owner is checked before the mop-up, so a refused open writes nothing."""
+    _, probe = types
+    dead_owner = _owner()
+    with _collector_actor():
+        stale = open_run(probe, owner_job_id=dead_owner, name="stale")
+        attach_run(CollectionJob, dead_owner).close("complete", conclusion="complete", report={})
+    for owner_job_id in (uuid.uuid4(), dead_owner):
+        with _collector_actor(), pytest.raises(RunOpenRefused):
+            open_run(probe, owner_job_id=owner_job_id, name="refused")
+    assert probe.objects.get(entity_id=stale.run_id).status == "running"  # swept by nothing
+    assert probe.objects.count() == 1
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-2")
+def test_a_shutdown_masks_the_values_the_run_report_carries(types: Any) -> None:
+    """Grok 6: the handle's exit masks with the report's own values; an emission's context puts
+    its envelope data there, as the removed `except BaseException` arm masked with it."""
+    import json
+    from datetime import UTC, datetime
+
+    from tap_cares.emission import EmissionContext
+
+    _, probe = types
+    owner = _owner()
+    secret = "envelope-only-" + uuid.uuid4().hex  # never registered with the masker
+    ctx = EmissionContext("job", dry_run=True, deadline_at=datetime.now(UTC), secret_data={"token": secret})
+    assert ctx.report.redact_values == [{"token": secret}]
+    with pytest.raises(_Interrupt), _collector_actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            run.report = ctx.report
+            ctx.report.declare_no_scopes()
+            raise _Interrupt(f"worker stopped while holding {secret}")
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.failure_kind) == ("failed", "cancelled")
+    assert secret not in row.failure and secret not in json.dumps(row.report)
+
+
+def _created_in(entity_id: Any) -> tuple[Any, Any]:
+    from tap_grid.models import BatchEvent
+
+    event = BatchEvent.objects.filter(entity_id=entity_id, event_type__in=("create", "link")).get()
+    return event.batch_id, event.actor
+
+
+@pytest.fixture
+def happy(isolate_collector_registry: Any) -> Collector:
+    from tap_cares.tests.fakes import HappyCollector, seed_test_configurations
+
+    register_collector(key="happy", cls=HappyCollector, scope=SCOPE, name="happy", description="open_run kickoff")
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    return Collector.objects.get(collector_registry=f"{SCOPE}:happy")  # type: ignore[no-any-return]
+
+
+def test_a_collection_job_opens_on_its_edge_s_batch_and_actor(happy: Collector) -> None:
+    """Grok 7: the open is written under the kickoff's actor and lifecycle batch, as its edge is."""
+    from tap_cares.services import run_collection
+    from tap_grid.models import Edge
+
+    job = run_collection(happy)
+    edge = Edge.objects.get(to_entity_id=job.entity_id, edge_type="HAS_COLLECTION_JOB")
+    assert _created_in(job.entity_id) == _created_in(edge.entity_id)
+    batch_id, _ = _created_in(job.entity_id)
+    assert Batch.all_objects.get(pk=batch_id).source == "tap_cares.collector"
+
+
+def test_an_emission_job_opens_on_its_edge_s_batch_and_actor(transactional_db: Any) -> None:
+    from tap_cares.emission import LIFECYCLE_BATCH_SOURCE
+    from tap_cares.tests.emitter_kit import emitter_world
+    from tap_grid.models import Edge
+
+    with emitter_world() as world:
+        job = world.run(world.configure("scripted", [{"send": "upload", "answer": "delivered"}]))
+    edge = Edge.objects.get(to_entity_id=job.entity_id, edge_type="HAS_EMISSION_JOB")
+    assert _created_in(job.entity_id) == _created_in(edge.entity_id)
+    batch_id, _ = _created_in(job.entity_id)
+    assert Batch.all_objects.get(pk=batch_id).source == LIFECYCLE_BATCH_SOURCE
+
+
+@pytest.mark.spec("req-tap-cares-run-mopup-2")
+def test_a_stale_collection_job_is_swept_before_admission(happy: Collector) -> None:
+    """Grok 8: a running job whose task is dead no longer blocks a run that forbids overlap."""
+    from django.utils import timezone
+    from steady_queue.models import Job
+
+    from tap_cares.run_record import configurations_of
+    from tap_cares.services import run_collection
+
+    [config] = configurations_of(happy)
+    task = Job.objects.create(
+        queue_name="default", class_name="tap_cares.tasks.run_collector", arguments={}, finished_at=timezone.now()
+    )
+    now = timezone.now()
+    stale = CollectionJob.objects.create(
+        name="stale",
+        description="its task finished and never closed it",
+        status="running",
+        run_configuration_id=config.entity_id,
+        task_result_id=str(task.pk),
+        started_at=now,
+        task_started_at=now,
+        enqueued_at=now,
+    )
+    CollectionJob.objects.filter(pk=stale.pk).update(owner_job_id=stale.entity_id)  # type: ignore[misc]
+    job = run_collection(happy)
+    assert (job.status, job.refusal_reason) == ("complete", "")
+    stale.refresh_from_db()
+    assert (stale.status, stale.closed_by) == ("abandoned", "mop_up")

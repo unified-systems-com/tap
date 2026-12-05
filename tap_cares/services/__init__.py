@@ -698,8 +698,14 @@ def run_collection(
     # body runs inline, inside this transaction; the lock-release rule (-delivery-7) is a property of
     # the real queue, where the worker runs on its own connection after this commits.
     from tap_auth.actors import acting_as
+    from tap_cares.run_lifecycle import mop_up
     from tap_cares.run_record import OVERLAP_REFUSED, check_admission
     from tap_cares.runs import SELF, open_run
+
+    # A stale run of a dead task must not hold the slot this run wants (req-tap-cares-run-mopup-2):
+    # swept here, durably and before admission is judged, as `run_emission` does. `open_run` sweeps
+    # the type again at the open itself, inside the admission transaction.
+    mop_up(CollectionJob)
 
     try:
         with transaction.atomic():
