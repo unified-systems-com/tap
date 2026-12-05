@@ -330,6 +330,22 @@ def test_an_accounted_for_receiver_is_exempt_only_where_it_belongs() -> None:
 
     assert write_buffer.own_behaviour(PgHub) is None
     assert write_buffer.event_receiver() is None
+    # The history recorder is exempt as its own post_save handler on a model it tracks, nowhere else.
+    tracked = [r for r in post_save._live_receivers(PgHub)[0] if hasattr(r, "__self__")]
+    assert tracked, "PgHub has the history recorder on post_save"
+    stock = tracked[0]
+    post_save.connect(stock, sender=BatchEvent, dispatch_uid="test.recorder_on_events")
+    try:
+        assert write_buffer.event_receiver() is not None
+    finally:
+        post_save.disconnect(sender=BatchEvent, dispatch_uid="test.recorder_on_events")
+    from django.db.models.signals import pre_save
+
+    pre_save.connect(stock, sender=PgHub, dispatch_uid="test.recorder_on_pre_save")
+    try:
+        assert write_buffer.own_behaviour(PgHub) is not None
+    finally:
+        pre_save.disconnect(sender=PgHub, dispatch_uid="test.recorder_on_pre_save")
     for receiver, sender in ((invalidate_entity, PgHub), (fill_history_row, PgHub), (invalidate_entity, BatchEvent)):
         post_save.connect(receiver, sender=sender, dispatch_uid="test.misplaced")
         try:
@@ -357,6 +373,24 @@ def test_a_stamp_chunk_leaves_room_for_the_values_the_statement_sets(monkeypatch
     # Two ids a statement, so three statements, and none binds more values than the bound.
     assert len(stamps) == 3
     assert all(sql.count("::uuid") + sql.count("::timestamptz") <= bound for sql in stamps), stamps
+
+
+def test_an_edge_with_a_receiver_reads_its_endpoints_as_stored_by_the_operations_before_it() -> None:
+    """An endpoint observed earlier in the batch: the edge's receiver reads that observation's window."""
+    assert _run([_create(1, "a"), _create(2, "b")], batch=1).success
+    seen: list[Any] = []
+
+    def reads_an_endpoint(sender: Any, instance: Any, **kwargs: Any) -> None:
+        del sender, kwargs
+        seen.append(instance.from_entity.collected_start)
+
+    post_save.connect(reads_an_endpoint, sender=Edge, dispatch_uid="test.edge_reads_endpoint")
+    try:
+        result = _run([_observe(1, "a", _window(9)), _edge(3, 1, 2)], batch=2)
+    finally:
+        post_save.disconnect(sender=Edge, dispatch_uid="test.edge_reads_endpoint")
+    assert result.success, result.errors
+    assert seen == [_window(9).start]
 
 
 def test_a_type_that_overrides_a_hook_is_never_buffered() -> None:

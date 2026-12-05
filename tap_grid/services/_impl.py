@@ -902,6 +902,8 @@ def _execute_write_pipeline(
             # incident-edge pass) or has already committed and is seen here as a tombstone.
             # Locked and loaded in one statement: the locked rows are the endpoints, so they are
             # not read again here or by `Edge.save` (Issue# 1590 - tap).
+            if pending is not None:
+                pending.before_endpoints(Edge)
             from_entity, to_entity = _lock_and_load_endpoints(from_uuid, to_uuid)
             for role, endpoint in (("from_entity", from_entity), ("to_entity", to_entity)):
                 if endpoint.deleted_at is not None:

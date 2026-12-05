@@ -95,10 +95,17 @@ def _is_accounted_for(receiver: Any, signal: Any, sender: Any) -> bool:
     from tap_grid.models import Entity
     from tap_grid.spine_copies import fill_history_row
 
-    if isinstance(getattr(receiver, "__self__", None), HistoricalRecords):
-        return True
+    recorder = getattr(receiver, "__self__", None)
+    if isinstance(recorder, HistoricalRecords):
+        # The recorder's own `post_save` handler, on a model that has a history model. Any other
+        # method of it, or the same one on a model it does not track, counts.
+        return (
+            signal is post_save
+            and getattr(receiver, "__func__", None) is HistoricalRecords.post_save
+            and getattr(getattr(sender, "history", None), "model", None) is not None
+        )
     if receiver is invalidate_entity:
-        return sender is Entity
+        return sender is Entity and signal is post_save
     if receiver is fill_history_row:
         return signal is pre_create_historical_record or signal is post_create_historical_record
     return False
@@ -220,6 +227,20 @@ class WriteBuffer:
         unbuffered pipeline would have stored by then (rule 16).
         """
         if target_id is not None and target_id in self._targets:
+            self.flush()
+
+    def before_endpoints(self, model: type) -> None:
+        """Called before a new edge locks and loads its endpoints.
+
+        An edge keeps the endpoint rows it loaded, and a hook or receiver of its own may read
+        them (an endpoint's stored collection window, for one). When the edge model has such
+        behaviour its operation flushes anyway; this brings that flush ahead of the load, so the
+        endpoints are read as the unbuffered pipeline would have stored them. A plain edge reads
+        only an endpoint's liveness and type, which nothing buffered changes, and does not flush.
+        """
+        if model not in self._own_behaviour:
+            self._own_behaviour[model] = own_behaviour(model)
+        if self._own_behaviour[model] is not None:
             self.flush()
 
     def before_write(self, verb: str, model: type) -> None:
