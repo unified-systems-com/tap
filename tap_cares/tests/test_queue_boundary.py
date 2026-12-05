@@ -1,0 +1,387 @@
+"""What a CARES run task hands the task queue when it raises (req-tap-cares-secrets-masker-10).
+
+The end-to-end cases, through the real task bodies and the queue rows a worker leaves, are in
+`test_scheduler_fault_matrix.py` (I11). These pin the boundary itself: the class that reaches the
+worker, the run's redact values reaching the scrub, and that what reaches the worker is always a fresh
+copy holding nothing of the original (owner ruling 2026-12-05, Q62a/Q62b).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import traceback
+from typing import Any
+
+import pytest
+
+from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary, scrubbed_for_queue
+
+# Known only to the run's redact values: never registered with the process masker.
+_LEAK_CANARY = "canary-3be81f0a9c52-must-not-escape"
+
+
+class _Handle:
+    """Stands in for a `RunHandle`: the boundary reads `report.redact_values` when the task raises."""
+
+    def __init__(self, values: list[Any]) -> None:
+        self.report = type("Report", (), {"redact_values": values})()
+
+
+def _raise_in_task(exc: BaseException, *, watch: bool = True) -> BaseException:
+    def body(boundary: QueueBoundary) -> None:
+        if watch:
+            boundary.watch(_Handle([{"token": _LEAK_CANARY}]))
+        raise exc
+
+    with pytest.raises(BaseException) as caught:
+        at_queue_boundary(body)
+    return caught.value
+
+
+def _printed(exc: BaseException) -> str:
+    """The traceback, and every exception still reachable from `exc` whether a traceback shows it or not."""
+    from tap_cares.queue_boundary import _graph, _text
+
+    return "".join(traceback.format_exception(exc)) + "\n".join(_text(node) for node in _graph(exc))
+
+
+@pytest.mark.parametrize("exc_class", [KeyboardInterrupt, SystemExit, asyncio.CancelledError, GeneratorExit])
+def test_non_exception_keeps_its_class_and_loses_the_value(exc_class: type[BaseException]) -> None:
+    """The worker still sees an interrupt, a shutdown or a cancellation as itself, scrubbed."""
+    raised = _raise_in_task(exc_class(f"stopped while holding {_LEAK_CANARY}"))
+    assert type(raised) is exc_class
+    assert str(raised).startswith("stopped while holding ")
+    assert _LEAK_CANARY not in str(raised) and _LEAK_CANARY not in _printed(raised)
+    assert raised.__cause__ is None and raised.__context__ is None and raised.__suppress_context__
+
+
+def test_ordinary_exception_is_scrubbed_too() -> None:
+    raised = _raise_in_task(RuntimeError(f"bad credential {_LEAK_CANARY}"))
+    assert type(raised) is RuntimeError
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_clean_exception_comes_back_as_a_new_object_with_no_chain() -> None:
+    """Nothing to mask is no exception: the worker still gets a fresh copy, never the original."""
+    original = RuntimeError("request failed")
+    raised = _run_task(lambda: original)
+    assert type(raised) is RuntimeError and raised is not original
+    assert str(raised) == "request failed"
+    assert raised.__cause__ is None and raised.__context__ is None and raised.__suppress_context__
+    assert _delivered_frames_hold(raised, original) == []
+
+
+def test_exit_code_survives_the_fresh_copy() -> None:
+    """A shutdown with an integer code stays that shutdown, though it is a new object."""
+    original = SystemExit(3)
+    raised = _run_task(lambda: original)
+    assert type(raised) is SystemExit and raised is not original
+    assert raised.code == 3
+    interrupt = KeyboardInterrupt()
+    again = _run_task(lambda: interrupt)
+    assert type(again) is KeyboardInterrupt and again is not interrupt
+
+
+def test_exit_code_kept_when_only_another_argument_is_masked() -> None:
+    raised = scrubbed_for_queue(SystemExit(2, f"holding {_LEAK_CANARY}"), [_LEAK_CANARY])
+    assert type(raised) is SystemExit
+    assert raised.args[0] == 2 and _LEAK_CANARY not in _printed(raised)
+
+
+def test_value_only_in_the_chain_is_dropped() -> None:
+    """A clean message whose cause echoes the value: the twin carries no chain at all."""
+
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": _LEAK_CANARY})
+        try:
+            raise ValueError(f"inner {_LEAK_CANARY}")
+        except ValueError as inner:
+            raise KeyboardInterrupt("stopped") from inner
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    assert str(caught.value) == "stopped"
+    assert _LEAK_CANARY not in _printed(caught.value)
+
+
+def test_notes_are_scrubbed() -> None:
+    exc = KeyboardInterrupt("stopped")
+    exc.add_note(f"while sending with {_LEAK_CANARY}")
+    raised = _raise_in_task(exc)
+    assert type(raised) is KeyboardInterrupt and raised.__notes__
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_class_that_cannot_be_rebuilt_falls_back_to_its_nearest_base() -> None:
+    class Stopped(KeyboardInterrupt):
+        def __init__(self, where: str, why: int) -> None:
+            super().__init__(f"{where}: {why}")
+
+    raised = scrubbed_for_queue(Stopped(f"holding {_LEAK_CANARY}", 7), [_LEAK_CANARY])
+    assert isinstance(raised, KeyboardInterrupt)
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_exception_group_children_are_scrubbed() -> None:
+    """A group whose own label is clean but whose child carries the value: every child is twinned."""
+    group = ExceptionGroup("batch failed", [ValueError(f"inner {_LEAK_CANARY}"), RuntimeError("clean")])
+    raised = _raise_in_task(group)
+    assert type(raised) is ExceptionGroup and raised is not group
+    assert [type(child) for child in raised.exceptions] == [ValueError, RuntimeError]
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_base_exception_group_keeps_its_interrupt_child() -> None:
+    group = BaseExceptionGroup("stopped", [KeyboardInterrupt(f"holding {_LEAK_CANARY}")])
+    raised = _raise_in_task(group)
+    assert type(raised) is BaseExceptionGroup
+    assert [type(child) for child in raised.exceptions] == [KeyboardInterrupt]
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_value_only_in_a_suppressed_context_is_not_handed_on() -> None:
+    """`raise ... from None` hides the context from a traceback, not from the object the worker keeps."""
+    inner_holder: list[BaseException] = []
+
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": _LEAK_CANARY})
+        try:
+            raise ValueError(f"inner {_LEAK_CANARY}")
+        except ValueError as inner:
+            inner_holder.append(inner)
+            raise KeyboardInterrupt("stopped") from None
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    raised = caught.value
+    assert raised.__context__ is not inner_holder[0] and raised.__context__ is None
+    assert str(raised) == "stopped"
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_a_clean_chain_is_dropped_too() -> None:
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": _LEAK_CANARY})
+        try:
+            raise ValueError("inner, nothing to mask")
+        except ValueError:
+            raise KeyboardInterrupt("stopped") from None
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    assert caught.value.__context__ is None and caught.value.__cause__ is None
+
+
+def test_an_exception_the_caller_is_handling_is_not_attached() -> None:
+    """Called from inside an outer `except`, the raise would attach the caller's exception as the
+    copy's context; the boundary clears it, so the outer exception's value does not ride along."""
+    raised: BaseException | None = None
+    try:
+        raise ValueError(f"outer {_LEAK_CANARY}")
+    except ValueError:
+        raised = _raise_in_task(KeyboardInterrupt("stopped"))
+    assert raised is not None
+    assert type(raised) is KeyboardInterrupt
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_attribute_error_object_is_not_carried() -> None:
+    """`AttributeError.obj` and `.name` live outside the instance dict and outside the message."""
+    holder = {"token": _LEAK_CANARY}
+    original = AttributeError("attribute lookup failed", obj=holder, name="secret_field")
+    raised = _run_task(lambda: original)
+    assert type(raised) is AttributeError and raised is not original
+    assert raised.obj is None and raised.name is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_os_error_filename_is_not_carried() -> None:
+    original = OSError(2, "No such file or directory", f"/run/creds/{_LEAK_CANARY}")
+    assert type(original) is FileNotFoundError and original.filename
+    raised = _run_task(lambda: original)
+    assert type(raised) is FileNotFoundError and raised is not original
+    assert raised.errno == 2 and raised.filename is None and raised.filename2 is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+class _Slotted(Exception):
+    __slots__ = ("token_holder",)
+    token_holder: str
+
+
+def test_a_slot_is_not_carried() -> None:
+    original = _Slotted("request failed")
+    original.token_holder = _LEAK_CANARY
+    raised = _run_task(lambda: original)
+    assert type(raised) is _Slotted and raised is not original
+    assert getattr(raised, "token_holder", None) is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_constructor_raising_an_interrupt_falls_back_without_chaining() -> None:
+    """Rebuilding a class whose constructor raises (an interrupt included) falls back to its base."""
+
+    class Fussy(RuntimeError):
+        built = 0
+
+        def __init__(self, message: str) -> None:
+            Fussy.built += 1
+            if Fussy.built > 1:
+                raise KeyboardInterrupt("constructor interrupted")
+            super().__init__(message)
+
+    raised = _raise_in_task(Fussy(f"bad credential {_LEAK_CANARY}"))
+    # The interrupt in the constructor is a stop signal: the worker receives it, text-free, not a
+    # fallback RuntimeError.
+    assert type(raised) is KeyboardInterrupt and "withheld" in str(raised)
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_constructor_raising_an_ordinary_error_falls_back_to_its_base() -> None:
+    class Picky(RuntimeError):
+        built = 0
+
+        def __init__(self, message: str) -> None:
+            Picky.built += 1
+            if Picky.built > 1:
+                raise TypeError("cannot rebuild")
+            super().__init__(message)
+
+    raised = _raise_in_task(Picky(f"bad credential {_LEAK_CANARY}"))
+    assert type(raised) is RuntimeError
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_a_value_held_in_an_attribute_is_not_carried() -> None:
+    """The copy carries only arguments and notes, never an attribute."""
+    original = RuntimeError("request failed")
+    original.token_holder = _LEAK_CANARY  # type: ignore[attr-defined]
+    raised = _raise_in_task(original)
+    assert type(raised) is RuntimeError and raised is not original
+    assert str(raised) == "request failed" and not hasattr(raised, "token_holder")
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_a_value_nested_in_an_attribute_container_is_found() -> None:
+    original = RuntimeError("request failed")
+    original.request = {"headers": [("Authorization", f"Bearer {_LEAK_CANARY}")]}  # type: ignore[attr-defined]
+    raised = _raise_in_task(original)
+    assert raised is not original and not hasattr(raised, "request")
+
+
+def _run_task(make: Any) -> BaseException:
+    """Run a task whose body raises `make()`, as a worker would call it: this frame holds only the
+    factory, so whatever the delivered exception reaches, it reaches through the boundary."""
+
+    def body(boundary: QueueBoundary) -> None:
+        boundary.watch(_Handle([{"token": _LEAK_CANARY}]))
+        raise make()
+
+    with pytest.raises(BaseException) as caught:
+        at_queue_boundary(body)
+    return caught.value
+
+
+def _delivered_frames_hold(raised: BaseException, original: BaseException) -> list[str]:
+    """What every frame of the delivered exception's traceback, and every exception chained to it,
+    still reach that they must not: the task body's frame, the boundary, a run handle, the original,
+    another exception, or the value itself."""
+    from tap_cares.queue_boundary import _graph
+
+    found = []
+    for node in _graph(raised):
+        if node is original:
+            found.append("the original, in the chain")
+        tb = node.__traceback__
+        while tb is not None:
+            frame = tb.tb_frame
+            where = frame.f_code.co_name
+            if where == "body":
+                found.append("the task body's frame")
+            for name, value in frame.f_locals.items():
+                if isinstance(value, (QueueBoundary, _Handle)) or value is original:
+                    found.append(f"{where}.{name} is {type(value).__name__}")
+                elif isinstance(value, BaseException) and value is not raised:
+                    found.append(f"{where}.{name} is another exception")
+                elif _LEAK_CANARY in repr(value):
+                    found.append(f"{where}.{name} renders the value")
+            tb = tb.tb_next
+    return found
+
+
+def test_the_copy_reaches_nothing_from_the_task() -> None:
+    """Neither the task body's frames nor the boundary's hold anything the worker may not keep."""
+    original = KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}")
+    raised = _run_task(lambda: original)
+    assert type(raised) is KeyboardInterrupt and raised is not original
+    assert raised.__traceback__ is not None  # it was raised, so its traceback names the boundary frame
+    assert _delivered_frames_hold(raised, original) == []
+
+
+def test_the_withheld_copy_reaches_nothing_from_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tap_cares.queue_boundary as boundary_module
+
+    def broken(exc: BaseException, extra: Any = ()) -> BaseException:
+        raise RuntimeError("scrub failed")
+
+    monkeypatch.setattr(boundary_module, "scrubbed_for_queue", broken)
+    original = KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}")
+    raised = _run_task(lambda: original)
+    assert type(raised) is KeyboardInterrupt and "withheld" in str(raised)
+    assert _delivered_frames_hold(raised, original) == []
+
+
+def test_an_interrupt_during_the_scrub_wins_and_chains_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tap_cares.queue_boundary as boundary_module
+
+    def interrupted(exc: BaseException, extra: Any = ()) -> BaseException:
+        raise KeyboardInterrupt(f"interrupted mid-scrub, {_LEAK_CANARY}")
+
+    monkeypatch.setattr(boundary_module, "scrubbed_for_queue", interrupted)
+    raised = _raise_in_task(ValueError(f"bad credential {_LEAK_CANARY}"))
+    assert type(raised) is KeyboardInterrupt and "withheld" in str(raised)
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_without_the_runs_values_the_canary_would_escape() -> None:
+    """The scrub reads the run's redact values: unwatched, the masker alone does not know the canary."""
+    raised = _raise_in_task(KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}"), watch=False)
+    assert _LEAK_CANARY in str(raised)
+
+
+def test_a_scrub_that_fails_withholds_the_text_and_keeps_the_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tap_cares.queue_boundary as boundary_module
+
+    def broken(exc: BaseException, extra: Any = ()) -> BaseException:
+        raise RuntimeError("scrub failed")
+
+    monkeypatch.setattr(boundary_module, "scrubbed_for_queue", broken)
+    raised = _raise_in_task(KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}"))
+    assert type(raised) is KeyboardInterrupt
+    assert "withheld" in str(raised) and _LEAK_CANARY not in _printed(raised)
+
+
+def test_an_unreadable_value_source_withholds_the_text() -> None:
+    """Fail closed: one source that cannot be read never leaves the scrub with a partial set of values."""
+
+    class _Unreadable:
+        @property
+        def report(self) -> Any:
+            raise RuntimeError("report unavailable")
+
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": "another-value"})
+        boundary.watch(_Unreadable())
+        raise KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}")
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    assert "withheld" in str(caught.value) and _LEAK_CANARY not in _printed(caught.value)
+
+
+def test_a_normal_return_passes_through() -> None:
+    assert at_queue_boundary(lambda boundary: 42) == 42

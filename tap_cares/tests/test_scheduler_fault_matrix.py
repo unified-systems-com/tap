@@ -97,7 +97,8 @@ Single faults, one dimension off the normal path (S: test_scheduler_scenarios.py
 | W4 on the clean-up task | S TestAbortCleanup.test_lost_dispatch_is_recovered |
 | K4 on the clean-up task | S TestAbortCleanup.test_doubled_dispatch_calls_the_hook_once |
 | A2-A4 | S TestWorkerFailure.test_scheduled_run_outcomes (4 cases) |
-| A5 no answer, A7 cancelled, A8 credential in error, account confirmed | F TestSingleFaults.test_scheduled_run_endings (4 cases) |
+| A5 no answer, A7 cancelled, A8 credential in error, account confirmed | F TestSingleFaults.test_scheduled_run_endings (5 cases) |
+| A7 + A8 a non-Exception echoing the credential, on the emitter, collector and clean-up tasks | F TestSingleFaults.test_scheduled_run_endings (A7-A8 case), test_interrupt_echoing_the_credential_still_reaches_the_worker (2 cases), test_collector_interrupt_echoing_the_credential_still_reaches_the_worker, test_cleanup_interrupt_echoing_the_credential_still_reaches_the_worker |
 | A6 the emitter raises | S TestWorkerFailure.test_failed_run_then_the_next_fire_succeeds |
 | A6 on a collector | S TestCollectorScenarios.test_failing_collector_does_not_wedge_its_schedule |
 | K1 two ticks, one slot | S TestOverlap.test_two_scheduler_processes_racing_one_slot_fire_once |
@@ -172,8 +173,10 @@ from typing import Any
 
 import pytest
 
+from tap_cares.collectors import CollectorBase
 from tap_cares.tests import emitter_kit as kit
-from tap_cares.tests.emitter_kit import CLEANUPS, WIRE, EmitterWorld, emitter_world
+from tap_cares.tests.emitter_kit import CLEANUPS, LOADED_TOKENS, WIRE, EmitterWorld, emitter_world
+from tap_cares.tests.fakes import NotConfigurable
 from tap_cares.tests.scenario_kit import (
     Invariants,
     Queue,
@@ -196,6 +199,17 @@ from tap_cares.tests.scenario_kit import (
 )
 
 DELIVER: list[dict[str, Any]] = [{"send": "upload", "answer": "delivered", "status": 200}]
+
+# A credential value registered the way an envelope's leaves are, then echoed by a collector's interrupt.
+_LEAK_CANARY = "canary-7d41c09e2b6f-must-not-escape"
+_CANARY_KIND = "fault_matrix_canary"
+
+
+class _InterruptedCollector(NotConfigurable, CollectorBase):
+    """A collector stopped mid-run by a non-Exception whose message echoes its credential."""
+
+    def run(self, ctx: Any) -> None:
+        raise KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}")
 
 
 def _sent_then_parked(gate: str) -> list[dict[str, Any]]:
@@ -359,6 +373,36 @@ class TestSingleFaults:
         assert _fire_status(sched) == ["TRIGGERED", "TRIGGERED"]
         inv.check()
 
+    def test_collector_interrupt_echoing_the_credential_still_reaches_the_worker(self, collector_world, queue, inv):
+        """A7 + A8 on a collector: the run task shares the emitter's queue boundary, so the worker sees
+        the interrupt as itself while the queue's failure row, the worker's error and the run row hold
+        only the masked text (I11)."""
+        from steady_queue.models import FailedExecution
+
+        from tap.secret_masker import register_secret_data
+
+        register_secret_data(_CANARY_KIND, {"token": _LEAK_CANARY})
+        LOADED_TOKENS.add(_LEAK_CANARY)
+        try:
+            config = collector_world["interrupted"]
+            schedule(config)
+            tick(0)
+            worker = Worker("w1")
+            worker.run_next(queue, "collector")
+            (error,) = worker.errors
+            assert type(error) is KeyboardInterrupt
+            assert error.__cause__ is None and error.__context__ is None
+            assert "stopped while holding" in str(error) and _LEAK_CANARY not in str(error)
+            (failed,) = FailedExecution.objects.all()
+            assert failed.error.startswith("KeyboardInterrupt: stopped while holding")
+            assert _LEAK_CANARY not in failed.error
+            (job,) = collections_of(config)
+            assert (job.status, job.failure_kind) == ("failed", "cancelled")
+            assert _LEAK_CANARY not in job.failure and _LEAK_CANARY not in str(job.report)
+            inv.check()
+        finally:
+            LOADED_TOKENS.discard(_LEAK_CANARY)
+
     def test_collector_reaped_then_its_worker_resumes(self, collector_world, queue, inv):
         """W6 on a collector: a worker whose heartbeat went stale is abandoned by the mop-up; if it
         then resumes and runs the body, nothing it writes reopens the run. A CollectionJob is a run
@@ -494,6 +538,28 @@ class TestSingleFaults:
         _finish(worker, "cw")
         inv.check()
 
+    def test_cleanup_interrupt_echoing_the_credential_still_reaches_the_worker(self, world, queue, inv):
+        """A7 + A8 on the clean-up task: a hook stopped by a non-Exception that echoes the credential
+        reaches its worker as itself, and the queue's failure row and the worker's error hold only
+        the masked text (I11)."""
+        from steady_queue.models import FailedExecution
+
+        config = _armed(world, [*_sent_then_parked("ci"), {"abort_interrupt": True}])
+        job, worker = _crash_mid_send(world, queue, "ci", config)
+        tick(1)
+        assert fresh(job).cleanup_status == "enqueued"
+        cleaner = Worker("cleaner")
+        cleanup_row = cleaner.run_next(queue, "cleanup")
+        (error,) = cleaner.errors
+        assert type(error) is KeyboardInterrupt
+        assert "clean-up stopped while holding" in str(error) and kit.TOKEN not in str(error)
+        failed = FailedExecution.objects.get(job=cleanup_row)
+        assert failed.error.startswith("KeyboardInterrupt: clean-up stopped while holding")
+        assert kit.TOKEN not in failed.error
+        assert len(CLEANUPS) == 1
+        _finish(worker, "ci")
+        inv.check()
+
     # -- A: what the destination says ----------------------------------------
 
     @pytest.mark.parametrize(
@@ -508,6 +574,13 @@ class TestSingleFaults:
                 id="A7-cancelled",
             ),
             pytest.param([{"secret_in_error": True}], "failed", "error", "not_sent", id="A8-credential-in-error"),
+            pytest.param(
+                [{"secret_in_interrupt": "KeyboardInterrupt"}],
+                "failed",
+                "cancelled",
+                "not_sent",
+                id="A7-A8-credential-in-interrupt",
+            ),
             pytest.param(
                 [{"account": "acct-1"}, {"send": "u", "answer": "delivered"}],
                 "complete",
@@ -532,6 +605,55 @@ class TestSingleFaults:
         assert job.cleanup_status == ""
         tick(1)
         assert _fire_status(sched)[-1] == "TRIGGERED"  # the ending never wedges the schedule
+        inv.check()
+
+    @pytest.mark.parametrize("exc_class", [KeyboardInterrupt, SystemExit])
+    def test_interrupt_echoing_the_credential_still_reaches_the_worker(self, world, queue, inv, exc_class):
+        """A7 + A8: a non-Exception whose message echoes the credential reaches the worker as its own
+        class, so an interrupt or a shutdown still stops it, and the queue's failure row, the worker's
+        error, the run row and its report hold only the masked text (I11)."""
+        from steady_queue.models import FailedExecution
+
+        config = _armed(world, [{"secret_in_interrupt": exc_class.__name__}])
+        schedule(config)
+        tick(0)
+        worker = Worker("w1")
+        worker.run_next(queue)
+        (error,) = worker.errors
+        assert type(error) is exc_class
+        assert error.__cause__ is None and error.__context__ is None
+        assert "stopped while holding" in str(error) and kit.TOKEN not in str(error)
+        (failed,) = FailedExecution.objects.all()
+        assert failed.error.startswith(f"{exc_class.__name__}: stopped while holding")
+        assert kit.TOKEN not in failed.error
+        job = emissions_of(config)[0]
+        assert (job.status, job.failure_kind) == ("failed", "cancelled")
+        assert kit.TOKEN not in job.failure and kit.TOKEN not in str(job.report)
+        inv.check()
+
+    def test_interrupt_masked_by_the_runs_redact_values_after_its_block_exits(self, world, queue, inv):
+        """The boundary reads the run's redact values after the run's own block has exited and sealed
+        the report. With the process masker emptied, the envelope's token is known only to those
+        values, and it is still masked in the queue's failure row and the worker's error."""
+        from steady_queue.models import FailedExecution
+
+        import tap.secret_masker as masker
+
+        config = _armed(world, [{"secret_in_interrupt": "KeyboardInterrupt"}])
+        schedule(config)
+        tick(0)
+        masker._reset_for_testing()  # the harness restores the masker's registrations after the test
+        worker = Worker("w1")
+        worker.run_next(queue)
+        assert masker.mask(kit.TOKEN) == kit.TOKEN  # the masker never learnt it during the run
+        (error,) = worker.errors
+        assert type(error) is KeyboardInterrupt
+        assert "stopped while holding" in str(error) and kit.TOKEN not in str(error)
+        (failed,) = FailedExecution.objects.all()
+        assert kit.TOKEN not in failed.error
+        job = emissions_of(config)[0]
+        assert (job.status, job.failure_kind) == ("failed", "cancelled")
+        assert kit.TOKEN not in job.failure and kit.TOKEN not in str(job.report)
         inv.check()
 
     # -- K: concurrency ----------------------------------------------------
@@ -712,6 +834,9 @@ def collector_world(isolate_collector_registry) -> Iterator[dict[str, Any]]:
 
     register_collector("happy", HappyCollector, scope="matrix_c", name="happy", description="fault matrix")
     register_collector("boom", BoomCollector, scope="matrix_c", name="boom", description="fault matrix")
+    register_collector(
+        "interrupted", _InterruptedCollector, scope="matrix_c", name="interrupted", description="fault matrix"
+    )
     reconcile_collector_nodes()
     seed_test_configurations()
     rows = {
