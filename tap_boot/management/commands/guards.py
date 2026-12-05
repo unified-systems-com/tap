@@ -156,7 +156,7 @@ class Command(BaseCommand):
         specs/traceability/<spec>.md, one file per spec — so concurrent sessions
         triaging disjoint specs write disjoint files and merge cleanly. No aggregate
         totals are committed anywhere: those derive on demand (`--accounting`,
-        `--evidence`, the burndown dashboard). Both flag names survive for muscle
+        `--evidence`). Both flag names survive for muscle
         memory; either (or both) performs the one idempotent fragment sync.
         """
         self._sync_fragments()

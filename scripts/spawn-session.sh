@@ -1443,13 +1443,22 @@ fi
 
 ADMIN_EMAIL="admin@$SESSION_NAME.tap.localhost"
 
-cat > .dev-credentials <<EOF
+# .dev-credentials holds the admin password in plaintext, so it is owner-only (0600)
+# from its first byte (req-dev-multisession-admin-bootstrap-7): written to a mktemp
+# file (created 0600; the chmod states it rather than trusting mktemp), then moved
+# over any older copy, which also replaces an earlier, wider-mode file.
+# BEGIN dev-credentials write
+CREDS_TMP="$(mktemp .dev-credentials.XXXXXX)"
+chmod 600 "$CREDS_TMP"
+cat > "$CREDS_TMP" <<EOF
 DJANGO_SUPERUSER_USERNAME=admin
 DJANGO_SUPERUSER_PASSWORD=$ADMIN_PASSWORD
 DJANGO_SUPERUSER_EMAIL=$ADMIN_EMAIL
 SESSION_NAME=$SESSION_NAME
 GENERATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
+mv -f "$CREDS_TMP" .dev-credentials
+# END dev-credentials write
 
 info "Booting with profile '$BOOT_PROFILE_EFFECTIVE'."
 # The bootloader emits `TAP-ABORT: boot: <reason>` on a fatal population/auth
