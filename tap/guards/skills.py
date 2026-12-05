@@ -273,6 +273,19 @@ _REDIRECT = re.compile(r"&?[0-9]?>>?[ \t]*([^ \t]*)")
 _KEYWORDS = frozenset({"do", "then", "else", "if", "elif", "while", "until", "!", "{", "("})
 _SKIP_HEADS = frozenset({"for", "done", "fi", "esac", "case", "}", ")", "set", "local", "readonly"})
 _COUNT_LINE = re.compile(r"TAP ships (\d+) repo skills")
+_COMMITTED_LINK = re.compile(r"!\.claude/skills/([a-z0-9-]+)")
+
+
+def committed_skills(root: Path = REPO_ROOT) -> frozenset[str]:
+    """Skills whose `.claude/skills/` link is committed: the `.gitignore` re-includes (today `get-started`).
+
+    Read from `.gitignore` rather than git, so the answer is the same in a container with no usable git.
+    """
+    gitignore = root / ".gitignore"
+    if not gitignore.is_file():
+        return frozenset()
+    lines = gitignore.read_text(encoding="utf-8").splitlines()
+    return frozenset(m.group(1) for line in lines if (m := _COMMITTED_LINK.fullmatch(line.strip())))
 
 
 @dataclass
@@ -787,6 +800,12 @@ def check_skill(path: Path, root: Path = REPO_ROOT) -> SkillFindings:
         )
 
     rules = _check_grants(found, front, audience, path.parent.name, root)
+    if path.parent.name in committed_skills(root):
+        # A committed skill's grant applies to anyone who clones, even in an untrusted `-p` run, and
+        # `scripts/dc up` starts whatever services that checkout defines (owner ruling 2026-12-05, Q63a).
+        for rule in rules:
+            if rule == "scripts/dc up" or rule.startswith("scripts/dc up "):
+                hard.append(f"`Bash({rule})` starts containers from a committed skill; it must prompt (Q63a)")
 
     block = _source_of_truth_note(body)
     if block is None:
@@ -858,7 +877,7 @@ class SkillConformanceGuard(Guard):
     )
 
     def check(self) -> None:
-        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@8302a409e87a/de701dce2b25 (enforcement) — the one
+        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@638d492716f8/de701dce2b25 (enforcement) — the one
         build-time assertion that every repo skill carries its audience marker, grants nothing on the never
         list or outside its audience's allow-list, runs nothing outside its grant, cites a spec that
         resolves, and is listed in CLAUDE.md.

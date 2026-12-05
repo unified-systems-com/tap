@@ -454,3 +454,23 @@ def test_every_registered_script_exists_and_every_granted_script_is_registered()
         and not rule.startswith(("scripts/dc", "scripts/bug-report"))
     }
     assert granted == set(sk.DEV_SCRIPT_RULES), "the registry lists exactly what skills grant"
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-10")
+@pytest.mark.parametrize("grant", ["Bash(scripts/dc up -d *)", "Bash(scripts/dc up -d web)"])
+def test_a_committed_skill_may_not_start_containers(tmp_path: Path, grant: str) -> None:
+    (tmp_path / ".gitignore").write_text(".claude/skills/*\n!.claude/skills/committed\n", encoding="utf-8")
+    front = f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: development\n"
+    body = "```bash\nscripts/dc up -d web\n```\n"
+    committed = _plant(tmp_path, front, body, name="committed")
+    assert any("(Q63a)" in p for p in sk.check_skill(committed, tmp_path).hard)
+    ordinary = _plant(tmp_path, front, body, name="not-committed")
+    assert not any("(Q63a)" in p for p in sk.check_skill(ordinary, tmp_path).hard)
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-10")
+def test_get_started_is_the_committed_skill_and_starts_nothing() -> None:
+    assert sk.committed_skills() == frozenset({"get-started"})
+    skill = REPO_ROOT / "tap_boot" / "skills" / "get-started" / "SKILL.md"
+    grant = str((sk.split_frontmatter(skill.read_text(encoding="utf-8"))[0] or {}).get("allowed-tools"))
+    assert "scripts/dc up" not in grant

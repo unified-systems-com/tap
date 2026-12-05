@@ -106,6 +106,9 @@ destructive or rare.
 - a named per-skill addition an owner ruling made, registered in the guard's `DEV_SKILL_RULES` (today only
   `get-started`'s `uname` and `mkdir`, Q58a)
 
+A **committed** skill (its `.claude/skills/` link re-included in `.gitignore`; today only `get-started`) reaches
+anyone who clones, even in an untrusted `-p` run, so it may not pre-approve `scripts/dc up` in any form (Q63a).
+
 Everything else prompts, WebFetch included.
 
 **`operator` and `both` may pre-approve only** (Q57d):

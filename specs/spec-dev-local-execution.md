@@ -487,7 +487,7 @@ clones; and a Bash rule is a prefix text match that does not strip runners, so `
 pre-approves anything `docker compose` can do. Read-only built-ins (`ls`, `cat`, `grep`, `find`,
 read-only `git`) never prompt, so granting them is noise.
 
-The rules below are the owner rulings of 2026-12-04 (George, Q57a–e and Q58a–g), recorded here so
+The rules below are the owner rulings of 2026-12-04 (George, Q57a–e and Q58a–g) and 2026-12-05 (Q63a), recorded here so
 they can be checked:
 
 - **The audience marker** (Q57a). `metadata.tap-audience` is `development`, `operator` or `both`,
@@ -514,6 +514,10 @@ they can be checked:
   even when it is a canonical file under `scripts/`); local `git add|commit|switch -c`; the tools `Read`, `Grep`, `Glob`, `Write`,
   `Edit`, `WebSearch` (Q58f) and `Task`, `Skill`, `AskUserQuestion`, which run nothing themselves; and a
   named per-skill addition an owner ruling made, today only `get-started`'s `uname` and `mkdir` (Q58a).
+  **A committed skill may not pre-approve `scripts/dc up` in any form** (Q63a, narrowing Q58a): its grant
+  reaches anyone who clones, even in an untrusted `-p` run, and `up` starts the services that checkout
+  defines. `get-started`, the one committed skill (its link is the `.gitignore` re-include), therefore
+  pre-approves only `scripts/dc logs`, `uname` and `mkdir`; starting containers prompts.
   Everything else prompts, WebFetch included. In particular every `gh` call and every remote `git` read
   (`gh issue list`, `gh repo list`, `git ls-remote`) prompts: they reach GitHub with the developer's
   credentials, and Q58e keeps outward acts prompting for everyone. The pinned exec fixes the container
@@ -574,6 +578,7 @@ that keeps the common path prompt-free; that stays a reviewer's judgement.
 | req-dev-localexec-skill-grants-7 | House Rules In Skill Text | Implemented | A skill assigning a `SECRET*`/`TOKEN*`/`PASSWORD*`/`API_KEY*`-named constant, or hedging on whether `allowed-tools` restricts, fails. | Codacy matches secret-shaped names; the docs settle the hedge. |
 | req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash rule appears in the body, and every command in a ` ```bash ` fence (including substitutions, conditions and `export`) is granted (a rule without `*` exactly), a read-only built-in that writes nothing, or marked `# prompts`. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
 | req-dev-localexec-skill-grants-9 | Nothing Runs Outside The Grant | Implemented | A skill whose frontmatter carries `hooks`, `shell` or `agent`, or whose body uses `!`-command preprocessing, fails. | Each runs something before or beside `allowed-tools`. |
+| req-dev-localexec-skill-grants-10 | A Committed Skill Starts Nothing | Implemented | A skill whose `.claude/skills/` link is committed (a `.gitignore` re-include) and that pre-approves `scripts/dc up` in any form fails. | Owner ruling 2026-12-05, Q63a: the grant reaches an untrusted `-p` clone, and `up` starts the checkout's services. |
 
 ---
 
