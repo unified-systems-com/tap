@@ -204,6 +204,53 @@ _reconcile_licensed_targets: contextvars.ContextVar[frozenset[str] | None] = con
 )
 
 
+# The own-rows predicate for a receiver's bookkeeping (req-tap-cares-receiver-actor-5). Under
+# the bookkeeping marker (tap_auth.restriction), a receiver's program actor may write only
+# that receiver's own rows: its `Receiver` health fields, its own `ReceptionJob` rows and
+# their `HAS_RECEPTION_JOB` edges. Which rows those are is tap_cares' knowledge, so tap_cares
+# registers the predicate; the write backstop (`tap_auth.enforcement.assert_write_authorized`)
+# asks it with the marker's receiver and the batch's operations. Until one is registered
+# every bookkeeping write is refused: no predicate, no own rows.
+BookkeepingRowsPredicate = Callable[[str, tuple[Any, ...]], bool]
+_bookkeeping_rows_predicate: BookkeepingRowsPredicate | None = None
+
+
+def register_bookkeeping_rows_predicate(predicate: BookkeepingRowsPredicate) -> None:
+    """Register the predicate that says whether a batch writes only a receiver's own rows.
+
+    Called once, by tap_cares at app ready. ``predicate(receiver, operations)`` gets the
+    receiver the bookkeeping marker names and the batch's `WriteOperation`s, and returns True
+    only if every operation writes that receiver's own bookkeeping rows. Registering the same
+    predicate again is a no-op; registering a different one is refused, so no later app can
+    replace the owner's.
+
+    TAP-IMPLEMENTS: req-tap-cares-receiver-actor@26cfe7ce32c1/a5781d9c83fd (surface) — the
+        one registration point for the bookkeeping own-rows rule; with nothing registered,
+        every bookkeeping write is refused.
+    """
+    global _bookkeeping_rows_predicate
+    if _bookkeeping_rows_predicate is not None and _bookkeeping_rows_predicate is not predicate:
+        raise RuntimeError("a bookkeeping own-rows predicate is already registered; it cannot be replaced")
+    _bookkeeping_rows_predicate = predicate
+
+
+def bookkeeping_rows_permitted(receiver: str, operations: Iterable[Any]) -> bool:
+    """True iff the registered predicate says ``operations`` write only ``receiver``'s own rows.
+
+    False when no predicate is registered, when there are no operations, or when the predicate
+    raises: the bookkeeping path fails closed.
+    """
+    predicate = _bookkeeping_rows_predicate
+    ops = tuple(operations)
+    if predicate is None or not ops:
+        return False
+    try:
+        return predicate(receiver, ops) is True
+    except Exception:
+        logger.exception("[c4e1] bookkeeping own-rows predicate raised; refusing the write")
+        return False
+
+
 @contextlib.contextmanager
 def reconcile_write_scope(targets: Iterable[str | uuid.UUID]) -> Iterator[None]:
     """Mark the wrapped block as the reconcile verb's apply pass for exactly ``targets``.

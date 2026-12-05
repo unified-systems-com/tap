@@ -32,14 +32,14 @@ import contextlib
 import functools
 import logging
 import traceback
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from tap_auth import capabilities as caps
-from tap_auth import policy
+from tap_auth import policy, restriction
 from tap_auth.errors import UnguardedOperation
 from tap_auth.models import UserKind
-from tap_grid.write_guard import gated_body, reconcile_licenses
+from tap_grid.write_guard import bookkeeping_rows_permitted, gated_body, pipeline_active, reconcile_licenses
 
 if TYPE_CHECKING:
     from tap_grid.caller_context import CallerContext
@@ -187,6 +187,7 @@ def assert_write_authorized(
     needs_write: bool = True,
     needs_delete: bool = False,
     delete_targets: Iterable[str] = (),
+    operations: Sequence[Any] = (),
 ) -> None:
     """Backstop at the write-pipeline commit chokepoint, per op-class.
 
@@ -205,7 +206,27 @@ def assert_write_authorized(
     the delete ops' targets, must all be licensed (req-grid-reconcile-verb). The
     collector actor holds `grid.reconcile`; it also holds `grid.delete`, so for a GRIFT
     `deletes` section the scope is not needed.
+
+    On the bookkeeping path (the marker in `tap_auth.restriction` naming the acting actor), the
+    rule is different and narrower: the actor must hold `cares.record_receptions`, and the
+    own-rows predicate tap_cares registers (`tap_grid.write_guard.bookkeeping_rows_permitted`)
+    must accept every one of ``operations`` as that receiver's own row. Nothing else passes,
+    deletes included, and a caller that does not hand over its operations is refused.
+    Inside a request through a receiver, the ceiling applies through `policy.can`.
+
+    The ceiling itself is derived once, in `tap_auth.policy._evaluate_restricted`
+    (req-tap-cares-receiver-actor).
     """
+    user = caller_context.user if caller_context is not None else None
+    marker = restriction.bookkeeping_for(user)
+    if marker is not None:
+        if policy.can(caller_context, caps.RECORD_RECEPTIONS_CAPABILITY) and bookkeeping_rows_permitted(
+            marker.receiver, operations
+        ):
+            return
+        _raise_unguarded(
+            "bookkeeping write", caller_context, f"write_batch commit beyond receiver {marker.receiver!r}'s own rows"
+        )
     if needs_write and not policy.can(caller_context, caps.WRITE_CAPABILITY):
         _raise_unguarded("write", caller_context, "write_batch commit")
     if needs_delete and not policy.can(caller_context, caps.DELETE_CAPABILITY):
@@ -227,6 +248,16 @@ def assert_read_authorized(caller_context: CallerContext | None, *, detail: str 
             (`tap_grid.read_guard`) passes the offending model/statement instead.
     """
     if policy.can(caller_context, caps.READ_CAPABILITY):
+        return
+    # On the bookkeeping path the receiver actor holds no grid.read (policy allows it only
+    # cares.record_receptions), yet the write pipeline reads as it writes (the joined batch, the
+    # rows it replaces). Those reads, and only those, pass: inside write_batch's own scope, which
+    # it opens after the write backstop has accepted every operation as the receiver's own row.
+    if (
+        restriction.bookkeeping_for(caller_context.user if caller_context is not None else None) is not None
+        and pipeline_active()
+        and policy.can(caller_context, caps.RECORD_RECEPTIONS_CAPABILITY)
+    ):
         return
     _raise_unguarded("read", caller_context, detail)
 

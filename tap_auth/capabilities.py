@@ -131,6 +131,12 @@ DISCOVER_CAPABILITY: str = "grid.discover"
 # (req-tap-health-agent-tool): operator detail, admin-only.
 HEALTH_READ_CAPABILITY: str = "health.read"
 
+# The bookkeeping capability a receiver's program actor holds beside its ROLE
+# (req-tap-cares-receiver-actor). It is not part of a receiver's ceiling: under the
+# bookkeeping marker (tap_auth.restriction) it is the only capability policy allows that
+# actor, and the write backstop then accepts only that receiver's own rows.
+RECORD_RECEPTIONS_CAPABILITY: str = "cares.record_receptions"
+
 _BY_NAME: dict[str, CapabilitySpec] = {c.name: c for c in CAPABILITIES}
 
 # Every Python-side name constant must exist in the JSON registry — fail loud at
@@ -146,6 +152,7 @@ for _constant in (
     READ_HISTORY_CAPABILITY,
     DISCOVER_CAPABILITY,
     HEALTH_READ_CAPABILITY,
+    RECORD_RECEPTIONS_CAPABILITY,
 ):
     if _constant not in _BY_NAME:
         raise ImproperlyConfigured(f"capability constant '{_constant}' is not defined in tap_auth.capabilities.json")

@@ -34,6 +34,7 @@ from django.shortcuts import render
 
 from tap.crypto_errors import explain_crypto_error
 from tap_auth.errors import AuthzError
+from tap_auth.restriction import current_restriction
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
 
 if TYPE_CHECKING:
@@ -50,6 +51,13 @@ class CallerContextMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        # A receiver's gate has already bound this request: its caller context carries the
+        # delegator, client, receiver and scopes, and the request-restriction scope is bound
+        # with it. Rebinding from request.user here would drop those copies, so the gate's
+        # binding is left alone (req-tap-cares-receiver-actor). The test is the scope, which
+        # only the gate can bind, not anything a view could put on a context.
+        if current_restriction() is not None:
+            return self.get_response(request)
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)
         prior = get_caller_context()

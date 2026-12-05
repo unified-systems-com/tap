@@ -59,12 +59,26 @@ class CallerContext:
             a program actor's scope — labels its writes once here instead of at
             every call. Ignored when the write joins an existing batch.
         batch_description: The description that goes with `batch_name`.
+        delegator: The human a delegated actor acts for, inside a request through a receiver
+            (req-tap-cares-receiver-actor), so logs and batches can name them.
+        client: The client identity the receiver's authenticator reported (an OAuth client).
+        receiver: The registry key of the receiver the request came through.
+        scopes: The token's scopes, when the authenticator reported them.
+
+    The last four are copies for attribution only (req-tap-auth-logging). Enforcement never
+    reads them: the receiver gate binds the same facts in the request-restriction scope
+    (`tap_auth.restriction`), which policy reads on every check whatever context is passed,
+    so a helper that rebuilds a context without them drops nothing that matters.
     """
 
     user: AbstractUser | None = None
     batch_id: str | None = None
     batch_name: str | None = None
     batch_description: str | None = None
+    delegator: AbstractUser | None = None
+    client: str | None = None
+    receiver: str | None = None
+    scopes: frozenset[str] | None = None
 
 
 def get_caller_context() -> CallerContext | None:

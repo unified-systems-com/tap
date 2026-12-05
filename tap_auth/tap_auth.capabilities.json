@@ -133,6 +133,11 @@
       "risk": "high"
     },
     {
+      "name": "cares.record_receptions",
+      "description": "A receiver's own bookkeeping (req-tap-cares-receiver-actor): its ReceptionJob lifecycle and its Receiver health. Held by each receiver's program actor beside its role, and usable only under the bookkeeping marker core's own code binds for that receiver, where it is the only capability policy allows and the write backstop accepts only that receiver's own rows. Not part of any receiver's ceiling.",
+      "risk": "medium"
+    },
+    {
       "name": "cares.arm_emitters",
       "description": "Arm or disarm one run configuration of an emitter (req-tap-cares-runconfig-emitter-arming): the operator's approval that this emitter code, this configuration revision and this secret ref may send data off the box. Audited on its own batch naming who armed what. Human-assignable; no program actor holds it.",
       "risk": "high"
