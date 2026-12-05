@@ -37,13 +37,13 @@ Each check is marked **G** (the `skill-conformance` guard enforces it in CI: `ta
 | # | Check | How | |
 | --- | --- | --- | --- |
 | 1 | Frontmatter parses as YAML; `name` matches the dir, `[a-z0-9-]`, no `--`, at most 64; `description` 1–1024 chars | read the YAML block | G |
-| 2 | Only documented keys at top level (no misspelt `allowed_tools`, no top-level `tap-audience`) | compare to create-skill Step 4 | G |
+| 2 | Only documented keys at top level (no misspelt `allowed_tools`, no top-level `tap-audience`), none execution-bearing (`hooks`, `shell`, `agent`), and no `!`-command preprocessing in the body | compare to create-skill Step 4 | G |
 | 3 | `metadata.tap-audience` ∈ {development, operator, both} | read `metadata` | G |
-| 4 | No grant on the never list (bare `Bash`, `scripts/*`, unpinned `scripts/dc *` or any other `dc exec`, `dc run`, `dc down`, `docker *`, `git *`, `git push`, `git config`, `gh *`, `gh api`, `gh pr`, `gh release`, `python3 *`, `scripts/py *`, `uv run *`, `curl *`, `gpg *`, hooks-install, promote, release, spawn, despawn) | token match on `allowed-tools` | G |
-| 5 | `operator`/`both`: grants limited to Read/Grep/Glob, the skill's registered wrapper, `scripts/dc ps` and `logs`, one `Write(<dir>/*)` | token match | G |
+| 4 | No grant on the never list, matched on the program in any argument or wildcard shape (`cmd *`, `cmd:*`, `cmd -x *`, an absolute path): bare `Bash`, `scripts/*`, interpreters, `docker`, `git` beyond add/commit/switch -c, `gh`, `curl`, `gpg`, shells and runners, an unlisted `scripts/dc` form, hooks-install, promote, release, spawn, despawn | program match on `allowed-tools` | G |
+| 5 | Every grant is on its audience's allow-list. `development`: the pinned exec, `scripts/dc` ps/logs/up -d/restart/stop, a repo script named exactly, local `git add`/`commit`/`switch -c`, the listed tools, a registered per-skill addition. `operator`/`both`: Read/Grep/Glob, the skill's registered wrapper, `scripts/dc ps` and `logs`, one `Write(<dir>/*)` | positive match | G |
 | 6 | No grant of a read-only built-in (`ls`, `cat`, `grep`, `find`, `tail`, `head`, `sed`, `cut`, read-only `git`) | token match | G |
-| 7 | Every granted Bash rule is used: its literal prefix appears in the body | substring search | G |
-| 8 | Every command in a ` ```bash ` fence is granted, a read-only built-in, or marked `# prompts` (line) / ` ```bash prompts ` (fence) | per command part, split at `&&` `||` `;` `|` | G (the list) + J (whether each prompt is deliberate) |
+| 7 | Every granted Bash rule is used: its literal prefix (an exact rule: its whole text) appears in the body | substring search | G |
+| 8 | Every command in a ` ```bash ` fence, including those inside `$(…)`, backticks, `if`/`while`/`until` conditions and `export`, is granted (an exact rule matches that command only), a read-only built-in that writes nothing (no `> file`, `sed -i`, `find -exec`, `git --output`), or marked `# prompts` (line) / ` ```bash prompts ` (fence) | per command part, split at `&&` `\|\|` `;` `\|` `&` | G (the list) + J (whether each prompt is deliberate) |
 | 9 | Commands written in the granted form (`scripts/dc exec -T web uv run --no-sync …`, not `exec web` without `-T`) | falls out of 8 | G |
 | 10 | Description has what-it-does first, `Use when`, and at least one `NOT for` | substring + read | M (presence) + J (quality) |
 | 11 | `> **Skill source-of-truth.**` note present, names this path, and says the spec wins (`… this skill is the bug`) | substring | G |

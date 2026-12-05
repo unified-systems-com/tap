@@ -1,7 +1,7 @@
 ---
 name: diagnose-failed-session-spawn
 description: Diagnose why a multi-session dev spawn (scripts/spawn-session.sh, or a scripts/gate-lean throwaway) failed to stand up — pinpoint the failing spawn step, name the root cause with the load-bearing log excerpt, and say what to fix. Use whenever a spawn aborts, boots UNHEALTHY, hangs, or the lean-boot gate goes RED.
-allowed-tools: Read Grep Glob Bash(scripts/dc ps *) Bash(scripts/dc logs *) Bash(docker logs *)
+allowed-tools: Read Grep Glob Bash(scripts/dc ps *) Bash(scripts/dc logs *)
 argument-hint: "[session-name | compose-project | path-to-diag-log]  (default: infer the most recent failed spawn)"
 metadata:
   tap-audience: development
@@ -9,7 +9,7 @@ metadata:
 
 # Diagnose a Failed Session Spawn
 
-> **Skill source-of-truth.** Canonical location: `tap_boot/skills/diagnose-failed-session-spawn/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-multisession-diagnose.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. Only observation is pre-approved (`scripts/dc ps`/`logs`, `docker logs`); every other command below — `docker compose -p`, `docker ps`, a re-run of `boot`, a despawn — prompts.
+> **Skill source-of-truth.** Canonical location: `tap_boot/skills/diagnose-failed-session-spawn/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-multisession-diagnose.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. Only this stack's observation is pre-approved (`scripts/dc ps`/`logs`); every other command below — `docker logs` or `docker compose -p` against another stack, `docker ps`, a re-run of `boot`, a despawn — prompts.
 
 A spawn (`scripts/spawn-session.sh`) stands an instance up through a fixed ordered sequence; a `scripts/gate-lean` throwaway drives that same sequence with a lean, isolated venv. When one fails, the failure is almost always at a **specific step**, and the web container's logs name it. This skill is the standardized read of that sequence so we stop re-deriving it by hand each time. Produce a **verdict**: failing step → root cause → the log line that proves it → the fix → whether to nuke.
 
@@ -42,9 +42,9 @@ Identify the failed session's **compose project** (`tap_<name>`) and where its w
 scripts/dc ps                            # container states + exit codes
 scripts/dc logs --tail 300 web
 scripts/dc logs --tail 80 db
-# from anywhere else, read the containers by name:
-docker logs --tail 300 tap_<name>-web-1
-docker logs --tail 80 tap_<name>-db-1
+# from anywhere else, read the containers by name (docker is never pre-approved, Q57b):
+docker logs --tail 300 tap_<name>-web-1     # prompts
+docker logs --tail 80 tap_<name>-db-1       # prompts
 docker compose -p tap_<name> ps          # prompts
 ```
 

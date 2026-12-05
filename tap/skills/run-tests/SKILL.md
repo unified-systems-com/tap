@@ -35,6 +35,12 @@ in-container form `scripts/dc exec -T web uv run --no-sync …`, `scripts/test` 
 (owner ruling 2026-12-04, Q57c). Never host Python. Everything else, including any other `scripts/dc` form,
 prompts; `allowed-tools` pre-approves and never restricts.
 
+Say plainly what the first of those is: pinning `web` and `uv run --no-sync` fixes the container and the
+runner, not the program, so it pre-approves **any** command inside this stack's web container, a test or
+not. The owner accepted that reach for development skills knowingly (Q57c): editing code and running its
+tests already has it. This skill used to grant only reading, so this is a widening, made so a routine test
+run does not stop for a prompt. It is never an operator grant (Q57d).
+
 ## 1. What changed → what to run
 
 Times are what this repo's suites took on a loaded machine in the session that wrote this table

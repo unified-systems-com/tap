@@ -1,14 +1,14 @@
 ---
 name: launch-ui
 description: Open the current TAP session's web UI in a browser (or print its URL when headless) by resolving the session from the worktree's .env.local. Use when someone says "/launch-ui", "open the UI", "show me the dashboard", or asks for the session's URL/port from inside a session worktree — including after spawn's attach pause pointed here. NOT for standing up a stopped stack (offer scripts/dc up -d, don't run it unasked) and NOT for other sessions' UIs (current worktree only in v0).
-allowed-tools: Read Bash(scripts/dc ps *) Bash(xdg-open *) Bash(open *)
+allowed-tools: Read Bash(scripts/dc ps *)
 metadata:
   tap-audience: development
 ---
 
 # Launch UI: Open This Session's Web UI
 
-> **Skill source-of-truth.** Canonical location: `tap_boot/skills/launch-ui/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-multisession.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. It pre-approves `scripts/dc ps`, `open` and `xdg-open`; the optional `curl` probe and `scripts/dc up -d` prompt.
+> **Skill source-of-truth.** Canonical location: `tap_boot/skills/launch-ui/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-multisession.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. It pre-approves `scripts/dc ps` only. `open`/`xdg-open` hand any URL or file to the desktop, so they prompt, as do the optional `curl` probe and `scripts/dc up -d`.
 
 One job: get the human looking at *this* session's running web UI with the least
 ceremony — resolve, verify, print, open. This is an operational procedure authored

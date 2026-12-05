@@ -1,7 +1,7 @@
 ---
 name: new-project
 description: Start a brand-new TAP initiative — from "I have an idea" to a running, login-able instance built from exactly one new anchor plugin plus a starter set of EXISTING plugins. Use when someone says "let's build a new demo/product/instance", "I need to stand up something new to explore an idea", or asks how to start a project similar to how samsite or git-serious-double-tap started. NOT for adding one plugin to an already-running setup (that's /new-plugin) and NOT for getting a bare machine to a running TAP session at all (that's /get-started — this skill assumes that part is already done).
-allowed-tools: Read Write Edit Glob Grep Skill AskUserQuestion Bash(scripts/uuid7 *) Bash(git ls-remote *) Bash(gh repo list *)
+allowed-tools: Read Write Edit Glob Grep Skill AskUserQuestion Bash(scripts/uuid7 *)
 argument-hint: "[project-name]"
 metadata:
   tap-audience: development
@@ -12,8 +12,8 @@ metadata:
 > **Skill source-of-truth.** Canonical location: `tap_boot/skills/new-project/SKILL.md`. `.claude/skills/…`
 > is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is
 > `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and the spec disagree, the spec wins and
-> this skill is the bug. It pre-approves `scripts/uuid7`, `git ls-remote` and `gh repo list`; `gh api`, the spawn
-> and every other command prompt.
+> this skill is the bug. It pre-approves `scripts/uuid7` only. Every `gh` and remote `git` call reaches GitHub
+> and prompts (owner ruling 2026-12-04, Q58e), as do the spawn and every other command.
 
 ## Best practices for TAP
 
@@ -94,7 +94,7 @@ know exists until they hit the placeholder.
 
 Don't guess what's available — enumerate it, the way this session actually did it:
 
-```bash
+```bash prompts
 gh repo list unified-systems-com --json name,description -L 100 \
   --jq '.[] | select(.name | startswith("tap-plugin-") or endswith("-tap")) | .name'
 ```
@@ -156,7 +156,7 @@ record pinned by tag a new instance of the problem rather than an inherited one.
 Resolve the SHA at the moment you write the record — and mind the difference between a tag object
 and the commit it points at:
 
-```bash
+```bash prompts
 git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'
 ```
 

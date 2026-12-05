@@ -74,31 +74,36 @@ List every command the procedure runs (Step 5 writes them), then grant the narro
 prompt-free. A command left out is not forbidden; it prompts. Prompting is the right answer for anything outward,
 destructive or rare.
 
-**Never pre-approved, any audience** (Q57b; each is arbitrary code or an outward act):
+**Never pre-approved, any audience** (Q57b; each is arbitrary code or an outward act). The guard matches the
+**program**, whatever follows it and however the wildcard is spelt (`Bash(python3 -c *)`, `Bash(curl:*)` and
+`Bash(/usr/bin/docker logs *)` fail like `Bash(python3 *)`):
 
-- bare `Bash`, `Bash(*)`, `Bash(scripts/*)`, `Bash(scripts/py *)`, `Bash(python3 *)`, `Bash(python *)`,
-  `Bash(uv run *)` on the host
-- `Bash(docker *)`, `Bash(docker compose *)`, an unpinned `Bash(scripts/dc *)`, any other `scripts/dc exec`,
-  `scripts/dc run`, `scripts/dc down`, any `-u`/`--user`/`--privileged`
-- `Bash(git *)`, `git push`, `git config`, `git -c`, `Bash(gh *)`, `gh api`, `gh pr …`, `gh release`, `gh repo create`,
-  `gh issue create|comment`
-- `Bash(curl *)`, `Bash(wget *)`, `Bash(gpg *)`
+- bare `Bash`, `Bash(*)`, `Bash(scripts/*)`, `scripts/py`, any `python*`/`pip*`, `uv`/`uvx` on the host
+- `docker`, `docker-compose`, `podman`; an unpinned `scripts/dc *`, any other `scripts/dc exec`, `scripts/dc run`,
+  `scripts/dc down`, any `-u`/`--user`/`--privileged`
+- `git` in any form but the three local verbs below; `gh` in any form, reads included (Q58e: outward acts prompt)
+- `curl`, `wget`, `gpg`, `ssh`, `scp`, `rsync`, `nc`; shells and runners (`bash`, `sh`, `env`, `sudo`, `xargs`,
+  `eval`, `timeout`, …)
 - `scripts/hooks-install`, `scripts/promote-to-main.sh`, `scripts/release-plugin.sh`, `scripts/spawn-session.sh`,
   `scripts/despawn-session.sh` (consent gates and outward or destructive acts stay human)
 
-**`development` may pre-approve** (Q57c, Q58d):
+**`development` may pre-approve only** (Q57c, Q58d), and the guard refuses anything else:
 
 - in-container runs against the session's own stack in exactly one pinned form,
   `Bash(scripts/dc exec -T web uv run --no-sync *)`; write every in-container command in the body in that form
-  (an environment variable goes after it: `… --no-sync env NAME=1 pytest …`)
+  (an environment variable goes after it: `… --no-sync env NAME=1 pytest …`). It pins the container and the
+  runner, not the program: it is arbitrary execution in that container, accepted for development skills
 - stack lifecycle that loses nothing: `Bash(scripts/dc ps *)`, `Bash(scripts/dc logs *)`, `Bash(scripts/dc up -d *)`,
   `Bash(scripts/dc restart *)`, `Bash(scripts/dc stop *)`
-- a repo script **by exact name**: `Bash(scripts/uuid7 *)`, `Bash(scripts/implements-tag *)`, `Bash(scripts/test *)`
+- a repo script **by exact name**: `Bash(scripts/uuid7 *)`, `Bash(scripts/implements-tag *)`, or one subcommand of
+  it (`Bash(scripts/drive-browser probe)`); a rule with no `*` matches that exact command only
 - local git verbs when the skill commits: `Bash(git add *)`, `Bash(git commit *)`, `Bash(git switch -c *)`
-- `Write`, `Edit`, `WebSearch`; WebFetch only with a sentence on why fetched text is data, not instruction (it is
-  not pre-approved in `build-collector` or `build-domain-vocabulary`, Q58f)
+- the tools `Read`, `Grep`, `Glob`, `Write`, `Edit`, `WebSearch` (Q58f), and `Task`, `Skill`, `AskUserQuestion`,
+  which run nothing themselves
+- a named per-skill addition an owner ruling made, registered in the guard's `DEV_SKILL_RULES` (today only
+  `get-started`'s `uname` and `mkdir`, Q58a)
 
-Everything else prompts.
+Everything else prompts, WebFetch included.
 
 **`operator` and `both` may pre-approve only** (Q57d):
 
@@ -135,6 +140,8 @@ metadata:
 - Use the documented fields only (`name`, `description`, `when_to_use`, `argument-hint`, `allowed-tools`,
   `disallowed-tools`, `disable-model-invocation`, `user-invocable`, `metadata`, ...). Claude Code ignores a misspelt
   field without an error; the guard does not.
+- No execution-bearing frontmatter: `hooks`, `shell` and `agent` run something outside `allowed-tools`, so the
+  guard refuses them, and a body line using `!`-command preprocessing (it runs before the model reads the skill).
 
 ## Step 5 — write the body, in this order
 
@@ -149,8 +156,9 @@ metadata:
 5. **Why this exists** (optional): the incident or ruling that made it, dated, with the PR or issue.
 6. **The procedure**: numbered steps; every command in a ` ```bash ` fence, written exactly as it should run, in the
    form the grant covers. A command left to prompt is marked: a trailing `# prompts` comment on its line, or
-   ` ```bash prompts ` on a fence whose every command prompts. The guard holds every fenced command to one of
-   granted, read-only built-in, or marked.
+   ` ```bash prompts ` on a fence whose every command prompts. The guard holds every fenced command, including those
+   inside `$(…)`, conditions and `export`, to one of granted, read-only built-in, or marked; a read-only tool that
+   writes (`> file`, `sed -i`, `find -exec`, `git … --output`) is not read-only.
 7. **What this skill is not / never does**: the outward or destructive acts left to the human (`close-out-pr`,
    `submit-a-fix`).
 8. House rules in examples: never a constant named `SECRET*`, `TOKEN*`, `PASSWORD*` or `API_KEY*`; a planted value is

@@ -1,7 +1,7 @@
 ---
 name: drive-browser
 description: Drive the running TAP web app in a real headless browser (Playwright + Chromium) to verify client-side behavior an HTTP fetch can't see — JS rendering, viewer-local time localization (spec-web-time-display), Tabulator formatters, HTMX swaps. Reaches auth-walled pages by injecting a minted Django session cookie; sets the browser timezone so local-time rendering is deterministic. Use to confirm a web change actually renders in the browser, not just in tests. NOT for pure server logic (a test is faster) and NOT for a real Google sign-in.
-allowed-tools: Read Bash(scripts/drive-browser *) Bash(scripts/dc up -d web) Bash(scripts/dc logs *)
+allowed-tools: Read Bash(scripts/drive-browser probe) Bash(scripts/drive-browser drive *) Bash(scripts/drive-browser fetch *) Bash(scripts/drive-browser graph-nodes *) Bash(scripts/dc up -d web) Bash(scripts/dc logs *)
 argument-hint: "[page path to verify, e.g. /administrivia/batches]"
 metadata:
   tap-audience: development
@@ -19,17 +19,22 @@ viewer's zone. This skill launches a headless Chromium against the running dev
 server, reaches auth-walled pages via an injected session cookie, and dumps what
 actually rendered.
 
-**What it pre-approves, and why that little.** One wrapper by exact path, `scripts/drive-browser`,
-plus `scripts/dc up -d web` and `scripts/dc logs *` (owner ruling 2026-12-04, Q58c). The wrapper does
-the venv, the session mint and the drive in one reviewed file, so the grant no longer needs bare
-`Bash` or `curl *`: the steps that used `$(...)` live in the script, which only ever opens
-`http://localhost:<WEB_PORT>` pages and never prints the session key. Anything else prompts.
-`allowed-tools` pre-approves and never restricts.
+**What it pre-approves, and why that little.** Four subcommands of one wrapper, each by exact name
+(`scripts/drive-browser probe`, `drive`, `fetch`, `graph-nodes`), plus `scripts/dc up -d web` and
+`scripts/dc logs *` (owner ruling 2026-12-04, Q58c). The wrapper does the session mint and the drive
+in one reviewed file, so the grant no longer needs bare `Bash` or `curl *`. It writes only new files
+in `.drive-browser/` (never through a symlink, never over a file), never prints the session key, and
+`drive.py` aborts every request that leaves the `http://localhost:<WEB_PORT>` origin (listed as
+`blocked_requests`; the run exits 3). `scripts/drive-browser install`, the one step that downloads
+code, is **not** pre-approved: it prompts. Anything else prompts too. `allowed-tools` pre-approves
+and never restricts.
 
-Three committed helpers:
+Four committed helpers:
 
-- **`scripts/drive-browser`** — the boundary. `setup`, `probe`, `drive`, `fetch`, `graph-nodes`;
+- **`scripts/drive-browser`** — the boundary. `install`, `probe`, `drive`, `fetch`, `graph-nodes`;
   its header says what each may and may not do.
+- **`requirements.txt`** (next to this file) — the exact Playwright and greenlet releases, with every
+  published file's sha256, installed with `pip --require-hashes`.
 - **`drive.py`** (next to this file) — the Playwright driver. Injects the stack's session cookie,
   sets the browser's IANA timezone (`--tz`), loads a URL, and prints the `text`/`title`/`datetime`
   of every matched element (default selector `time`) plus any console errors and an optional
@@ -56,15 +61,17 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
 Not for: pure server logic (a test is faster), or anything that needs
 a real logged-in Google identity (this uses a synthetic session).
 
-## One-time setup (idempotent)
+## One-time install (a human approves it)
 
-No browser tooling ships with the repo. The wrapper creates a persistent venv **outside** the
-worktree (`~/.cache/tap-playwright/venv`, or `$TAP_PLAYWRIGHT_VENV`; Chromium is ~150 MB, never
-commit it) and installs Playwright and its Chromium. A no-op once the venv exists; `drive` runs it
-for you:
+No browser tooling ships with the repo. `install` creates a persistent venv **outside** the worktree
+(`~/.cache/tap-playwright/venv`, or `$TAP_PLAYWRIGHT_VENV`; Chromium is ~150 MB, never commit it),
+installs the pinned, hash-checked Playwright from `requirements.txt`, and then the Chromium build that
+Playwright release names. It downloads and runs new code on the host, so it is never pre-approved and
+`drive` never runs it for you: `drive` refuses until the venv exists. Bump Playwright by editing
+`requirements.txt` (version and hashes together) in a reviewed change.
 
 ```bash
-scripts/drive-browser setup
+scripts/drive-browser install     # prompts
 ```
 
 ## Procedure
@@ -89,11 +96,13 @@ points the venv's Python at `drive.py` with the stack's cookie name (`sessionid_
 error). `--public` skips the mint for pages like `/auth/login/`.
 
 ```bash
-scripts/drive-browser drive /administrivia/batches --tz America/New_York --shot /tmp/drive.png
+scripts/drive-browser drive /administrivia/batches --tz America/New_York --shot batches-ny.png
 ```
 
-Then **look at the screenshot** with the Read tool — a blank frame is a failed
-launch, not a pass. `console_errors=[]` in the output means nothing threw.
+Then **look at the screenshot** (`.drive-browser/batches-ny.png`) with the Read tool — a blank frame
+is a failed launch, not a pass. `console_errors=[]` in the output means nothing threw, and
+`blocked_requests=[]` means the page stayed on the stack; a non-empty list is a finding (a template
+loading from a CDN, a redirect off the origin), and the run exits 3.
 
 **Verify by presence, never by absence.** A `--select` for error markup that matches zero
 elements is not a pass — on 2026-09-02 a graph-panel fix was reported green on exactly that
@@ -108,8 +117,8 @@ scripts/dc logs --since 1m web     # then look for the failure path's log site: 
 ```
 
 A data script with N > 0 and zero failure-site log lines after the fetch is the pass; "no error
-selector matched" is not. `scripts/drive-browser fetch /<page> <file>` saves the server HTML for a
-closer read.
+selector matched" is not. `scripts/drive-browser fetch /<page> <name>.html` saves the server HTML
+into `.drive-browser/` for a closer read.
 
 ## Worked example — verifying viewer-local time (spec-web-time-display)
 
@@ -134,14 +143,15 @@ Tabulator tables under `/administrivia/…`.
 ## Cleanup
 
 - The venv persists across sessions by design — leave it.
-- Screenshots go to `/tmp` (or your scratchpad); disposable.
+- Screenshots and fetched pages land in `.drive-browser/` (gitignored); the wrapper never overwrites
+  one, so delete old ones yourself or pick a new name.
 - Each `drive`, `fetch` or `graph-nodes` mints a real DB session row. It's harmless on a local dev
   stack; to tidy up, `manage.py clearsessions` in the stack removes the expired ones (it prompts).
 
 ## Failure modes
 
 - **`playwright install chromium` slow/failing** — it downloads from Microsoft's
-  CDN (~150 MB) the first time; re-run `setup`, it resumes/caches. Nothing lands in the
+  CDN (~150 MB) the first time; re-run `install`, it resumes/caches. Nothing lands in the
   repo.
 - **`error while loading shared libraries: libnspr4.so`** (or another `lib*.so`) — the host is
   missing Chromium's system libraries. `"$VENV/bin/python" -m playwright install-deps chromium`

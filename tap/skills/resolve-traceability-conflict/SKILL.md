@@ -1,7 +1,7 @@
 ---
 name: resolve-traceability-conflict
 description: Resolve a merge conflict involving the traceability surfaces — per-spec fragments (specs/traceability/, the current committed form; monolithic generated blocks only on pre-fragmentation branches), ratchet baselines, or two sessions editing the same spec's requirements. Use for any "conflict in spec-tap-requirement-traceability", "fragment conflict", "baseline conflict", or promote aborted on a traceability file.
-allowed-tools: Read Write Edit Grep Glob Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/implements-tag *) Bash(git add *) Bash(git commit *) Bash(git checkout --ours *) Bash(git checkout --theirs *)
+allowed-tools: Read Write Edit Grep Glob Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/implements-tag *) Bash(git add *) Bash(git commit *)
 argument-hint: <conflicted-file or "promote aborted">
 metadata:
   tap-audience: development
@@ -72,8 +72,8 @@ static pointers, and §B is the live recipe.
    commit:
 
    ```bash
-   git checkout --theirs -- <spec-file>     # the post-fragmentation side, when it is theirs
-   git checkout --ours -- <spec-file>       # … or when it is ours
+   git checkout --theirs -- <spec-file>     # prompts; the post-fragmentation side, when it is theirs
+   git checkout --ours -- <spec-file>       # prompts; … or when it is ours
    git add <spec-file>
    git commit --no-edit                     # completes the merge commit
    ```

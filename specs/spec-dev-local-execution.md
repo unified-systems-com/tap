@@ -497,13 +497,28 @@ they can be checked:
 - **The never list** (Q57b): bare `Bash`, `Bash(scripts/*)`, `scripts/py`, `python3 *`, `docker *`,
   an unpinned `scripts/dc *`, `scripts/dc run`, `scripts/dc down`, `git *`, `git push`, `git config`,
   `gh *`, `curl *`, `gpg *`, and `scripts/hooks-install`, `promote-to-main.sh`, `release-plugin.sh`,
-  `spawn-session.sh`, `despawn-session.sh`.
-- **Development** (Q57c, Q58d) may pre-approve the one pinned in-container form,
+  `spawn-session.sh`, `despawn-session.sh`. It is matched on the **program**, whatever arguments follow
+  and however the wildcard is spelt (`cmd *`, the legacy `cmd:*`, `cmd -c *`, an absolute path), and it
+  covers every interpreter (`python*`, `pip*`, `uv`), shell and command runner (`bash`, `env`, `sudo`,
+  `xargs`, `timeout`, …) and network client (`ssh`, `wget`, …), since each of those runs or reaches
+  whatever its arguments say.
+- **Development** (Q57c, Q58d) may pre-approve only: the one pinned in-container form,
   `Bash(scripts/dc exec -T web uv run --no-sync *)`, with every in-container command in the body
-  written that way; `scripts/dc ps|logs|up -d|restart|stop`; repo scripts named exactly; local
-  `git add|commit|switch -c`; `Write` and `Edit`. Everything else prompts.
+  written that way; `scripts/dc ps|logs|up -d|restart|stop`; repo scripts named exactly (a script, or
+  one subcommand of it); local `git add|commit|switch -c`; the tools `Read`, `Grep`, `Glob`, `Write`,
+  `Edit`, `WebSearch` (Q58f) and `Task`, `Skill`, `AskUserQuestion`, which run nothing themselves; and a
+  named per-skill addition an owner ruling made, today only `get-started`'s `uname` and `mkdir` (Q58a).
+  Everything else prompts, WebFetch included. In particular every `gh` call and every remote `git` read
+  (`gh issue list`, `gh repo list`, `git ls-remote`) prompts: they reach GitHub with the developer's
+  credentials, and Q58e keeps outward acts prompting for everyone. The pinned exec fixes the container
+  and the runner, not the program, so it is arbitrary execution inside this stack's web container; the
+  owner accepted that reach for development skills knowingly, since editing code and running its tests
+  already has it.
 - **Operator and both** (Q57d) may pre-approve only `Read`, `Grep`, `Glob`, their own vetted wrapper
   script, `scripts/dc ps|logs` and one `Write(<dir>/*)`: no exec, restart, write or secret.
+- **Nothing outside `allowed-tools` executes.** Frontmatter that runs something on its own (`hooks`,
+  `shell`, `agent`) and `!`-command preprocessing in a body are refused; one arrives through a reviewed
+  change to the guard, not through a skill edit.
 
 `tap/guards/skills.py` (slug `skill-conformance`) holds every skill to this per commit, and
 `tap/tests/test_skill_conformance.py` runs it once per skill so a failure names the skill. The procedure
@@ -512,8 +527,14 @@ guard's two body cross-checks (every granted prefix is used; every fenced comman
 read-only built-in, or marked `# prompts`) were ruled warn-first until the backlog drained (Q57e); the
 backlog was drained in the change that added them, so they fail hard.
 
+The fence scan judges what each command runs: it splits at `&&`, `||`, `;`, `|` and `&`, scans the
+commands inside `$(…)`, backticks, `if`/`while`/`until` conditions and `export`, matches a rule without
+`*` exactly, and does not count a read-only tool as read-only when it writes (an output redirection to a
+file, `sed -i`, `find -exec`/`-delete`, `sort -o`, `git … --output`).
+
 **What it does not do.** It reads ` ```bash ` fences, not prose or indented code, so a command written
-inline is reviewed by `verify-skill` rather than the guard. It cannot say a grant is the *narrowest*
+inline is reviewed by `verify-skill` rather than the guard. It is a scanner, not a shell parser: a
+construct it does not model (a function body, `eval`'d text, a here-string) is a reviewer's to read. It cannot say a grant is the *narrowest*
 that keeps the common path prompt-free; that stays a reviewer's judgement.
 
 #### Acceptance Criteria
@@ -521,13 +542,14 @@ that keeps the common path prompt-free; that stays a reviewer's judgement.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-dev-localexec-skill-grants-1 | Audience Declared | Implemented | A skill whose frontmatter does not parse, whose `name` is not its directory, or whose `metadata.tap-audience` is absent or not `development`/`operator`/`both` fails. | No default: an unmarked skill is a defect, not a development skill. |
-| req-dev-localexec-skill-grants-2 | Never List Refused | Implemented | A grant of bare `Bash`, `scripts/*`, an interpreter, `docker`, an unpinned or unlisted `scripts/dc` form, `git *`, `git push`, `git config`, `gh *`, `curl *`, `gpg *`, or a consent or release script fails, in every audience. | The pinned exec form is the only `scripts/dc exec` that passes. |
-| req-dev-localexec-skill-grants-3 | Operator Allow-List | Implemented | An `operator` or `both` skill granting anything beyond `Read`/`Grep`/`Glob`, its registered wrapper, `scripts/dc ps` or `logs` and one `Write(<dir>/*)` fails. | Wrappers are registered by name in the guard, so adding one is a reviewed edit. |
+| req-dev-localexec-skill-grants-2 | Never List Refused | Implemented | A grant of bare `Bash`, `scripts/*`, an interpreter, a shell or command runner, `docker`, an unpinned or unlisted `scripts/dc` form, `git` beyond add, commit and switch -c, any `gh`, `curl`, `gpg`, or a consent or release script fails in every audience, whatever its arguments or wildcard spelling (`cmd *`, `cmd:*`, `cmd -c *`, an absolute path). | The pinned exec form is the only `scripts/dc exec` that passes. |
+| req-dev-localexec-skill-grants-3 | Audience Allow-Lists | Implemented | A grant not on its audience's list fails. `development`: the pinned exec, `scripts/dc` ps/logs/up -d/restart/stop, a repo script named exactly, local `git add`/`commit`/`switch -c`, `Read`/`Grep`/`Glob`/`Write`/`Edit`/`WebSearch`/`Task`/`Skill`/`AskUserQuestion`, and a registered per-skill addition. `operator` or `both`: `Read`/`Grep`/`Glob`, its registered wrapper, `scripts/dc ps` or `logs`, and one `Write(<dir>/*)`. | Wrappers and per-skill additions are registered by name in the guard, so adding one is a reviewed edit. |
 | req-dev-localexec-skill-grants-4 | No Read-Only Grants | Implemented | A grant of a command that already runs without a prompt (`ls`, `cat`, `grep`, `find`, read-only `git`) fails. | Noise hides the grants that matter. |
 | req-dev-localexec-skill-grants-5 | Source Of Truth Resolves | Implemented | A skill without a `Skill source-of-truth` note naming its own path, saying the spec wins, and citing a spec path that exists fails. | |
 | req-dev-localexec-skill-grants-6 | Listed Where Agents Look | Implemented | `CLAUDE.md` § Skills names every skill in its table, and its "TAP ships N repo skills" equals the number of skills. | |
 | req-dev-localexec-skill-grants-7 | House Rules In Skill Text | Implemented | A skill assigning a `SECRET*`/`TOKEN*`/`PASSWORD*`/`API_KEY*`-named constant, or hedging on whether `allowed-tools` restricts, fails. | Codacy matches secret-shaped names; the docs settle the hedge. |
-| req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash prefix appears in the body, and every command in a ` ```bash ` fence is granted, a read-only built-in, or marked `# prompts`. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
+| req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash rule appears in the body, and every command in a ` ```bash ` fence (including substitutions, conditions and `export`) is granted (a rule without `*` exactly), a read-only built-in that writes nothing, or marked `# prompts`. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
+| req-dev-localexec-skill-grants-9 | Nothing Runs Outside The Grant | Implemented | A skill whose frontmatter carries `hooks`, `shell` or `agent`, or whose body uses `!`-command preprocessing, fails. | Each runs something before or beside `allowed-tools`. |
 
 ---
 

@@ -1,34 +1,40 @@
 #!/usr/bin/env bash
 # scripts/drive-browser -- the commands behind the drive-browser skill
-# (tap_web/skills/drive-browser/SKILL.md). The skill pre-approves this script by exact path, so
-# this file is the boundary: it does the venv, session-mint and drive steps the skill used to
-# spell out with $(...), and nothing else (owner ruling 2026-12-04, Q58c).
+# (tap_web/skills/drive-browser/SKILL.md). The skill pre-approves four of these subcommands by
+# exact name, so this file is the boundary: it does the session-mint and drive steps the skill
+# used to spell out with $(...), and nothing else (owner ruling 2026-12-04, Q58c).
 #
-#   scripts/drive-browser setup                    create or reuse the Playwright venv OUTSIDE the
-#                                                  worktree (~150 MB of Chromium; idempotent)
+#   scripts/drive-browser install                  NOT pre-approved; a human approves it. Creates the
+#                                                  Playwright venv OUTSIDE the worktree and installs the
+#                                                  exact, hash-checked versions in
+#                                                  tap_web/skills/drive-browser/requirements.txt, then
+#                                                  that Playwright release's own Chromium build
 #   scripts/drive-browser probe                    HTTP status of /auth/login/ on this session's port
 #   scripts/drive-browser drive <path> [flags]     mint a session, then drive.py against <path>;
-#                                                  flags: --tz ZONE --select CSS --shot FILE.png
+#                                                  flags: --tz ZONE --select CSS --shot NAME.png
 #                                                  --wait-ms N --public (skip the mint)
-#   scripts/drive-browser fetch <path> <out-file>  mint a session, GET <path> with its cookie into
-#                                                  <out-file> (the server HTML, before any JS runs)
+#   scripts/drive-browser fetch <path> <name>      mint a session, GET <path> with its cookie into
+#                                                  .drive-browser/<name> (the server HTML, before JS)
 #   scripts/drive-browser graph-nodes <path>       mint, fetch <path>, follow its first panel
 #                                                  fragment, print the graph data script's node count
 #
-# What it may do: create the venv under $TAP_PLAYWRIGHT_VENV (default ~/.cache/tap-playwright/venv)
-# and install playwright + Chromium into it (the one network step, to PyPI and Microsoft's CDN);
-# run tap_web/skills/drive-browser/mint_session.py inside THIS worktree's web container, which
-# refuses unless settings.DEBUG is on; open http://localhost:<WEB_PORT> pages only.
+# What it may do: run tap_web/skills/drive-browser/mint_session.py inside THIS worktree's web
+# container (it refuses unless settings.DEBUG is on); open http://localhost:<WEB_PORT> pages, with
+# drive.py aborting every request to any other origin; write new files into <worktree>/.drive-browser/
+# only (gitignored). `install` alone reaches the network (PyPI and Playwright's browser CDN).
 #
-# What it may not do: reach any host but localhost, take a URL from its arguments (a <path> starts
-# with `/`), print the minted session key (it is passed to the browser and curl, never echoed), or
-# run anything in the container besides the mint. TAP_DRIVE_USER picks the user (default admin).
+# What it may not do: install or upgrade anything outside `install` (`drive` refuses when the venv is
+# missing); take a URL from its arguments (a <path> starts with `/`); write outside .drive-browser/,
+# through a symlink, or over an existing file; print the minted session key (it is passed to the
+# browser and curl, never echoed); run anything in the container besides the mint.
+# TAP_DRIVE_USER picks the user (default admin); TAP_PLAYWRIGHT_VENV moves the venv.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 SKILL_DIR="tap_web/skills/drive-browser"
 VENV="${TAP_PLAYWRIGHT_VENV:-$HOME/.cache/tap-playwright/venv}"
 DRIVE_USER="${TAP_DRIVE_USER:-admin}"
+OUT_DIR=".drive-browser"
 
 die() { echo "drive-browser: $*" >&2; exit 2; }
 
@@ -40,17 +46,30 @@ web_port() {
 }
 
 check_path() {
-  # A page path on this stack, never a URL: the script is the boundary on where the browser goes.
   # It is appended to http://localhost:<port>, so a leading `/` keeps it on this stack.
   [[ "$1" == /* && "$1" != *[[:space:]]* ]] || die "not a page path (must start with /, no spaces): $1"
 }
 
-setup() {
-  if [[ ! -x "$VENV/bin/python" ]]; then
-    scripts/py -m venv "$VENV"
-    "$VENV/bin/pip" install --quiet --upgrade pip playwright
-    "$VENV/bin/python" -m playwright install chromium
-  fi
+# A new file in .drive-browser/: a bare name, never a path, never a symlink, never an existing file.
+out_file() {
+  local name="$1"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$name" != *..* ]] \
+    || die "an output is a plain file name inside $OUT_DIR/ (no /, no ..): $name"
+  [[ -L "$OUT_DIR" ]] && die "$OUT_DIR is a symlink; refusing to write through it"
+  mkdir -p "$OUT_DIR"
+  [[ -e "$OUT_DIR/$name" || -L "$OUT_DIR/$name" ]] && die "$OUT_DIR/$name exists; pick a new name"
+  printf '%s/%s' "$PWD/$OUT_DIR" "$name"
+}
+
+require_venv() {
+  [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
+}
+
+install() {
+  [[ -x "$VENV/bin/python" ]] || scripts/py -m venv "$VENV"
+  "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
+  "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
+  "$VENV/bin/python" -m playwright install chromium
 }
 
 # Sets SKEY and SNAME in the caller's scope; never prints them.
@@ -68,8 +87,8 @@ mint() {
 cmd="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$cmd" in
-  setup)
-    setup
+  install)
+    install
     echo "drive-browser: venv ready at $VENV"
     ;;
   probe)
@@ -78,22 +97,26 @@ case "$cmd" in
       || die "http://localhost:$port/ does not answer: scripts/dc up -d web, then retry"
     ;;
   drive)
-    [[ $# -ge 1 ]] || die "usage: scripts/drive-browser drive <path> [--tz Z] [--select CSS] [--shot F] [--wait-ms N] [--public]"
+    [[ $# -ge 1 ]] || die "usage: scripts/drive-browser drive <path> [--tz Z] [--select CSS] [--shot NAME] [--wait-ms N] [--public]"
     path="$1"; shift
     check_path "$path"
     port="$(web_port)"
+    require_venv
     flags=()
     public=0
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --tz|--select|--shot|--wait-ms)
+        --tz|--select|--wait-ms)
           [[ $# -ge 2 ]] || die "$1 needs a value"
           flags+=("$1" "$2"); shift 2 ;;
+        --shot)
+          [[ $# -ge 2 ]] || die "--shot needs a file name"
+          shot="$(out_file "$2")"
+          flags+=(--shot "$shot"); shift 2 ;;
         --public) public=1; shift ;;
         *) die "unknown flag: $1" ;;
       esac
     done
-    setup
     if [[ $public -eq 0 ]]; then
       mint
       flags+=(--session "$SKEY" --cookie-name "$SNAME")
@@ -102,12 +125,13 @@ case "$cmd" in
     "$VENV/bin/python" "$SKILL_DIR/drive.py" --url "http://localhost:$port$path" ${flags[@]+"${flags[@]}"}
     ;;
   fetch)
-    [[ $# -eq 2 ]] || die "usage: scripts/drive-browser fetch <path> <out-file>"
+    [[ $# -eq 2 ]] || die "usage: scripts/drive-browser fetch <path> <file-name>"
     check_path "$1"
     port="$(web_port)"
+    dest="$(out_file "$2")"
     mint
-    curl -sf -b "$SNAME=$SKEY" -o "$2" "http://localhost:$port$1" || die "GET $1 failed"
-    echo "drive-browser: wrote $2"
+    curl -sf -b "$SNAME=$SKEY" -o "$dest" "http://localhost:$port$1" || die "GET $1 failed"
+    echo "drive-browser: wrote $dest"
     ;;
   graph-nodes)
     [[ $# -eq 1 ]] || die "usage: scripts/drive-browser graph-nodes <page-path>"
@@ -126,6 +150,6 @@ print("nodes", len(json.loads(html.unescape(m.group(1)))) if m else "NO DATA SCR
     echo "drive-browser: fragment $panel" >&2
     ;;
   *)
-    die "usage: scripts/drive-browser <setup|probe|drive|fetch|graph-nodes> ...  (see the header)"
+    die "usage: scripts/drive-browser <install|probe|drive|fetch|graph-nodes> ...  (see the header)"
     ;;
 esac

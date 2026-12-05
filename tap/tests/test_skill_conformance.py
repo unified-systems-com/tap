@@ -26,6 +26,9 @@ _PLANTED_HEDGE = "whether it is a revoking " + "allowlist is client behaviour"
 def _plant(root: Path, frontmatter: str, body: str = "", *, name: str = "planted") -> Path:
     (root / "specs").mkdir(exist_ok=True)
     (root / "specs" / "spec-planted.md").write_text("# planted\n", encoding="utf-8")
+    (root / "scripts").mkdir(exist_ok=True)
+    for script in ("uuid7", "drive-browser", "spawn-session.sh"):
+        (root / "scripts" / script).write_text("#!/bin/sh\n", encoding="utf-8")
     skill = root / "tap" / "skills" / name / "SKILL.md"
     skill.parent.mkdir(parents=True)
     note = (
@@ -128,11 +131,68 @@ def test_unparseable_frontmatter_or_a_wrong_name_fails(tmp_path: Path) -> None:
         "Bash(scripts/release-plugin.sh *)",
         "Bash(scripts/spawn-session.sh *)",
         "Bash(scripts/despawn-session.sh *)",
+        # The program is what is refused, whatever follows it and however the wildcard is spelt.
+        "Bash(python3:*)",
+        "Bash(python3 -c *)",
+        "Bash(python3.14 -m http.server *)",
+        "Bash(pip install *)",
+        "Bash(uv run *)",
+        "Bash(docker)",
+        "Bash(docker run *)",
+        "Bash(docker exec *)",
+        "Bash(docker logs *)",
+        "Bash(/usr/bin/docker ps *)",
+        "Bash(docker:*)",
+        "Bash(scripts/dc run:*)",
+        "Bash(scripts/dc  run  --rm web *)",
+        "Bash(scripts/dc exec web *)",
+        "Bash(curl -fsSL *)",
+        "Bash(/usr/bin/curl *)",
+        "Bash(curl:*)",
+        "Bash(wget *)",
+        "Bash(gpg --import *)",
+        "Bash(bash -c *)",
+        "Bash(sh -c *)",
+        "Bash(sudo docker *)",
+        "Bash(env FOO=1 python3 *)",
+        "Bash(xargs *)",
+        "Bash(timeout 5 curl *)",
+        "Bash(git ls-remote *)",
+        "Bash(git checkout --ours *)",
+        "Bash(git push:*)",
+        "Bash(gh issue list *)",
+        "Bash(gh repo list *)",
+        "Bash(scripts/spawn-session.sh:*)",
     ],
 )
 def test_the_never_list_is_refused_in_every_audience(tmp_path: Path, grant: str) -> None:
+    for audience in ("development", "operator"):
+        skill = _plant(
+            tmp_path,
+            f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: {audience}\n",
+            name=f"never-{audience}",
+        )
+        assert any("never list" in p for p in sk.check_skill(skill, tmp_path).hard), (grant, audience)
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-3")
+@pytest.mark.parametrize(
+    "grant",
+    ["WebFetch", "NotebookEdit", "Bash(open *)", "Bash(xdg-open *)", "Bash(mv *)", "Bash(cp *)", "Bash(mkdir *)",
+     "Bash(scripts/no-such-script *)", "Bash(make *)"],
+)  # fmt: skip
+def test_the_development_allow_list_is_positive(tmp_path: Path, grant: str) -> None:
     skill = _plant(tmp_path, f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: development\n")
-    assert any("never list" in p for p in sk.check_skill(skill, tmp_path).hard), grant
+    assert any("development allow-list" in p for p in sk.check_skill(skill, tmp_path).hard), grant
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-3")
+def test_a_per_skill_addition_holds_for_its_skill_only(tmp_path: Path) -> None:
+    grant = "description: d\nallowed-tools: Read Bash(uname *) Bash(mkdir *)\nmetadata:\n  tap-audience: development\n"
+    body = "```bash\nuname -a\nmkdir -p x\n```\n"
+    assert _findings(_plant(tmp_path, grant, body, name="get-started"), tmp_path) == []
+    other = sk.check_skill(_plant(tmp_path, grant, body, name="not-get-started"), tmp_path).hard
+    assert sum("development allow-list" in p for p in other) == 2
 
 
 @pytest.mark.spec("req-dev-localexec-skill-grants-2")
@@ -140,12 +200,13 @@ def test_the_development_allow_list_passes(tmp_path: Path) -> None:
     grant = (
         "Read Write Edit Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/dc ps *) "
         "Bash(scripts/dc logs *) Bash(scripts/dc up -d *) Bash(scripts/dc restart *) Bash(scripts/dc stop *) "
-        "Bash(scripts/uuid7 *) Bash(git add *) Bash(git commit *) Bash(git switch -c *)"
+        "Bash(scripts/uuid7 *) Bash(git add *) Bash(git commit *) Bash(git switch -c *) "
+        "Bash(scripts/drive-browser probe) WebSearch Task Skill AskUserQuestion"
     )
     body = (
         "```bash\nscripts/dc exec -T web uv run --no-sync pytest -q\nscripts/dc ps\nscripts/dc logs web\n"
         "scripts/dc up -d web\nscripts/dc restart web\nscripts/dc stop web\nscripts/uuid7\n"
-        "git add x\ngit commit -m x\ngit switch -c b\n```\n"
+        "git add x\ngit commit -m x\ngit switch -c b\nscripts/drive-browser probe\n```\n"
     )
     skill = _plant(tmp_path, f"description: d\nallowed-tools: {grant}\nmetadata:\n  tap-audience: development\n", body)
     assert _findings(skill, tmp_path) == []
@@ -224,3 +285,71 @@ def test_an_unused_grant_and_an_unmarked_command_are_found(tmp_path: Path) -> No
     assert any("`python3 -c" in w for w in warn), "a quoted argument spanning lines is one command"
     assert not any("spawn-session" in w or "promote-to-main" in w or "git log" in w for w in warn)
     assert len(warn) == 3, warn
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-8")
+def test_a_rule_without_a_wildcard_matches_that_command_only(tmp_path: Path) -> None:
+    body = "```bash\nscripts/drive-browser probe\nscripts/drive-browser install\nscripts/drive-browser probe --x\n```\n"
+    skill = _plant(
+        tmp_path,
+        "description: d\nallowed-tools: Read Bash(scripts/drive-browser probe)\nmetadata:\n  tap-audience: development\n",
+        body,
+    )
+    warn = sk.check_skill(skill, tmp_path).warn
+    assert [w.split("`")[1] for w in warn] == ["scripts/drive-browser install", "scripts/drive-browser probe --x"]
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-8")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if curl -s http://example.invalid; then echo ok; fi",
+        "while scripts/uuid7x; do true; done",
+        "until docker ps; do sleep 1; done",
+        "export X=$(curl -s http://example.invalid)",
+        "for f in $(docker ps -q); do echo $f; done",
+        "echo `gh issue list`",
+        "echo payload > .githooks/pre-commit",
+        "cat a >> b",
+        "sed -i s/a/b/ file",
+        "find . -exec rm {} ;",
+        "find . -delete",
+        "sort -o out in",
+        "git log -1 --output=x",
+        "ls & curl -s http://example.invalid",
+    ],
+)
+def test_side_effects_inside_a_fence_are_not_read_only(tmp_path: Path, command: str) -> None:
+    skill = _plant(tmp_path, "description: d\nmetadata:\n  tap-audience: development\n", f"```bash\n{command}\n```\n")
+    assert sk.check_skill(skill, tmp_path).warn, command
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-8")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if [ -f x ]; then echo ok; fi",
+        "echo hi 2>&1",
+        "ls > /dev/null",
+        "grep -c x --boot-dir <worktree>/boot",
+        "git diff --stat",
+        "sed -n 1,5p file",
+    ],
+)
+def test_reads_stay_read_only(tmp_path: Path, command: str) -> None:
+    skill = _plant(tmp_path, "description: d\nmetadata:\n  tap-audience: development\n", f"```bash\n{command}\n```\n")
+    assert sk.check_skill(skill, tmp_path).warn == [], command
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-9")
+@pytest.mark.parametrize("key", ["hooks: {}", "shell: bash", "agent: Explore"])
+def test_execution_bearing_frontmatter_is_refused(tmp_path: Path, key: str) -> None:
+    skill = _plant(tmp_path, f"description: d\n{key}\nmetadata:\n  tap-audience: development\n")
+    assert any("execution-bearing frontmatter" in p for p in sk.check_skill(skill, tmp_path).hard)
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-9")
+def test_bang_command_preprocessing_is_refused(tmp_path: Path) -> None:
+    body = "Current branch: !" + "`git branch --show-current`\n"
+    skill = _plant(tmp_path, "description: d\nmetadata:\n  tap-audience: development\n", body)
+    assert any("preprocessing" in p for p in sk.check_skill(skill, tmp_path).hard)
