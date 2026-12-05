@@ -93,12 +93,20 @@ def _select_by_run(run_id: uuid.UUID) -> list[Any]:
 
 
 def _select_by_job(job_id: uuid.UUID) -> list[Any]:
-    """The job's own run first, then every other run it owns, oldest started first."""
-    from tap_cares.models import CollectionJob, EmissionJob
+    """The job's own run first, then every other run it owns, oldest started first.
 
-    job = CollectionJob.objects.filter(entity_id=job_id).first() or EmissionJob.objects.filter(entity_id=job_id).first()
+    A job is a collection job, an emission job or an action job: each kind is looked up by name,
+    and an id that is none of the three is refused, never read as another kind's.
+    """
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+
+    job: Any = CollectionJob.objects.filter(entity_id=job_id).first()
     if job is None:
-        raise ServiceNotFoundError(f"no collection or emission job has id {job_id}")
+        job = EmissionJob.objects.filter(entity_id=job_id).first()
+    if job is None:
+        job = ActionJob.objects.filter(entity_id=job_id).first()
+    if job is None:
+        raise ServiceNotFoundError(f"no collection, emission or action job has id {job_id}")
     owned: list[Any] = []
     for model in _run_types():
         owned.extend(model.objects.filter(owner_job_id=job_id).exclude(entity_id=job_id))
@@ -150,14 +158,14 @@ def inspect_runs(
 ) -> list[RunInspection]:
     """The selected runs' stored reports and the nodes each minted (req-tap-ai-run-inspect).
 
-    TAP-IMPLEMENTS: req-tap-ai-run-inspect@3aa5c561ea53/679c1d719b36 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-run-inspect@4c4316eba2d2/679c1d719b36 (derivation) —
         the one gated read: selection by run, job or configuration, the report as stored, minted nodes by run_id.
 
     Exactly one selector:
 
     - `run_id`: the run of any type carrying `RunMixin` with that id (a `CollectionJob`, an
-      `EmissionJob` or a plugin's run node);
-    - `job_id`: that collection or emission job's own run, then every other run whose
+      `EmissionJob`, an `ActionJob` or a plugin's run node);
+    - `job_id`: that collection, emission or action job's own run, then every other run whose
       `owner_job_id` names it;
     - `run_configuration_id` with `count`: that many of the configuration's most recent jobs,
       newest first. `count` is required with it and has no default.

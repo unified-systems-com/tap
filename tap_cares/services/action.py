@@ -42,6 +42,16 @@ def _job_for_key(run_configuration_id: Any, idempotency_key: str) -> ActionJob |
     )
 
 
+def _action_for(registry_key: str) -> Action:
+    """The Action node registered as `registry_key`."""
+    from tap_cares.exceptions import ActionNotFoundError
+
+    action = cast("Action | None", Action.objects.filter(action_registry=registry_key).first())
+    if action is None:
+        raise ActionNotFoundError(f"no Action node carries action_registry {registry_key!r}")
+    return action
+
+
 def _requester_id(caller_context: CallerContext | None) -> int:
     """The id of the authenticated user whose authority admits this run (req-tap-cares-action-job-4).
 

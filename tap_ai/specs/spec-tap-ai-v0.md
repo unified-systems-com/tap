@@ -298,7 +298,7 @@ Status: `Implemented`
 
 #### Implementation
 
-- **Selectors:** a run id, a collection or emission job id, or a run configuration id with a count of its most recent runs to return, newest first. The count is subject to the row bound; there is no paging in phase 1.
+- **Selectors:** a run id, a collection, emission or action job id, or a run configuration id with a count of its most recent runs to return, newest first. The count is subject to the row bound; there is no paging in phase 1.
 - **The report:** the run's lifecycle status, conclusion and conclusion reason, and its sealed report as stored: per-scope status, authoritative counts, the diagnostics sample with its truncation marker, plugin extension blocks, and the pointers the report carries (the lifecycle batch, produced batches, the owner job). The report is sanitized at seal, so the tool returns it as stored and derives nothing from it.
 - **Run-minted results:** the nodes the run created that carry its `run_id` (`req-tap-cares-run-id`), found by that field through the read path, under the bound rule of `grid.query`. Nothing is inferred from timestamps.
 - **No history of persistent assets.** The tool does not report which persistent entities a run created, re-observed or retired. That history is not stored in a form that can be read back per run: `last_observed_batch_id` moves on every later observation, and the spine's pointers name the current state, not the state a past run left. A per-run answer has to be derived from batch events, which is a backlog item (see *Backlog*), not a phase 1 promise.
