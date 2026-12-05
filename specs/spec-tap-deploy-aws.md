@@ -708,9 +708,11 @@ anything needs a secret, including stage-0's fetch of a private record. On the p
 installs through the existing bootstrap hook in `docker/entrypoint.sh` (`TAP_SECRET_SOURCE_DISTS`, run
 ahead of pre-boot), which the runtime definition feeds the hash-locked requirements file the deploy
 release pins, installed with `--require-hashes`, into the venv volume (aws-box Q96d). A container that
-runs stage-0's fetch before the stack's first start needs the same install first; that it uses the same
-pinned file and hash check is the requirement, and how the fetch container gets it is settled in the
-build. It does not come through the record's plugin list, which installs
+runs stage-0's fetch before the stack's first start needs the same install first (ruled 2026-12-04,
+aws-box Q97a): that one-off container installs the same pinned file with `--require-hashes` into a
+throwaway venv outside the image's, runs the fetch with it, resolves the token in memory through the
+scoped container-credentials service exactly as `web` does, and discards the venv. Nothing but the
+fetched record is written to the data volume, and a hash that differs fails the fetch. It does not come through the record's plugin list, which installs
 only after the record is fetched. It is never added to `tap-web`, and there is no AWS-only image, so
 core ships no cloud SDK. Unlike the record's plugin dependencies, which resolve from the index without
 hashes ([`req-tap-aws-boot-record`](#booting-a-customer-record)), this package is hash-locked, because
