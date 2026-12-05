@@ -435,16 +435,31 @@ class TestTheWholeOperationIsClassifiedUnderTheLock:
 class TestEvidenceIsAtomicWithTheWrite:
     @staticmethod
     def _break_recording(monkeypatch: pytest.MonkeyPatch, only: str | None = None) -> None:
-        import tap_grid.batch as batch_module
+        # The insert itself fails, on whichever path writes it: the single-row insert
+        # (`record_batch_event`, and the buffer's row-by-row pass) and the buffer's bulk insert.
+        from django.db.models import QuerySet
 
-        real = batch_module.record_batch_event
+        from tap_grid.models import BatchEvent
 
-        def failing(entity: Any, *args: Any, **kwargs: Any) -> Any:
-            if only is None or str(entity.pk) == only:
+        real_save = BatchEvent.save
+        real_bulk = QuerySet.bulk_create
+
+        def broken(event: Any) -> bool:
+            return only is None or str(event.entity_id) == only
+
+        def failing_save(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if broken(self):
                 raise RuntimeError("event store unavailable")
-            return real(entity, *args, **kwargs)
+            return real_save(self, *args, **kwargs)
 
-        monkeypatch.setattr(batch_module, "record_batch_event", failing)
+        def failing_bulk(self: Any, objs: Any, *args: Any, **kwargs: Any) -> Any:
+            objs = list(objs)
+            if self.model is BatchEvent and any(broken(event) for event in objs):
+                raise RuntimeError("event store unavailable")
+            return real_bulk(self, objs, *args, **kwargs)
+
+        monkeypatch.setattr(BatchEvent, "save", failing_save)
+        monkeypatch.setattr(QuerySet, "bulk_create", failing_bulk)
 
     @EVIDENCE[1]
     def test_a_failed_record_rolls_back_the_write(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -630,10 +630,11 @@ def _record_provenance(
     (req-grid-history-reobservation). The record is evidence reconciliation reads, so a batch
     that cannot be found is a failure, never a skipped record (req-grid-service-batch-evidence).
 
-    TAP-IMPLEMENTS: req-grid-service-batch-evidence@02ccdac55a7a/318a9e86fed5 (enforcement) — the one
+    TAP-IMPLEMENTS: req-grid-service-batch-evidence@02ccdac55a7a/93f0691b3e03 (enforcement) — the one
         recorder the write pipeline calls: a missing batch or a failed insert fails the operation.
     """
-    from tap_grid.batch import record_batch_event
+    from tap_grid import write_buffer
+    from tap_grid.batch import build_batch_event, record_batch_event
 
     event_map = {
         "create_node": "create",
@@ -646,8 +647,13 @@ def _record_provenance(
         "delete_edge": "unlink",
     }
     event_type = "observe" if observed_unchanged else event_map.get(verb, "update")
+    # With a buffer accepting this operation, the event is built now and inserted at the next
+    # flush with the others (req-grid-service-batch-setbased rule 15). A missing batch is still
+    # refused here, at the operation; a failed insert is reported on this operation by the flush.
+    buffer = write_buffer.active()
+    record = build_batch_event if buffer is not None and buffer.accepting else record_batch_event
     try:
-        recorded = record_batch_event(
+        recorded = record(
             entity=entity,
             event_type=event_type,
             model_name=type(entity).__name__ if verb not in ("delete_node", "delete_edge") else "",
@@ -663,6 +669,8 @@ def _record_provenance(
         ) from exc
     if recorded is None:
         raise ServiceEvidenceError(f"no batch {batch_id} to record {verb} on {entity.pk} in; nothing applied")
+    if record is build_batch_event and buffer is not None:
+        buffer.add_event(verb, recorded)
 
 
 def _pointer_uuid(batch_id: str | uuid.UUID) -> uuid.UUID:
@@ -1045,6 +1053,14 @@ def _execute_write_pipeline(
             else:
                 _apply_replace(instance, payload, model_cls)
 
+        # The type and the target are known and no hook has run yet: the write buffer flushes here
+        # if this operation must see, or land after, what is pending (rule 16).
+        from tap_grid import write_buffer
+
+        pending = write_buffer.active()
+        if pending is not None:
+            pending.before_write(op.verb, model_cls, target_uuid)
+
         # Step 6: Model validation (full_validate + Django full_clean), on the values in the form
         # they are stored in. The model's write hook and every check a save would run happen here,
         # before the write is classified, so a write found unchanged has skipped none of them
@@ -1388,7 +1404,9 @@ def _execute_write_pipeline(
         else:
             unchanged = classification is not None and not classification.changed
             # The write and the batch's record of it commit together or not at all
-            # (req-grid-service-batch-evidence): one savepoint holds both.
+            # (req-grid-service-batch-evidence): one savepoint holds both. When the record waits
+            # in the write buffer, the batch's own transaction holds both instead: the record is
+            # inserted at the next flush, and one that cannot be inserted fails the whole batch.
             with transaction.atomic():
                 if not unchanged:
                     instance.save(
