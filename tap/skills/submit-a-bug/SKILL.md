@@ -1,7 +1,7 @@
 ---
 name: submit-a-bug
 description: Report a TAP bug from a running install — the reporter describes the behaviour, you investigate it with everything local (code, logs, boot record, specs, our existing issues, the grid) without changing the instance, reach a root cause or ranked theories, invent a scenario and sample data, and file a parseable report that names only the buggy component's version and no value from the instance, sent once on a typed yes bound to the exact bytes. Use when something in TAP or a plugin misbehaves and someone wants it filed. NOT for a possible vulnerability (private reporting) and not for fixing a bug (submit-a-fix).
-allowed-tools: Read Grep Glob Write(.bug-reports/*) Bash(scripts/bug-report *) Bash(scripts/dc logs *) Bash(scripts/dc ps *)
+allowed-tools: Read Grep Glob Write(.bug-reports/*) Bash(scripts/bug-report route *) Bash(scripts/bug-report component *) Bash(scripts/bug-report observe *) Bash(scripts/bug-report render *) Bash(scripts/bug-report check *) Bash(scripts/bug-report preview *) Bash(scripts/bug-report search *) Bash(scripts/bug-report issue *) Bash(scripts/bug-report finish *) Bash(scripts/dc logs *) Bash(scripts/dc ps *)
 argument-hint: <what you saw, in your own words>
 metadata:
   tap-audience: operator
@@ -60,10 +60,14 @@ Enumerated, not summarised:
 | --- | --- |
 | `Read`, `Grep`, `Glob` | read code, specs, traceability and the boot record |
 | `Write(.bug-reports/*)` | the answers file and nothing outside the work directory |
-| `scripts/bug-report *` | the fixed verbs of `tap/bug_report.py`, below |
+| `scripts/bug-report route\|component\|observe\|render\|check\|preview\|search\|issue\|finish *` | those verbs of `tap/bug_report.py`, below, each granted by name |
 | `scripts/dc logs *`, `scripts/dc ps *` | the containers' logs and state, read-only |
 
-Nothing else is granted. `git log`, `git show` and `git diff` need no grant: they are read-only and
+Nothing else is granted. `send` and `consent` are left out on purpose, so they prompt: `send` is the
+one outward act, and it also refuses unless the reporter typed a yes for exactly these bytes at their
+own terminal (`consent`, which refuses input that is not a terminal). `search` and `issue` do reach
+GitHub, but only through the wrapper's own gates: our repositories, fixed fields, every byte read as
+data (owner ruling 2026-12-04, Q57d: an operator skill's vetted wrapper). `git log`, `git show` and `git diff` need no grant: they are read-only and
 run without a prompt. `scripts/dc exec` is **not** granted (owner ruling 2026-12-04, Q58b): it is
 arbitrary execution in a container holding the reporter's data and credentials, and an operator skill
 pre-approves none (Q57d). A grid read goes through [`read-the-grid`](../../../tap_ai/skills/read-the-grid/SKILL.md)'s

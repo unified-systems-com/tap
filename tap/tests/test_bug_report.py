@@ -1495,7 +1495,9 @@ def test_each_skill_names_the_one_schema_and_restates_none_of_its_fields(skill: 
 @pytest.mark.spec("req-dev-bugfix-handback-3")
 def test_neither_skill_requests_a_tool_that_can_push_open_a_pr_comment_or_reach_the_network() -> None:
     allowed_commands = {
-        "scripts/bug-report *", "scripts/bug-fix-intake *", "scripts/dc logs *", "scripts/dc ps *",
+        *(f"scripts/bug-report {verb} *" for verb in (
+            "route", "component", "observe", "render", "check", "preview", "search", "issue", "finish")),
+        "scripts/bug-fix-intake *", "scripts/dc logs *", "scripts/dc ps *",
         "scripts/dc exec -T web uv run --no-sync *",  # the fix skill only; the bug skill is held below
         "scripts/test *", "git switch -c *", "git add *", "git commit *",
     }  # fmt: skip
@@ -1515,6 +1517,10 @@ def test_neither_skill_requests_a_tool_that_can_push_open_a_pr_comment_or_reach_
     assert "scripts/dc exec" not in frontmatter(BUG_SKILL)["allowed-tools"], (
         "the bug skill runs in the reporter's install: no exec is pre-approved (owner ruling 2026-12-04, Q58b)"
     )
+    for verb in ("send", "consent", "*"):
+        assert f"Bash(scripts/bug-report {verb}" not in frontmatter(BUG_SKILL)["allowed-tools"], (
+            f"`scripts/bug-report {verb}` must prompt: send is the one outward act and consent is the reporter's"
+        )
     assert "Write " not in frontmatter(BUG_SKILL)["allowed-tools"] + " ", (
         "the bug skill writes only under .bug-reports/"
     )

@@ -26,6 +26,7 @@ Raises explicitly rather than asserting: a bare ``assert`` vanishes under ``pyth
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,9 +109,21 @@ DEV_SKILL_RULES: dict[str, frozenset[str]] = {
 #: the skill's own vetted wrapper, registered here by name so adding one is a reviewed edit.
 OPERATOR_TOOLS = frozenset({"Read", "Grep", "Glob"})
 OPERATOR_DC_RULES = frozenset({"scripts/dc ps *", "scripts/dc logs *"})
+#: A wrapper is registered by subcommand, so a verb that acts outward (`send`) or takes the
+#: reporter's typed consent (`consent`) is left out and prompts; `search` and `issue` read GitHub
+#: only through the wrapper's own gates (our repositories, read as data).
 OPERATOR_WRAPPERS: dict[str, frozenset[str]] = {
-    "submit-a-bug": frozenset({"scripts/bug-report *"}),
+    "submit-a-bug": frozenset(
+        f"scripts/bug-report {verb} *"
+        for verb in ("route", "component", "observe", "render", "check", "preview", "search", "issue", "finish")
+    ),
 }
+#: The one directory each operator skill may write into, registered by name like the wrappers.
+OPERATOR_WRITE_DIRS: dict[str, str] = {
+    "submit-a-bug": ".bug-reports",
+}
+#: Directories no grant may write into, whatever the registry says: they execute or configure.
+_UNWRITABLE_DIRS = frozenset({".githooks", ".claude", ".github", "scripts", ".git", "docker"})
 
 #: Programs that are arbitrary code, a runner for another command, or an outward act (Q57b),
 #: matched on the program token whatever follows it. `git` passes only as `DEV_GIT_RULES`.
@@ -295,6 +308,18 @@ def literal_prefix(rule: str) -> str:
     return rule.split("*", 1)[0].rstrip()
 
 
+def _canonical_path(word: str) -> str | None:
+    """`word` when it is a path already in canonical form, else None.
+
+    The shell and `Path.is_file()` both resolve `.`, `..` and `//`, so `scripts/./py`,
+    `scripts/uuid7/../dc` and `scripts/../scripts/hooks-install` run the real program while
+    reading as another name. A grant must spell its program the one canonical way.
+    """
+    if word.endswith("/") or "//" in word:
+        return None
+    return word if posixpath.normpath(word) == word else None
+
+
 def program_of(rule: str) -> str:
     """The program a rule or command runs: its first word, by basename unless it is a repo script."""
     words = rule.split()
@@ -310,9 +335,20 @@ def never_reason(rule: str) -> str | None:
     """Why a Bash rule is on the Q57b never list, whatever its arguments or wildcard style, or None."""
     if rule in ("", "*"):
         return "bare Bash approves every command"
+    first = rule.split()[0]
+    if "/" in first and _canonical_path(first) is None:
+        return (
+            f"`{first}` is not a canonical path (`.`, `..`, `//` or a trailing `/`); a spelling that resolves to "
+            "another program would defeat every name check, so it is refused"
+        )
     program = program_of(rule)
     if program.startswith("*") or program == "scripts/*" or program.endswith("/*"):
         return "a wildcard program approves every command it matches"
+    # Checked by basename too, so an absolute or nested path to a never-listed script still matches.
+    if program.startswith("scripts/") or "/" in first:
+        script = "scripts/" + posixpath.basename(first)
+        if script in _NEVER_SCRIPTS or (script in ("scripts/py", "scripts/dc") and program != "scripts/dc"):
+            return f"`{first}` names `{script}`, which always prompts"
     if program == "scripts/dc":
         if rule in DEV_DC_RULES:
             return None
@@ -346,12 +382,21 @@ def read_only_reason(rule: str) -> str | None:
 def _repo_script_rule(rule: str, root: Path) -> bool:
     """A repo script named exactly (`scripts/<name>` that exists), with or without arguments."""
     program = rule.split()[0]
+    if (
+        _canonical_path(program) is None
+        or not program.startswith("scripts/")
+        or "*" in program
+        or program in _NEVER_SCRIPTS
+        or program in ("scripts/dc", "scripts/py")
+    ):
+        return False
+    path = root / program
+    scripts_dir = (root / "scripts").resolve()
+    # A symlink could name one script and run another; the resolved file must sit inside scripts/.
     return (
-        program.startswith("scripts/")
-        and "*" not in program
-        and program not in _NEVER_SCRIPTS
-        and program not in ("scripts/dc", "scripts/py")
-        and (root / program).is_file()
+        path.is_file()
+        and not any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(root) and p != root)
+        and path.resolve().is_relative_to(scripts_dir)
     )
 
 
@@ -622,6 +667,20 @@ def _source_of_truth_note(body: str) -> str | None:
     return None
 
 
+def write_dir_reason(entry: str, skill: str) -> str | None:
+    """Why an operator `Write(<dir>/*)` grant is refused, or None for the skill's registered directory."""
+    if not (entry.startswith("Write(") and entry.endswith("/*)")):
+        return "is not the `Write(<dir>/*)` shape"
+    directory = entry[len("Write(") : -len("/*)")]
+    if not directory or directory.startswith(("/", "~")) or _canonical_path(directory) is None or ".." in directory:
+        return "names a directory that is not a plain relative path inside the repository"
+    if directory.split("/")[0] in _UNWRITABLE_DIRS:
+        return f"writes into `{directory}`, which executes or configures this repository"
+    if OPERATOR_WRITE_DIRS.get(skill) != directory:
+        return f"writes into `{directory}`, which is not this skill's registered directory (`OPERATOR_WRITE_DIRS`)"
+    return None
+
+
 def _check_grants(
     found: SkillFindings, front: dict[str, object], audience: object, skill: str, root: Path
 ) -> list[str]:
@@ -634,7 +693,11 @@ def _check_grants(
         rule = bash_rule(entry)
         if rule is None:
             if operator:
-                if entry not in OPERATOR_TOOLS and not (entry.startswith("Write(") and entry.endswith("/*)")):
+                if entry.startswith("Write("):
+                    reason = write_dir_reason(entry, skill)
+                    if reason:
+                        hard.append(f"`{entry}` {reason} (Q57d)")
+                elif entry not in OPERATOR_TOOLS:
                     hard.append(f"`{entry}` is outside the operator allow-list (Q57d)")
             elif entry not in DEV_TOOLS:
                 hard.append(f"`{entry}` is outside the development allow-list (Q57c); it prompts")
@@ -764,7 +827,7 @@ class SkillConformanceGuard(Guard):
     )
 
     def check(self) -> None:
-        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@7e9d5685f6a5/de701dce2b25 (enforcement) — the one
+        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@52d84a128882/de701dce2b25 (enforcement) — the one
         build-time assertion that every repo skill carries its audience marker, grants nothing on the never
         list or outside its audience's allow-list, runs nothing outside its grant, cites a spec that
         resolves, and is listed in CLAUDE.md.

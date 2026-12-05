@@ -108,10 +108,12 @@ Everything else prompts, WebFetch included.
 **`operator` and `both` may pre-approve only** (Q57d):
 
 - `Read`, `Grep`, `Glob`
-- the skill's own vetted wrapper by exact name (`Bash(scripts/bug-report *)`), registered in the guard's
-  `OPERATOR_WRAPPERS` so adding one is a reviewed change
+- the skill's own vetted wrapper **by subcommand** (`Bash(scripts/bug-report render *)`), registered in the
+  guard's `OPERATOR_WRAPPERS` so adding one is a reviewed change; a verb that acts outward or takes consent
+  (`send`, `consent`) is left out and prompts
 - observation: `Bash(scripts/dc ps *)`, `Bash(scripts/dc logs *)`
-- one `Write(<named dir>/*)`, never bare `Write` or `Edit`
+- one `Write(<dir>/*)` for the skill's directory registered in `OPERATOR_WRITE_DIRS`, never bare `Write` or
+  `Edit`, and never a directory that executes or configures the repository (`.githooks`, `.claude`, `scripts`, …)
 
 No exec, no restart, nothing that writes the grid, migrates or touches a secret. Consider
 `disable-model-invocation: true` when the skill has side effects the user should start themselves.

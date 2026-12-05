@@ -61,6 +61,13 @@ out_file() {
   printf '%s/%s' "$PWD/$OUT_DIR" "$name"
 }
 
+# Every request this script makes goes through here, so none depends on the developer's curl setup:
+# -q (FIRST, or curl has already read it) skips ~/.curlrc, --noproxy '*' ignores proxy variables,
+# --proto limits to http(s), and no -L plus --max-redirs 0 means a redirect is never followed.
+local_curl() {
+  curl -q --noproxy '*' --proto =http,https --max-redirs 0 -sf "$@"
+}
+
 require_venv() {
   [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
 }
@@ -93,7 +100,7 @@ case "$cmd" in
     ;;
   probe)
     port="$(web_port)"
-    curl -sf -o /dev/null -w "login %{http_code}\n" "http://localhost:$port/auth/login/" \
+    local_curl -o /dev/null -w "login %{http_code}\n" "http://localhost:$port/auth/login/" \
       || die "http://localhost:$port/ does not answer: scripts/dc up -d web, then retry"
     ;;
   drive)
@@ -130,7 +137,7 @@ case "$cmd" in
     port="$(web_port)"
     dest="$(out_file "$2")"
     mint
-    curl -sf -b "$SNAME=$SKEY" -o "$dest" "http://localhost:$port$1" || die "GET $1 failed"
+    local_curl -b "$SNAME=$SKEY" -o "$dest" "http://localhost:$port$1" || die "GET $1 failed"
     echo "drive-browser: wrote $dest"
     ;;
   graph-nodes)
@@ -138,11 +145,11 @@ case "$cmd" in
     check_path "$1"
     port="$(web_port)"
     mint
-    page="$(curl -sf -b "$SNAME=$SKEY" "http://localhost:$port$1")" || die "GET $1 failed"
+    page="$(local_curl -b "$SNAME=$SKEY" "http://localhost:$port$1")" || die "GET $1 failed"
     panel="$(printf '%s' "$page" | grep -o 'hx-get="/panel/[^"]*"' | head -1 | sed 's/^hx-get="//;s/"$//' || true)"
     [[ -n "$panel" ]] || die "no /panel/ fragment on $1"
     check_path "$panel"
-    curl -sf -b "$SNAME=$SKEY" "http://localhost:$port$panel" | scripts/py -c '
+    local_curl -b "$SNAME=$SKEY" "http://localhost:$port$panel" | scripts/py -c '
 import html, json, re, sys
 m = re.search(r"<script id=\"tap-graph-nodes-[^\"]*\"[^>]*>(.*?)</script>", sys.stdin.read(), re.S)
 print("nodes", len(json.loads(html.unescape(m.group(1)))) if m else "NO DATA SCRIPT")

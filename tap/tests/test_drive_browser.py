@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess  # nosec B404 - runs the repository's own wrapper against a throwaway checkout
 from pathlib import Path
@@ -139,5 +140,70 @@ def test_the_browser_stays_on_the_one_local_origin(url: str, allowed: bool) -> N
 def test_drive_refuses_a_start_url_off_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
     drive = _drive_module()
     monkeypatch.setattr("sys.argv", ["drive.py", "--url", "https://example.invalid/"])
-    with pytest.raises(SystemExit, match="local dev stack only"):
+    with pytest.raises(SystemExit, match="local dev stack at http://localhost:<port> only"):
         drive.main()
+
+
+ORIGIN = ("http", "localhost", 8999)
+
+
+def test_the_network_layer_reaches_only_the_exact_host_and_port() -> None:
+    """Layer 1, checked at the launch-args level: a live Chromium run is not possible on every host
+    (this one lacks libnspr4), so the test pins what Chromium is told. Every connection goes through a
+    closed port except `localhost:8999`, and `<-loopback>` removes Chromium's implicit bypass of every
+    loopback address, so `localhost:<other port>` (where the unported cookie would otherwise go) fails."""
+    options = _drive_module().launch_options(ORIGIN)
+    assert options["proxy"] == {"server": "http://127.0.0.1:9", "bypass": "<-loopback>,localhost:8999"}
+
+
+@pytest.mark.parametrize(
+    ("status", "location", "allowed"),
+    [
+        (302, "http://localhost:9000/other-service", False),
+        (301, "https://localhost:8999/page", False),
+        (307, "http://example.invalid/", False),
+        (302, "//localhost:9000/x", False),
+        (302, None, False),
+        (302, "/next", True),
+        (303, "http://localhost:8999/next", True),
+        (200, "http://localhost:9000/ignored", True),
+    ],
+)
+def test_a_redirect_off_the_origin_is_never_followed(status: int, location: str | None, allowed: bool) -> None:
+    drive = _drive_module()
+    assert drive.redirect_allowed(status, location, "http://localhost:8999/start", ORIGIN) is allowed
+
+
+def test_the_session_cookie_is_bound_to_the_exact_origin_url() -> None:
+    cookie = _drive_module().session_cookie("sessionid_x", "v", ORIGIN)
+    assert cookie["url"] == "http://localhost:8999" and "domain" not in cookie and cookie["httpOnly"] is True
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8999/", "http://localhost/", "file:///etc/passwd"])
+def test_the_start_url_is_localhost_with_a_port(url: str) -> None:
+    with pytest.raises(SystemExit):
+        _drive_module().check_start(url)
+
+
+def test_curl_ignores_the_developers_config_proxies_and_redirects(checkout: Path, tmp_path: Path) -> None:
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    record = tmp_path / "argv"
+    (fake / "curl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\n', encoding="utf-8")
+    (fake / "curl").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "HOME": str(checkout)}
+    subprocess.run(  # nosec B603 - the wrapper under test, fixed path
+        ["bash", str(checkout / "scripts" / "drive-browser"), "probe"], cwd=checkout, env=env, check=False
+    )
+    argv = record.read_text(encoding="utf-8").splitlines()
+    assert argv[0] == "-q", "-q must come first, or curl has already read ~/.curlrc"
+    assert argv[argv.index("--noproxy") + 1] == "*"
+    assert argv[argv.index("--proto") + 1] == "=http,https"
+    assert argv[argv.index("--max-redirs") + 1] == "0"
+    assert "-L" not in argv and "--location" not in argv
+
+
+def test_every_curl_goes_through_the_one_hardened_call() -> None:
+    lines = [ln.strip() for ln in WRAPPER.read_text(encoding="utf-8").splitlines() if not ln.strip().startswith("#")]
+    raw = [ln for ln in lines if re.search(r"(^|[\s($])curl\s", ln)]
+    assert raw == ["curl -q --noproxy '*' --proto =http,https --max-redirs 0 -sf \"$@\""], raw

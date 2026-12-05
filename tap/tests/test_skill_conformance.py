@@ -216,10 +216,10 @@ def test_the_development_allow_list_passes(tmp_path: Path) -> None:
 def test_operator_skills_get_reading_observation_and_one_directory(tmp_path: Path) -> None:
     ok = _plant(
         tmp_path,
-        "description: d\nallowed-tools: Read Grep Glob Write(.out/*) Bash(scripts/dc ps *) Bash(scripts/dc logs *)\n"
-        "metadata:\n  tap-audience: operator\n",
+        "description: d\nallowed-tools: Read Grep Glob Write(.bug-reports/*) Bash(scripts/dc ps *) "
+        "Bash(scripts/dc logs *)\nmetadata:\n  tap-audience: operator\n",
         "Run `scripts/dc ps` and `scripts/dc logs web`.\n",
-        name="op-ok",
+        name="submit-a-bug",
     )
     assert _findings(ok, tmp_path) == []
     for grant in ("Edit", "Write", "Bash(scripts/dc exec -T web uv run --no-sync *)", "Bash(scripts/dc restart *)"):
@@ -233,7 +233,75 @@ def test_operator_skills_get_reading_observation_and_one_directory(tmp_path: Pat
 
 @pytest.mark.spec("req-dev-localexec-skill-grants-3")
 def test_only_a_registered_wrapper_passes_for_an_operator_skill() -> None:
-    assert sk.OPERATOR_WRAPPERS == {"submit-a-bug": frozenset({"scripts/bug-report *"})}
+    granted = sk.OPERATOR_WRAPPERS["submit-a-bug"]
+    assert set(sk.OPERATOR_WRAPPERS) == {"submit-a-bug"}
+    assert "scripts/bug-report *" not in granted, "the wrapper is granted by subcommand, never whole"
+    assert not {"scripts/bug-report send *", "scripts/bug-report consent *"} & granted, "send and consent prompt"
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-3")
+@pytest.mark.parametrize(
+    ("skill", "grant", "fragment"),
+    [
+        ("submit-a-bug", "Write(/*)", "not a plain relative path"),
+        ("submit-a-bug", "Write(~/x/*)", "not a plain relative path"),
+        ("submit-a-bug", "Write(.bug-reports/../.githooks/*)", "not a plain relative path"),
+        ("submit-a-bug", "Write(.githooks/*)", "executes or configures"),
+        ("submit-a-bug", "Write(.claude/*)", "executes or configures"),
+        ("submit-a-bug", "Write(scripts/*)", "executes or configures"),
+        ("submit-a-bug", "Write(.out/*)", "registered directory"),
+        ("other-operator", "Write(.bug-reports/*)", "registered directory"),
+        ("submit-a-bug", "Write(.bug-reports/x)", "shape"),
+    ],
+)
+def test_an_operator_write_is_its_registered_directory_only(
+    tmp_path: Path, skill: str, grant: str, fragment: str
+) -> None:
+    planted = _plant(
+        tmp_path, f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: operator\n", name=skill
+    )
+    assert any(fragment in p for p in sk.check_skill(planted, tmp_path).hard), grant
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-2")
+@pytest.mark.parametrize(
+    "grant",
+    [
+        "Bash(scripts/./py *)",
+        "Bash(scripts/./dc *)",
+        "Bash(scripts/uuid7/../dc *)",
+        "Bash(scripts//dc *)",
+        "Bash(scripts/../scripts/hooks-install *)",
+        "Bash(scripts/./spawn-session.sh *)",
+        "Bash(scripts/./promote-to-main.sh *)",
+        "Bash(scripts/uuid7/ *)",
+        "Bash(./scripts/uuid7 *)",
+        "Bash(/home/x/repo/scripts/hooks-install *)",
+        "Bash(scripts/sub/py *)",
+        "Bash(scripts/sub/dc *)",
+    ],
+)
+def test_a_script_spelt_any_way_but_canonically_is_refused(tmp_path: Path, grant: str) -> None:
+    skill = _plant(tmp_path, f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: development\n")
+    assert any("never list" in p for p in sk.check_skill(skill, tmp_path).hard), grant
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-3")
+def test_a_symlinked_or_escaping_script_is_not_a_repo_script(tmp_path: Path) -> None:
+    _plant(tmp_path, "description: d\nmetadata:\n  tap-audience: development\n")
+    (tmp_path / "scripts" / "alias").symlink_to(tmp_path / "scripts" / "spawn-session.sh")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "scripts" / "linked").symlink_to(outside)
+    for grant in ("Bash(scripts/alias *)", "Bash(scripts/linked/tool *)"):
+        skill = _plant(
+            tmp_path,
+            f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: development\n",
+            name=f"link-{grant[13:18]}",
+        )
+        assert any("development allow-list" in p for p in sk.check_skill(skill, tmp_path).hard), grant
+    assert sk.allowed_reason("scripts/uuid7 *", "development", "x", tmp_path) is None
 
 
 @pytest.mark.spec("req-dev-localexec-skill-grants-4")
