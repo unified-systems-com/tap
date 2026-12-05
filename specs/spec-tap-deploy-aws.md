@@ -770,7 +770,9 @@ the later phase, and [`req-tap-aws-runtime-1`](#the-staging-runtime) waits for i
 
 **TAP's code is a checkout on the data volume.** First boot clones tap at the release tag of the core
 version the declared release names into `src/tap/` on the data volume
-([`req-tap-aws-data-volume`](#the-data-volume)), and the runtime definition bind-mounts it read-write at
+([`req-tap-aws-data-volume`](#the-data-volume)). tap is a public repository, so this clone needs no
+credential; pushing back is the operator's credential, never the box's. The runtime definition bind-mounts
+the checkout read-write at
 `/app` in every app container, as the development compose mounts a worktree. The image supplies the
 runtime: the interpreter, the pinned FIPS provider, the system libraries and the wheel seed. The checkout
 supplies TAP's code and its `uv.lock`. From then on the checkout belongs to the people who work on the
