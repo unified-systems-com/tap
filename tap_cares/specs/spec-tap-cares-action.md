@@ -159,13 +159,15 @@ def reconcile_action_nodes() -> dict[str, int]: ...
 
 `register_action` is called at app `ready()` and writes no grid node (`req-tap-plugin-load-v0-ready-readonly`). `reconcile_action_nodes()` is the sole writer of `Action` rows, through the trusted-internal batch path, on the dual-existence pattern the collector and emitter use (`tap_grid/specs/spec-grid-dual-existence.md`). A class may be registered under several keys, each its own `Action`.
 
+**One registry key names one component.** A run configuration, its form and a boot profile entry find a component by its `scope:key`. So `register_action` refuses a key a collector or an emitter already holds, and a lookup that finds one key under more than one kind refuses to choose, whichever was registered first.
+
 `Action` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (action_registry,)`, with an assigned id. Default dimension `{"tap_cares": "action"}`.
 
 | Field | Notes |
 | --- | --- |
 | `name`, `description` | From registration |
 | `action_registry` | `scope:key`, unique per grid |
-| `secret_kinds` | The kinds the class declares, as a list; `[]` for `NO_SECRETS` |
+| `secret_kinds` | The kinds the class declares, as a sorted list; `[]` for `NO_SECRETS` |
 | `deadline_seconds` | The class's `DEADLINE` in seconds |
 | `action_version` | The class's `ACTION_VERSION` |
 
@@ -178,6 +180,7 @@ A bundle names an action only through GRIFT's natural-key endpoint, `{"entity_ty
 | req-tap-cares-action-node-1 | Registration Writes Nothing | Proposed | `register_action` performs no grid write; after `reconcile_action_nodes()` each registered key has exactly one `Action` node carrying the fields in the table. | |
 | req-tap-cares-action-node-2 | Reconcile Is Idempotent | Proposed | A second `reconcile_action_nodes()` with nothing changed writes nothing; a changed `name`, `deadline_seconds` or `action_version` updates the one row. | |
 | req-tap-cares-action-node-3 | Internal Only, Keyed By Registry | Proposed | `Action` cannot be created or edited through the CRUD API; its natural key is `action_registry`, and a bundle edge naming an action by entity id is refused by the seed guard. | |
+| req-tap-cares-action-node-4 | One Key, One Component | Proposed | A `scope:key` names one component across collectors, emitters and actions. `register_collector`, `register_emitter` and `register_action` each refuse, loudly, a key another kind already holds, whichever registers first; the configuration service and the configuration form refuse a key held by more than one kind and never resolve it to the first; boot refuses, before any population step writes, a profile entry whose key a grid row of another kind holds. | A deliberate break (owner ruling 2026-12-04): a plugin that registered a collector and an emitter under one key loaded before this and now fails to load. The lookup used to read such a key as the collector. |
 
 ## `ActionJob`
 ----
@@ -196,10 +199,13 @@ Beside the mixin's fields it carries:
 | `run_configuration_history_id`, `run_configuration_version` | The revision read, bound at worker start |
 | `idempotency_key` | Unique per configuration (`req-tap-cares-runconfig-concurrency-8`) |
 | `manual_run`, `manual_run_source` | As on `CollectionJob` (`req-tap-cares-scheduler-trigger-provenance`) |
-| `requested_by` | The entity id of the authenticated principal whose authority admitted the run: the operator for a manual run, the scheduler's program actor for a scheduled one. A plain id, written at kickoff from the authorized caller context, never changed. The run still executes as `tap_cares.action` |
-| `self_test_only`, `self_test` | The run mode, and the self-test's result when one ran |
+| `requested_by` | The id of the authenticated user whose authority admitted the run: the operator for a manual run, the scheduler's program actor for a scheduled one. It is the user's own id, a plain integer, because a user is not a grid entity and has no entity id. Written at kickoff from the authorized caller context, never changed. The run still executes as `tap_cares.action` |
+| `run_mode`, `self_test` | The run mode, `full` or `self_test_only`, as on the other two jobs, and the self-test's result when one ran |
 | `deadline_at` | `task_started_at + DEADLINE`, written by the task when it claims its start; time spent waiting in the queue does not count against the deadline |
-| `task_id`, `task_started_at` | The task that executes the run |
+| `task_result_id`, `enqueued_at`, `task_started_at` | The task that executes the run, when it was enqueued and when it claimed its start. The names are the other two jobs', because the mop-up reads them on all three |
+| `secret_ref` | The envelope the run's pinned revision named; empty when it named none. Read by the clean-up binding check (`req-tap-cares-action-deadline`) |
+| `refusal_reason`, `blocked_by_job_id` | Set on a job refused at admission: `overlap_refused` and the run that held the slot (`req-tap-cares-action-entry-4`) |
+| `name`, `description` | Display text, as on the other two jobs |
 | `effects_recorded` | Count of mutations the run announced through its context before making them (`req-tap-cares-action-context`) |
 
 Edges: one inbound `HAS_ACTION_JOB` from its `Action`, written by `run_action`; and, for a scheduled run, one inbound `TRIGGERED_ACTION` from the `ScheduleFire`.
@@ -238,7 +244,7 @@ def run_action(
 ) -> ActionJob: ...
 ```
 
-Every action run starts here: the management command, the scheduler and any later caller. It authorizes the caller for `cares.run_actions`, records that caller as the job's `requested_by`, chooses the configuration (`req-tap-cares-runconfig-selection`), and admits or refuses the run under the action's overlap declarations (`req-tap-cares-runconfig-concurrency`). An admitted run's `ActionJob`, its `HAS_ACTION_JOB` edge and its task are written in one transaction. A refused run leaves a closed job marked `overlap_refused` naming the blocking run, and no task. A second manual request with the same `idempotency_key` returns the first one's job. A `self_test_only` run takes no slot and is refused for an action that declares `NO_SELF_TEST`.
+Every action run starts here: the management command, the scheduler and any later caller. It authorizes the caller for `cares.run_actions`, records that caller as the job's `requested_by`, chooses the configuration (`req-tap-cares-runconfig-selection`), and admits or refuses the run under the action's overlap declarations (`req-tap-cares-runconfig-concurrency`). An admitted run's `ActionJob`, its `HAS_ACTION_JOB` edge and its task are written in one transaction. A refused run leaves a closed job marked `overlap_refused` naming the blocking run, and no task. A second manual request with the same `idempotency_key` returns the first one's job. A `self_test_only` run (`run_mode = self_test_only`) takes no slot and is refused for an action that declares `NO_SELF_TEST`.
 
 `run_action` takes no settings argument. A run's settings are those of its configuration's current revision.
 
@@ -295,15 +301,16 @@ Status: `Proposed`
 | --- | --- |
 | `ctx.report` | The run report: scopes, diagnostics, counts, summary, extensions, conclusion |
 | `ctx.submit_grift(document, ...)` | Imports one GRIFT batch as the action actor, stamps the batch with the reserved `metadata.action` and `metadata.run_configuration` keys, stamps `run_id` on nodes of run-minted types, records the batch as produced, and by default aborts on a rejected batch as `CollectorBase.submit_grift` does |
+| `ctx.submit_grift_batches(documents, on_rejection=...)` | To come with the action context: imports a phase of independent single-batch documents and returns one outcome per document, in input order. It is the shared run context's call (`req-tap-cares-collector-parallel`); the action context supplies the import of one document as the action actor, with the action's reserved keys and its announce-before-write step. Until that is built the call refuses for an action |
 | `ctx.files` | The file store's gateway bound to this run: create, update and hold. Each call announces its effect first (below), and the batch the holding helper mints carries the same reserved keys |
 | `ctx.record_effect(kind, reference="")` | Announces a mutation the action is about to make by any other means: a service-layer verb, an outbound request |
 | `ctx.previous_run()` | The previous complete `ActionJob` of this configuration and credential, or `None` (`req-tap-cares-action-series`) |
-| `ctx.check_cancel()`, `ctx.cancel_event` | The explicit checkpoint, and the in-memory event a component's own threads may read (`spec-tap-cares-run-cancel.md`) |
+| `ctx.check_cancel()`, `ctx.cancel_event` | The explicit checkpoint, and the in-memory event a component's own threads may read. Both are built with cancellation (`spec-tap-cares-run-cancel.md`) and do not exist before it: the context carries no member that does nothing |
 | `ctx.job_entity_id`, `ctx.batch_id` | The run's job and its lifecycle batch, for calls into other core services |
 
 **Reads go through the grid's own read path.** An action reads with Gryphon and the Search service as the action actor. The context adds no read API.
 
-**Every mutation is announced before it is made.** `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` all begin the same way: in one short transaction of their own they lock the job row, refuse with `RunClosed` if the job is no longer `running`, and add one to `effects_recorded`. Only then is the mutation made. This is the emitter's record-before-send rule applied to every kind of effect, and it gives the run one attribution mechanism whatever it writes:
+**Every mutation is announced before it is made.** `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` all begin the same way: in one short transaction of their own they lock the job row, refuse with `RunNotRunning` if the job is no longer `running`, and add one to `effects_recorded`. Only then is the mutation made. This is the emitter's record-before-send rule applied to every kind of effect, and it gives the run one attribution mechanism whatever it writes:
 
 - a run that stored a file and died before submitting any batch has `effects_recorded > 0`, so its abandonment is known to have left something behind and its clean-up hook is dispatched (`req-tap-cares-action-deadline`);
 - a mutation already announced when the mop-up abandons the run is allowed to finish, and is counted; one announced afterwards is refused;
@@ -321,7 +328,7 @@ Status: `Proposed`
 | req-tap-cares-action-context-2 | Rejected Batch Aborts | Proposed | A batch GRIFT rejects raises from `ctx.submit_grift` by default and writes nothing; the run closes `failed`. | The collector's default. |
 | req-tap-cares-action-context-3 | Core Holds The Report | Proposed | Core reads nothing about the run off the action instance; a run that raises still seals a report holding what `ctx.report` recorded. | |
 | req-tap-cares-action-context-4 | Effects Announced First | Proposed | A run that stores one file through `ctx.files` and submits no batch ends with `effects_recorded = 1`; the count is committed before the file operation starts, so a run killed during the operation still shows it. | |
-| req-tap-cares-action-context-5 | Closed Run Refuses Every Context Mutation | Proposed | After a run is closed from outside, `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` raise `RunClosed` and change nothing; a call that announced its effect before the close completes. | |
+| req-tap-cares-action-context-5 | Closed Run Refuses Every Context Mutation | Proposed | After a run is closed from outside, `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` raise `RunNotRunning` and change nothing; a call that announced its effect before the close completes. | |
 | req-tap-cares-action-context-6 | File Batches Carry Identity | Proposed | The batch written by a `ctx.files` call carries `metadata.action` and `metadata.run_configuration`; a direct grid write inside `act` lands on the lifecycle batch, which carries them too. | |
 
 ## What An Action Writes
@@ -393,7 +400,7 @@ Every action declares `DEADLINE`, chosen by its author. Core sets no default and
 
 Core cannot stop the thread of an abandoned run. Such a run keeps its overlap slot until its task finishes (`req-tap-cares-runconfig-concurrency`, the one occupancy predicate), and every mutation it announces through its context after the abandon is refused (`req-tap-cares-action-context`). A long action also holds one worker thread of the shared default queue for its whole run; the stuck-worker risk the run spec names applies to actions as written there (`req-tap-cares-run-graceful-close`).
 
-**What the abandon does not stop.** A mutation announced before the abandon finishes. A still-running thread that bypasses the context, calling a service-layer verb or the file gateway directly, is not refused by core in the first version. Both are named limitations; core cannot stop the thread, and a cooperative stop signal is Backlog (`req-tap-cares-run-backlog`).
+**What the abandon does not stop.** A mutation announced before the abandon finishes. A still-running thread that bypasses the context, calling a service-layer verb or the file gateway directly, is not refused by core. Both are named limitations: core cannot stop the thread. A cooperative cancel is specified in `spec-tap-cares-run-cancel.md`, and the clean-up hook waits for the run's execution to end (`req-tap-cares-cancel-cleanup-timing`).
 
 `on_abort(self, run)` is the optional clean-up hook of `req-tap-cares-run-abort-cleanup`, under the same rules: only for a run closed from outside that recorded an effect, dispatched through the pending-row outbox, refused if the code changed, never retried once started. An action's recorded effect is `effects_recorded > 0`. The clean-up is given the configuration revision and `secret_ref` the abandoned run recorded, and is refused (`cleanup_status = refused`, never retried) when the configuration's current revision or `secret_ref` differs from them, as an emitter's is (`req-tap-cares-v0-emitter-23`). Replacing the credential stored at the same `secret_ref` is rotation and does not refuse it; pointing the configuration at another envelope does, so a clean-up never acts on a different account from the one the run touched.
 
@@ -454,12 +461,13 @@ Status: `Proposed`
 | Capability | Gates |
 | --- | --- |
 | `cares.run_actions` (new) | Running any action with a chosen configuration, manually or as a self-test-only run |
+| `cares.reconcile_actions` (new) | Materializing `Action` nodes from the registry (`reconcile_action_nodes`). Held by the bootloader, as `cares.reconcile_emitters` is; distinct from running an action |
 | `cares.configure` (existing) | Creating, editing and deleting an action's configurations |
 | `cares.manage_schedules`, `cares.toggle_schedules` (existing) | Scheduling an action's configuration, and enabling or disabling that schedule |
 
 All are grid-wide. There is no per-action gate in the first version; grants scoped to one component are Issue# 1204 - tap for all three kinds (owner ruling 2026-12-04).
 
-**The `tap_cares.action` program actor** is a built-in, program-only actor, and every action run executes as it. Its role holds `grid.read`, `grid.read_history`, `grid.write`, `grid.import_grift`, `grid.delete`, `files.create`, `files.update` and `files.read`. It does not hold `grid.reconcile`, any arming capability, or any scheduling capability. Like the collector's role, the grant is global and interim: any installed action can do anything in that list. The scheduler's role gains `cares.run_actions` so a schedule can fire an action.
+**The `tap_cares.action` program actor** is a built-in, program-only actor, and every action run executes as it. Its role holds `grid.read`, `grid.read_history`, `grid.write`, `grid.import_grift`, `grid.delete`, `files.create`, `files.update` and `files.read`. It does not hold `grid.reconcile`, any arming capability, or any scheduling capability. Like the collector's role, the grant is global and interim: any installed action can do anything in that list. The scheduler's role gains `cares.run_actions` so a schedule can fire an action, and the bootloader's gains `cares.reconcile_actions`.
 
 **Who can cause an action to run.** A holder of `cares.run_actions`, directly. A holder of `cares.manage_schedules` or `cares.toggle_schedules`, by creating or enabling a schedule the scheduler then fires. A plugin, by seeding a schedule in its bundle. All three are intended (owner rulings 2026-12-04), and their consequence for an action that makes outbound calls is stated under `req-tap-cares-action-secrets`.
 
@@ -473,6 +481,7 @@ All are grid-wide. There is no per-action gate in the first version; grants scop
 | req-tap-cares-action-capabilities-2 | Existing Gates Cover Configuration And Schedules | Proposed | Writing an action's configuration requires `cares.configure`; scheduling it requires `cares.manage_schedules`; pausing it requires `cares.toggle_schedules`; no new capability gates either. | |
 | req-tap-cares-action-capabilities-3 | Actor Role As Listed | Proposed | The `tap_cares.action` role holds exactly the capabilities listed, is assignable to programs only, and its description states that the grant is global and interim. | |
 | req-tap-cares-action-capabilities-4 | Control Records Stay Closed | Proposed | A batch written as the `tap_cares.action` actor that creates or changes a `Schedule`, writes a `SCHEDULED_TARGET` edge, writes a `RunConfiguration` or its `CONFIGURES` edge, or sets an arming field is refused whole. | Enforced today for any actor without the capability by the batch-close checks in `tap_cares/schedule_consistency.py` and `tap_cares/run_configuration_consistency.py`. |
+| req-tap-cares-action-capabilities-5 | Reconcile Is Gated | Proposed | `reconcile_action_nodes` is refused for an actor without `cares.reconcile_actions`; the bootloader's role holds it and the action actor's does not. | Mirrors `cares.reconcile_emitters`. Owner ruling 2026-12-04. |
 
 ## Operator Surfaces
 ----
@@ -482,7 +491,7 @@ Status: `Proposed`
 
 - **Command.** `manage.py run_action <scope:key> [--configuration <entity id>] [--self-test-only] --as <username>` starts a run as the named operator, who must hold `cares.run_actions`, and prints the job's id.
 - **Configuration.** The generic configuration list, page and typed editor serve an action's configurations with no action-specific code (`req-tap-cares-runconfig-web`).
-- **Runs.** The run list and run detail show `ActionJob` rows with their status, conclusion, configuration and report, as they show the other jobs. A Run button for an action on the CARES landing page follows in the same surface.
+- **Runs.** Core's own reads report an action run as they report the others: the run inspection tool and the status feed the run pages draw from. The run list and run detail pages themselves are in the administrivia plugin, a separate repository; showing `ActionJob` rows there, and a Run button for an action on the CARES landing page, is that plugin's change and is tracked there.
 - **Inspection.** The run inspection tool reports an action run as it reports the others.
 
 ### Acceptance Criteria
@@ -491,7 +500,7 @@ Status: `Proposed`
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-action-surfaces-1 | Command Starts A Run | Proposed | `manage.py run_action` with a registered key and an operator holding `cares.run_actions` opens one `ActionJob` marked `manual_run`; without the capability it is refused. | |
 | req-tap-cares-action-surfaces-2 | Generic Editor Works | Proposed | A configurable action's configuration can be created, edited and validated in the generic editor; a not-configurable action shows its seeded configuration as "Not configurable". | |
-| req-tap-cares-action-surfaces-3 | Runs Are Listed | Proposed | An action run appears in the run list and its detail page shows its status, conclusion, configuration revision and report. | |
+| req-tap-cares-action-surfaces-3 | Runs Are Readable | Proposed | The run inspection tool and the run status feed return an action run with its status, conclusion, configuration revision and report. | The run list and detail pages are the administrivia plugin's and are not a criterion of this spec. |
 
 ## The Sample Action
 ----
@@ -499,13 +508,13 @@ RID: `req-tap-cares-action-sample`
 
 Status: `Proposed`
 
-Core's fixture vocabulary ships one small action that exercises every part of this spec and is the reference an author copies. It has one setting (a greeting), declares `NO_SECRETS` and `NO_SELF_TEST`, and on each run writes one run-minted node holding the greeting and the previous run's id, maintains one persistent node marked with its configuration's id, declares one scope and completes it. Its tests are where "safe to run again" is shown, not asserted. A test profile seeds its configuration and a schedule for it.
+Core's in-tree test plugin, `validation_sample`, which already holds a sample collector and a sample emitter, ships one small action that exercises every part of this spec and is the reference an author copies. It has one setting (a greeting), declares `NO_SECRETS` and `NO_SELF_TEST`, and on each run writes one run-minted node holding the greeting and the previous run's id, maintains one persistent node marked with its configuration's id, declares one scope and completes it. Its tests are where "safe to run again" is shown, not asserted. A test profile seeds its configuration. Its schedule is created by an operator, on the stack and in the tests: the sample has a setting, so it is configurable, and no bundle may seed or schedule a configurable component's configuration (`req-tap-cares-runconfig-seed-guard-2`). Seeding a schedule for it from a profile is not built (owner ruling 2026-12-04: operator-created for now).
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-action-sample-1 | Runs From A Schedule | Proposed | On a stack booted with the test profile, the sample action's schedule produces a `complete` `ActionJob` with one result node stamped with the job's id, and a second run's node names the first run as its previous run. | The done-test for the subsystem. |
+| req-tap-cares-action-sample-1 | Runs From A Schedule | Proposed | On a stack booted with the test profile, a schedule an operator creates for the sample's configuration produces a `complete` `ActionJob` with one result node stamped with the job's id, and a second run's node names the first run as its previous run. | The done-test for the subsystem. |
 | req-tap-cares-action-sample-2 | Not In A Production Profile | Proposed | No shipped production boot profile enables the sample action. | |
 | req-tap-cares-action-sample-3 | Converges After A Half Run | Proposed | A run of the sample made to fail after its first batch commits leaves that batch visible and the job `failed`; the next run completes and leaves the grid as a single clean run would, apart from run records and run-minted results. | |
 | req-tap-cares-action-sample-4 | Stale Write Conflicts | Proposed | With the sample's persistent node changed by another writer between the sample's read and its write, the sample's version-conditional batch is rejected and nothing of it is written. | |

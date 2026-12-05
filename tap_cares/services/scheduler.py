@@ -339,7 +339,8 @@ def _create_schedule(
 def _schedule_gate(caller_context: CallerContext | None, target: Any, collector_capability: str, operation: str) -> Any:
     """Authorize the caller for this schedule write, and scope the body to that decision, as
     `@requires_capability` does: `cares.schedule_emitters` when the target configuration configures
-    an emitter, otherwise `collector_capability` (req-tap-cares-v0-emitter-22)."""
+    an emitter, otherwise `collector_capability`, which gates a collector's schedule and an action's
+    alike (req-tap-cares-v0-emitter-22, req-tap-cares-action-capabilities-2)."""
     from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
     from tap_auth.capabilities import READ_CAPABILITY
     from tap_auth.enforcement import _resolve_caller_context
@@ -547,7 +548,8 @@ def _finalize_fire_triggered(
     summary: str,
     caller_context: CallerContext,
 ) -> None:
-    """Stage 2 TRIGGERED transition: status patch + TRIGGERED_JOB edge.
+    """Stage 2 TRIGGERED transition: status patch + the trigger edge of the run's kind
+    (TRIGGERED_JOB, TRIGGERED_EMISSION or TRIGGERED_ACTION).
 
     Wrapped in one transaction so the status and the edge cannot diverge.
     """
@@ -561,12 +563,24 @@ def _finalize_fire_triggered(
             raise SchedulerError(
                 f"TRIGGERED patch failed for fire {fire.entity_id}: " f"{[(e.code, e.message) for e in result.errors]}"
             )
-        from tap_cares.models import EmissionJob
+        from tap_cares.models import ActionJob, CollectionJob, EmissionJob
 
+        # Each kind of run is matched explicitly: nothing falls through to the collector's edge.
+        if isinstance(job, CollectionJob):
+            edge_type = "TRIGGERED_JOB"
+        elif isinstance(job, EmissionJob):
+            edge_type = "TRIGGERED_EMISSION"
+        elif isinstance(job, ActionJob):
+            edge_type = "TRIGGERED_ACTION"
+        else:
+            raise SchedulerError(
+                f"fire {fire.entity_id} triggered a {type(job).__name__}, which is no collection, emission or "
+                "action job; no trigger edge names it"
+            )
         _create_edge_internal(  # TAP-AUTHZ-COV: bound tap_cares.scheduler via _scheduler_ctx, carried into the fire's batch by _fire_ctx; grid.write re-checked at the write backstop
             from_entity=fire.entity,
             to_entity=job.entity,
-            edge_type="TRIGGERED_EMISSION" if isinstance(job, EmissionJob) else "TRIGGERED_JOB",
+            edge_type=edge_type,
             caller_context=caller_context,
         )
 
@@ -671,22 +685,42 @@ def evaluate_tick(
                 # Dispatch on the type of the component the configuration configures
                 # (req-tap-cares-v0-emitter, Scheduling); a schedule is the standing policy that
                 # authorizes an armed emitter's sends, and arming still decides whether it sends.
-                from tap_cares.models import Emitter
+                # Each kind is matched explicitly: nothing falls through to the collector's path.
+                from tap_cares.models import Action, Collector, Emitter
                 from tap_cares.services import run_collection
 
                 job: Any
-                if isinstance(component, Emitter):
+                if isinstance(component, Collector):
+                    job = run_collection(component, run_configuration=configuration, caller_context=ctx)
+                elif isinstance(component, Emitter):
                     from tap_cares.services import run_emission
 
                     job = run_emission(component, dry_run=False, run_configuration=configuration, caller_context=ctx)
+                elif isinstance(component, Action):
+                    # The scheduler's program actor is the run's requester (req-tap-cares-action-job-4);
+                    # the run itself executes as the action actor.
+                    from tap_cares.services import run_action
+
+                    job = run_action(component, run_configuration=configuration, caller_context=ctx)
                 else:
-                    job = run_collection(component, run_configuration=configuration, caller_context=ctx)
+                    raise TypeError(
+                        f"a schedule's configuration configures a {type(component).__name__}, "
+                        "which is no collector, emitter or action"
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "[48df] scheduler: the run raised for schedule %s",
                     schedule.entity_id,
                 )
-                verb = "run_emission" if isinstance(component, Emitter) else "run_collection"
+                from tap_cares.models import Action as _Action
+                from tap_cares.models import Emitter as _Emitter
+
+                if isinstance(component, _Emitter):
+                    verb = "run_emission"
+                elif isinstance(component, _Action):
+                    verb = "run_action"
+                else:
+                    verb = "run_collection"
                 batch_error = f"{verb} failed: {type(exc).__name__}: {exc}"
                 _finalize_fire_failed(
                     fire,

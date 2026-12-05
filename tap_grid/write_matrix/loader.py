@@ -216,9 +216,14 @@ def _check_area_a(raw: dict[str, Any], where: str) -> tuple[model.Outcome, tuple
 def _check_unbuilt(raw: dict[str, Any], where: str) -> None:
     if "steps" in raw or "writers" in raw or "expect" in raw:
         raise MatrixError(f"{where}: an area B or C scenario is a call and an outcome, not steps")
-    for key in ("pending", "call", "outcome"):
+    for key in ("call", "outcome"):
         if key not in raw:
             raise MatrixError(f"{where}: an area B or C scenario needs `{key}`")
+    # With no `pending` the scenario is built: its family's runner runs it for real.
+    if "pending" in raw and not str(raw["pending"]).startswith("req-"):
+        raise MatrixError(f"{where}: an area B or C scenario waits on a requirement, written req-...")
+    if "needs" in raw and "pending" not in raw:
+        raise MatrixError(f"{where}: `needs` names what a pending scenario waits on; a built scenario has none")
     taken = [d for d in raw["call"]["documents"] if d["fate"] != "never_taken"]
     outcomes = raw["outcome"].get("outcomes")
     if outcomes is not None and len(outcomes) != len(taken):

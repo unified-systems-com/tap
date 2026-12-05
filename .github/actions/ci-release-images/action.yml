@@ -189,7 +189,9 @@ runs:
                 || { echo "::error::ci-release-images: the releases could not be listed"; exit 1; }
               tag="$(newest_unlisted_below "$listed" <<< "$releases")"
               [ -n "$tag" ] || { echo "::error::ci-release-images: no unlisted release is older than ${listed}"; exit 1; }
-              notice_skips "$tag" "$listed" "$releases"
+              # The listed latest itself is always in the pool: if the two API reads disagree and
+              # the list omits it, it is still probed and named, never skipped unchecked.
+              notice_skips "$tag" "$listed" "$(printf '%s\n%s' "$listed" "$releases")"
             fi
             ;;
           previous-release)

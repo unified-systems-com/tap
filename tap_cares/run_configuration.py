@@ -56,6 +56,30 @@ class _NotConfigurable:
 
 NOT_CONFIGURABLE: Final[_NotConfigurable] = _NotConfigurable()
 
+
+class _NoSecrets:
+    """The type of `NO_SECRETS`: what a component declares when it names no envelope kind.
+
+    An action must make this choice in its class body (req-tap-cares-action-class-1):
+    `SECRET_KINDS = {...}` or `SECRETS = NO_SECRETS`, never neither.
+    """
+
+    _instance: _NoSecrets | None = None
+
+    def __new__(cls) -> _NoSecrets:
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "NO_SECRETS"
+
+    def __reduce__(self) -> str:
+        return "NO_SECRETS"
+
+
+NO_SECRETS: Final[_NoSecrets] = _NoSecrets()
+
 CONFIGURABLE: Final[str] = "configurable"
 NOT_CONFIGURABLE_VALUE: Final[str] = "not_configurable"
 
@@ -109,6 +133,9 @@ class Declaration:
     migrations: Mapping[int, Callable[[dict[str, Any]], dict[str, Any]]]
     overlap_within_configuration: bool
     overlap_across_configurations: bool
+    # Whether the component may import a phase of documents through `ctx.submit_grift_batches`
+    # (req-tap-cares-collector-parallel rule 11). Declared by the class as PARALLEL_IMPORT.
+    parallel_import: bool = False
     # The envelope kinds a configuration may name, each with the JSON Schema of its data, or None
     # for no data schema (req-tap-cares-runconfig-credential). Empty: no secret_ref is allowed.
     secret_kinds: Mapping[str, dict[str, Any] | None] = field(default_factory=dict)
@@ -322,14 +349,37 @@ def check_declaration(cls: type) -> Declaration:
             except ValueError as exc:
                 problems.append(f"SECRET_SCHEMA {exc}")
         raw_kinds = {}
+    if hasattr(cls, "SECRETS"):
+        # The declared absence of any envelope kind (req-tap-cares-action-class-2).
+        if cls.SECRETS is not NO_SECRETS:
+            problems.append(f"SECRETS is {cls.SECRETS!r}; its only value is tap_cares.NO_SECRETS")
+        if hasattr(cls, "SECRET_KINDS") or hasattr(cls, "SECRET_KIND"):
+            problems.append("it declares both a secret kind and SECRETS = NO_SECRETS; choose one")
     if not isinstance(raw_kinds, Mapping):
         problems.append("SECRET_KINDS must map each envelope kind to its data JSON Schema (or None)")
     else:
         for kind, kind_schema in raw_kinds.items():
-            if not isinstance(kind, str) or not kind or (kind_schema is not None and not isinstance(kind_schema, dict)):
-                problems.append(f"SECRET_KINDS[{kind!r}] must name a kind and map it to a JSON Schema object or None")
+            if not isinstance(kind, str) or not kind:
+                problems.append(f"SECRET_KINDS[{kind!r}] must name an envelope kind")
+            elif isinstance(kind_schema, str):
+                # A package path, "package:relative/path.schema.json", as an emitter's SECRET_SCHEMA is.
+                try:
+                    secret_kinds[kind] = load_package_schema(kind_schema)
+                except ValueError as exc:
+                    problems.append(f"SECRET_KINDS[{kind!r}] {exc}")
+            elif kind_schema is not None and not isinstance(kind_schema, dict):
+                problems.append(
+                    f"SECRET_KINDS[{kind!r}] must map to a JSON Schema object, a package path to one, or None"
+                )
             else:
                 secret_kinds[kind] = kind_schema
+
+    parallel_import = False
+    if hasattr(cls, "PARALLEL_IMPORT"):
+        if type(cls.PARALLEL_IMPORT) is not bool:
+            problems.append(f"PARALLEL_IMPORT is {cls.PARALLEL_IMPORT!r}; it must be True or False")
+        else:
+            parallel_import = cls.PARALLEL_IMPORT
 
     secret_scopes: frozenset[str] = frozenset()
     if hasattr(cls, "SECRET_SCOPES"):
@@ -365,6 +415,7 @@ def check_declaration(cls: type) -> Declaration:
         migrations=migrations,
         overlap_within_configuration=cls.OVERLAP_WITHIN_CONFIGURATION,  # type: ignore[attr-defined]
         overlap_across_configurations=cls.OVERLAP_ACROSS_CONFIGURATIONS,  # type: ignore[attr-defined]
+        parallel_import=parallel_import,
         secret_kinds=secret_kinds,
         secret_scopes=secret_scopes,
     )

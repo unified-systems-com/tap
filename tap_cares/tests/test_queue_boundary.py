@@ -477,10 +477,12 @@ def test_a_copy_still_holding_a_link_after_the_strip_is_withheld() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _abort_cleanup_world(monkeypatch: pytest.MonkeyPatch, construct: Any) -> list[dict[str, Any]]:
-    """`_run_abort_cleanup` with its database steps stood in for, an envelope whose one value is the
-    canary (known only to the envelope), and `construct` as the capability build. Returns the patches
-    the clean-up wrote to its run row."""
+def _abort_cleanup_world(
+    monkeypatch: pytest.MonkeyPatch, construct: Any, kind: str = "emitter"
+) -> list[dict[str, Any]]:
+    """`_run_abort_cleanup` for a capability of `kind` with its database steps stood in for, an
+    envelope whose one value is the canary (known only to the envelope), and `construct` as the
+    capability build. Returns the patches the clean-up wrote to its run row."""
     import contextlib
     import types
 
@@ -505,40 +507,45 @@ def _abort_cleanup_world(monkeypatch: pytest.MonkeyPatch, construct: Any) -> lis
     monkeypatch.setattr(lifecycle, "_model", lambda label: types.SimpleNamespace(objects=_Rows()))
     monkeypatch.setattr(lifecycle, "_as_owner", lambda model: contextlib.nullcontext())
     monkeypatch.setattr(lifecycle, "transaction", types.SimpleNamespace(atomic=contextlib.nullcontext))
-    monkeypatch.setattr(lifecycle, "_capability_of", lambda run: ("emitter", "key", object))
+    monkeypatch.setattr(lifecycle, "_capability_of", lambda run: (kind, "key", object))
     monkeypatch.setattr(lifecycle, "_refusal", lambda run, cls: "")
     monkeypatch.setattr(lifecycle, "_patch_run", lambda run, fields, why: patches.append(fields))
-    monkeypatch.setattr(lifecycle, "_envelope", lambda run: (None, None, "scope:key", {"token": _LEAK_CANARY}))
+    monkeypatch.setattr(lifecycle, "_envelope", lambda kind, run: (None, None, "scope:key", {"token": _LEAK_CANARY}))
     monkeypatch.setattr(lifecycle, "_construct", construct)
     return patches
 
 
+_CAPABILITY_KINDS = ("collector", "emitter", "action")
+
+
+@pytest.mark.parametrize("kind", _CAPABILITY_KINDS)
 def test_an_interrupt_while_building_the_capability_is_masked_with_the_envelope(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """The envelope's values reach the boundary before the constructor runs, so an interrupt it raises
-    carrying a value only the envelope knows reaches the queue masked."""
+    carrying a value only the envelope knows reaches the queue masked, for every capability kind."""
     import tap_cares.run_lifecycle as lifecycle
 
     def construct(kind: str, cls: Any, envelope: Any) -> Any:
         raise KeyboardInterrupt(f"stopped while building with {envelope[3]['token']}")
 
-    _abort_cleanup_world(monkeypatch, construct)
+    _abort_cleanup_world(monkeypatch, construct, kind)
     with pytest.raises(KeyboardInterrupt) as caught:
         at_queue_boundary(lambda boundary: lifecycle._run_abort_cleanup(boundary, "tap_cares.emissionjob", "id"))
     assert str(caught.value).startswith("stopped while building with ")
     assert _LEAK_CANARY not in _printed(caught.value)
 
 
+@pytest.mark.parametrize("kind", _CAPABILITY_KINDS)
 def test_an_ordinary_construction_failure_is_recorded_masked_with_the_envelope(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     import tap_cares.run_lifecycle as lifecycle
 
     def construct(kind: str, cls: Any, envelope: Any) -> Any:
         raise RuntimeError(f"bad configuration for {envelope[3]['token']}")
 
-    patches = _abort_cleanup_world(monkeypatch, construct)
+    patches = _abort_cleanup_world(monkeypatch, construct, kind)
     at_queue_boundary(lambda boundary: lifecycle._run_abort_cleanup(boundary, "tap_cares.emissionjob", "id"))
     failed = [p for p in patches if p.get("cleanup_status") == "failed"]
     assert len(failed) == 1 and "bad configuration for " in failed[0]["cleanup_failure"]

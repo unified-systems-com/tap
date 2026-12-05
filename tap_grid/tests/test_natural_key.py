@@ -124,7 +124,9 @@ class TestEveryCoreTypeHasDeclared:
         # can name its collector through GRIFT's natural-key endpoint. Authored, but addressed by key.
         # emitter: keyed on emitter_registry for the same reason (req-tap-cares-v0-emitter-4, owner
         # ruling 2026-11-25); its id is assigned, not derived.
-        assert keyed == {"page", "panel", "collector", "emitter"}, (
+        # action: keyed on action_registry, the emitter's rule for the third component kind
+        # (req-tap-cares-action-node-3); its id is assigned, not derived.
+        assert keyed == {"page", "panel", "collector", "emitter", "action"}, (
             f"Expected only page and panel to be keyed in core; got {sorted(keyed)}. "
             "If a new core type is genuinely observed rather than authored, update "
             "this test deliberately and say why in the commit."
@@ -292,3 +294,15 @@ class TestGriftImportRefusesASuppliedKey:
         assert any("natural_key" in e.message for e in result.errors), (
             f"refused, but not for the right reason: {[e.message for e in result.errors]}"
         )
+
+
+def test_an_ambiguity_names_its_candidates_in_one_order_however_they_were_found() -> None:
+    """The message and the candidates are read by operators and compared by tests; a search
+    that returns a set, or a query with no ORDER BY, must not decide their order (Issue# 1691 - tap)."""
+    from tap_grid.natural_key import AmbiguousIdentity
+
+    first, second = "0a000000-0000-7000-8000-000000000001", "0b000000-0000-7000-8000-000000000002"
+    one_way = AmbiguousIdentity("panel", {"slug": "dup"}, [first, second])
+    other_way = AmbiguousIdentity("panel", {"slug": "dup"}, [second, first])
+    assert one_way.candidates == other_way.candidates == [first, second]
+    assert str(one_way) == str(other_way)

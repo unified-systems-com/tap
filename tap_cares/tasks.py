@@ -928,6 +928,8 @@ def _run_collection_job(
         config,
         collector_class=cls,
         registry_key=collector.collector_registry,
+        # Core's own reading of the configuration, not part of what the plugin is handed.
+        import_workers=snapshot.import_workers if snapshot is not None else None,
         on_declare=_persist_declaration(collection_job_entity_id),
         on_progress=run_progress.publisher(collection_job_entity_id),
     )

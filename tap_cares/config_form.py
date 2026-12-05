@@ -572,14 +572,19 @@ class RunConfigurationForm(forms.Form):
 
 
 def _declaration_of(registry_key: str) -> Declaration:
-    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
-    for registry in (collector_registry, emitter_registry):
-        cls = registry.get_optional(registry_key)
-        if cls is not None:
-            return check_declaration(cls)
-    raise LookupError(f"no collector or emitter is registered as {registry_key!r} in this process")
+    held = [
+        cls
+        for cls in (r.get_optional(registry_key) for r in (collector_registry, emitter_registry, action_registry))
+        if cls is not None
+    ]
+    if len(held) > 1:
+        raise LookupError(f"{registry_key!r} is registered as more than one kind; its form cannot be chosen")
+    if held:
+        return check_declaration(held[0])
+    raise LookupError(f"no collector, emitter or action is registered as {registry_key!r} in this process")
 
 
 def form_class_for(
@@ -587,7 +592,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/5002fd027bdf (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
@@ -642,6 +647,18 @@ def form_class_for(
             label="Max concurrent runs",
             help_text="Optional: a tighter cap on live runs of this configuration. Blank adds no cap.",
         )
+    if declaration.parallel_import:
+        fields["import_workers"] = forms.IntegerField(
+            required=False,
+            min_value=1,
+            label="Import workers",
+            help_text=(
+                "How many worker processes import a phase of batches. 1 imports in the run's own process. "
+                "Only 1 works today: a run with more is refused until worker processes are built. "
+                "Each worker costs about 300 MB of memory and one database connection. Blank declares none, "
+                "and a run that imports a phase in parallel is then refused."
+            ),
+        )
     attrs = {
         **fields,
         "declaration": declaration,
@@ -660,6 +677,8 @@ def initial_for(form_class: type[RunConfigurationForm], config: RunConfiguration
         initial["secret_ref"] = config.secret_ref
     if "max_concurrent_runs" in form_class.base_fields:
         initial["max_concurrent_runs"] = config.max_concurrent_runs
+    if "import_workers" in form_class.base_fields:
+        initial["import_workers"] = config.import_workers
     if form_class.settings_plan is None:
         initial[SETTINGS_JSON] = json.dumps(settings, indent=2, sort_keys=True)
     else:
@@ -721,7 +740,7 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
 
         data = form.cleaned_data
         changes: dict[str, Any] = {}
-        for key in ("name", "description", "settings", "secret_ref", "max_concurrent_runs"):
+        for key in ("name", "description", "settings", "secret_ref", "max_concurrent_runs", "import_workers"):
             if key in data and data[key] != getattr(obj, key):
                 changes[key] = data[key]
         if not changes:
@@ -750,6 +769,7 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
                 settings=data["settings"],
                 secret_ref=data.get("secret_ref") or "",
                 max_concurrent_runs=data.get("max_concurrent_runs"),
+                import_workers=data.get("import_workers"),
             )
         except RunConfigurationRefused as exc:
             put_refusals(form, exc.errors)

@@ -23,13 +23,20 @@ The authorization ledger is managed by per-operation scopes (the decorators /
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 import requests
 from django.conf import settings
 from django.contrib.auth.middleware import LoginRequiredMiddleware
-from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseBase,
+    HttpResponseForbidden,
+)
 from django.shortcuts import render
 
 from tap.crypto_errors import explain_crypto_error
@@ -41,6 +48,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The federated login initiations allauth serves (req-tap-auth-google-oidc-13). allauth 65's
+# OAuth2 providers read two request-controlled query parameters into the authorization request:
+# ``?scope=a,b`` is appended to the configured scopes (``get_scope_from_request``), and
+# ``?auth_params=k=v&...`` is merged OVER every generated parameter (``get_auth_params_from_request``
+# then ``OAuth2Client.get_redirect_url``'s ``params.update``), scope and redirect_uri included. Both
+# are read from the query string only, never the body. A request carrying either is refused.
+# Matched on ``path_info``, the path Django routes on, so a deployment script prefix cannot move
+# the login view out from under the check.
+_PROVIDER_LOGIN_PATH = re.compile(r"^/auth/(?:oidc/[^/]+|github)/login/$")
+_REQUEST_AUTH_OVERRIDES = ("scope", "auth_params")
+
 
 class CallerContextMiddleware:
     """Bind a CallerContext from request.user for the request lifecycle, and
@@ -50,6 +68,14 @@ class CallerContextMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        if _PROVIDER_LOGIN_PATH.match(request.path_info) and any(
+            name in request.GET for name in _REQUEST_AUTH_OVERRIDES
+        ):
+            # A fixed label, never the path: the provider segment is unresolved request input, and a
+            # raw path could carry control characters into the auth log (CWE-117).
+            route = "github" if request.path_info.startswith("/auth/github/") else "oidc"
+            logger.warning("[c3a1] login refused: request-supplied authorization parameters on the %s login", route)
+            return HttpResponseBadRequest("A sign-in link cannot choose its own scopes or authorization parameters.")
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)
         prior = get_caller_context()

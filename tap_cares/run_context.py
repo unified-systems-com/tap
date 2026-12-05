@@ -14,11 +14,12 @@ import contextlib
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-from tap_cares.exceptions import GriftRejectedError
+from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
 from tap_cares.run_report import RunReport
 
 if TYPE_CHECKING:
     from tap_cares.collectors.config import CollectorConfig
+    from tap_cares.parallel_import import GriftBatchOutcomes
 
 # Call-site tokens (minted via scripts/log-site-id; unique within this file).
 _SITE_GRIFT_REJECTED = "4613"
@@ -45,6 +46,48 @@ class RunContext:
             owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress, redact_values=redact_values
         )
 
+    # -- a phase of independent documents (req-tap-cares-collector-parallel) ---
+
+    def submit_grift_batches(
+        self,
+        documents: Iterable[Any],
+        *,
+        on_rejection: str,
+        dangling_edge_mode: str = "strict",
+    ) -> GriftBatchOutcomes:
+        """Import a phase of independent single-batch GRIFT documents; one outcome each, in input order.
+
+        The component declares the documents independent: none refers to another of the same
+        call, and no two write the same object. Core does not check that and never splits a
+        document; ordered or dependent work is separate calls. ``documents`` is read lazily, one
+        document at a time, so a generator that fetches or builds as it goes holds only what is
+        in flight.
+
+        ``on_rejection`` has no default. ``"return"`` gives every document its outcome and the
+        caller reads them; ``"abort"`` stops at the first rejected document, takes no more from
+        the iterable, and raises :class:`GriftRejectedError` carrying the outcomes so far.
+
+        A later phase (a seal, a watermark) is gated on ``outcomes.all_landed``, never on a count.
+
+        It lives on the shared context so every kind of component that imports gets the one call.
+        A context whose kind imports no GRIFT refuses it.
+        """
+        from tap_cares import parallel_import
+
+        return parallel_import.submit(self, documents, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode)
+
+    def declared_import_workers(self) -> int:
+        """How many workers this run's configuration declares for the call; refuses when it cannot say."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT, so it has no phase to submit")
+
+    def import_grift(self, document: Any, *, dangling_edge_mode: str) -> Any:
+        """Import one document as this run's result and account it on the context; never raises on rejection."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
+    def reject_grift(self, result: Any, *, outcomes: GriftBatchOutcomes | None = None) -> None:
+        """Record a rejected import on the report and raise :class:`GriftRejectedError`."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
 
 class CollectionContext(RunContext):
     """A collector run's context: the report, GRIFT submission, completeness surfaces and account."""
@@ -55,6 +98,7 @@ class CollectionContext(RunContext):
         *,
         collector_class: type,
         registry_key: str,
+        import_workers: int | None = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
@@ -64,6 +108,9 @@ class CollectionContext(RunContext):
             on_progress=on_progress,
         )
         self.config = config
+        # The run configuration's declared import workers, read by core at run start. It is not on
+        # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
+        self._import_workers = import_workers
         self._collector_class = collector_class
         self._registry_key = registry_key
         # One (batch_entity_id, disposition) pair per batch this run produced (req-tap-cares-collector-grift-import-5).
@@ -138,6 +185,37 @@ class CollectionContext(RunContext):
 
         The run executes as the bound ``tap_cares.collector`` program actor; `grift_import` resolves
         it from the caller context and self-authorizes ``grid.import_grift``.
+        """
+        result = self.import_grift(document, dangling_edge_mode=dangling_edge_mode)
+        if result.errors and on_rejection == "abort":
+            self.reject_grift(result)
+        return result
+
+    def declared_import_workers(self) -> int:
+        """The workers this run's configuration declares (req-tap-cares-collector-parallel rule 11).
+
+        Refuses where the component does not declare ``PARALLEL_IMPORT = True``, and where the
+        configuration declares no ``import_workers``: nothing defaults either.
+        """
+        if getattr(self._collector_class, "PARALLEL_IMPORT", False) is not True:
+            raise ParallelImportRefused(
+                f"{self._collector_class.__name__} does not declare PARALLEL_IMPORT = True, so it may not call "
+                "submit_grift_batches (req-tap-cares-collector-parallel rule 11)"
+            )
+        workers = self._import_workers
+        if workers is None:
+            raise ParallelImportRefused(
+                "this run's configuration declares no import_workers; set it (1 imports in the run's own "
+                "process) before a run submits a phase (req-tap-cares-collector-parallel rule 11)"
+            )
+        return int(workers)
+
+    def import_grift(self, document: Any, *, dangling_edge_mode: str) -> Any:
+        """Import one document as this run's result and account its batches; never raises on rejection.
+
+        The one import `submit_grift` and `submit_grift_batches` both go through, so a phase
+        submitted one document at a time and a phase submitted in one call leave the same report,
+        batches and stamps (req-tap-cares-collector-parallel rule 10).
         """
         from tap_cares.run_record import batch_stamp, stamp_document
         from tap_grid.grift import collector_derivation_scope, grift_import
@@ -226,20 +304,21 @@ class CollectionContext(RunContext):
                 },
             )
 
-        if result.errors and on_rejection == "abort":
-            issues = "; ".join(
-                f"{getattr(i, 'code', '?')}: {getattr(i, 'message', '')}"
-                f" [{getattr(i, 'entity_type', None) or '?'} at {getattr(i, 'path', None) or '?'}]"
-                for i in result.errors[:5]
-            )
-            message = f"GRIFT import rejected the batch with {len(result.errors)} error(s); nothing landed: {issues}"
-            self.report.core(
-                "error",
-                _SITE_GRIFT_REJECTED,
-                "GRIFT_BATCH_REJECTED",
-                message,
-                message_data={"error_count": len(result.errors), "batches_imported": result.counts.batches_imported},
-            )
-            raise GriftRejectedError(message)
-
         return result
+
+    def reject_grift(self, result: Any, *, outcomes: GriftBatchOutcomes | None = None) -> None:
+        """Record ``GRIFT_BATCH_REJECTED`` for a rejected import and raise :class:`GriftRejectedError`."""
+        issues = "; ".join(
+            f"{getattr(i, 'code', '?')}: {getattr(i, 'message', '')}"
+            f" [{getattr(i, 'entity_type', None) or '?'} at {getattr(i, 'path', None) or '?'}]"
+            for i in result.errors[:5]
+        )
+        message = f"GRIFT import rejected the batch with {len(result.errors)} error(s); nothing landed: {issues}"
+        self.report.core(
+            "error",
+            _SITE_GRIFT_REJECTED,
+            "GRIFT_BATCH_REJECTED",
+            message,
+            message_data={"error_count": len(result.errors), "batches_imported": result.counts.batches_imported},
+        )
+        raise GriftRejectedError(message, outcomes=outcomes)

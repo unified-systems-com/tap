@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.6.8](https://github.com/unified-systems-com/tap/compare/v0.6.7...v0.6.8) (2026-12-05)
+
+
+### Features
+
+* **auth:** openid_connect providers declare the scopes they request (no default) ([3b4d963](https://github.com/unified-systems-com/tap/commit/3b4d9636d4ab05ae662a7e7e2ce717d3d8f6c3e6))
+* **auth:** request-restriction scope and bookkeeping marker in policy ([935cfd3](https://github.com/unified-systems-com/tap/commit/935cfd300c3adcf9cb8bb11dd1c3a99f7fdf54f5))
+* **cares:** ActionBase, ActionConfig and register_action (+6 more) [via action-packed] ([4ed1299](https://github.com/unified-systems-com/tap/commit/4ed129935b88dac8b8f13a911c60fbfc6214bcc7))
+* **cares:** ctx.submit_grift_batches imports a phase of independent documents, inline ([244772f](https://github.com/unified-systems-com/tap/commit/244772f3a225420e86d8efb0c31648141ac8f32d))
+* **cares:** ctx.submit_grift_batches imports a phase of independent documents, inline [via make-it-fast] ([7cbd84b](https://github.com/unified-systems-com/tap/commit/7cbd84bfe832252eb57896f1a49ded271a1cca5e))
+* **cares:** run_action, the action task and the action context (actions part 2 of 3) [via action-packed] ([0fd6a82](https://github.com/unified-systems-com/tap/commit/0fd6a821b74cf2c1ff28840dfa0c6363d8857798))
+* **cares:** shared tap_cares.receiver program actor, copied from collectors ([6a409c1](https://github.com/unified-systems-com/tap/commit/6a409c18e43ce181140626d4f9bbac4074bb7f7d))
+
+
+### Bug Fixes
+
+* **auth:** also refuse ?auth_params=, match on path_info, and reject whitespace in scope tokens ([9883081](https://github.com/unified-systems-com/tap/commit/9883081aa869bc995067ed5e2d5083fb0cc2a367))
+* **auth:** log a fixed label for a refused login, not the raw path; upgrade note for scopes ([6b4030d](https://github.com/unified-systems-com/tap/commit/6b4030d4fae136e0954664840f81c0ba4e1bf9fb))
+* **auth:** refuse a sign-in link's own ?scope=; one scope-token rule; scopes are a set ([3dd3e96](https://github.com/unified-systems-com/tap/commit/3dd3e96d153a86f326cc586af2a2cd1ba33ab6e6))
+* **boot:** restore two lines the formatter reflowed in schema_parity ([dcacb18](https://github.com/unified-systems-com/tap/commit/dcacb1889ccb8ec6319a2174ce0e2196d8007aff))
+* **boot:** two upgrades match Django's post_migrate rows by what they name ([e40e965](https://github.com/unified-systems-com/tap/commit/e40e96521cb13824ea41bdf35ded1643b53b6192))
+* **boot:** upgrade parity allows the type rows a model-adding migration registers ([76af169](https://github.com/unified-systems-com/tap/commit/76af169c68c41b47f3eb93731d99449ef6bda594))
+* **cares:** a closed action run starts no plugin code on any path; scope declarations are scrubbed ([372f1ce](https://github.com/unified-systems-com/tap/commit/372f1ce8bb63b104a203137834b6a0d1a53df1d9))
+* **cares:** a malformed document ends the call under either on_rejection; a built scenario needs a runner ([3906242](https://github.com/unified-systems-com/tap/commit/3906242cbb7689b2cae90a3f34d9a5d62684dd55))
+* **cares:** an action run closed during its self-test never starts act; a lost claim does not seal ([a840eb7](https://github.com/unified-systems-com/tap/commit/a840eb7fea250a5e8e354638b65120b9dc4c03a3))
+* **cares:** an error from the iterable carries what already landed; a malformed document is not a rejection ([4bd7b51](https://github.com/unified-systems-com/tap/commit/4bd7b5136996555b3d4ea691093a04fd5fb042b1))
+* **cares:** an import that raises carries the outcomes before it; attaching them cannot mask the error ([9a630f2](https://github.com/unified-systems-com/tap/commit/9a630f2f7c8ef08d61cf8535f0d61bd579042ecf))
+* **cares:** drop an unused name in an action run test ([a63752e](https://github.com/unified-systems-com/tap/commit/a63752e1bde2b568ea1771fcb6d893f6b99ed69f))
+* **cares:** scrub an action's self-test result and effect log with the run's envelope values ([24b72f1](https://github.com/unified-systems-com/tap/commit/24b72f1ce256560bf3db8d0ee2ded69c1f8c5f26))
+* **ci:** always probe the listed latest release, even when the release list omits it (+2 more) [via aws-box] ([a89d053](https://github.com/unified-systems-com/tap/commit/a89d053f57124f877d98e3555c50595bf2b65279))
+* **grid:** an identity ambiguity names its candidates in one order [via make-it-fast] ([2731547](https://github.com/unified-systems-com/tap/commit/273154773517dd53d7d3f43dafee332b38acb4b5))
+* **test:** list test_action_run.py among the tests that read the specs ([2b5b6d8](https://github.com/unified-systems-com/tap/commit/2b5b6d8d0da8630e216187538710fe21bd67473a))
+* **test:** the per-test heal restores the type catalog after a flush ([f6341e9](https://github.com/unified-systems-com/tap/commit/f6341e9855c6cb09688369e7176fec2c4b54a88c))
+
+
+### Documentation
+
+* **spec:** receivers and /mcp run as the authenticated user (Q72a) ([fe4e086](https://github.com/unified-systems-com/tap/commit/fe4e0869a9461b7cbc3ecf16b23a2d00f3f49a88))
+* **spec:** receivers and /mcp run as the authenticated user (Q72a) [via hard-things-runs] ([8d3f207](https://github.com/unified-systems-com/tap/commit/8d3f20793025b25943f910f60a95156e3518bb63))
+
 ## [0.6.7](https://github.com/unified-systems-com/tap/compare/v0.6.6...v0.6.7) (2026-12-05)
 
 

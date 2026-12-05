@@ -41,7 +41,7 @@ CONFIGURE_CAPABILITY = "cares.configure"
 @dataclass(frozen=True, slots=True)
 class Component:
     entity_id: uuid.UUID
-    entity_type: str  # "collector" or "emitter"
+    entity_type: str  # "collector", "emitter" or "action"
     registry_key: str
     declaration: Declaration | None  # None when the class is not registered in this process
     problem: str = ""  # why the declaration could not be read
@@ -75,13 +75,18 @@ def _live_configures_targets(config_entity_id: uuid.UUID) -> list[uuid.UUID]:
 
 
 def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False) -> Component | None:
-    """The collector or emitter at `entity_id`, with its declaration when its class is registered here."""
-    from tap_cares.models import Collector, Emitter
-    from tap_cares.registry import collector_registry, emitter_registry
+    """The collector, emitter or action at `entity_id`, with its declaration when its class is registered here.
+
+    An action is a third component kind under the same rules (req-tap-cares-runconfig-action). An
+    entity of any other type is no component: None, which every caller reports or refuses.
+    """
+    from tap_cares.models import Action, Collector, Emitter
+    from tap_cares.registry import action_registry, collector_registry, emitter_registry
 
     for model, field, entity_type, registry in (
         (Collector, "collector_registry", "collector", collector_registry),
         (Emitter, "emitter_registry", "emitter", emitter_registry),
+        (Action, "action_registry", "action", action_registry),
     ):
         manager = model.all_objects if include_retired else model.objects
         row = manager.filter(entity_id=entity_id).values_list(field, "entity__deleted_at").first()
@@ -163,7 +168,7 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                     config_id,
                     CODE,
                     f"run configuration {config_id} has {len(live_targets)} live CONFIGURES edges; it must have "
-                    "exactly one, to the collector or emitter it configures; a configuration of a retired component is "
+                    "exactly one, to the collector, emitter or action it configures; a configuration of a retired component is "
                     "retired with it, in the same batch (req-tap-cares-runconfig-edge-1)",
                 )
             )
@@ -195,7 +200,7 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
             ).values_list("entity_id", "configurability")
         )
         if component is None or component.declaration is None:
-            reason = component.problem if component else f"entity {component_id} is not a collector or emitter"
+            reason = component.problem if component else f"entity {component_id} is not a collector, emitter or action"
             for config_id, _ in live_configs:
                 if config_id in written:
                     failures.append(ConsistencyFailure(config_id, CODE, f"cannot check run configuration: {reason}"))

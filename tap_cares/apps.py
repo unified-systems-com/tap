@@ -64,6 +64,35 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
+            # Action edges (req-tap-cares-action-job): the emitter twins, internal-only and keyless.
+            "slug": "HAS_ACTION_JOB",
+            "internal_only": True,
+            "sources": [{"type": "action"}],
+            "targets": [{"type": "action_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per action run, written by run_action beside the job it creates; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
+            "slug": "TRIGGERED_ACTION",
+            "internal_only": True,
+            "sources": [{"type": "schedule_fire"}],
+            "targets": [{"type": "action_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per fire that starts an action run, written when the job is created; it "
+                        "records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
             # Written only when the emitter asks (ctx.link_payload_source): what it sent was made
             # from this node. Never required.
             "slug": "EMITTED_PAYLOAD",
@@ -83,10 +112,11 @@ class TapCaresConfig(AppConfig):
             # it configures, written at creation and never retargeted (checked at batch close by
             # tap_cares.run_configuration_consistency). Public: a plugin's not-configurable seed writes
             # it in GRIFT through the component's natural key. A collector or an emitter
-            # (req-tap-cares-v0-emitter).
+            # (req-tap-cares-v0-emitter). Version 2: or an action (req-tap-cares-runconfig-action).
             "slug": "CONFIGURES",
+            "version": 2,
             "sources": [{"type": "run_configuration"}],
-            "targets": [{"type": "collector"}, {"type": "emitter"}],
+            "targets": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}],
             "identity": {"discriminators": []},
         },
         {
@@ -184,6 +214,18 @@ class TapCaresConfig(AppConfig):
 
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
         register_batch_check("tap_cares.schedules", check_schedule_writes)
+
+        # Core's one protocol handler, `https`, registered the way a plugin registers its own
+        # (req-tap-cares-receiver-protocol). Writes no grid node.
+        from tap_cares.receivers.https import PROTOCOL_NAME, HttpsHandler
+        from tap_cares.receivers.protocols import register_protocol_handler
+
+        register_protocol_handler(
+            PROTOCOL_NAME,
+            HttpsHandler,
+            scope="tap_cares",
+            description="HTTP receivers, mounted on TAP's existing web service (gunicorn, sync workers).",
+        )
 
         # The one typed editor for every component's run configurations, drawn from its
         # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers
