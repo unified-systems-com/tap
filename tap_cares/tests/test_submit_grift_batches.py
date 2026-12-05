@@ -8,6 +8,7 @@ document leaves. These run the real importer.
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from collections.abc import Iterator
 from typing import Any, cast
@@ -208,8 +209,8 @@ def test_the_call_refuses_without_its_declarations(cls: type, workers: int | Non
 
 def test_on_rejection_has_no_default_and_only_two_values() -> None:
     ctx = _context()
-    with pytest.raises(TypeError):
-        ctx.submit_grift_batches([_doc(_panel("x"))])  # type: ignore[call-arg]
+    on_rejection = inspect.signature(ctx.submit_grift_batches).parameters["on_rejection"]
+    assert on_rejection.default is inspect.Parameter.empty and on_rejection.kind is inspect.Parameter.KEYWORD_ONLY
     with pytest.raises(ParallelImportRefused, match="nothing defaults it"):
         ctx.submit_grift_batches([_doc(_panel("y"))], on_rejection="ignore")
 
