@@ -1,7 +1,7 @@
 ---
 name: create-ai-affordance
 description: Create an AI affordance — a capability an agent can use, today a read tool in tap_ai's registry reached through `manage.py agent_tools` and, once listed, `/mcp`. Starts from written user questions, decides whether a new tool is needed at all, wraps the owning service behind a capability with described schemas, typed errors, a projection, bounds and one audit record per call, declares the tool in the app that owns the service and registers it from that app's own `ready()`, then specs, tests, documents and ships it. Use when someone asks for "an AI tool for X", "let agents see Y", "an MCP tool", or "an affordance over <subsystem>". NOT for reading a grid with the existing tools (read-the-grid), NOT for write tools (phase 1 is read only), and NOT for the MCP plugin itself.
-allowed-tools: Read Write Edit Grep Glob Bash(scripts/dc *) Bash(scripts/implements-tag *)
+allowed-tools: Read Write Edit Grep Glob
 argument-hint: <subsystem or question the affordance answers>
 ---
 
@@ -10,6 +10,10 @@ argument-hint: <subsystem or question the affordance answers>
 > **Skill source-of-truth.** Canonical location: `tap_ai/skills/create-ai-affordance/SKILL.md`. `.claude/skills/…` is a
 > wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_ai/specs/spec-tap-ai-v0.md` and the
 > lens is `docs/misc/agent-affordance-laws.md`; where this skill and either disagree, they win and this skill is the bug.
+
+This skill grants no shell command in `allowed-tools`, as `read-the-grid` does not: every `scripts/dc` and
+`scripts/implements-tag` run below goes through the host's normal approval. A wildcard over `scripts/dc` would
+pre-approve any command in the container, which is the trust boundary the CLI relies on.
 
 An AI affordance is something an agent can do in TAP and know, without reading Python, what it means, what it is
 allowed to do with it, and when it must stop. Today every affordance is a **tool** in `tap_ai`'s transport-neutral
