@@ -1,0 +1,493 @@
+"""The action context: batch identity, announced effects, GRIFT submission, and the series.
+
+Spec: tap_cares/specs/spec-tap-cares-action.md (req-tap-cares-action-context-1..6, -writes-1, -2, -4,
+-5, -deadline-3, -series-1..4), spec-tap-cares-run-configuration.md (req-tap-cares-runconfig-action-2).
+
+`ctx.files` is not built, so the criteria that name it (-context-4, -context-5, -context-6,
+-deadline-3) are proved here for `ctx.record_effect`, `ctx.submit_grift` and a direct grid write only.
+"""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from typing import Any, cast
+
+import pytest
+from django.db import connection
+
+from tap_auth.actors import acting_as
+from tap_cares import run_lifecycle
+from tap_cares.action_run import ActionFailed, run_action_job
+from tap_cares.exceptions import GriftRejectedError
+from tap_cares.models import ActionJob
+from tap_cares.runs import ForeignRunIdRefused, RunNotRunning
+from tap_cares.tests import action_kit as kit
+from tap_cares.tests.fakes import codes
+from tap_grid.caller_context import get_caller_context
+from tap_grid.models import Batch, BatchStatus, Edge
+
+
+def _lifecycle_batch_of(job: ActionJob) -> Batch:
+    return cast("Batch", Batch.objects.get(entity_id=job.entity.last_changed_batch_id))
+
+
+def _expected_stamp(world: kit.ActionWorld, job: ActionJob, short: str, version: int) -> dict[str, Any]:
+    return {
+        "run_configuration": {
+            "entity_id": str(job.run_configuration_id),
+            "history_id": job.run_configuration_history_id,
+            "version": job.run_configuration_version,
+        },
+        "action": {
+            "entity_id": str(world.actions[short].entity_id),
+            "registry_key": world.key(short),
+            "action_version": version,
+            "plugin_slug": kit.SCOPE,
+            "plugin_release": "",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Batch identity (req-tap-cares-action-context-1, -6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+class TestBatchIdentity:
+    @pytest.mark.spec("req-tap-cares-action-context-1")
+    @pytest.mark.spec("req-tap-cares-runconfig-action-2")
+    def test_every_submitted_batch_and_the_lifecycle_batch_carry_identity(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        submitted: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            for name in ("one", "two"):
+                result = ctx.submit_grift(kit.doc(kit.note_node(name), metadata={"author_key": name}))
+                submitted.extend(str(b.batch_entity_id) for b in result.imported_batches)
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        stamp = _expected_stamp(world, job, "conf", kit.ConfAction.ACTION_VERSION)
+        assert len(submitted) == 2
+        for batch_id, name in zip(submitted, ("one", "two"), strict=True):
+            metadata = Batch.objects.get(entity_id=batch_id).metadata
+            assert {k: metadata[k] for k in stamp} == stamp
+            assert metadata["author_key"] == name, "the document's own metadata keys survive"
+        lifecycle = _lifecycle_batch_of(job).metadata
+        assert {k: lifecycle[k] for k in stamp} == stamp
+
+    @pytest.mark.spec("req-tap-cares-action-context-1")
+    @pytest.mark.spec("req-tap-cares-runconfig-action-2")
+    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector"])
+    def test_a_document_that_sets_a_reserved_key_is_refused_before_anything_is_announced(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], key: str
+    ):
+        _result, note, _run = action_types
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.submit_grift(kit.doc(kit.note_node("forged"), metadata={key: {"entity_id": "mine"}}))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.failure_kind) == ("failed", "error")
+        assert key in job.failure and "which core writes for every run" in job.failure
+        assert job.effects_recorded == 0 and not note.objects.exists()
+
+    def test_the_stamp_refuses_a_config_of_no_known_kind(self):
+        from tap_cares.emitters.base import EmitterConfig
+        from tap_cares.run_record import batch_stamp
+
+        config = EmitterConfig(
+            emitter_entity_id=uuid.uuid7(),
+            emission_job_entity_id=uuid.uuid7(),
+            run_configuration_entity_id=uuid.uuid7(),
+            run_configuration_history_id=1,
+            run_configuration_version=1,
+            settings={},
+            secret_ref="",
+            secret_data={},
+        )
+        with pytest.raises(TypeError, match="neither a collector's nor an action's"):
+            batch_stamp(config, kit.ConfAction, "x:y")
+
+    @pytest.mark.spec("req-tap-cares-action-context-6")
+    def test_a_direct_grid_write_inside_act_lands_on_the_stamped_lifecycle_batch(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        _result, note, _run = action_types
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.record_effect("grid_write", "a note written with a service-layer verb")
+            written = write_batch(
+                [WriteOperation(verb="create_node", type_slug=kit.NOTE_TYPE, payload={"name": "direct"})]
+            )
+            assert written.success, [r.errors for r in written.results]
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.effects_recorded, job.results_written) == ("complete", 1, 0), job.failure
+        lifecycle = _lifecycle_batch_of(job)
+        assert note.objects.get(name="direct").entity.last_changed_batch_id == lifecycle.entity_id
+        assert set(lifecycle.metadata) >= {"action", "run_configuration"}
+
+
+# ---------------------------------------------------------------------------
+# Announced effects and the closed run (req-tap-cares-action-context-4, -5, -deadline-3)
+# ---------------------------------------------------------------------------
+
+
+def _committed_effects(job_id: str) -> int:
+    """`effects_recorded` as another connection sees it: only what is committed."""
+    seen: list[int] = []
+
+    def read() -> None:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT effects_recorded FROM tap_cares_action_job WHERE entity_id = %s", [job_id])
+                seen.append(cursor.fetchone()[0])
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    thread.join()
+    return seen[0]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestEffects:
+    @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_an_effect_is_committed_before_the_operation_it_announces(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """The count is on the row, committed, while `act` is still running and when it then dies."""
+        seen: list[int] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.record_effect("outbound_request", "POST /things")
+            seen.append(_committed_effects(str(ctx.job_entity_id)))
+            raise RuntimeError("killed during the operation")
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        with pytest.raises(ActionFailed):
+            run_action_job.func(*held_enqueue[0])  # as a worker runs it: outside the admission transaction
+        job.refresh_from_db()
+        assert seen == [1]
+        assert (job.status, job.effects_recorded, job.results_written) == ("failed", 1, 0)
+        assert job.recorded_effects() is True
+
+    @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_record_effect_needs_a_kind(self, world: kit.ActionWorld):
+        raised: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            for bad in ("", None):
+                try:
+                    ctx.record_effect(bad)
+                except ValueError as exc:
+                    raised.append(str(exc))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert len(raised) == 2 and (job.status, job.effects_recorded) == ("complete", 0)
+
+    @pytest.mark.spec("req-tap-cares-action-context-5")
+    @pytest.mark.spec("req-tap-cares-action-deadline-3")
+    def test_a_run_closed_from_outside_refuses_every_context_mutation(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        result, note, _run = action_types
+        refused: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.record_effect("before", "announced while the run was still running")
+            ctx.submit_grift(kit.doc(kit.result_node("early")))
+            assert run_lifecycle.abandon(ActionJob, ctx.job_entity_id, "deadline_exceeded", "test: past its deadline")
+            try:
+                ctx.record_effect("late", "after the abandon")
+            except RunNotRunning as exc:
+                refused.append(type(exc).__name__)
+            try:
+                ctx.submit_grift(kit.doc(kit.result_node("late"), kit.note_node("late")))
+            except RunNotRunning as exc:
+                refused.append(type(exc).__name__)
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert refused == ["RunNotRunning", "RunNotRunning"]
+        # The abandon stands, and nothing announced or submitted after it changed anything.
+        assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
+        assert (job.effects_recorded, job.results_written) == (2, 1)
+        assert list(result.objects.values_list("name", flat=True)) == ["early"] and not note.objects.exists()
+        assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
+
+
+# ---------------------------------------------------------------------------
+# What an action writes (req-tap-cares-action-writes, -context-2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+class TestWrites:
+    @pytest.mark.spec("req-tap-cares-action-writes-1")
+    def test_minted_nodes_are_stamped_counted_and_their_batches_linked(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        result, note, _run = action_types
+        batches: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            first = ctx.submit_grift(kit.doc(kit.result_node("a"), kit.result_node("b"), kit.note_node("n")))
+            second = ctx.submit_grift(kit.doc(kit.result_node("c", run_id=str(ctx.job_entity_id))))
+            batches.extend(str(b.batch_entity_id) for r in (first, second) for b in r.imported_batches)
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        assert set(result.objects.values_list("run_id", flat=True)) == {job.entity_id}
+        assert job.results_written == 3 == result.objects.count() and job.effects_recorded == 2
+        assert note.objects.count() == 1
+        # Each batch the run produced is linked to its job (req-grid-edge-produced-batch).
+        produced: list[Any] = list(Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id))
+        assert sorted(str(e.to_entity_id) for e in produced) == sorted(batches)
+        assert {e.properties["disposition"] for e in produced} == {"imported"}
+
+    @pytest.mark.spec("req-tap-cares-action-writes-1")
+    def test_a_node_naming_another_run_is_refused_with_its_whole_batch(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        result, note, _run = action_types
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.submit_grift(kit.doc(kit.note_node("beside"), kit.result_node("theirs", run_id=str(uuid.uuid7()))))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.results_written) == ("failed", 0)
+        assert ForeignRunIdRefused.__name__ in job.failure or "another run's id" in job.failure
+        assert not result.objects.exists() and not note.objects.exists()
+
+    @pytest.mark.spec("req-tap-cares-action-writes-2")
+    def test_a_persistent_node_is_written_unstamped_and_updated_by_its_natural_key(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        _result, note, _run = action_types
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.submit_grift(kit.doc(kit.note_node("kept", action.config.settings["greeting"])))
+
+        kit.BODIES["conf"] = body
+        config = world.configure("conf", greeting="first")
+        first = world.run(config)
+        world.edit(config, settings={"greeting": "second"})
+        second = world.run(config)
+        assert (first.status, second.status) == ("complete", "complete"), (first.failure, second.failure)
+        row = note.objects.get()
+        assert (row.name, row.body) == ("kept", "second")
+        assert not hasattr(row, "run_id") and (first.results_written, second.results_written) == (0, 0)
+
+    @pytest.mark.spec("req-tap-cares-action-context-2")
+    def test_a_rejected_batch_raises_by_default_writes_nothing_and_fails_the_run(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        result, note, _run = action_types
+        raised: list[type] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            try:
+                ctx.submit_grift(kit.doc(kit.result_node("good"), kit.note_node("")))  # a note needs a name
+            except GriftRejectedError as exc:
+                raised.append(type(exc))
+                raise
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert raised == [GriftRejectedError]
+        assert (job.status, job.conclusion, job.results_written) == ("failed", "failed", 0)
+        assert "GRIFT_BATCH_REJECTED" in codes(job, "error")
+        assert not result.objects.exists() and not note.objects.exists()
+        assert not Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id).exists()
+
+    @pytest.mark.spec("req-tap-cares-action-context-2")
+    def test_a_caller_that_asks_for_the_result_owns_the_rejection(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        errors: list[int] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            errors.append(len(ctx.submit_grift(kit.doc(kit.note_node("")), on_rejection="return").errors))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert errors[0] >= 1 and (job.status, job.conclusion) == ("complete", "complete")
+
+    @pytest.mark.spec("req-tap-cares-action-writes-4")
+    def test_a_first_batch_is_readable_while_the_run_runs_and_after_it_fails(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        result, _note, _run = action_types
+        seen: list[tuple[str, int]] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.submit_grift(kit.doc(kit.result_node("first")))
+            status = ActionJob.objects.get(entity_id=ctx.job_entity_id).status
+            seen.append((status, result.objects.filter(run_id=ctx.job_entity_id).count()))
+            raise RuntimeError("failed after its first batch")
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert seen == [("running", 1)]
+        assert (job.status, job.results_written) == ("failed", 1)
+        assert list(result.objects.filter(run_id=job.entity_id).values_list("name", flat=True)) == ["first"]
+        # The batch that landed before the failure is still linked to the job.
+        assert Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id).count() == 1
+
+    @pytest.mark.spec("req-tap-cares-action-writes-5")
+    def test_a_write_carrying_a_stale_version_is_rejected_whole(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        result, note, _run = action_types
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            node = kit.note_node("decided", "as read")
+            ctx.submit_grift(kit.doc(node))
+            read_version = note.objects.get(name="decided").entity.version
+            node["node"]["body"] = "another writer got there first"
+            ctx.submit_grift(kit.doc(node))
+            # The decision was made from `read_version`; the row has moved on since.
+            node["node"]["body"] = "a decision from stale state"
+            node["entity"]["entity_expected_version"] = read_version
+            ctx.submit_grift(kit.doc(node, kit.result_node("rides the same batch")))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.conclusion) == ("failed", "failed")
+        assert "GRIFT_BATCH_REJECTED" in codes(job, "error") and "entity_version_conflict" in job.failure
+        assert note.objects.get(name="decided").body == "another writer got there first"
+        assert not result.objects.exists()
+
+
+# ---------------------------------------------------------------------------
+# The series (req-tap-cares-action-series)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def previous(world: kit.ActionWorld) -> list[Any]:
+    """Each run of `tested` appends the id `ctx.previous_run()` returned, or None."""
+    found: list[Any] = []
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        run = ctx.previous_run()
+        found.append(run.entity_id if run is not None else None)
+
+    kit.BODIES["tested"] = body
+    return found
+
+
+@pytest.mark.django_db
+class TestSeries:
+    @pytest.mark.spec("req-tap-cares-action-series-1")
+    def test_the_previous_run_is_the_same_configurations_latest_complete_run(
+        self, world: kit.ActionWorld, previous: list[Any]
+    ):
+        a, b = world.configure("tested", name="a", secret="main"), world.configure("tested", name="b", secret="main")
+        a1, b1, a2, b2, a3 = (world.run(c) for c in (a, b, a, b, a))
+        assert previous == [None, None, a1.entity_id, b1.entity_id, a2.entity_id]
+        assert {a3.status, b2.status} == {"complete"}
+
+    @pytest.mark.spec("req-tap-cares-action-series-2")
+    def test_only_a_complete_full_run_is_a_previous_run(self, world: kit.ActionWorld, previous: list[Any]):
+        from tap_cares.run_report import Scope
+
+        config = world.configure("tested", secret="main")
+        good = world.run(config)
+        record = kit.BODIES["tested"]
+
+        def fails(action: Any, ctx: Any) -> None:
+            record(action, ctx)
+            raise RuntimeError("boom")
+
+        def partial(action: Any, ctx: Any) -> None:
+            scope = Scope("period", "p")
+            ctx.report.declare_scopes([scope])
+            ctx.report.scope_done(scope, "partial", reason="scope_partial")
+
+        def abandoned(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            run_lifecycle.abandon(ActionJob, ctx.job_entity_id, "deadline_exceeded", "test: past its deadline")
+
+        outcomes = []
+        for body in (fails, partial, abandoned):
+            kit.BODIES["tested"] = body
+            job = world.run(config)
+            outcomes.append((job.status, job.conclusion))
+        probe = world.run(config, self_test_only=True)
+        assert outcomes == [("failed", "failed"), ("complete", "partial"), ("abandoned", "failed")]
+        assert (probe.status, probe.conclusion) == ("complete", "complete")
+        kit.BODIES["tested"] = record
+        world.run(config)
+        assert previous == [None, good.entity_id, good.entity_id]
+
+    @pytest.mark.spec("req-tap-cares-action-series-3")
+    def test_a_changed_secret_ref_starts_a_new_series_even_when_changed_back(
+        self, world: kit.ActionWorld, previous: list[Any]
+    ):
+        config = world.configure("tested", secret="main")
+        world.run(config)
+        world.edit(config, secret_ref=f"{kit.SCOPE}:other")
+        on_other = world.run(config)
+        world.edit(config, name="renamed")  # an edit that keeps the envelope stays in the series
+        world.run(config)
+        world.edit(config, secret_ref=f"{kit.SCOPE}:main")
+        back_on_main = world.run(config)
+        world.run(config)
+        assert previous == [None, None, on_other.entity_id, None, back_on_main.entity_id]
+
+    @pytest.mark.spec("req-tap-cares-action-series-4")
+    def test_a_run_in_flight_keeps_its_own_series_when_the_configuration_moves(
+        self, world: kit.ActionWorld, previous: list[Any]
+    ):
+        ambient = get_caller_context()
+        assert ambient is not None and ambient.user is not None
+        admin = ambient.user
+        config = world.configure("tested", secret="main")
+        earlier = world.run(config)
+        record = kit.BODIES["tested"]
+        later: list[Any] = []
+
+        def in_flight(action: Any, ctx: Any) -> None:
+            # While this run is in flight, an operator points the configuration at another envelope
+            # and a second run completes under it.
+            kit.BODIES["tested"] = record
+            with acting_as(admin):
+                world.edit(config, secret_ref=f"{kit.SCOPE}:other")
+                later.append(world.run(config))
+            record(action, ctx)
+
+        kit.BODIES["tested"] = in_flight
+        first = world.run(config)
+        assert (first.status, later[0].status, later[0].conclusion) == ("complete", "complete", "complete")
+        assert later[0].secret_ref != first.secret_ref
+        # earlier: None. The second run, under the new envelope: None. The run in flight: `earlier`.
+        assert previous == [None, None, earlier.entity_id]
