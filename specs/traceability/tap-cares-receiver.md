@@ -4,5 +4,13 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 16 |
+| mapped | 2 |
+| unbuilt | 14 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-cares-receiver-limits` | In Development | Implemented | `read_body` | — |
+| `req-tap-cares-receiver-protocol` | In Development | Implemented | `register_protocol_handler` | — |

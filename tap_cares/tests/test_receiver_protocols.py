@@ -1,0 +1,235 @@
+"""The protocol-handler registry and the core ``https`` handler (req-tap-cares-receiver-protocol).
+
+Database-free: registration, the contract's refusals, the ``https`` schemas and the body-size limit.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from tap.pytest_harness import isolated_registry
+from tap_cares.receivers import https
+from tap_cares.receivers.https import BodyTooLarge, HttpsHandler, read_body
+from tap_cares.receivers.protocols import (
+    LISTEN_OWN_PROCESS,
+    LISTEN_WEB_SERVICE,
+    ListenDeclaration,
+    ProtocolHandler,
+    ProtocolHandlerError,
+    UnknownProtocolError,
+    get_protocol_handler,
+    limits_errors,
+    protocol_config_errors,
+    protocol_handler_registry,
+    register_protocol_handler,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def isolated_handlers() -> Iterator[None]:
+    with isolated_registry(protocol_handler_registry):
+        yield
+
+
+class SyslogishHandler(ProtocolHandler):
+    """A plugin's handler with every declaration: listens in its own supervised process."""
+
+    PROTOCOL_CONFIG_SCHEMA = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["port"],
+        "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}},
+    }
+    LIMITS_SCHEMA = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["max_messages_per_window"],
+        "properties": {"max_messages_per_window": {"type": "integer", "minimum": 1}},
+    }
+    LISTEN = ListenDeclaration(
+        mechanism=LISTEN_OWN_PROCESS,
+        supervision={
+            "start": "supervisor program",
+            "restart": "on exit",
+            "stop": "with the stack",
+            "liveness": "heartbeat file",
+        },
+    )
+    LABELS = frozenset({"malformed_frame"})
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-5")
+def test_a_plugin_handler_with_every_declaration_is_registered_and_validates(isolated_handlers: None) -> None:
+    register_protocol_handler("syslogish", SyslogishHandler, scope="example_plugin", description="Test plugin handler.")
+    assert get_protocol_handler("syslogish").cls is SyslogishHandler
+    assert get_protocol_handler("syslogish").scope == "example_plugin"
+    assert protocol_config_errors("syslogish", {"port": 514}) == []
+    errors = protocol_config_errors("syslogish", {"port": 70000})
+    assert errors and errors[0].startswith("port:"), errors
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_an_incomplete_handler_is_refused_naming_every_missing_declaration(isolated_handlers: None) -> None:
+    class Bare(ProtocolHandler):
+        pass
+
+    with pytest.raises(ProtocolHandlerError) as excinfo:
+        register_protocol_handler("bare", Bare, scope="example_plugin", description="d")
+    message = str(excinfo.value)
+    for declaration in ("PROTOCOL_CONFIG_SCHEMA", "LIMITS_SCHEMA", "LISTEN", "LABELS"):
+        assert declaration in message
+    assert "bare" not in protocol_handler_registry
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_duplicate_name_and_a_bad_name_are_refused(isolated_handlers: None) -> None:
+    register_protocol_handler("syslogish", SyslogishHandler, scope="example_plugin", description="d")
+    with pytest.raises(ProtocolHandlerError, match="already registered by scope 'example_plugin'"):
+        register_protocol_handler("syslogish", SyslogishHandler, scope="other_plugin", description="d")
+    with pytest.raises(ProtocolHandlerError, match="label pattern"):
+        register_protocol_handler("Sys-Log", SyslogishHandler, scope="example_plugin", description="d")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_every_problem_is_named_at_once(isolated_handlers: None) -> None:
+    class Broken(ProtocolHandler):
+        PROTOCOL_CONFIG_SCHEMA = {"type": "no-such-type"}
+        LIMITS_SCHEMA = {
+            "type": "object",
+            "properties": {"a": {"type": "integer", "default": 5}, "b": {"type": "integer"}},
+            "required": ["a"],
+        }
+        LISTEN = ListenDeclaration(mechanism=LISTEN_OWN_PROCESS, supervision={"start": "x"})
+
+    with pytest.raises(ProtocolHandlerError) as excinfo:
+        register_protocol_handler("broken", Broken, scope="bad scope!", description="")
+    message = str(excinfo.value)
+    assert "missing declarations: ['LABELS']" in message
+    assert "PROTOCOL_CONFIG_SCHEMA is not valid JSON Schema" in message
+    assert "must require every limit; not required: ['b']" in message
+    assert "additionalProperties" in message
+    assert "carry no default; found at ['/properties/a']" in message
+    assert "own_process listener must declare supervision ['liveness', 'restart', 'stop']" in message
+    assert "protocol handler scope" in message
+    assert "description must be a non-empty string" in message
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_labels_outside_the_label_pattern_are_refused(isolated_handlers: None) -> None:
+    class BadLabels(SyslogishHandler):
+        LABELS = frozenset({"OK", "fine"})
+
+    with pytest.raises(ProtocolHandlerError, match="LABELS entries do not match") as excinfo:
+        register_protocol_handler("badlabels", BadLabels, scope="example_plugin", description="d")
+    assert "'OK'" in str(excinfo.value) and "'fine'" not in str(excinfo.value)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_non_handler_class_is_refused(isolated_handlers: None) -> None:
+    with pytest.raises(ProtocolHandlerError, match="not a subclass of ProtocolHandler"):
+        register_protocol_handler("plain", object, scope="example_plugin", description="d")  # type: ignore[arg-type]
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-7")
+def test_an_unregistered_protocol_is_named_on_lookup(isolated_handlers: None) -> None:
+    with pytest.raises(UnknownProtocolError, match="'smtp'"):
+        get_protocol_handler("smtp")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-1")
+def test_core_registers_https_and_the_registry_names_no_protocol() -> None:
+    registration = get_protocol_handler("https")
+    assert registration.cls is HttpsHandler
+    assert registration.scope == "tap_cares"
+    assert HttpsHandler.LISTEN == ListenDeclaration(mechanism=LISTEN_WEB_SERVICE)
+    source = (REPO_ROOT / "tap_cares" / "receivers" / "protocols.py").read_text(encoding="utf-8")
+    assert not re.search(r"[\"']https[\"']", source), "the registry module must not name a protocol"
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-1")
+def test_https_protocol_config_schema_requires_path_methods_and_resource() -> None:
+    good = {"path": "/mcp", "methods": ["POST", "GET"], "resource": True}
+    assert protocol_config_errors("https", good) == []
+    assert protocol_config_errors("https", {**good, "path": "/two/segments"})
+    assert protocol_config_errors("https", {**good, "path": "/Upper"})
+    assert protocol_config_errors("https", {**good, "methods": []})
+    assert protocol_config_errors("https", {**good, "methods": ["BREW"]})
+    assert protocol_config_errors("https", {**good, "extra": 1})
+    missing = protocol_config_errors("https", {})
+    assert any("'path' is a required property" in e for e in missing)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-1")
+def test_https_max_body_bytes_is_required_with_no_default() -> None:
+    schema = HttpsHandler.LIMITS_SCHEMA
+    assert "default" not in repr(schema)
+    assert schema["required"] == ["max_body_bytes"] == list(schema["properties"])
+    assert limits_errors("https", {"max_body_bytes": 1024}) == []
+    assert any("'max_body_bytes' is a required property" in e for e in limits_errors("https", {}))
+    assert limits_errors("https", {"max_body_bytes": 0})
+    assert limits_errors("https", {"max_body_bytes": 1024, "max_in_flight": 4})
+
+
+class _CountingInput(io.BytesIO):
+    """A ``wsgi.input`` that records how many bytes were asked for and returned."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.bytes_read = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        chunk = super().read(size)
+        self.bytes_read += len(chunk)
+        return chunk
+
+
+def _environ(body: bytes, *, content_length: str | None) -> tuple[dict[str, object], _CountingInput]:
+    stream = _CountingInput(body)
+    environ: dict[str, object] = {"wsgi.input": stream}
+    if content_length is not None:
+        environ["CONTENT_LENGTH"] = content_length
+    return environ, stream
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_a_body_within_the_limit_is_read_whole() -> None:
+    environ, _ = _environ(b"x" * 10, content_length="10")
+    assert read_body(environ, max_body_bytes=10) == b"x" * 10
+    environ, _ = _environ(b"x" * 10, content_length=None)
+    assert read_body(environ, max_body_bytes=10) == b"x" * 10
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_a_declared_length_over_the_limit_is_refused_before_any_read() -> None:
+    environ, stream = _environ(b"x" * 11, content_length="11")
+    with pytest.raises(BodyTooLarge, match="max_body_bytes 10") as excinfo:
+        read_body(environ, max_body_bytes=10)
+    assert excinfo.value.status == 413
+    assert excinfo.value.outcome == https.OUTCOME_TOO_LARGE
+    assert stream.bytes_read == 0
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_an_undeclared_body_over_the_limit_is_refused_after_limit_plus_one_bytes() -> None:
+    environ, stream = _environ(b"x" * 1000, content_length=None)
+    with pytest.raises(BodyTooLarge) as excinfo:
+        read_body(environ, max_body_bytes=10)
+    assert excinfo.value.status == 413
+    assert stream.bytes_read == 11
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_an_understated_length_reads_no_more_than_limit_plus_one() -> None:
+    environ, stream = _environ(b"x" * 1000, content_length="5")
+    with pytest.raises(BodyTooLarge):
+        read_body(environ, max_body_bytes=10)
+    assert stream.bytes_read == 11
+    environ, _ = _environ(b"x" * 10, content_length="not-a-number")
+    assert read_body(environ, max_body_bytes=10) == b"x" * 10
