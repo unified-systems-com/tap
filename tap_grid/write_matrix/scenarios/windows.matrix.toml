@@ -1,0 +1,122 @@
+family = "windows"
+area = "A"
+description = "Collection windows (req-grid-entity-collection-time) stated beside the operations. The window rides the batch event and the spine, and for an unchanged object it rides the observe stamp, which the buffer groups by window. A later operation on the same object reads the stored window, so the buffer must be written first."
+
+[[scenarios]]
+id = "A-13"
+name = "a first load and an unchanged re-load, every object read in one window per batch"
+likelihood = "common"
+why = "A collector that states collection time states one window per fetch, shared by everything the fetch returned."
+must_hold = "The window is on each event and each spine row; the re-load's stamps carry the newer window; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__hub", props = { name = "c" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { name = "a" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+    { verb = "patch_node", id = "b", props = { name = "b" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+    { verb = "patch_node", id = "c", props = { name = "c" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create"] },
+  { success = true, ops = ["observe", "observe", "observe"] },
+]
+
+[[scenarios]]
+id = "A-14"
+name = "an unchanged re-load whose objects were read in three different windows, and one with none"
+likelihood = "common"
+why = "A paged or per-region fetch gives each page its own window, and some objects come from a call that states none."
+must_hold = "Each stamp carries the window of its own operation, or empties the stored one when none is stated; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:00:00+00:00" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:00:00+00:00" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:00:00+00:00" } },
+    { verb = "create_node", id = "d", type = "grid_fixtures__node", props = { name = "d" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:00:00+00:00" } },
+    { verb = "create_node", id = "e", type = "grid_fixtures__node", props = { name = "e" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { name = "a" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:01:00+00:00" } },
+    { verb = "patch_node", id = "b", props = { name = "b" }, collected = { start = "2026-11-02T10:02:00+00:00", end = "2026-11-02T10:03:00+00:00" } },
+    { verb = "patch_node", id = "c", props = { name = "c" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:01:00+00:00" } },
+    { verb = "patch_node", id = "d", props = { name = "d" } },
+    { verb = "patch_node", id = "e", props = { name = "e" }, collected = { start = "2026-11-02T10:04:00+02:00", end = "2026-11-02T10:05:00+02:00" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create", "create"] },
+  { success = true, ops = ["observe", "observe", "observe", "observe", "observe"] },
+]
+
+[[scenarios]]
+id = "A-15"
+name = "an older read arriving late, on an unchanged object and on a changed one"
+likelihood = "occasional"
+why = "Two runs of one collector finish out of order, or a slow page is written after a fast one."
+must_hold = "The late arrival is reported on the operation's result the same way under both engines; results, warnings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" }, collected = { start = "2026-11-05T10:00:00+00:00", end = "2026-11-05T10:05:00+00:00" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "up" }, collected = { start = "2026-11-05T10:00:00+00:00", end = "2026-11-05T10:05:00+00:00" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { kind = "up" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+    { verb = "patch_node", id = "b", props = { kind = "down" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create"] },
+  { success = true, ops = ["observe", "update"] },
+]
+
+[[scenarios]]
+id = "A-16"
+name = "one object observed twice in a batch with two windows, the older second"
+likelihood = "occasional"
+why = "A batch assembled from two pages that both saw the object, in the order the pages returned."
+must_hold = "The second operation reads the window the first one stored, so the first stamp is written before it; results, warnings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { name = "a" }, collected = { start = "2026-11-05T10:00:00+00:00", end = "2026-11-05T10:05:00+00:00" } },
+    { verb = "patch_node", id = "b", props = { name = "b" }, collected = { start = "2026-11-05T10:00:00+00:00", end = "2026-11-05T10:05:00+00:00" } },
+    { verb = "patch_node", id = "a", props = { name = "a" }, collected = { start = "2026-11-03T10:00:00+00:00", end = "2026-11-03T10:05:00+00:00" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create"] },
+  { success = true, ops = ["observe", "observe", "observe"] },
+]
+
+[[scenarios]]
+id = "A-17"
+name = "a window with no zone, and a window whose end precedes its start"
+likelihood = "rare"
+why = "A collector bug; the grid refuses to record the window and says so, and the write itself goes through."
+must_hold = "The window is not recorded and the result says so, identically under both engines; results, warnings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" }, collected = { start = "2026-11-01T10:00:00", end = "2026-11-01T10:05:00" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" }, collected = { start = "2026-11-01T10:05:00+00:00", end = "2026-11-01T10:00:00+00:00" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "c", props = { name = "c" }, collected = { start = "2026-11-02T10:00:00", end = "2026-11-02T10:05:00" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create"] },
+  { success = true, ops = ["observe"] },
+]

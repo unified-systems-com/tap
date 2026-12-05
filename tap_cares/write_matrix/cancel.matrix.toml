@@ -1,0 +1,129 @@
+family = "cancel"
+area = "C"
+description = "A cancel request or the run's deadline arriving while the run is inside ctx.submit_grift_batches, and what a component's own fetch threads may learn of it (req-tap-cares-cancel-parallel-import and req-tap-cares-cancel-threads, tap_cares/specs/spec-tap-cares-run-cancel.md). The cancel build is in progress and the parallel import call is not built. Every scenario here is the spec's statement of one situation, as data, waiting on its requirement; none is run."
+
+[[scenarios]]
+id = "C-01"
+name = "a fetch thread reads ctx.cancel_event while the run thread waits on it in a check_cancel loop"
+likelihood = "common"
+why = "Every collector that fetches on its own threads needs this to stop fetching for a cancelled run."
+must_hold = "The event is unset with no request on the run, and set once a checkpoint has observed one, before that checkpoint raises."
+covers = ["req-tap-cares-cancel-threads-1"]
+pending = "req-tap-cares-cancel-threads"
+call = { workers = 1, component = "the run thread waits on its fetch threads in a loop that calls ctx.check_cancel(); a fetch thread reads ctx.cancel_event before and after the request", interrupt = { kind = "cancel", when = "the fetch threads are parked and the run thread is in its wait loop" }, documents = [] }
+outcome = { raises = "RunCancelled", run_status = "cancelled", also = ["the fetch thread saw the event unset before the request", "the fetch thread saw the event set before RunCancelled reached the component"] }
+
+[[scenarios]]
+id = "C-02"
+name = "a component thread touches the run context: the event, and then anything else"
+likelihood = "common"
+why = "The one sanctioned read sits beside every call the harness refuses, so an author will try both."
+must_hold = "Reading ctx.cancel_event from a component thread does not trip the harness check; every other context member stays refused there."
+covers = ["req-tap-cares-cancel-threads-2"]
+pending = "req-tap-cares-cancel-threads"
+call = { workers = 1, component = "a thread the component started reads ctx.cancel_event, then calls ctx.check_cancel()", documents = [] }
+outcome = { also = ["the read of cancel_event is allowed", "the call to check_cancel from that thread is refused by the harness"] }
+
+[[scenarios]]
+id = "C-03"
+name = "a cancel between documents with one worker"
+likelihood = "common"
+why = "Inline mode is what plugin suites and small deployments run, and core looks each time it would take the next document."
+must_hold = "The document being imported finishes; core takes no further document; RunCancelled carries the outcomes of the documents it took."
+covers = ["req-tap-cares-cancel-parallel-import-1", "req-tap-cares-cancel-parallel-import-2"]
+pending = "req-tap-cares-cancel-parallel-import"
+call = { workers = 1, on_rejection = "abort", iterable = "generator", interrupt = { kind = "cancel", when = "d2 is being imported" }, documents = [
+  { batch = "d1", fate = "commits" },
+  { batch = "d2", fate = "commits" },
+  { batch = "d3", fate = "never_taken" },
+] }
+outcome = { outcomes = ["committed", "committed"], raises = "RunCancelled", stopped_early = true, stop_reason = "cancelled", generator_advanced = 2, run_status = "cancelled" }
+
+[[scenarios]]
+id = "C-04"
+name = "a cancel while documents are in flight on several workers"
+likelihood = "common"
+why = "An operator cancels a long import; with workers busy there is always something in flight."
+must_hold = "The request is observed when the next document completes; core takes no more, ends the in-flight workers and their sessions, folds every outcome in input order and raises RunCancelled carrying them. No batch is left in part."
+covers = ["req-tap-cares-cancel-parallel-import-1", "req-tap-cares-cancel-parallel-import-2"]
+pending = "req-tap-cares-cancel-parallel-import"
+call = { workers = 2, on_rejection = "abort", iterable = "synchronised_generator", interrupt = { kind = "cancel", when = "d2 and d3 in flight, requested before d2 completes" }, documents = [
+  { batch = "d1", fate = "commits" },
+  { batch = "d2", fate = "commits" },
+  { batch = "d3", fate = "in_flight_at_interrupt" },
+  { batch = "d4", fate = "never_taken" },
+] }
+outcome = { outcomes = ["committed", "committed", "crashed"], raises = "RunCancelled", stopped_early = true, stop_reason = "cancelled", generator_advanced = 3, run_status = "cancelled", also = ["d3's batch is absent and its claims are released", "the cancel is acknowledged only after d3's database session has ended"] }
+
+[[scenarios]]
+id = "C-05"
+name = "a result that reached the parent before the cancel was observed"
+likelihood = "common"
+why = "Most documents of a cancelled call had already finished."
+must_hold = "A document whose result had been received keeps it: a cancel never turns committed into committed_unreported."
+covers = ["req-tap-cares-cancel-parallel-import-2"]
+pending = "req-tap-cares-cancel-parallel-import"
+call = { workers = 2, on_rejection = "return", interrupt = { kind = "cancel", when = "d1 and d2 reported, d3 and d4 in flight" }, documents = [
+  { batch = "d1", fate = "commits" },
+  { batch = "d2", fate = "rejected" },
+  { batch = "d3", fate = "worker_dies_after_commit" },
+  { batch = "d4", fate = "in_flight_at_interrupt" },
+] }
+outcome = { outcomes = ["committed", "rejected", "committed_unreported", "crashed"], raises = "RunCancelled", stopped_early = true, stop_reason = "cancelled", also = ["d1 carries its GriftImportResult", "d3's commit completed before its worker was ended, so it is committed_unreported and claimed"] }
+
+[[scenarios]]
+id = "C-06"
+name = "the run's deadline passes during the call"
+likelihood = "occasional"
+why = "A deadline sized for a normal run is passed by an unusually large import."
+must_hold = "The wait on the workers ends at the deadline; in-flight workers are ended and resolved; RunClosed carries the outcomes of the documents core took."
+covers = ["req-tap-cares-cancel-parallel-import-4"]
+pending = "req-tap-cares-cancel-parallel-import"
+call = { workers = 2, on_rejection = "abort", interrupt = { kind = "deadline", when = "d2 and d3 in flight" }, documents = [
+  { batch = "d1", fate = "commits" },
+  { batch = "d2", fate = "in_flight_at_interrupt" },
+  { batch = "d3", fate = "in_flight_at_interrupt" },
+  { batch = "d4", fate = "never_taken" },
+] }
+outcome = { outcomes = ["committed", "crashed", "crashed"], raises = "RunClosed", stopped_early = true, stop_reason = "deadline_exceeded" }
+
+[[scenarios]]
+id = "C-07"
+name = "the queue worker begins to stop while fetch threads are running"
+likelihood = "occasional"
+why = "Every deploy stops the workers; a run in flight sees it as a cancel."
+must_hold = "ctx.cancel_event is set when the worker begins to stop, so a fetch thread stops early, and the run's next checkpoint raises RunCancelled."
+covers = ["req-tap-cares-cancel-threads-1"]
+pending = "req-tap-cares-cancel-threads"
+call = { workers = 1, component = "a fetch thread waits on ctx.cancel_event while the run thread loops on ctx.check_cancel()", interrupt = { kind = "worker_shutdown", when = "the fetch thread is parked on the event" }, documents = [] }
+outcome = { raises = "RunCancelled", run_status = "cancelled", also = ["the fetch thread woke on the event without a cancel request on the run"] }
+
+[[scenarios]]
+id = "C-08"
+name = "a cancel while a rejection under abort is draining"
+likelihood = "rare"
+why = "An operator cancels a run that has just started to fail."
+must_hold = "The caller receives RunCancelled, not GriftRejectedError; the rejected document keeps its rejected outcome and its GRIFT_BATCH_REJECTED diagnostic is still recorded."
+covers = ["req-tap-cares-cancel-parallel-import-3", "req-tap-cares-collector-parallel-4"]
+pending = "req-tap-cares-cancel-parallel-import"
+call = { workers = 2, on_rejection = "abort", iterable = "synchronised_generator", interrupt = { kind = "cancel", when = "while the rejection of d1 is draining and d2 is in flight" }, documents = [
+  { batch = "d1", fate = "rejected" },
+  { batch = "d2", fate = "in_flight_at_interrupt" },
+  { batch = "d3", fate = "never_taken" },
+] }
+outcome = { outcomes = ["rejected", "crashed"], raises = "RunCancelled", stopped_early = true, stop_reason = "cancelled", also = ["one GRIFT_BATCH_REJECTED diagnostic, for d1"] }
+
+[[scenarios]]
+id = "C-09"
+name = "the deadline passes while a rejection under abort is draining"
+likelihood = "rare"
+why = "A failing run that is also out of time."
+must_hold = "The caller receives RunClosed, not GriftRejectedError; the rejected document's outcome and diagnostic are still recorded."
+covers = ["req-tap-cares-cancel-parallel-import-3", "req-tap-cares-cancel-parallel-import-4"]
+pending = "req-tap-cares-cancel-parallel-import"
+call = { workers = 2, on_rejection = "abort", iterable = "synchronised_generator", interrupt = { kind = "deadline", when = "while the rejection of d1 is draining and d2 is in flight" }, documents = [
+  { batch = "d1", fate = "rejected" },
+  { batch = "d2", fate = "in_flight_at_interrupt" },
+  { batch = "d3", fate = "never_taken" },
+] }
+outcome = { outcomes = ["rejected", "crashed"], raises = "RunClosed", stopped_early = true, stop_reason = "deadline_exceeded", also = ["one GRIFT_BATCH_REJECTED diagnostic, for d1"] }

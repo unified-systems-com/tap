@@ -1,0 +1,86 @@
+family = "chunks"
+area = "A"
+description = "Batch size across the bind-parameter chunk boundary. A bulk insert is split so no statement carries more bind parameters than the database allows; the split must lose no row, reorder none, and report a failing row on its own operation wherever in the chunks it falls. The bound is lowered for the run (settings.chunk_rows) so the boundary is a few rows away instead of thousands."
+
+[[scenarios]]
+id = "A-39"
+name = "batches of one fewer than a chunk, exactly a chunk, and one more than a chunk"
+likelihood = "common"
+why = "Real collector batches run to thousands of operations, so every large batch crosses the boundary somewhere."
+must_hold = "Every event is written once and in operation order at each size; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+settings = { chunk_rows = 8 }
+steps = [
+  { batch = "b1", ops = [{ verb = "create_node", id = "p{i}", type = "grid_fixtures__node", props = { name = "p{i}" }, repeat = 7 }] },
+  { batch = "b2", ops = [{ verb = "create_node", id = "q{i}", type = "grid_fixtures__node", props = { name = "q{i}" }, repeat = 8 }] },
+  { batch = "b3", ops = [{ verb = "create_node", id = "r{i}", type = "grid_fixtures__node", props = { name = "r{i}" }, repeat = 9 }] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create", "create", "create", "create"] },
+  { success = true, ops = ["create", "create", "create", "create", "create", "create", "create", "create"] },
+  { success = true, ops = ["create", "create", "create", "create", "create", "create", "create", "create", "create"] },
+]
+
+[[scenarios]]
+id = "A-40"
+name = "an unchanged re-load one row longer than a chunk, read in one window"
+likelihood = "common"
+why = "The steady-state run of a large collector: thousands of observe events and one stamp over ids that share a window."
+must_hold = "Every object is stamped and has its observe event, across the chunk boundary; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+settings = { chunk_rows = 8 }
+steps = [
+  { batch = "b1", ops = [{ verb = "create_node", id = "n{i}", type = "grid_fixtures__node", props = { name = "n{i}" }, repeat = 9 }] },
+  { batch = "b2", ops = [{ verb = "patch_node", id = "n{i}", props = { name = "n{i}" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" }, repeat = 9 }] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create", "create", "create", "create", "create", "create"] },
+  { success = true, ops = ["observe", "observe", "observe", "observe", "observe", "observe", "observe", "observe", "observe"] },
+]
+
+[[scenarios]]
+id = "A-41"
+name = "two chunks and one row, with nodes, the edges between them, a repeated target and a delete"
+likelihood = "occasional"
+why = "A large mixed batch flushes part-way for a repeated target or a delete, so a flush can end inside a chunk."
+must_hold = "Flushes that end inside a chunk lose and reorder nothing; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+settings = { chunk_rows = 8 }
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "hub", type = "grid_fixtures__hub", props = { name = "hub" } },
+    { verb = "create_node", id = "n{i}", type = "grid_fixtures__node", props = { name = "n{i}" }, repeat = 10 },
+    { verb = "create_edge", id = "e{i}", from = "n{i}", to = "hub", repeat = 10 },
+    { verb = "patch_node", id = "n3", props = { kind = "again" } },
+    { verb = "create_node", id = "m{i}", type = "grid_fixtures__node", props = { name = "m{i}" }, repeat = 9 },
+    { verb = "delete_node", id = "n4" },
+    { verb = "create_node", id = "last", type = "grid_fixtures__node", props = { name = "last" } },
+  ] },
+]
+expect = [{ success = true, ops = [
+  "create",
+  "create", "create", "create", "create", "create", "create", "create", "create", "create", "create",
+  "link", "link", "link", "link", "link", "link", "link", "link", "link", "link",
+  "update",
+  "create", "create", "create", "create", "create", "create", "create", "create", "create",
+  "delete",
+  "create",
+] }]
+
+[[scenarios]]
+id = "A-42"
+name = "the event of a row in the second chunk cannot be written"
+likelihood = "rare"
+why = "A failing row is rare, and rarer still to fall past the first chunk; the row-by-row pass must still name it."
+must_hold = "The failure is reported on the operation whose event failed, not on the chunk; nothing stays; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+settings = { chunk_rows = 8 }
+faults = [{ at = "event_insert", entity = "n12" }]
+steps = [
+  { batch = "b1", ops = [{ verb = "create_node", id = "n{i}", type = "grid_fixtures__node", props = { name = "n{i}" }, repeat = 17 }] },
+]
+expect = [{ success = false, ops = [
+  "create", "create", "create", "create", "create", "create", "create", "create",
+  "create", "create", "create", "create",
+  "fail:evidence_not_recorded",
+] }]

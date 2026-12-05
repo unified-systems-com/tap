@@ -14,6 +14,7 @@ tap_ai/tests/test_app.py
 tap_boot/tests/test_guards_command.py
 tap_cares/tests/test_collection_job_model.py
 tap_cares/tests/test_run_report.py
+tap_cares/tests/test_write_matrix_pending.py
 tap_files/tests/test_gateway.py
 tap_files/tests/test_grid_file.py
 tap_files/tests/test_scope.py
@@ -29,6 +30,7 @@ tap_grid/tests/test_history_version_guards.py
 tap_grid/tests/test_natural_key.py
 tap_grid/tests/test_require_caller_context.py
 tap_grid/tests/test_spine_copies.py
+tap_grid/tests/test_write_matrix.py
 tap_health/tests/test_probe_detail_leak.py
 tap_plugins/tests/test_plugin_data_directory.py
 tap_web/tests/test_html_sanitize.py

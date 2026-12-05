@@ -1,0 +1,184 @@
+family = "load"
+area = "A"
+description = "The everyday shapes of a collector's write: a first load of nodes and edges, a re-load that finds most of it unchanged, a re-load with a few changes, and objects dropped along the way. These are what the buffered engine sees on almost every batch, so they come first."
+
+[[scenarios]]
+id = "A-01"
+name = "a first load: nodes of two types and the edges between them, every target distinct"
+likelihood = "common"
+why = "Every collector's first run against a source is this batch, and it is the shape the buffer was measured on (Issue# 1443 - tap)."
+must_hold = "The events are held to the end and written once; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h", kind = "site" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "host", severity_score = 3 } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "host", is_open = true } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c", tags = { env = "prod" } } },
+    { verb = "create_edge", id = "e1", from = "a", to = "h" },
+    { verb = "create_edge", id = "e2", from = "b", to = "h" },
+    { verb = "create_edge", id = "e3", from = "c", to = "h" },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "create", "create", "link", "link", "link"] }]
+
+[[scenarios]]
+id = "A-02"
+name = "a re-load that finds everything unchanged"
+likelihood = "common"
+why = "A scheduled collector re-reads the same source every run; most runs change nothing, and each object is an observe event and a stamp."
+must_hold = "Every operation reports unchanged; no version moves and no history row is added; the observed pointers and events equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h", kind = "site" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "host" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "host" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "h", props = { name = "h", kind = "site" } },
+    { verb = "patch_node", id = "a", props = { name = "a", kind = "host" } },
+    { verb = "patch_node", id = "b", props = { kind = "host" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create"] },
+  { success = true, ops = ["observe", "observe", "observe"] },
+]
+
+[[scenarios]]
+id = "A-03"
+name = "a re-load with a few changes among unchanged objects, and one new object"
+likelihood = "common"
+why = "The usual non-empty run: a handful of hosts changed, one appeared, the rest are as they were."
+must_hold = "Changed, unchanged and created operations interleave in one buffer and land in operation order; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "up" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c", kind = "up" } },
+    { verb = "create_node", id = "d", type = "grid_fixtures__node", props = { name = "d", kind = "up" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { kind = "up" } },
+    { verb = "patch_node", id = "b", props = { kind = "down" } },
+    { verb = "create_node", id = "e", type = "grid_fixtures__node", props = { name = "e", kind = "up" } },
+    { verb = "patch_node", id = "c", props = { kind = "up" } },
+    { verb = "patch_node", id = "d", props = { severity_score = 7 } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create"] },
+  { success = true, ops = ["observe", "update", "create", "observe", "update"] },
+]
+
+[[scenarios]]
+id = "A-04"
+name = "a re-load by replace: the same payload, a changed payload, a payload that omits a stored field, and one that keeps it"
+likelihood = "common"
+why = "GRIFT upserts and most collectors write whole objects, so replace is the verb a re-load usually carries."
+must_hold = "An identical replace is an observation; an omitted field resets to its default and is a change, unless the replace keeps absent fields; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "up" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c", kind = "up" } },
+    { verb = "create_node", id = "d", type = "grid_fixtures__node", props = { name = "d", kind = "up" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "replace_node", id = "a", props = { name = "a", kind = "up" } },
+    { verb = "replace_node", id = "b", props = { name = "b", kind = "down" } },
+    { verb = "replace_node", id = "c", props = { name = "c" } },
+    { verb = "replace_node", id = "d", absent = "keep", props = { name = "d" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create"] },
+  { success = true, ops = ["observe", "update", "update", "observe"] },
+]
+
+[[scenarios]]
+id = "A-05"
+name = "an object dropped between creates"
+likelihood = "common"
+why = "A source stops reporting a host; the collector's batch carries the removal beside the new and re-seen objects."
+must_hold = "The buffer is written before the delete, so the delete's event lands after the events of the operations before it; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "old", type = "grid_fixtures__node", props = { name = "old" } },
+    { verb = "create_node", id = "kept", type = "grid_fixtures__node", props = { name = "kept" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "patch_node", id = "kept", props = { name = "kept" } },
+    { verb = "delete_node", id = "old" },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "kept" },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create"] },
+  { success = true, ops = ["create", "observe", "delete", "create", "link"] },
+]
+
+[[scenarios]]
+id = "A-06"
+name = "a node retired with live edges, and an edge retired on its own"
+likelihood = "common"
+why = "A dropped host takes its relationships with it, and a relationship can end while both ends stay."
+must_hold = "The node's edges end with it, each with its own unlink event after the buffered events; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_edge", id = "e1", from = "a", to = "h" },
+    { verb = "create_edge", id = "e2", from = "b", to = "h" },
+    { verb = "create_edge", id = "e3", from = "a", to = "b" },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+    { verb = "delete_edge", id = "e2" },
+    { verb = "create_edge", id = "e4", from = "c", to = "h" },
+    { verb = "delete_node", id = "a" },
+    { verb = "patch_node", id = "b", props = { kind = "alone" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "link", "link", "link"] },
+  { success = true, ops = ["create", "unlink", "link", "delete", "update"] },
+]
+
+[[scenarios]]
+id = "A-07"
+name = "a contained cascade in the middle of a batch"
+likelihood = "occasional"
+why = "Retiring a container with everything in it is a reconcile or an operator action, less frequent than a plain drop."
+must_hold = "The cascade writes its own events and history at once, after everything buffered before it; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+settings = { containment = true }
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "root", type = "grid_fixtures__node", props = { name = "root" } },
+    { verb = "create_node", id = "kid", type = "grid_fixtures__node", props = { name = "kid" } },
+    { verb = "create_node", id = "grandkid", type = "grid_fixtures__node", props = { name = "grandkid" } },
+    { verb = "create_node", id = "outside", type = "grid_fixtures__node", props = { name = "outside" } },
+    { verb = "create_edge", id = "n1", from = "root", to = "kid", edge = "PG_NESTS__grid_fixtures" },
+    { verb = "create_edge", id = "n2", from = "kid", to = "grandkid", edge = "PG_NESTS__grid_fixtures" },
+    { verb = "create_edge", id = "l1", from = "outside", to = "grandkid" },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "new", type = "grid_fixtures__node", props = { name = "new" } },
+    { verb = "patch_node", id = "outside", props = { kind = "seen" } },
+    { verb = "delete_node", id = "root", cascade = "contained" },
+    { verb = "create_edge", id = "l2", from = "new", to = "outside" },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create", "link", "link", "link"] },
+  { success = true, ops = ["create", "update", "delete", "link"] },
+]

@@ -1,0 +1,133 @@
+family = "grift"
+area = "A"
+description = "GRIFT import as the caller. A collector's batch reaches the write pipeline as one grift_import of a single-batch document, and the importer hands the batch's operations to write_batch, which chooses its engine. So the import's result, its batch row and every row it writes must be the same under both engines. Each step is one document; a create or replace is an upsert envelope addressed by entity id, and a delete is a removal target."
+
+[[scenarios]]
+id = "A-43"
+name = "a first import, the same content under a new batch, and the first document sent again"
+likelihood = "common"
+why = "This is a collector's life: first run, every later run re-sending what it sees, and a retried submission of a batch that already landed."
+must_hold = "The first import creates, the second observes everything unchanged, the third is skipped and writes nothing; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+caller = "grift_import"
+steps = [
+  { batch = "g1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h", kind = "site" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "host" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "host" } },
+    { verb = "create_edge", id = "e1", from = "a", to = "h" },
+    { verb = "create_edge", id = "e2", from = "b", to = "h" },
+  ] },
+  { batch = "g2", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h", kind = "site" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "host" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "host" } },
+    { verb = "create_edge", id = "e1", from = "a", to = "h" },
+    { verb = "create_edge", id = "e2", from = "b", to = "h" },
+  ] },
+  { batch = "g1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h", kind = "site" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "host" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "host" } },
+    { verb = "create_edge", id = "e1", from = "a", to = "h" },
+    { verb = "create_edge", id = "e2", from = "b", to = "h" },
+  ] },
+]
+expect = [
+  { success = true, batch = "committed" },
+  { success = true, batch = "committed" },
+  { success = true, batch = "skipped" },
+]
+
+[[scenarios]]
+id = "A-44"
+name = "a later import with one object changed, one new, and one removed with its edge"
+likelihood = "common"
+why = "The usual non-empty collector run, with the removal authored in the document's deletes section."
+must_hold = "Upserts and removals of one document commit together in the importer's order; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+caller = "grift_import"
+steps = [
+  { batch = "g1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "up" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c", kind = "up" } },
+    { verb = "create_edge", id = "e1", from = "a", to = "h" },
+    { verb = "create_edge", id = "e2", from = "c", to = "h" },
+  ] },
+  { batch = "g2", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "down" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b", kind = "up" } },
+    { verb = "create_node", id = "d", type = "grid_fixtures__node", props = { name = "d", kind = "up" } },
+    { verb = "create_edge", id = "e3", from = "d", to = "h" },
+    { verb = "delete_node", id = "c", type = "grid_fixtures__node" },
+  ] },
+]
+expect = [
+  { success = true, batch = "committed" },
+  { success = true, batch = "committed" },
+]
+
+[[scenarios]]
+id = "A-45"
+name = "an import one row longer than two chunks"
+likelihood = "common"
+why = "Collector documents are the largest batches the pipeline sees."
+must_hold = "The import's counts, batch row and rows are the same across the chunk boundary; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-18"]
+caller = "grift_import"
+settings = { chunk_rows = 8 }
+steps = [
+  { batch = "g1", ops = [
+    { verb = "create_node", id = "hub", type = "grid_fixtures__hub", props = { name = "hub" } },
+    { verb = "create_node", id = "n{i}", type = "grid_fixtures__node", props = { name = "n{i}" }, repeat = 8 },
+    { verb = "create_edge", id = "e{i}", from = "n{i}", to = "hub", repeat = 8 },
+  ] },
+  { batch = "g2", ops = [
+    { verb = "create_node", id = "hub", type = "grid_fixtures__hub", props = { name = "hub" } },
+    { verb = "create_node", id = "n{i}", type = "grid_fixtures__node", props = { name = "n{i}" }, repeat = 8 },
+    { verb = "create_edge", id = "e{i}", from = "n{i}", to = "hub", repeat = 8 },
+  ] },
+]
+expect = [
+  { success = true, batch = "committed" },
+  { success = true, batch = "committed" },
+]
+
+[[scenarios]]
+id = "A-46"
+name = "an import whose bulk insert of events is refused while every single insert succeeds"
+likelihood = "rare"
+why = "The statement-level failure of the buffered engine, met through the caller collectors use."
+must_hold = "The import commits as it does under per_row; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+caller = "grift_import"
+faults = [{ at = "event_insert", bulk_only = true }]
+steps = [
+  { batch = "g1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "b" },
+  ] },
+]
+expect = [{ success = true, batch = "committed" }]
+
+[[scenarios]]
+id = "A-47"
+name = "an import in which one object's event cannot be written"
+likelihood = "rare"
+why = "An event-store failure inside an import is rare; GRIFT rejects the batch atomically and the collector's run reports it."
+must_hold = "The import fails with the same issues under both engines, and no row and no batch row is left; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+caller = "grift_import"
+faults = [{ at = "event_insert", entity = "b" }]
+steps = [
+  { batch = "g1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+  ] },
+]
+expect = [{ success = false, batch = "failed" }]

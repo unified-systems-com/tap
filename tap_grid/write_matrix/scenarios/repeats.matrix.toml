@@ -1,0 +1,103 @@
+family = "repeats"
+area = "A"
+description = "One object named by more than one operation of a batch. The per-operation engine accepts a repeated target; the buffer must be written before the later operation, so the stored collection window, the spine columns and the history rows stay in operation order (req-grid-service-batch-setbased rule 16)."
+
+[[scenarios]]
+id = "A-08"
+name = "an object created and then patched in the same batch"
+likelihood = "common"
+why = "Collectors that build an object in two passes (inventory, then detail) write it twice in one batch."
+must_hold = "The patch flushes the buffered create first; each history row holds its own operation's values; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "patch_node", id = "a", props = { kind = "down" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "update", "create"] }]
+
+[[scenarios]]
+id = "A-09"
+name = "an unchanged observation followed by a changed patch of the same object"
+likelihood = "common"
+why = "Two source records for one object in one batch, the second carrying the newer value; the differential corpus names this shape."
+must_hold = "The observe stamp is written before the changed save that writes the same spine columns; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { kind = "up" } },
+    { verb = "create_node", id = "e", type = "grid_fixtures__node", props = { name = "e" } },
+    { verb = "patch_node", id = "a", props = { kind = "down" } },
+    { verb = "patch_node", id = "b", props = { name = "b" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create"] },
+  { success = true, ops = ["observe", "create", "update", "observe"] },
+]
+
+[[scenarios]]
+id = "A-10"
+name = "an edge onto nodes with buffered writes, then a patch of each endpoint"
+likelihood = "common"
+why = "Nodes and the edges between them usually travel in one batch, and a later record often refines an endpoint."
+must_hold = "The edge reads the endpoints the batch created; the endpoint patches flush first; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+    { verb = "create_node", id = "n", type = "grid_fixtures__node", props = { name = "n" } },
+    { verb = "create_edge", id = "e", from = "n", to = "h" },
+    { verb = "patch_node", id = "h", props = { kind = "busy" } },
+    { verb = "patch_node", id = "n", props = { name = "n" } },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "link", "update", "observe"] }]
+
+[[scenarios]]
+id = "A-11"
+name = "one object written four times in a batch: changed, unchanged, changed back, replaced"
+likelihood = "occasional"
+why = "A collector that does not deduplicate before writing sends every sighting; several per object is unusual but real."
+must_hold = "Every repeat flushes first; the object's history rows and events are in operation order and each holds its own values; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-16", "req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "one" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { kind = "two" } },
+    { verb = "patch_node", id = "a", props = { kind = "two" } },
+    { verb = "patch_node", id = "a", props = { kind = "one" } },
+    { verb = "replace_node", id = "a", props = { name = "a", kind = "three", severity_score = 2 } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create"] },
+  { success = true, ops = ["update", "observe", "update", "update"] },
+]
+
+[[scenarios]]
+id = "A-12"
+name = "an object created and retired in the same batch, and a second delete of it"
+likelihood = "rare"
+why = "Only a collector that reports an object and its removal together does this; the repeat delete is a retry."
+must_hold = "The delete flushes the buffered create; the repeat delete writes nothing and says so; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "delete_node", id = "a" },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+    { verb = "delete_node", id = "a" },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "delete", "create", "noop"] }]
