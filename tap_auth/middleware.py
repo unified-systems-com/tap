@@ -23,13 +23,20 @@ The authorization ledger is managed by per-operation scopes (the decorators /
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 import requests
 from django.conf import settings
 from django.contrib.auth.middleware import LoginRequiredMiddleware
-from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseBase,
+    HttpResponseForbidden,
+)
 from django.shortcuts import render
 
 from tap.crypto_errors import explain_crypto_error
@@ -41,6 +48,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The federated login initiations allauth serves (req-tap-auth-google-oidc-13). Its OAuth2
+# providers append a request's own ``?scope=a,b`` to the configured scopes
+# (``OAuth2Provider.get_scope_from_request``), so a crafted sign-in link could ask the IdP for
+# more than the boot record declares. A request there that carries ``scope`` is refused.
+_PROVIDER_LOGIN_PATH = re.compile(r"^/auth/(?:oidc/[^/]+|github)/login/$")
+
 
 class CallerContextMiddleware:
     """Bind a CallerContext from request.user for the request lifecycle, and
@@ -50,6 +63,9 @@ class CallerContextMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        if "scope" in request.GET and _PROVIDER_LOGIN_PATH.match(request.path):
+            logger.warning("[c3a1] login refused: a request-supplied scope on %s", request.path)
+            return HttpResponseBadRequest("A sign-in link cannot choose its own scopes.")
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)
         prior = get_caller_context()

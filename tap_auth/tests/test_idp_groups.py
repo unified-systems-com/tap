@@ -431,6 +431,7 @@ class TestScopesDeclared:
             pytest.param(_provider(scopes=["email", "profile"]), id="no-openid"),
             pytest.param(_provider(scopes=["openid", "openid"]), id="duplicate"),
             pytest.param(_provider(scopes=["openid", "email profile"]), id="space"),
+            pytest.param(_provider(scopes=["openid", "email\tprofile"]), id="tab"),
         ],
     )
     def test_a_missing_or_malformed_scope_list_is_refused_everywhere(self, raw: dict[str, Any]) -> None:
@@ -448,13 +449,14 @@ class TestScopesDeclared:
 
     @pytest.mark.spec("req-tap-auth-google-oidc-13")
     def test_github_oauth_refuses_the_field(self) -> None:
+        """`["openid"]` passes the shared `scopes` rule, so only github_oauth's own refusal stops it."""
         raw = {
             "id": "gh",
             "type": "github_oauth",
             "display_name": "GitHub",
             "description": "test",
             "owner_only": True,
-            "scopes": ["read:user"],
+            "scopes": ["openid"],
         }
         with pytest.raises(AuthBootError):
             validate_auth_section(_section(raw))

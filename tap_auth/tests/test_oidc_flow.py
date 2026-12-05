@@ -148,3 +148,42 @@ class TestFipsAlgorithmRescue:
         req = RequestFactory().get("/auth/oidc/example-google/login/")
         req.user = AnonymousUser()
         assert self._mw().process_exception(req, ValueError("some unrelated bug")) is None
+
+
+_SCOPED_APPS = {
+    "openid_connect": {
+        "APPS": [
+            {
+                **_APPS["openid_connect"]["APPS"][0],
+                "settings": {"server_url": _IDP, "scope": ["openid", "email", "profile", "groups"]},
+            }
+        ]
+    }
+}
+
+
+@pytest.mark.django_db
+class TestDeclaredScopesReachTheIdp:
+    """req-tap-auth-google-oidc-13 at the wire: the authorization request carries exactly the
+    declared scopes, in order, and a sign-in link cannot add its own."""
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_the_authorization_redirect_asks_for_exactly_the_declared_scopes(self, settings):
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post("/auth/oidc/example-google/login/", SERVER_NAME="localhost")
+        assert r.status_code == 302
+        q = urlparse.parse_qs(urlparse.urlparse(r.headers["Location"]).query)
+        # A scope is a set (RFC 6749 3.3: order carries no meaning), and allauth reorders it.
+        sent = q["scope"][0].split(" ")
+        assert sorted(sent) == sorted(["openid", "email", "profile", "groups"]) and len(sent) == 4
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    @pytest.mark.parametrize("path", ["/auth/oidc/example-google/login/", "/auth/github/login/"])
+    def test_a_request_supplied_scope_is_refused_before_allauth_sees_it(self, settings, path):
+        """allauth appends ``?scope=a,b`` to the configured scopes; TAP refuses the request."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post(f"{path}?scope=offline_access", SERVER_NAME="localhost")
+        assert r.status_code == 400
+        assert "Location" not in r.headers

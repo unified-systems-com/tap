@@ -93,7 +93,7 @@
             }
           },
           "scopes": {
-            "description": "openid_connect: the scopes the authorization request asks for, in order, and REQUIRED: there is no default list, so what the IdP is asked to release is declared (req-tap-auth-google-oidc-13). Must include openid. Google: [\"openid\", \"email\", \"profile\"]. Okta releases its reserved groups claim only when \"groups\" is requested; a custom token claim (e.g. tap-groups) is not tied to a scope. NOT available for github_oauth.",
+            "description": "openid_connect: the scopes the authorization request asks for (a set; order carries no meaning), REQUIRED: there is no default list, so what the IdP is asked to release is declared (req-tap-auth-google-oidc-13). Must include openid. Google: [\"openid\", \"email\", \"profile\"]. Okta releases its reserved groups claim only when \"groups\" is requested; a custom token claim (e.g. tap-groups) is not tied to a scope. NOT available for github_oauth.",
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
