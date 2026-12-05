@@ -140,8 +140,11 @@ CI built: the image's digest still pins the runtime (the interpreter, the FIPS p
 libraries), but the code and the venv are whatever the checkout and the last sync made them. A person's
 shell on the host carries root, so an agent run there reaches whatever that person can, including a
 running container's memory; the scoped identity and in-memory secrets bound what TAP's own processes
-reach, not what a person on the host reaches. The record's plugins and the box's packages resolve from
-the index at start, as on a development stack.
+reach, not what a person on the host reaches. That is a deliberate widening: the role a person uses for
+everyday work on a staging box is the break-glass role, with host root, and an agent a person brings runs
+with that same reach. `web`'s root filesystem is writable too, beyond the checkout, venv and cache
+mounts. The record's plugins and the box's packages resolve from the index at start, as on a development
+stack.
 
 **The road ahead.** The hardened, read-only product-image shape is a later phase, not phase 1. Its
 parked pieces are the declared writable package layer (Issue# 1661 - tap, branch
@@ -708,9 +711,11 @@ anything needs a secret, including stage-0's fetch of a private record. On the p
 installs through the existing bootstrap hook in `docker/entrypoint.sh` (`TAP_SECRET_SOURCE_DISTS`, run
 ahead of pre-boot), which the runtime definition feeds the hash-locked requirements file the deploy
 release pins, installed with `--require-hashes`, into the venv volume (aws-box Q96d). A container that
-runs stage-0's fetch before the stack's first start needs the same install first; that it uses the same
-pinned file and hash check is the requirement, and how the fetch container gets it is settled in the
-build. It does not come through the record's plugin list, which installs
+runs stage-0's fetch before the stack's first start needs the same install first (ruled 2026-12-04,
+aws-box Q97a): that one-off container installs the same pinned file with `--require-hashes` into a
+throwaway venv outside the image's, runs the fetch with it, resolves the token in memory through the
+scoped container-credentials service exactly as `web` does, and discards the venv. Nothing but the
+fetched record is written to the data volume, and a hash that differs fails the fetch. It does not come through the record's plugin list, which installs
 only after the record is fetched. It is never added to `tap-web`, and there is no AWS-only image, so
 core ships no cloud SDK. Unlike the record's plugin dependencies, which resolve from the index without
 hashes ([`req-tap-aws-boot-record`](#booting-a-customer-record)), this package is hash-locked, because
@@ -917,7 +922,7 @@ the crypto inventory records it as out of boundary for that reason.
 | req-tap-aws-runtime-6 | Compose Pinned And Offline | Proposed | The box carries one Compose plugin version, checked against its published checksum at install and listed in the host SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
 | req-tap-aws-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no play stops or starts an app container by service name or leaves one running while another is stopped, except that the queue-running containers start at stage 3 of the staged queue start. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
 | req-tap-aws-runtime-9 | Staging Shape | Proposed | The box's runtime definition has no build step and no `fsync`, `synchronous_commit` or `full_page_writes` override; its only source mount is the checkout at `src/tap/` on the data volume, at `/app`; and its only named volumes are the venv at `/app/.venv` and the uv cache at the image's `UV_CACHE_DIR`. | Phase 1 (aws-box Q96d). Enforced by a test over the shipped runtime files |
-| req-tap-aws-runtime-10 | Checkout At The Declared Release | Proposed | After first boot, `src/tap/` is a git checkout whose `HEAD` is the commit the declared release's core tag names, and the update journal records that commit. | |
+| req-tap-aws-runtime-10 | Checkout At The Declared Release | Proposed | The deploy release pins the core tag AND the full commit it names, as images are pinned by digest. After first boot, `src/tap/` is a git checkout whose `HEAD` is that pinned commit; a tag that now names a different commit is refused before anything starts, naming both; and the update journal records the commit. | PR 1668 review: a moved tag must not change what a box runs under the same release |
 | req-tap-aws-runtime-11 | Volumes Follow The Image | Proposed | On the box, starting `web` on a new image digest empties and re-seeds the venv and uv cache volumes by the development stack's stamp rules, and pre-boot reinstalls the record's plugins before TAP serves. | `req-dev-multisession-volumes-one-image` on the box |
 | req-tap-aws-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires in the entrypoint, before boot, with no host action; on the box a `--collections defer` boot runs the preflight and fires no collection, and `--collections only` after stage 3 fires them. | Seed a pending job before start. Core mechanism built (tap#1488); the box's proof is the proving run |
 
@@ -976,7 +981,7 @@ nothing ([`req-ai-readonly-v0`](spec-ai-integration.md)).
 | req-tap-aws-staging-2 | No Host Install | Proposed | The host's own Python environments hold no TAP or plugin distribution; TAP's code on the host is the checkout on the data volume, and its installed packages are in the venv volume, used only inside the app containers. | The phase 1 form of `req-tap-aws-image-only-1` |
 | req-tap-aws-staging-3 | Packages Update At Start | Proposed | A dependency change committed to the checkout's `uv.lock` is installed in the venv volume at the next start, and the record's plugins are installed again by pre-boot before TAP serves. | |
 | req-tap-aws-staging-4 | Commit And Push Possible | Proposed | In a session on the box, `git commit` in the checkout succeeds, and with a GitHub credential the operator supplies, `git push` to a branch succeeds over outbound 443. | The credential is the operator's, never the deployment's |
-| req-tap-aws-staging-5 | Declared Shape Not Changed By Hand | Proposed | Editing the kept boot record on the box and restarting makes the start refuse, naming the digest mismatch; editing the kept declaration makes the next drift run fail, naming it; and editing a file in the checkout does neither. | Builds on `req-tap-aws-boot-record-2` and `req-tap-aws-pipeline-4` |
+| req-tap-aws-staging-5 | Declared Shape Not Changed By Hand | Proposed | Editing the kept boot record on the box and restarting makes the start refuse, naming the digest mismatch; a start reads the declaration only from the last applied copy, never from a file a person can edit, so a hand edit to the declaration is never used and the next drift run fails naming it; and editing a file in the checkout does neither. | Builds on `req-tap-aws-boot-record-2`, `req-tap-aws-declaration-6` and `req-tap-aws-pipeline-4` |
 
 ### The Box Declaration
 ----
@@ -2005,7 +2010,7 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-aws-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
 | req-tap-aws-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
 | req-tap-aws-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record again with its plugins reinstalled at the exact versions recorded at the last good boot, with the same image digests throughout. | |
-| req-tap-aws-app-update-15 | Local Changes Stop The Update | Proposed | On a box whose checkout has an uncommitted change, an untracked file, or a commit not contained in the target release, `deploy update-tap` to a new core version stops before any state changes, names each, and leaves the checkout byte-for-byte as it was; no update run resets, stashes, cleans or checks out over local work. | Phase 1 staging (aws-box Q96 addendum); seed one case of each |
+| req-tap-aws-app-update-15 | Local Changes Stop The Update | Proposed | On a box whose checkout has an uncommitted change, an untracked file, or a commit not contained in the target release, `deploy update-tap` to a new core version stops before any state changes, names each, and leaves the checkout byte-for-byte as it was; no update run resets, stashes, cleans or checks out over local work. The check runs again at the moment the checkout moves, after downtime has begun: work that appeared since the first check stops the update there, and the stack is brought back on the commit it ran, with that work untouched. | Phase 1 staging (aws-box Q96 addendum); seed one case of each, including one made during the update; PR 1668 review |
 | req-tap-aws-app-update-16 | Checkout Moves With The Release | Proposed | A successful update on a clean checkout leaves `HEAD` at the target release's core tag, and a rollback leaves it at the commit it ran before the update. | Phase 1 staging |
 | req-tap-aws-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
 
