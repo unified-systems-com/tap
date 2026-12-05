@@ -80,6 +80,7 @@ ARMED_REVISION_FIELDS = (
     "secret_ref",
     "seeded_by",
     "max_concurrent_runs",
+    "import_workers",
 )
 
 _ANSWERS = (

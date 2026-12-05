@@ -108,6 +108,9 @@ class RunSnapshot:
     version: int
     settings: dict[str, Any]
     secret_ref: str
+    #: The configuration's declared import workers, or None when it declares none
+    #: (req-tap-cares-collector-parallel rule 11).
+    import_workers: int | None = None
 
 
 def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnapshot:
@@ -177,7 +180,9 @@ def take_snapshot(config_entity_id: uuid.UUID | str, collector: Any) -> RunSnaps
         row = history.values_list("history_id", flat=True).first()
         if row is None:
             raise RunConfigurationRefusedAtStart(f"run configuration {config_id} has no history row to pin")
-        return RunSnapshot(config_id, int(row), int(locked.version), settings, config.secret_ref or "")
+        return RunSnapshot(
+            config_id, int(row), int(locked.version), settings, config.secret_ref or "", config.import_workers
+        )
 
 
 def code_identity(cls: type, registry_key: str, *, version_attr: str = "COLLECTOR_VERSION") -> dict[str, Any]:
@@ -605,6 +610,7 @@ def _migrate_at_start(
                         "secret_ref": config.secret_ref,
                         "seeded_by": config.seeded_by,
                         "max_concurrent_runs": config.max_concurrent_runs,
+                        "import_workers": config.import_workers,
                     },
                     entity_expected_version=expected_version,
                 )
