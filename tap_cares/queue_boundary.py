@@ -37,12 +37,11 @@ class QueueBoundary:
         self._sources.append(lambda: values)
 
     def extra(self) -> list[Any]:
+        """Every value to mask. A source that cannot be read raises: the boundary then withholds the
+        failure text rather than scrub it with a partial set of values (fail closed)."""
         out: list[Any] = []
         for source in self._sources:
-            try:
-                out.extend(source())
-            except Exception:  # noqa: BLE001 - a source that cannot be read adds nothing; the masker still runs
-                continue
+            out.extend(source())
         return out
 
 

@@ -124,5 +124,23 @@ def test_a_scrub_that_fails_withholds_the_text_and_keeps_the_class(monkeypatch: 
     assert "withheld" in str(raised) and _LEAK_CANARY not in _printed(raised)
 
 
+def test_an_unreadable_value_source_withholds_the_text() -> None:
+    """Fail closed: one source that cannot be read never leaves the scrub with a partial set of values."""
+
+    class _Unreadable:
+        @property
+        def report(self) -> Any:
+            raise RuntimeError("report unavailable")
+
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": "another-value"})
+        boundary.watch(_Unreadable())
+        raise KeyboardInterrupt(f"stopped while holding {_LEAK_CANARY}")
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    assert "withheld" in str(caught.value) and _LEAK_CANARY not in _printed(caught.value)
+
+
 def test_a_normal_return_passes_through() -> None:
     assert at_queue_boundary(lambda boundary: 42) == 42
