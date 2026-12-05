@@ -184,6 +184,12 @@ def own_behaviour(model: type) -> str | None:
             names = connected_receivers(signal, history)
             if names:
                 return f"receiver:{names[0]}"
+        # A recorder that tracks many-to-many fields writes their history rows straight after
+        # the history row's save, and they point at it; that save must insert, not wait.
+        from tap_grid.models import BASE_HISTORY
+
+        if BASE_HISTORY.get_m2m_fields_from_model(model):
+            return "history_m2m"
     return None
 
 
@@ -308,6 +314,9 @@ class WriteBuffer:
         as `per_row` would have written them, and the bulk failure is logged (maintainer ruling
         Q153a). That pass is the only second attempt.
         """
+        # Nothing is taken after a flush until the next operation's own writes begin
+        # (`before_write`): a row saved between a flush and that point is written at once.
+        self._accepting = False
         if not self._pending:
             return
         pending, self._pending = self._pending, []

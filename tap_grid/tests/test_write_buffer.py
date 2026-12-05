@@ -219,6 +219,50 @@ def test_history_rows_are_inserted_in_one_statement_per_type_however_many_operat
     assert inserts(12, 2) == (1, 1, 1)
 
 
+def _fresh_history_row() -> Any:
+    """A history row of an existing node, reset so that saving it inserts a new row."""
+    row = PgNode.history.model.objects.order_by("history_id").first()
+    assert row is not None
+    row.pk = None
+    row._state.adding = True
+    return row
+
+
+def test_only_the_recorders_plain_insert_waits_and_nothing_is_taken_after_a_flush() -> None:
+    """A history save that names a database is written at once; so is one saved after a flush."""
+    assert _run([_create(1, "a")]).success
+    history = PgNode.history.model
+    buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
+    with transaction.atomic(), write_buffer.buffering(buffer):
+        buffer.start_operation(0)
+        buffer.before_write("create_node", PgNode)
+        before = history.objects.count()
+
+        _fresh_history_row().save(using="default")
+        assert (history.objects.count(), len(buffer)) == (before + 1, 0)
+
+        _fresh_history_row().save()
+        assert (history.objects.count(), len(buffer)) == (before + 1, 1)
+
+        buffer.flush()
+        assert (history.objects.count(), len(buffer)) == (before + 2, 0)
+        assert not buffer.accepting
+
+        _fresh_history_row().save()
+        assert (history.objects.count(), len(buffer)) == (before + 3, 0)
+        transaction.set_rollback(True)
+
+
+def test_a_type_whose_history_tracks_many_to_many_fields_is_not_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder writes those rows straight after the history row's save, and they point at it."""
+    from tap_grid.models import BASE_HISTORY
+
+    assert write_buffer.own_behaviour(PgHub) is None
+    monkeypatch.setattr(BASE_HISTORY, "get_m2m_fields_from_model", lambda model: [object()] if model is PgHub else [])
+    assert write_buffer.own_behaviour(PgHub) == "history_m2m"
+    assert write_buffer.own_behaviour(PgNode) is None
+
+
 def test_per_row_inserts_each_history_row_at_its_own_operation(per_row: None) -> None:
     with CaptureQueriesContext(connection) as captured:
         result = _run([_create(i, f"n{i}") for i in range(4)])

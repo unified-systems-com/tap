@@ -160,12 +160,16 @@ class HistoricalBatchRecord(models.Model):
         batch) and then calls this. Inside a buffered ``write_batch`` operation the insert waits:
         the buffer writes the batch's history rows together, each still holding the values, the
         history date and the copies its own operation gave it
-        (``req-grid-service-batch-setbased`` rule 15). Everywhere else this is the stock save.
+        (``req-grid-service-batch-setbased`` rule 15). Everywhere else, and for a save that names a
+        database, this is the stock save.
         """
         from tap_grid import write_buffer
 
         buffer = write_buffer.active()
-        if buffer is not None and buffer.accepting and self._state.adding:
+        # Only the recorder's plain insert waits. A save that names a database, or passes
+        # anything else, is written at once, as it would be with no buffer.
+        plain = not args and not {key for key, value in kwargs.items() if value is not None}
+        if buffer is not None and buffer.accepting and self._state.adding and plain:
             buffer.add_history(self)
             return
         super().save(*args, **kwargs)
