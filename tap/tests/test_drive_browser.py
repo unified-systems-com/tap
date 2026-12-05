@@ -283,7 +283,7 @@ def test_drive_py_reads_the_key_from_stdin_only() -> None:
 def test_two_runs_racing_for_one_name_create_it_once(tmp_path: Path) -> None:
     """Both writers try to create before reading stdin, so they race at creation: O_EXCL lets one win."""
     runs = [
-        subprocess.Popen(  # nosec B603 B607 - the writer under test, fixed argv
+        subprocess.Popen(  # nosemgrep  # nosec B603 B607 - the writer under test; argv is this repo's helper path
             ["python3", str(WRITE_NEW), "same.html"],
             cwd=tmp_path,
             stdin=subprocess.PIPE,
