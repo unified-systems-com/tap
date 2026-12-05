@@ -326,6 +326,15 @@ def _mop_up_one(model: type[Any], run: Any) -> bool:
             return abandon(
                 model, run.entity_id, FAILURE_ABANDONED, f"its owner job {owner.entity_id} was abandoned by this mop-up"
             )
+        # The owner was not closed by this call. It may still have been closed since it was read
+        # above, by its own task or by another sweep that won its row lock: read it again, and a
+        # terminal owner closes the run in this pass, as step 1 would in the next.
+        with _as_owner(ActionJob, "grid.read"):
+            current = cast("Any", ActionJob.objects.filter(entity_id=owner.entity_id).first())
+        if current is not None and _owner_terminal(current):
+            return abandon(
+                model, run.entity_id, FAILURE_ABANDONED, f"its owner job {current.entity_id} is {current.status}"
+            )
         return False
     raise TypeError(
         f"owner job {owner.entity_id} is a {type(owner).__name__}, which is not a collection, an emission or an "
@@ -338,8 +347,11 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
 
     Never raises: one bad row is logged and skipped (req-tap-cares-run-mopup-6). Then dispatches
     pending clean-ups for the same types, and after the sweep of `ActionJob` seals the action
-    lifecycle batches a closed job left open. A type no program actor sweeps (an owner job type that
-    is not a collection, an emission or an action job) is logged and left as it is.
+    lifecycle batches a closed job left open. A sweep of a plugin's run type that saw a run whose
+    `ActionJob` is now closed does both for `ActionJob` too, so the pass that abandons an owner job
+    also dispatches its clean-up and seals its batch, whichever type was swept. A type no program
+    actor sweeps (an owner job type that is not a collection, an emission or an action job) is
+    logged and left as it is.
     """
     from tap_auth.actors import acting_as
     from tap_auth.capabilities import READ_CAPABILITY
@@ -381,6 +393,32 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
         except Exception:
             logger.exception("[90f3] clean-up dispatch failed for %s", _label(model))
         if model is ActionJob:
+            swept_action_jobs = True
+        elif model is CollectionJob or model is EmissionJob:
+            swept_action_jobs = False
+        else:
+            # A plugin's run type: a run this sweep read as running may be owned by an ActionJob
+            # that is closed now, by this sweep (`_mop_up_one`) or by anyone else. That job's
+            # clean-up and lifecycle batch are not left for a later sweep of `ActionJob`.
+            swept_action_jobs = False
+            try:
+                owner_ids = {run.owner_job_id for run in running if run.owner_job_id is not None}
+                with _as_owner(ActionJob, "grid.read"):
+                    swept_action_jobs = bool(
+                        owner_ids
+                        and cast("Any", ActionJob.objects)
+                        .filter(entity_id__in=owner_ids)
+                        .exclude(status=RunStatus.RUNNING.value)
+                        .exists()
+                    )
+                if swept_action_jobs:
+                    with _as_owner(ActionJob):
+                        dispatch_cleanups(ActionJob)
+            except Exception:
+                logger.exception(
+                    "[6bae] clean-up dispatch failed for the action jobs that own runs of %s", _label(model)
+                )
+        if swept_action_jobs:
             # A job abandoned while queued, or closed by a worker that died before its seal, has no
             # execution left to seal its lifecycle batch (Issue# 1701 - tap, point 3).
             try:

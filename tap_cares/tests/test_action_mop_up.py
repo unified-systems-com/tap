@@ -538,6 +538,100 @@ def test_a_plugin_run_is_closed_by_the_mop_up_that_abandons_its_action_job(
     assert len(queue.cleanup_tasks()) == 1
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-tap-cares-action-job-3")
+@pytest.mark.spec("req-tap-cares-action-deadline-4")
+def test_one_sweep_of_the_plugin_type_alone_finishes_the_dead_action_job(
+    aborting: kit.ActionWorld, action_types: tuple[Any, Any, Any], queue: Queue, monkeypatch: pytest.MonkeyPatch
+):
+    """The worker is killed inside `act`: no thread goes on, nothing closes the job or seals its batch.
+
+    One `mop_up(<plugin run type>)` and nothing after it: the job and its plugin run are abandoned,
+    the job's one clean-up is dispatched and its lifecycle batch is sealed, although `ActionJob`
+    itself was never swept.
+    """
+    _result, _note, plugin_run = action_types
+    inner_ids: list[uuid.UUID] = []
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx.record_effect("upload", "one part")
+        inner_ids.append(open_run(plugin_run, owner_job_id=ctx.job_entity_id, name="inner").run_id)
+        raise _Killed
+
+    kit.BODIES["aborting"] = body
+    job = aborting.run(aborting.configure("aborting", secret="main"))
+    row = _task(queue)
+    batch_id = row.arguments["args"][2]
+    worker = Worker("doomed")
+    worker.claim(row)
+    with monkeypatch.context() as patched:  # a killed process closes nothing on its way out
+        patched.setattr(run_lifecycle.RunHandle, "_close_on_exit", lambda self, exc: None)
+        worker.perform(row, record=False)
+    assert [type(error) for error in worker.errors] == [_Killed]
+    worker.crash()
+    job = fresh(job)
+    assert (job.status, job.effects_recorded, _batch(batch_id).status) == ("running", 1, BatchStatus.OPEN)
+
+    assert mop_up(plugin_run) == [str(inner_ids[0])]
+
+    job = fresh(job)
+    inner = plugin_run.objects.get(entity_id=inner_ids[0])
+    assert (job.status, job.closed_by, inner.status, inner.closed_by) == ("abandoned", "mop_up", "abandoned", "mop_up")
+    assert (job.cleanup_status, inner.cleanup_status) == ("enqueued", "")
+    assert len(queue.cleanup_tasks()) == 1 and CLEANUPS == []
+    assert _batch(batch_id).status == BatchStatus.FAILED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-tap-cares-action-job-3")
+def test_a_plugin_run_is_closed_in_the_pass_that_loses_its_owners_close_to_another(
+    aborting: kit.ActionWorld, action_types: tuple[Any, Any, Any], queue: Queue, monkeypatch: pytest.MonkeyPatch
+):
+    """Another sweep closes the dead `ActionJob` just before this one takes its row lock.
+
+    This sweep's own abandon of the owner then changes nothing and returns False; the plugin run is
+    still closed by this pass, because its owner is read again and found terminal.
+    """
+    _result, _note, plugin_run = action_types
+    inner_ids: list[uuid.UUID] = []
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        inner_ids.append(open_run(plugin_run, owner_job_id=ctx.job_entity_id, name="inner").run_id)
+        raise _Killed
+
+    kit.BODIES["aborting"] = body
+    job = aborting.run(aborting.configure("aborting", secret="main"))
+    row = _task(queue)
+    worker = Worker("doomed")
+    worker.claim(row)
+    with monkeypatch.context() as patched:
+        patched.setattr(run_lifecycle.RunHandle, "_close_on_exit", lambda self, exc: None)
+        worker.perform(row, record=False)
+    worker.crash()
+
+    real_abandon = run_lifecycle.abandon
+    lost: list[bool] = []
+
+    def raced(model: Any, run_id: Any, failure_kind: str, why: str) -> bool:
+        if model is ActionJob:
+            assert real_abandon(model, run_id, failure_kind, "another sweep got there first")
+            lost.append(real_abandon(model, run_id, failure_kind, why))
+            return lost[-1]
+        return real_abandon(model, run_id, failure_kind, why)
+
+    monkeypatch.setattr(run_lifecycle, "abandon", raced)
+    assert mop_up(plugin_run) == [str(inner_ids[0])]
+    assert lost == [False], "this sweep's abandon of the owner found it closed already"
+
+    job = fresh(job)
+    inner = plugin_run.objects.get(entity_id=inner_ids[0])
+    assert (job.status, inner.status, inner.closed_by) == ("abandoned", "abandoned", "mop_up")
+    assert "another sweep got there first" in job.failure
+    assert inner.failure == f"Abandoned: its owner job {job.entity_id} is abandoned"
+
+
 # ---------------------------------------------------------------------------
 # A kind that is none of the three is refused at each site, never read as a collector
 # ---------------------------------------------------------------------------
