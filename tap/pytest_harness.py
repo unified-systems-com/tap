@@ -413,12 +413,7 @@ def default_caller_context(request: pytest.FixtureRequest) -> Iterator[CallerCon
     label = _default_batch_label(request) if labelled else {}
     db_fixture = _db_fixture_name(request)
     if db_fixture is None:
-        ctx = CallerContext(
-            user=None,
-            batch_id=str(uuid.uuid7()),
-            batch_name=label.get("batch_name"),
-            batch_description=label.get("batch_description"),
-        )
+        ctx = CallerContext(user=None, batch_id=str(uuid.uuid7()), **label)
         set_caller_context(ctx)
         yield ctx
         set_caller_context(None)
@@ -429,12 +424,7 @@ def default_caller_context(request: pytest.FixtureRequest) -> Iterator[CallerCon
 
     actor = _resolve_test_actor()
     _ensure_test_dimensions()
-    ctx = CallerContext(
-        user=actor,
-        batch_id=str(uuid.uuid7()),
-        batch_name=label.get("batch_name"),
-        batch_description=label.get("batch_description"),
-    )
+    ctx = CallerContext(user=actor, batch_id=str(uuid.uuid7()), **label)
     set_caller_context(ctx)
     audit = _HarnessLabelAudit(request, ctx) if labelled else None
     if audit is not None:

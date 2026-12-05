@@ -305,7 +305,6 @@ def write_batch(
         needs_write=bool(_batch_verbs - _delete_verbs),
         needs_delete=bool(_batch_verbs & _delete_verbs),
         delete_targets=[str(op.target) for op in operations if op.verb in _delete_verbs],
-        operations=operations,
     )
 
     # The INTERNAL_ONLY write bypass is a program-actor-only door: the public path
