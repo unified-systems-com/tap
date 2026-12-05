@@ -54,6 +54,22 @@ on:
         required: false
         type: string
         default: ""
+    # What the lane gated and attested, for a caller that publishes it (req-cicd-release-artifacts-4).
+    # Publishing lives in the opting-in CALLER, not here: a reusable workflow's job may not request
+    # more than every caller grants, and plugin callers grant contents: read only (PR 1658 review).
+    outputs:
+      version:
+        description: "The released version (no v prefix)."
+        value: ${{ jobs.release-sbom.outputs.version }}
+      wheel:
+        description: "The gated wheel's file name."
+        value: ${{ jobs.release-sbom.outputs.wheel }}
+      wheel_sha256:
+        description: "The gated wheel's sha256, which the attestations cover."
+        value: ${{ jobs.release-sbom.outputs.wheel_sha256 }}
+      artifact:
+        description: "The run artifact holding the wheel and both SBOMs."
+        value: ${{ jobs.release-sbom.outputs.artifact }}
 
 permissions: {}
 

@@ -44,6 +44,7 @@ from tap_cares.runs import (
     ClosedBy,
     RunMixin,
     RunStatus,
+    is_run_type,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,11 +55,7 @@ BINDING_CHANGED = "binding_changed"
 
 def run_types() -> list[type[RunMixin]]:
     """Every installed concrete model carrying `RunMixin`, so a type is swept after a restart."""
-    return [
-        m
-        for m in apps.get_models()
-        if issubclass(m, RunMixin) and not m._meta.abstract and not m.__name__.startswith("Historical")
-    ]
+    return [m for m in apps.get_models() if is_run_type(m)]
 
 
 def _label(model: type[Any]) -> str:
