@@ -40,10 +40,16 @@ screenshot.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
+
+# write_new.py sits beside this file; it owns how a new output file is created.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from write_new import open_new  # noqa: E402
 
 START_HOST = "localhost"
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
@@ -115,7 +121,11 @@ def main() -> None:
         "--tz", default="America/New_York", help="IANA timezone the browser reports (default: America/New_York)"
     )
     ap.add_argument("--select", default="time", help="CSS selector to dump text/title/datetime for (default: time)")
-    ap.add_argument("--shot", default="", help="Full-page screenshot output path (.png); omit to skip")
+    ap.add_argument(
+        "--shot",
+        default="",
+        help="Screenshot file NAME, created new in ./.drive-browser/ before the browser starts; omit to skip",
+    )
     ap.add_argument(
         "--wait-ms",
         type=int,
@@ -125,6 +135,8 @@ def main() -> None:
     args = ap.parse_args()
     origin = check_start(args.url)
     session = sys.stdin.readline().strip() if args.session_stdin else ""
+    # Created (exclusively, never through a link) before anything runs, and written through this fd.
+    shot_fd = open_new(args.shot) if args.shot else None
 
     # Imported here so the origin policy above can be tested without a browser installed.
     from playwright.sync_api import sync_playwright
@@ -188,9 +200,10 @@ def main() -> None:
         print(f"match_count[{args.select}]={len(hits)}")
         for h in hits[:15]:
             print("  ", h)
-        if args.shot:
-            page.screenshot(path=args.shot, full_page=True)
-            print(f"screenshot={args.shot}")
+        if shot_fd is not None:
+            with os.fdopen(shot_fd, "wb") as shot:
+                shot.write(page.screenshot(full_page=True))
+            print(f"screenshot=.drive-browser/{args.shot}")
         browser.close()
     if blocked:
         sys.exit(3)

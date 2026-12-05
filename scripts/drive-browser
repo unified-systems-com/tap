@@ -50,15 +50,17 @@ check_path() {
   [[ "$1" == /* && "$1" != *[[:space:]]* ]] || die "not a page path (must start with /, no spaces): $1"
 }
 
-# A new file in .drive-browser/: a bare name, never a path, never a symlink, never an existing file.
+# An early, friendly refusal of a bad output name, before the mint. It is NOT the guarantee: these
+# checks are by name and could be raced. The file is created by write_new.py (fetch) or drive.py
+# (screenshot) with O_CREAT|O_EXCL|O_NOFOLLOW relative to a directory descriptor opened O_NOFOLLOW,
+# and written through that descriptor, so a racing run or a symlink swapped in later is refused then.
 out_file() {
   local name="$1"
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$name" != *..* ]] \
     || die "an output is a plain file name inside $OUT_DIR/ (no /, no ..): $name"
   [[ -L "$OUT_DIR" ]] && die "$OUT_DIR is a symlink; refusing to write through it"
-  mkdir -p "$OUT_DIR"
   [[ -e "$OUT_DIR/$name" || -L "$OUT_DIR/$name" ]] && die "$OUT_DIR/$name exists; pick a new name"
-  printf '%s/%s' "$PWD/$OUT_DIR" "$name"
+  printf '%s' "$name"
 }
 
 # Every request this script makes goes through here, so none depends on the developer's curl setup:
@@ -81,7 +83,12 @@ require_venv() {
 }
 
 install() {
-  [[ -x "$VENV/bin/python" ]] || scripts/py -m venv "$VENV"
+  if [[ ! -x "$VENV/bin/python" ]]; then
+    # A host python without ensurepip (Debian without python3-venv) cannot make a venv with pip;
+    # uv can, seeded with its own pinned pip, when it is installed.
+    scripts/py -m venv "$VENV" 2>/dev/null || { command -v uv >/dev/null && uv venv --seed --no-project --allow-existing "$VENV"; } \
+      || die "cannot create $VENV: install python3-venv, or uv"
+  fi
   "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
   "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
   "$VENV/bin/python" -m playwright install chromium
@@ -149,8 +156,10 @@ case "$cmd" in
     port="$(web_port)"
     dest="$(out_file "$2")"
     mint
-    cookie_curl -o "$dest" "http://localhost:$port$1" || die "GET $1 failed"
-    echo "drive-browser: wrote $dest"
+    # write_new.py creates the file exclusively, refusing links, and writes curl's bytes through
+    # that one descriptor; curl itself never opens an output path.
+    cookie_curl "http://localhost:$port$1" | scripts/py "$SKILL_DIR/write_new.py" "$dest" \
+      || die "GET $1 failed, or $OUT_DIR/$dest could not be created new (an empty file may remain)"
     ;;
   graph-nodes)
     [[ $# -eq 1 ]] || die "usage: scripts/drive-browser graph-nodes <page-path>"

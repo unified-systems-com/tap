@@ -105,6 +105,33 @@ DEV_SKILL_RULES: dict[str, frozenset[str]] = {
     "get-started": frozenset({"uname *", "mkdir *"}),
 }
 
+#: The reviewed development entry points under `scripts/`, each with the argument shapes a skill
+#: may pre-approve ("*" = any arguments, "" = the bare command, "probe" = exactly that subcommand,
+#: "drive *" = that subcommand with any arguments). A script, or a subcommand, not listed here
+#: prompts. Each was read before it was listed: none pushes, opens a PR, releases, spawns, or takes a
+#: consent. Two read from the network, and each is the gate on that read: `bug-fix-intake` (one
+#: GitHub issue, author-gated, read as data) and `verify-openssl-release` (public OpenSSL release
+#: metadata and signatures; it edits nothing). `drive-browser install` downloads code and is left out.
+DEV_SCRIPT_RULES: dict[str, frozenset[str]] = {
+    "scripts/bug-fix-intake": frozenset({"*"}),
+    "scripts/change-tier": frozenset({"*"}),
+    "scripts/check-dco": frozenset({"*"}),
+    "scripts/check-issue-link": frozenset({"*"}),
+    "scripts/check-rids": frozenset({"*"}),
+    "scripts/code-profile": frozenset({"*"}),
+    "scripts/drive-browser": frozenset({"probe", "drive *", "fetch *", "graph-nodes *"}),
+    "scripts/gryphon-coverage-ratchet": frozenset({"*"}),
+    "scripts/gryphon-findings": frozenset({"*"}),
+    "scripts/gryphon-fuzz-campaign": frozenset({"*"}),
+    "scripts/implements-tag": frozenset({"*"}),
+    "scripts/log-site-id": frozenset({"*"}),
+    "scripts/pr-via": frozenset({"*"}),
+    "scripts/pytest-serial": frozenset({"*"}),
+    "scripts/test": frozenset({"*"}),
+    "scripts/uuid7": frozenset({"*"}),
+    "scripts/verify-openssl-release": frozenset({"*"}),
+}
+
 #: Operator and `both` skills (Q57d): Read/Grep/Glob, observation, one Write(<dir>/*), and
 #: the skill's own vetted wrapper, registered here by name so adding one is a reviewed edit.
 OPERATOR_TOOLS = frozenset({"Read", "Grep", "Glob"})
@@ -380,8 +407,11 @@ def read_only_reason(rule: str) -> str | None:
 
 
 def _repo_script_rule(rule: str, root: Path) -> bool:
-    """A repo script named exactly (`scripts/<name>` that exists), with or without arguments."""
+    """A registered script entry point in a registered argument shape, at a canonical, unlinked path."""
     program = rule.split()[0]
+    shapes = DEV_SCRIPT_RULES.get(program, frozenset())
+    if not any(rule == (f"{program} {shape}" if shape else program) for shape in shapes):
+        return False
     if (
         _canonical_path(program) is None
         or not program.startswith("scripts/")
@@ -415,7 +445,8 @@ def allowed_reason(rule: str, audience: object, skill: str, root: Path) -> str |
         return None
     return (
         "outside the development allow-list (Q57c): the pinned exec, `scripts/dc` ps/logs/up -d/"
-        "restart/stop, a repo script named exactly, or local `git add`/`commit`/`switch -c`"
+        "restart/stop, a reviewed script in a shape registered in `DEV_SCRIPT_RULES`, or local "
+        "`git add`/`commit`/`switch -c`"
     )
 
 
@@ -827,7 +858,7 @@ class SkillConformanceGuard(Guard):
     )
 
     def check(self) -> None:
-        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@52d84a128882/de701dce2b25 (enforcement) — the one
+        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@8302a409e87a/de701dce2b25 (enforcement) — the one
         build-time assertion that every repo skill carries its audience marker, grants nothing on the never
         list or outside its audience's allow-list, runs nothing outside its grant, cites a spec that
         resolves, and is listed in CLAUDE.md.

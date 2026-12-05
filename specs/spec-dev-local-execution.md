@@ -507,8 +507,11 @@ they can be checked:
   resolve, through no symlink, to a file inside `scripts/`.
 - **Development** (Q57c, Q58d) may pre-approve only: the one pinned in-container form,
   `Bash(scripts/dc exec -T web uv run --no-sync *)`, with every in-container command in the body
-  written that way; `scripts/dc ps|logs|up -d|restart|stop`; repo scripts named exactly (a script, or
-  one subcommand of it); local `git add|commit|switch -c`; the tools `Read`, `Grep`, `Glob`, `Write`,
+  written that way; `scripts/dc ps|logs|up -d|restart|stop`; a **reviewed** repo script in a
+  **registered argument shape** (the guard's `DEV_SCRIPT_RULES`: each entry point was read before it
+  was listed, with the shapes a skill may grant, such as `scripts/uuid7 *` or exactly
+  `scripts/drive-browser probe`, so a script nobody reviewed, or a subcommand nobody listed, prompts
+  even when it is a canonical file under `scripts/`); local `git add|commit|switch -c`; the tools `Read`, `Grep`, `Glob`, `Write`,
   `Edit`, `WebSearch` (Q58f) and `Task`, `Skill`, `AskUserQuestion`, which run nothing themselves; and a
   named per-skill addition an owner ruling made, today only `get-started`'s `uname` and `mkdir` (Q58a).
   Everything else prompts, WebFetch included. In particular every `gh` call and every remote `git` read
@@ -521,8 +524,11 @@ they can be checked:
   so a routine test run does not stop for a prompt (Q57c).
 - **The exceptions to "nothing outward", stated precisely.** `WebSearch` is pre-approvable because it is
   a read-only search the client runs, not an act on the developer's behalf with their credentials; it
-  fetches no page (WebFetch prompts). A repo script named exactly may reach outward only when the script
-  itself is the gate on that act; the one such case today is an operator wrapper, below.
+  fetches no page (WebFetch prompts). A registered script may reach outward only when the script itself
+  is the gate on that act, and only to read: today `scripts/bug-fix-intake` (one GitHub issue,
+  author-gated, read as data) and `scripts/verify-openssl-release` (public OpenSSL release metadata
+  and signatures; it edits nothing) for development, and the operator wrapper below. None pushes,
+  opens a PR, releases, spawns or records a consent.
 - **Operator and both** (Q57d) may pre-approve only `Read`, `Grep`, `Glob`, `scripts/dc ps|logs`, their
   own vetted wrapper granted **by subcommand**, and file writes into **one registered directory**
   (`Write(<dir>/*)`). They may not pre-approve exec, a restart, a grid write or anything touching a
@@ -561,7 +567,7 @@ that keeps the common path prompt-free; that stays a reviewer's judgement.
 | --- | --- | :---: | --- | --- |
 | req-dev-localexec-skill-grants-1 | Audience Declared | Implemented | A skill whose frontmatter does not parse, whose `name` is not its directory, or whose `metadata.tap-audience` is absent or not `development`/`operator`/`both` fails. | No default: an unmarked skill is a defect, not a development skill. |
 | req-dev-localexec-skill-grants-2 | Never List Refused | Implemented | A grant of bare `Bash`, `scripts/*`, an interpreter, a shell or command runner, `docker`, an unpinned or unlisted `scripts/dc` form, `git` beyond add, commit and switch -c, any `gh`, `curl`, `gpg`, or a consent or release script fails in every audience, whatever its arguments or wildcard spelling (`cmd *`, `cmd:*`, `cmd -c *`, an absolute path); a program path that is not canonical (`.`, `..`, `//`, a trailing `/`) fails outright. | The pinned exec form is the only `scripts/dc exec` that passes. |
-| req-dev-localexec-skill-grants-3 | Audience Allow-Lists | Implemented | A grant not on its audience's list fails. `development`: the pinned exec, `scripts/dc` ps/logs/up -d/restart/stop, a repo script named exactly that resolves, through no symlink, inside `scripts/`, local `git add`/`commit`/`switch -c`, `Read`/`Grep`/`Glob`/`Write`/`Edit`/`WebSearch`/`Task`/`Skill`/`AskUserQuestion`, and a registered per-skill addition. `operator` or `both`: `Read`/`Grep`/`Glob`, its registered wrapper subcommands, `scripts/dc ps` or `logs`, and `Write(<dir>/*)` for its registered directory only, never one that executes or configures the repository. | Wrappers, write directories and per-skill additions are registered by name in the guard, so adding one is a reviewed edit. |
+| req-dev-localexec-skill-grants-3 | Audience Allow-Lists | Implemented | A grant not on its audience's list fails. `development`: the pinned exec, `scripts/dc` ps/logs/up -d/restart/stop, a script entry point and argument shape registered in `DEV_SCRIPT_RULES` that resolves, through no symlink, inside `scripts/` (an unregistered script, or a registered one in an unregistered shape, fails), local `git add`/`commit`/`switch -c`, `Read`/`Grep`/`Glob`/`Write`/`Edit`/`WebSearch`/`Task`/`Skill`/`AskUserQuestion`, and a registered per-skill addition. `operator` or `both`: `Read`/`Grep`/`Glob`, its registered wrapper subcommands, `scripts/dc ps` or `logs`, and `Write(<dir>/*)` for its registered directory only, never one that executes or configures the repository. | Development scripts, operator wrappers, write directories and per-skill additions are registered by name in the guard, so adding one is a reviewed edit. |
 | req-dev-localexec-skill-grants-4 | No Read-Only Grants | Implemented | A grant of a command that already runs without a prompt (`ls`, `cat`, `grep`, `find`, read-only `git`) fails. | Noise hides the grants that matter. |
 | req-dev-localexec-skill-grants-5 | Source Of Truth Resolves | Implemented | A skill without a `Skill source-of-truth` note naming its own path, saying the spec wins, and citing a spec path that exists fails. | |
 | req-dev-localexec-skill-grants-6 | Listed Where Agents Look | Implemented | `CLAUDE.md` § Skills names every skill in its table, and its "TAP ships N repo skills" equals the number of skills. | |

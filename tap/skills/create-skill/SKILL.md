@@ -95,8 +95,11 @@ destructive or rare.
   runner, not the program: it is arbitrary execution in that container, accepted for development skills
 - stack lifecycle that loses nothing: `Bash(scripts/dc ps *)`, `Bash(scripts/dc logs *)`, `Bash(scripts/dc up -d *)`,
   `Bash(scripts/dc restart *)`, `Bash(scripts/dc stop *)`
-- a repo script **by exact name**: `Bash(scripts/uuid7 *)`, `Bash(scripts/implements-tag *)`, or one subcommand of
-  it (`Bash(scripts/drive-browser probe)`); a rule with no `*` matches that exact command only
+- a **reviewed** repo script in a **registered** argument shape: `Bash(scripts/uuid7 *)`,
+  `Bash(scripts/implements-tag *)`, or one subcommand (`Bash(scripts/drive-browser probe)`); a rule with no `*`
+  matches that exact command only. The script and the shape must be listed in the guard's `DEV_SCRIPT_RULES`;
+  adding one means reading the script first (no push, PR, release, spawn or consent; an outward read only when
+  the script is its own gate) and is a reviewed change
 - local git verbs when the skill commits: `Bash(git add *)`, `Bash(git commit *)`, `Bash(git switch -c *)`
 - the tools `Read`, `Grep`, `Glob`, `Write`, `Edit`, `WebSearch` (Q58f), and `Task`, `Skill`, `AskUserQuestion`,
   which run nothing themselves

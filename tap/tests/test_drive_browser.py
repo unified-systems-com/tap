@@ -23,6 +23,7 @@ from tap.guards.base import REPO_ROOT
 WRAPPER = REPO_ROOT / "scripts" / "drive-browser"
 DRIVE = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "drive.py"
 REQUIREMENTS = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "requirements.txt"
+WRITE_NEW = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "write_new.py"
 
 
 def _drive_module() -> ModuleType:
@@ -35,10 +36,14 @@ def _drive_module() -> ModuleType:
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
-    """A git checkout with the wrapper, a .env.local and no venv."""
+    """A git checkout with the wrapper, its writer, a .env.local and no venv."""
     root = tmp_path / "wt"
     (root / "scripts").mkdir(parents=True)
     shutil.copy2(WRAPPER, root / "scripts" / "drive-browser")
+    (root / "scripts" / "py").write_text('#!/bin/sh\nexec python3 "$@"\n', encoding="utf-8")
+    (root / "scripts" / "py").chmod(0o755)
+    (root / "tap_web" / "skills" / "drive-browser").mkdir(parents=True)
+    shutil.copy2(WRITE_NEW, root / "tap_web" / "skills" / "drive-browser" / "write_new.py")
     (root / ".env.local").write_text("WEB_PORT=8999\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(root)], check=True)  # nosec B603 B607 - fixed argv
     return root
@@ -213,16 +218,17 @@ def test_every_curl_goes_through_the_one_hardened_call() -> None:
 _LEAK_CANARY = "canary7f3a9e1b0c2dmustnotescape"
 
 
-def _fake_stack(checkout: Path, tmp_path: Path) -> tuple[dict[str, str], Path]:
-    """A fake `scripts/dc` that prints a minted session, and a fake curl and venv python that record
+def _fake_stack(checkout: Path, tmp_path: Path, during_mint: str = "") -> tuple[dict[str, str], Path]:
+    """A fake `scripts/dc` that prints a minted session (running `during_mint` first, which lands
+    between the wrapper's name checks and the write), and a fake curl and venv python that record
     their argv and stdin. Returns the environment and the record directory."""
     (checkout / "scripts" / "dc").write_text(
-        f"#!/bin/sh\ncat >/dev/null\necho SESSIONKEY={_LEAK_CANARY}\necho SESSIONCOOKIE=sessionid_lab\n",
+        f"#!/bin/sh\ncat >/dev/null\n{during_mint}\necho SESSIONKEY={_LEAK_CANARY}\necho SESSIONCOOKIE=sessionid_lab\n",
         encoding="utf-8",
     )
     (checkout / "scripts" / "dc").chmod(0o755)
     mint = checkout / "tap_web" / "skills" / "drive-browser" / "mint_session.py"
-    mint.parent.mkdir(parents=True)
+    mint.parent.mkdir(parents=True, exist_ok=True)
     mint.write_text("# the fake dc above stands in for the mint\n", encoding="utf-8")
     records = tmp_path / "records"
     records.mkdir()
@@ -272,3 +278,51 @@ def test_the_session_key_reaches_drive_py_on_stdin_never_on_argv(checkout: Path,
 def test_drive_py_reads_the_key_from_stdin_only() -> None:
     text = DRIVE.read_text(encoding="utf-8")
     assert '"--session-stdin"' in text and '"--session",' not in text
+
+
+def test_two_runs_racing_for_one_name_create_it_once(tmp_path: Path) -> None:
+    """Both writers try to create before reading stdin, so they race at creation: O_EXCL lets one win."""
+    runs = [
+        subprocess.Popen(  # nosec B603 B607 - the writer under test, fixed argv
+            ["python3", str(WRITE_NEW), "same.html"],
+            cwd=tmp_path,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(2)
+    ]
+    results = [run.communicate(input=f"run {i}".encode()) for i, run in enumerate(runs)]
+    codes = sorted(run.returncode for run in runs)
+    assert codes[0] == 0 and codes[1] != 0, (codes, results)
+    assert (tmp_path / ".drive-browser" / "same.html").read_text(encoding="utf-8") in ("run 0", "run 1")
+
+
+def test_a_directory_swapped_for_a_symlink_after_the_checks_is_not_followed(checkout: Path, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    swap = f"rm -rf .drive-browser; ln -s {elsewhere} .drive-browser"
+    env, _ = _fake_stack(checkout, tmp_path, during_mint=swap)
+    _wrapper(checkout, env, "fetch", "/page", "page.html")
+    assert (checkout / ".drive-browser").is_symlink(), "the swap ran after the wrapper's name checks"
+    assert list(elsewhere.iterdir()) == [], "the write followed a symlink swapped in after validation"
+
+
+def test_a_file_symlink_planted_after_the_checks_is_not_followed(checkout: Path, tmp_path: Path) -> None:
+    target = tmp_path / "victim"
+    target.write_text("keep", encoding="utf-8")
+    plant = f"mkdir -p .drive-browser; ln -s {target} .drive-browser/page.html"
+    env, _ = _fake_stack(checkout, tmp_path, during_mint=plant)
+    _wrapper(checkout, env, "fetch", "/page", "page.html")
+    assert (checkout / ".drive-browser" / "page.html").is_symlink()
+    assert target.read_text(encoding="utf-8") == "keep"
+
+
+def test_the_screenshot_is_created_new_before_the_browser_starts(tmp_path: Path) -> None:
+    drive = _drive_module()
+    fd = drive.open_new("shot.png", str(tmp_path))
+    os.close(fd)
+    with pytest.raises(SystemExit, match="exists"):
+        drive.open_new("shot.png", str(tmp_path))
+    assert "shot_fd = open_new(args.shot)" in DRIVE.read_text(encoding="utf-8")
+    assert "path=args.shot" not in DRIVE.read_text(encoding="utf-8")

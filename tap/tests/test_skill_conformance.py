@@ -421,3 +421,36 @@ def test_bang_command_preprocessing_is_refused(tmp_path: Path) -> None:
     body = "Current branch: !" + "`git branch --show-current`\n"
     skill = _plant(tmp_path, "description: d\nmetadata:\n  tap-audience: development\n", body)
     assert any("preprocessing" in p for p in sk.check_skill(skill, tmp_path).hard)
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-3")
+@pytest.mark.parametrize(
+    "grant",
+    [
+        "Bash(scripts/other-tool *)",  # exists, canonical, unlinked, and unreviewed
+        "Bash(scripts/drive-browser install)",  # a registered script, an unregistered subcommand
+        "Bash(scripts/drive-browser *)",  # the whole script where only subcommands are registered
+        "Bash(scripts/drive-browser probe *)",  # a registered exact shape widened with arguments
+    ],
+)
+def test_only_registered_scripts_in_registered_shapes_pass(tmp_path: Path, grant: str) -> None:
+    _plant(tmp_path, "description: d\nmetadata:\n  tap-audience: development\n", name="seed")
+    (tmp_path / "scripts" / "other-tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    skill = _plant(tmp_path, f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: development\n")
+    assert any("DEV_SCRIPT_RULES" in p for p in sk.check_skill(skill, tmp_path).hard), grant
+
+
+def test_every_registered_script_exists_and_every_granted_script_is_registered() -> None:
+    for script in sk.DEV_SCRIPT_RULES:
+        assert (REPO_ROOT / script).is_file() and not (REPO_ROOT / script).is_symlink(), script
+    granted = {
+        rule.split()[0]
+        for path in _SKILLS
+        for entry in sk.grant_entries(
+            (sk.split_frontmatter(path.read_text(encoding="utf-8"))[0] or {}).get("allowed-tools")
+        )
+        if (rule := sk.bash_rule(entry))
+        and rule.startswith("scripts/")
+        and not rule.startswith(("scripts/dc", "scripts/bug-report"))
+    }
+    assert granted == set(sk.DEV_SCRIPT_RULES), "the registry lists exactly what skills grant"
