@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 
@@ -62,6 +63,11 @@ def _echo_tool(**overrides: Any) -> Tool:
     return Tool(**fields)
 
 
+def _register(tool: Tool) -> Tool:
+    """Register a throwaway tool as tap_ai, the way tap_ai's own ready() registers its tools."""
+    return registry.register(tool, app=apps.get_app_config("tap_ai"))
+
+
 @pytest.fixture
 def detached() -> Iterator[None]:
     saved = registry._reset_for_tests()
@@ -100,23 +106,23 @@ class TestDeclarations:
     def test_write_class_refused_citing_readonly_requirement(self, detached: None) -> None:
         """req-tap-ai-read-only-1: a write-class tool fails registration, naming req-ai-readonly-v0."""
         with pytest.raises(ReadOnlyViolation, match="req-ai-readonly-v0"):
-            registry.register(_echo_tool(tool_class=ToolClass.WRITE))
+            _register(_echo_tool(tool_class=ToolClass.WRITE))
 
     @pytest.mark.spec("req-tap-ai-registry-1")
     def test_undescribed_property_refused(self, detached: None) -> None:
         items: dict[str, Any] = _ECHO_OUT["properties"]["items"]  # type: ignore[index]
         bad = dict(_ECHO_OUT, properties={"echo": {"type": "string"}, "items": items})
         with pytest.raises(ToolDeclarationError, match=r"output\.echo"):
-            registry.register(_echo_tool(output_schema=bad))
+            _register(_echo_tool(output_schema=bad))
 
     def test_unknown_capability_refused(self, detached: None) -> None:
         with pytest.raises(ToolDeclarationError, match="unknown capability"):
-            registry.register(_echo_tool(capability="grid.nonsense"))
+            _register(_echo_tool(capability="grid.nonsense"))
 
     def test_duplicate_name_refused(self, detached: None) -> None:
-        registry.register(_echo_tool())
+        _register(_echo_tool())
         with pytest.raises(ToolDeclarationError, match="already registered"):
-            registry.register(_echo_tool())
+            _register(_echo_tool())
 
     @pytest.mark.spec("req-tap-ai-registry-1")
     def test_phase_one_tools_declared_once_and_read_only(self) -> None:
@@ -131,8 +137,88 @@ class TestDeclarations:
             "grid.search.run",
             "cares.run.inspect",
             "plugins.list",
+            "grid.history.timeline",
+            "health.report",
         } <= set(names)
         assert all(t.tool_class is ToolClass.READ for t in registry.all_tools())
+
+
+# --- app-declared tools --------------------------------------------------------------------------
+
+
+class TestAppDeclaredTools:
+    """req-tap-ai-plugin-tools-5/-6/-7: any app registers its own tools, in any order, and is recorded."""
+
+    @pytest.mark.spec("req-tap-ai-plugin-tools-5")
+    def test_a_core_app_other_than_tap_ai_registers_its_own_tool(self) -> None:
+        """health.report is registered by tap_health's own ready(), through the same checks."""
+        tool = registry.get_tool("health.report")
+        assert tool.app == "tap_health"
+        assert tool.fn.__module__ == "tap_health.agent_tools"
+        assert tool.tool_class is ToolClass.READ
+
+    @pytest.mark.spec("req-tap-ai-plugin-tools-5")
+    def test_a_duplicate_name_is_refused_naming_both_apps(self, detached: None) -> None:
+        _register(_echo_tool())
+        with pytest.raises(ToolDeclarationError, match="already registered") as info:
+            registry.register(_echo_tool(), app=apps.get_app_config("tap_health"))
+        assert "'tap_ai'" in str(info.value) and "'tap_health'" in str(info.value)
+        assert registry.get_tool("test.echo").app == "tap_ai"
+
+    @pytest.mark.spec("req-tap-ai-plugin-tools-6")
+    def test_every_registered_tool_shows_its_app(self) -> None:
+        """Every tool carries the label of the app that registered it, and describe() shows it."""
+        by_name = {t.name: t for t in registry.all_tools()}
+        assert all(t.app for t in by_name.values()), [t.name for t in by_name.values() if not t.app]
+        assert by_name["grid.query"].app == "tap_ai"  # the tools still in tap_ai (Q44c follow-up)
+        assert by_name["health.report"].app == "tap_health"
+        for tool in by_name.values():
+            assert tool.describe()["app"] == tool.app
+
+    @pytest.mark.spec("req-tap-ai-plugin-tools-6")
+    def test_the_call_record_names_the_app(
+        self, detached: None, admin: CallerContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        registry.register(_echo_tool(), app=apps.get_app_config("tap_health"))
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+        with pytest.raises(ToolError):
+            registry.call("no.such.tool", {}, caller=admin, adapter="cli")
+        known, unknown = (r.message_data for r in _records(caplog))  # type: ignore[attr-defined]
+        assert (known["tool"], known["app"]) == ("test.echo", "tap_health")
+        assert (unknown["tool"], unknown["app"]) == (audit.UNKNOWN_TOOL, None)
+
+    @pytest.mark.spec("req-tap-ai-plugin-tools-7")
+    @pytest.mark.parametrize("probe_first", [True, False], ids=["probe-before-tap_ai", "tap_ai-before-probe"])
+    def test_registration_order_does_not_matter(
+        self, detached: None, monkeypatch: pytest.MonkeyPatch, probe_first: bool
+    ) -> None:
+        """A test app ordered before tap_ai queues its tool and lands it at tap_ai's ready(); after, at once."""
+        from django.apps.registry import Apps
+
+        from tap_ai.tests import order_probe_app
+
+        monkeypatch.setattr(registry, "_ready", False)
+        monkeypatch.setattr(registry, "_PENDING", [])
+        monkeypatch.setattr(order_probe_app.OrderProbeConfig, "registry_was_ready", None)
+        probe = "tap_ai.tests.order_probe_app.OrderProbeConfig"
+        Apps(installed_apps=[probe, "tap_ai"] if probe_first else ["tap_ai", probe])
+
+        assert order_probe_app.OrderProbeConfig.registry_was_ready is (not probe_first)
+        assert registry._PENDING == []
+        tool = registry.get_tool(order_probe_app.TOOL_NAME)
+        assert tool.app == "ai_order_probe"
+        assert tool.describe()["app"] == "ai_order_probe"
+
+    @pytest.mark.spec("req-tap-ai-plugin-tools-7")
+    def test_a_queued_declaration_meets_the_same_checks(self, detached: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Queued while the registry is not ready, a write-class tool still fails start-up when it lands."""
+        monkeypatch.setattr(registry, "_ready", False)
+        monkeypatch.setattr(registry, "_PENDING", [])
+        _register(_echo_tool(tool_class=ToolClass.WRITE))
+        assert registry.all_tools() == []
+        with pytest.raises(ReadOnlyViolation, match="req-ai-readonly-v0"):
+            registry.mark_ready()
 
 
 # --- the call path -------------------------------------------------------------------------------
@@ -150,7 +236,7 @@ class TestCallPath:
             ran.append(True)
             return ToolResult(output={})
 
-        registry.register(_echo_tool(fn=fn))
+        _register(_echo_tool(fn=fn))
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x"}, caller=CallerContext(user=None), adapter="cli")
         assert info.value.code is ErrorCode.MISSING_ACTOR
@@ -159,8 +245,8 @@ class TestCallPath:
     @pytest.mark.spec("req-tap-ai-registry-3")
     def test_listing_follows_capability(self, detached: None, viewer: CallerContext, nobody: CallerContext) -> None:
         """req-tap-ai-registry-3: a tool whose capability the caller lacks is absent, and calling it names the capability."""
-        registry.register(_echo_tool())
-        registry.register(_echo_tool(name="test.discover", capability="grid.discover"))
+        _register(_echo_tool())
+        _register(_echo_tool(name="test.discover", capability="grid.discover"))
         assert [t.name for t in registry.list_tools(viewer)] == ["test.echo"]
         assert registry.list_tools(nobody) == []
         with pytest.raises(ToolError) as info:
@@ -177,7 +263,7 @@ class TestCallPath:
             ran.append(True)
             return ToolResult(output={})
 
-        registry.register(_echo_tool(fn=fn))
+        _register(_echo_tool(fn=fn))
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": 3}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.INVALID_INPUT
@@ -191,7 +277,7 @@ class TestCallPath:
         and the schema path only.
         """
         marker = "MARKER-7f3c-rejected-value"
-        registry.register(_echo_tool(fn=lambda i: ToolResult(output={"echo": [marker], "items": []})))
+        _register(_echo_tool(fn=lambda i: ToolResult(output={"echo": [marker], "items": []})))
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
@@ -208,7 +294,7 @@ class TestCallPath:
             return ToolResult(output={"echo": "x", "items": []})
 
         before = get_caller_context()
-        registry.register(_echo_tool(fn=fn))
+        _register(_echo_tool(fn=fn))
         registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
         assert seen == [admin]
         assert get_caller_context() is before
@@ -224,8 +310,8 @@ class TestCallPath:
     ) -> None:
         """req-tap-ai-registry-3: the unknown_tool error's ``known`` is the caller's own listing, so a
         guessed bad name does not reveal tools the capability-filtered list hides."""
-        registry.register(_echo_tool())
-        registry.register(_echo_tool(name="test.discover", capability="grid.discover"))
+        _register(_echo_tool())
+        _register(_echo_tool(name="test.discover", capability="grid.discover"))
         for caller, expected in ((nobody, []), (viewer, ["test.echo"])):
             with pytest.raises(ToolError) as info:
                 registry.call("no.such.tool", {}, caller=caller, adapter="cli")
@@ -239,9 +325,7 @@ class TestCallPath:
     def test_non_finite_number_in_output_is_a_server_error(self, detached: None, admin: CallerContext) -> None:
         """JSON has no NaN: an output holding one is refused as a server error, never emitted as invalid JSON."""
         out = dict(_ECHO_OUT, properties={**_ECHO_OUT["properties"], "echo": {"description": "Anything."}})  # type: ignore[dict-item]
-        registry.register(
-            _echo_tool(output_schema=out, fn=lambda i: ToolResult(output={"echo": float("nan"), "items": []}))
-        )
+        _register(_echo_tool(output_schema=out, fn=lambda i: ToolResult(output={"echo": float("nan"), "items": []})))
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
@@ -257,7 +341,7 @@ class TestCallPath:
                 "params": {"type": "object", "description": "Free-form, like grid.query's params."},
             },
         }
-        registry.register(_echo_tool(input_schema=free))
+        _register(_echo_tool(input_schema=free))
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x", "params": {"n": float("nan")}}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.INVALID_INPUT
@@ -265,7 +349,7 @@ class TestCallPath:
     @pytest.mark.spec("req-tap-ai-registry-3")
     def test_inactive_actor_lists_nothing_and_is_refused(self, detached: None, admin: CallerContext) -> None:
         """An inactive user sees no tool (``policy.can`` denies it) and a call is refused as ``inactive_actor``."""
-        registry.register(_echo_tool())
+        _register(_echo_tool())
         user = admin.user
         user.is_active = False  # type: ignore[union-attr]
         user.save(update_fields=["is_active"])  # type: ignore[union-attr]
@@ -294,7 +378,7 @@ class TestBounds:
     def test_row_bound_refuses_whole_result(self, detached: None, admin: CallerContext, settings: Any) -> None:
         """req-tap-ai-bounds-3: over the row bound, refused with the bound, the size and a remedy; no rows."""
         settings.TAP_AI_BOUNDS = {bounds.ROWS_PER_RESULT: 3}
-        registry.register(_echo_tool())
+        _register(_echo_tool())
         assert registry.call("test.echo", {"text": "x", "rows": 3}, caller=admin, adapter="cli")["items"] == [0, 1, 2]
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x", "rows": 4}, caller=admin, adapter="cli")
@@ -306,7 +390,7 @@ class TestBounds:
     @pytest.mark.spec("req-tap-ai-bounds-3")
     def test_byte_bound_refuses_whole_result(self, detached: None, admin: CallerContext, settings: Any) -> None:
         settings.TAP_AI_BOUNDS = {bounds.BYTES_PER_RESPONSE: 40}
-        registry.register(_echo_tool())
+        _register(_echo_tool())
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x" * 100}, caller=admin, adapter="cli")
         assert info.value.code is ErrorCode.RESULT_TOO_LARGE
@@ -338,8 +422,8 @@ class TestCallLog:
         self, detached: None, admin: CallerContext, viewer: CallerContext, caplog: pytest.LogCaptureFixture
     ) -> None:
         """req-tap-ai-audit-1."""
-        registry.register(_echo_tool())
-        registry.register(_echo_tool(name="test.discover", capability="grid.discover"))
+        _register(_echo_tool())
+        _register(_echo_tool(name="test.discover", capability="grid.discover"))
         caplog.set_level(logging.INFO, logger=audit.__name__)
         registry.call("test.echo", {"text": "x", "rows": 2}, caller=admin, adapter="cli")
         with pytest.raises(ToolError):
@@ -378,7 +462,7 @@ class TestCallLog:
     ) -> None:
         """req-tap-ai-audit-2: a secret-shaped input appears in the log neither as itself nor as its SHA-256."""
         secret = "ghp_" + "Zx9" * 12
-        registry.register(_echo_tool())
+        _register(_echo_tool())
         caplog.set_level(logging.INFO, logger=audit.__name__)
         registry.call("test.echo", {"text": secret}, caller=admin, adapter="cli")
         (record,) = _records(caplog)

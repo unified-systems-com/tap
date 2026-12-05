@@ -9,9 +9,12 @@ A programmatic actor branches on `status`/`code`, never on prose (Law 4,
 docs/misc/agent-affordance-laws.md).
 
 `HealthReport` aggregates per-probe results into an overall verdict and offers
-two projections:
+three projections:
 
 - `full()` — everything, for trusted surfaces (the internal service, the CLI).
+- `agent_view()` — everything `full()` carries, as a probe list, with every
+  string passed through the secret masker: the authorized-API projection the
+  `health.report` agent tool returns (req-tap-health-agent-tool).
 - `scorecard()` — per-probe `status` + overall verdict only, **never** detail,
   reasoning, context, or code. The scorecard is a security boundary
   (req-tap-health-exposure-3); a load-bearing test proves it strips the rich
@@ -99,6 +102,23 @@ class ProbeResult:
         # a probe bug — it surfaces (via service isolation) as `probe.raised`.
         if self.status is not ProbeStatus.HEALTHY and not self.code:
             raise ValueError(f"A {self.status.value!r} ProbeResult requires a stable `code`.")
+
+    def as_dict(self) -> dict[str, Any]:
+        """This result's own fields as a plain dict: `status` always, the others only when set.
+
+        The trusted shape of one result, before any projection; `HealthReport.full()` adds the
+        probe's identity (`critical`, `group`) beside it.
+        """
+        entry: dict[str, Any] = {"status": self.status.value}
+        if self.code is not None:
+            entry["code"] = self.code
+        if self.detail is not None:
+            entry["detail"] = self.detail
+        if self.reasoning is not None:
+            entry["reasoning"] = self.reasoning
+        if self.context:
+            entry["context"] = self.context
+        return entry
 
     @classmethod
     def healthy(cls, *, detail: str | None = None, context: dict[str, Any] | None = None) -> ProbeResult:
@@ -201,20 +221,7 @@ class HealthReport:
         """
         checks: dict[str, dict[str, Any]] = {}
         for o in self.outcomes:
-            entry: dict[str, Any] = {
-                "status": o.result.status.value,
-                "critical": o.critical,
-                "group": o.group,
-            }
-            if o.result.code is not None:
-                entry["code"] = o.result.code
-            if o.result.detail is not None:
-                entry["detail"] = o.result.detail
-            if o.result.reasoning is not None:
-                entry["reasoning"] = o.result.reasoning
-            if o.result.context:
-                entry["context"] = o.result.context
-            checks[o.name] = entry
+            checks[o.name] = {"critical": o.critical, "group": o.group, **o.result.as_dict()}
         # `selection` rides the trusted projection only: it tells a consumer which
         # question this verdict answers. The coarse scorecard is left untouched —
         # its shape is a tested security boundary (req-tap-health-exposure-3) and
@@ -231,6 +238,46 @@ class HealthReport:
             "status": self.status.value,
             "checks": {o.name: {"status": o.result.status.value} for o in self.outcomes},
         }
+
+    def agent_view(self) -> dict[str, Any]:
+        """The authorized-API projection (exposure tier 2): every field of every probe, secret values withheld.
+
+        The projection the `health.report` agent tool returns (req-tap-health-agent-tool; owner
+        ruling 2026-12-04, Q42c). It carries what `full()` carries — per-probe `status`,
+        `critical`, `group`, `code`, `detail`, `reasoning`, `context` — plus the overall verdict,
+        `ok` and the `selection`, with the probes as a list in the run's `(group, name)` order.
+
+        What it withholds is secret VALUES, and only those. No registered probe puts one in a
+        result today (each was read for this: names, paths, counts and exception type names
+        only), so this is the backstop for the day one does: every string in the projection —
+        context keys included — passes through the process-wide secret masker
+        (`tap.secret_masker.mask`), which replaces every value a loaded secret envelope
+        registered, in every encoded form, and every self-identifying credential shape. A
+        secret's NAME, a file-system path and free space are operator detail this caller tier
+        is trusted with, and stay readable. A value of a type that is not JSON data becomes its
+        masked text, never a raw object.
+
+        TAP-IMPLEMENTS: req-tap-health-agent-tool@9892594d8b3e/9577d93ae4df (derivation) —
+            the agent projection: the full report as a probe list, every string through the secret masker.
+        """
+        from tap.secret_masker import mask
+
+        def scrub(value: Any) -> Any:
+            if value is None or isinstance(value, (bool, int, float)):
+                return value
+            if isinstance(value, str):
+                return mask(value)
+            if isinstance(value, dict):
+                return {mask(str(key)): scrub(item) for key, item in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [scrub(item) for item in value]
+            return mask(str(value))
+
+        probes = [
+            scrub({"name": o.name, "critical": o.critical, "group": o.group, **o.result.as_dict()})
+            for o in self.outcomes
+        ]
+        return {"status": self.status.value, "ok": self.ok, "selection": self.selection, "probes": probes}
 
 
 __all__ = ["ProbeStatus", "ProbeResult", "ProbeOutcome", "HealthReport", "exception_detail"]

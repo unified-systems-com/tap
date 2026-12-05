@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 6 |
+| mapped | 7 |
 | unbuilt | 2 |
 | retired | 2 |
 | 0-ACID (payable) | 0 |
@@ -13,6 +13,7 @@
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-tap-health-agent-tool` | Implemented | Verified | `<module>`, `HealthReport.agent_view` | `req-tap-health-agent-tool-1`, `req-tap-health-agent-tool-2`, `req-tap-health-agent-tool-3`, `req-tap-health-agent-tool-4`, `req-tap-health-agent-tool-5`, `req-tap-health-agent-tool-6`, `req-tap-health-agent-tool-7`, `req-tap-health-agent-tool-8` |
 | `req-tap-health-bootcheck` | Implemented | Tested | — | `req-tap-health-bootcheck-1`, `req-tap-health-bootcheck-2`, `req-tap-health-bootcheck-3`, `req-tap-health-bootcheck-4` |
 | `req-tap-health-exposure` | Implemented | Tested | — | `req-tap-health-exposure-2`, `req-tap-health-exposure-3`, `req-tap-health-exposure-6` |
 | `req-tap-health-probe-registry` | Implemented | Tested | — | `req-tap-health-probe-registry-1`, `req-tap-health-probe-registry-5`, `req-tap-health-probe-registry-6`, `req-tap-health-probe-registry-8` |

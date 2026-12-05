@@ -20,7 +20,13 @@ Stdout carries exactly one JSON document: the tool output, the listing, or an er
 (``registry.encode``) with no trailing newline, so it is byte for byte what the byte bound measured.
 A failure exits non-zero (req-tap-ai-cli-3).
 
-TAP-IMPLEMENTS: req-tap-ai-cli@50d4e3e8ebce/695c93d3e2bc (surface) —
+**When the database is down** the actor cannot be resolved and no capability can be authorized,
+so nothing can run. Every subcommand then answers ``database_unavailable`` with the ``db`` health
+probe's own result as ``db`` (its status, its stable code such as ``db.query_failed``, and its
+detail), and exits 1, instead of a traceback (req-tap-ai-cli-4, owner ruling 2026-12-04, Q43d).
+This is inside the container only; it adds no network surface.
+
+TAP-IMPLEMENTS: req-tap-ai-cli@6cb68a4bb056/b4bddf54b528 (surface) —
     the CLI door: list, describe and call as an explicitly named actor, one JSON document on stdout.
 """
 
@@ -97,32 +103,59 @@ class Command(BaseCommand):
         started = time.monotonic()
         user = None
         try:
-            user = self._resolve_actor(options)
+            with registry.database_reachable("resolving the acting user"):
+                user = self._resolve_actor(options)
             caller = CallerContext(user=user)
             action = options["action"]
             if action == "list":
-                self._emit({"tools": [t.describe() for t in registry.list_tools(caller)]})
+                with registry.database_reachable("listing the tools the caller may call"):
+                    tools = registry.list_tools(caller)
+                self._emit({"tools": [t.describe() for t in tools]})
             elif action == "describe":
-                self._emit(self._describe(caller, options["tool"]))
+                with registry.database_reachable("authorizing the description"):
+                    described = self._describe(caller, options["tool"])
+                self._emit(described)
             else:
                 inputs = self._read_input(options)
                 self._emit(registry.call(options["tool"], inputs, caller=caller, adapter=ADAPTER))
         except ToolError as exc:
-            self._fail(exc.as_dict(), EXIT_REFUSED)
+            payload = exc.as_dict()
+            if exc.code is ErrorCode.DATABASE_UNAVAILABLE:
+                if user is None and options.get("action") == "call":
+                    # The actor lookup failed, so registry.call never ran: log this call here.
+                    self._log_refused(options, exc.code.value, started, user)
+                payload["error"]["db"] = self._db_probe()
+            self._fail(payload, EXIT_REFUSED)
         except _Usage as exc:
             if options.get("action") == "call":
                 # Refused before registry.call, which logs every call it sees: log this one here, so
                 # every call writes exactly one record (req-tap-ai-audit-1).
-                audit.log_refused_before_call(
-                    adapter=ADAPTER,
-                    tool=registry.logged_name(options["tool"]),
-                    error_code=exc.code,
-                    started=started,
-                    actor=getattr(user, "username", None),
-                    actor_id=getattr(user, "pk", None),
-                    input_bytes=self._input_size(options),
-                )
+                self._log_refused(options, exc.code, started, user)
             self._fail({"error": {"code": exc.code, "message": exc.message}}, EXIT_USAGE)
+
+    def _log_refused(self, options: dict[str, Any], code: str, started: float, user: Any) -> None:
+        """The one record for a call refused before ``registry.call`` saw it (req-tap-ai-audit-1)."""
+        audit.log_refused_before_call(
+            adapter=ADAPTER,
+            tool=registry.logged_name(options["tool"]),
+            app=registry.logged_app(options["tool"]),
+            error_code=code,
+            started=started,
+            actor=getattr(user, "username", None),
+            actor_id=getattr(user, "pk", None),
+            input_bytes=self._input_size(options),
+        )
+
+    @staticmethod
+    def _db_probe() -> dict[str, Any]:
+        """The ``db`` health probe's own result, for a ``database_unavailable`` refusal (owner ruling Q43d).
+
+        The probe never raises and its detail is an exception's type name, never its message
+        (``tap_health.results.exception_detail``), so nothing about the connection leaks.
+        """
+        from tap_health.probes import probe_db
+
+        return probe_db().as_dict()
 
     @staticmethod
     def _resolve_actor(options: dict[str, Any]) -> Any:

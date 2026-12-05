@@ -78,6 +78,7 @@ from tap_grid.service_types import (
     WriteOperation,
     WriteResult,
 )
+from tap_grid.services import _impl
 from tap_grid.services._impl import (
     _assert_debug_for_purge,
     _assert_test_or_debug,
@@ -363,7 +364,7 @@ def write_batch(
     if configured_engine != write_buffer.ENGINE_PER_ROW:
         missed = write_buffer.event_receiver()
         if missed is None:
-            buffer = write_buffer.WriteBuffer()
+            buffer = write_buffer.WriteBuffer(stamp_writer=_stamp_writer)
         else:
             engine_reason = f"receiver:{missed}"
 
@@ -430,13 +431,20 @@ def write_batch(
                 for index, op in enumerate(operations):
                     if buffer is not None:
                         buffer.start_operation(index)
-                    result = _execute_write_pipeline(
-                        op,
-                        batch_id=effective_batch_id,
-                        user=user,
-                        result_mode=result_mode,
-                        internal_only_bypass=_internal_only_bypass,
-                    )
+                    try:
+                        result = _execute_write_pipeline(
+                            op,
+                            batch_id=effective_batch_id,
+                            user=user,
+                            result_mode=result_mode,
+                            internal_only_bypass=_internal_only_bypass,
+                        )
+                    except write_buffer.FlushFailed as failed:
+                        # This operation made the buffer flush (a delete, a repeated target, a
+                        # type with behaviour of its own) and an earlier operation's write failed
+                        # there. The failure is that operation's, as it is without a buffer.
+                        _report_flush_failure(failed, operations, results, effective_batch_id)
+                        raise _BailOut() from None
                     results.append(result)
                     if not result.success:
                         # A write still in the buffer could be the one the unbuffered pipeline
@@ -448,6 +456,8 @@ def write_batch(
                 # every row the unbuffered pipeline would have written (rule 16).
                 if _flush_into_results(buffer, operations, results, effective_batch_id):
                     raise _BailOut()
+                if engine_reason:
+                    _impl._record_write_engine(effective_batch_id, "per_operation", engine_reason)
 
             # Pre-commit consistency phase (req-grid-service-batch-precommit-
             # consistency). Drain the deferred hotlink queue; any failure flips
@@ -508,6 +518,11 @@ def write_batch(
     )
 
 
+def _stamp_writer(entity_ids: list[Any], observed_by: Any, when: Any, start: Any, end: Any) -> None:
+    """The pipeline's stamp UPDATE, looked up at each call so the buffer and the pipeline share one."""
+    _impl._write_observe_stamp(entity_ids, observed_by, when, start, end)
+
+
 def _flush_into_results(
     buffer: write_buffer.WriteBuffer | None,
     operations: list[WriteOperation],
@@ -526,17 +541,31 @@ def _flush_into_results(
     try:
         buffer.flush()
     except write_buffer.FlushFailed as failed:
-        del results[failed.index :]
-        results.append(
-            WriteResult(
-                success=False,
-                batch_id=batch_id,
-                operation=operations[failed.index].verb,
-                errors=[ServiceError(code="evidence_not_recorded", message=str(failed))],
-            )
-        )
+        _report_flush_failure(failed, operations, results, batch_id)
         return True
     return False
+
+
+def _report_flush_failure(
+    failed: write_buffer.FlushFailed,
+    operations: list[WriteOperation],
+    results: list[WriteResult],
+    batch_id: str,
+) -> None:
+    """End `results` at the operation whose buffered write failed, carrying that failure.
+
+    With the code the unbuffered pipeline gives the same failure at that operation: a batch event
+    that cannot be recorded is `evidence_not_recorded`; a stamp or a history row that cannot be
+    written is the pipeline's general `internal_error`, with the cause's own message.
+    """
+    if failed.kind == "event":
+        error = ServiceError(code="evidence_not_recorded", message=str(failed))
+    else:
+        error = ServiceError(code="internal_error", message=str(failed.cause))
+    del results[failed.index :]
+    results.append(
+        WriteResult(success=False, batch_id=batch_id, operation=operations[failed.index].verb, errors=[error])
+    )
 
 
 @requires_capability(WRITE_CAPABILITY, operation="create_node")
