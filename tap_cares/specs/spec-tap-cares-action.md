@@ -208,7 +208,7 @@ Beside the mixin's fields it carries:
 | `name`, `description` | Display text, as on the other two jobs |
 | `effects_recorded` | Count of mutations the run announced through its context before making them (`req-tap-cares-action-context`) |
 
-Edges: one inbound `HAS_ACTION_JOB` from its `Action`, written by `run_action`; and, for a scheduled run, one inbound `TRIGGERED_ACTION` from the `ScheduleFire`.
+Edges: one inbound `HAS_ACTION_JOB` from its `Action`, written by `run_action`; for a scheduled run, one inbound `TRIGGERED_ACTION` from the `ScheduleFire`; and one outbound `PRODUCED_BATCH` to each batch the run imported through its context, written by the task at the close (`req-grid-edge-produced-batch`).
 
 **The edges are as protected as the ones they mirror, and no more.** `HAS_ACTION_JOB` and `TRIGGERED_ACTION` are written only by `run_action` and the scheduler, but, like `HAS_COLLECTION_JOB`, `TRIGGERED_JOB` and `TRIGGERED_EMISSION` today, nothing yet refuses another writer holding `grid.write` from creating one. The scheduler's overlap count and a run's trigger provenance read these edges, so a forged one could misstate either. Enforcing internal-only edges is one piece of work for all of them (`req-tap-cares-scheduler-backlog`, Issue# 1612 - tap), not a rule for the action's edges alone.
 

@@ -84,15 +84,19 @@ class ActionBase(ABC):
     def self_test(cls, config: ActionConfig) -> CollectorSelfTestResult:
         """Check, without doing the work, that this configuration can run.
 
-        Phase 1 of every run, and the whole of a ``self_test_only`` run. An action with nothing to
-        check declares ``SELF_TEST = NO_SELF_TEST`` instead, and registration refuses a class that
-        does neither.
+        Phase 3 of a run, after its claim, its configuration snapshot and its readiness check
+        (req-tap-cares-action-execution), and the last phase of a ``self_test_only`` run. An action
+        with nothing to check declares ``SELF_TEST = NO_SELF_TEST`` instead, and registration
+        refuses a class that does neither.
         """
         raise NotImplementedError(f"{cls.__name__} implements no self_test and must declare SELF_TEST = NO_SELF_TEST")
 
     def on_abort(self, run: Any) -> None:  # noqa: B027 - optional hook, default no-op
         """Optional clean-up after the run was ended from outside (req-tap-cares-run-abort-cleanup).
 
-        Called at most once per job, only when the run recorded an effect. It must be idempotent and
-        safe when the run's thread is still alive.
+        Called at most once per job, only when the run recorded an effect. It is called on a new
+        instance built from what the abandoned run pinned: ``self.config`` holds that revision's
+        settings and the envelope at the ``secret_ref`` the run recorded, not the configuration as
+        it stands now (req-tap-cares-action-deadline-6). It must be idempotent and safe when the
+        run's thread is still alive.
         """
