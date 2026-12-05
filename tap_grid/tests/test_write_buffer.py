@@ -346,6 +346,22 @@ def test_an_accounted_for_receiver_is_exempt_only_where_it_belongs() -> None:
         assert write_buffer.own_behaviour(PgHub) is not None
     finally:
         pre_save.disconnect(sender=PgHub, dispatch_uid="test.recorder_on_pre_save")
+    # A recorder that is not TAP's own counts wherever it is, a tracked type included.
+    from simple_history.models import HistoricalRecords
+
+    foreign = HistoricalRecords()
+    post_save.connect(foreign.post_save, sender=PgHub, weak=False, dispatch_uid="test.foreign_recorder")
+    try:
+        reason = write_buffer.own_behaviour(PgHub)
+        assert reason is not None and reason.startswith("receiver:")
+    finally:
+        post_save.disconnect(sender=PgHub, dispatch_uid="test.foreign_recorder")
+    # And TAP's own, on a model that is not a grid type.
+    post_save.connect(stock, sender=Entity, dispatch_uid="test.recorder_on_spine")
+    try:
+        assert write_buffer.own_behaviour(PgHub) is not None
+    finally:
+        post_save.disconnect(sender=Entity, dispatch_uid="test.recorder_on_spine")
     for receiver, sender in ((invalidate_entity, PgHub), (fill_history_row, PgHub), (invalidate_entity, BatchEvent)):
         post_save.connect(receiver, sender=sender, dispatch_uid="test.misplaced")
         try:

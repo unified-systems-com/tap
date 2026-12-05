@@ -97,11 +97,18 @@ def _is_accounted_for(receiver: Any, signal: Any, sender: Any) -> bool:
 
     recorder = getattr(receiver, "__self__", None)
     if isinstance(recorder, HistoricalRecords):
-        # The recorder's own `post_save` handler, on a model that has a history model. Any other
-        # method of it, or the same one on a model it does not track, counts.
+        # TAP's one recorder (`BASE_HISTORY`, declared on the abstract `BaseModel` and inherited
+        # by every type), as its own `post_save` handler, on a `BaseModel` type that has a history
+        # model. Any other recorder, any other method of this one, or this one on a model that is
+        # not such a type, counts.
+        from tap_grid.models import BASE_HISTORY, BaseModel
+
         return (
-            signal is post_save
+            recorder is BASE_HISTORY
+            and signal is post_save
             and getattr(receiver, "__func__", None) is HistoricalRecords.post_save
+            and isinstance(sender, type)
+            and issubclass(sender, BaseModel)
             and getattr(getattr(sender, "history", None), "model", None) is not None
         )
     if receiver is invalidate_entity:
