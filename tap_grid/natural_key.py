@@ -147,7 +147,9 @@ class AmbiguousIdentity(LookupError):
     def __init__(self, entity_type: str, properties: dict[str, object], candidates: list[object]) -> None:
         self.entity_type = entity_type
         self.properties = dict(properties)
-        self.candidates = list(candidates)
+        # Sorted, so the message and every flaw built from it name the rows in one order however
+        # the search that found them returned them (a set, or a query with no ORDER BY).
+        self.candidates = sorted(candidates, key=str)
         shown = ", ".join(str(c) for c in self.candidates[:10])
         more = "" if len(self.candidates) <= 10 else f" (+{len(self.candidates) - 10} more)"
         super().__init__(
@@ -647,7 +649,9 @@ def recipe_fingerprint(model: Any) -> str:
     recipe = json.dumps(
         {
             "entity_type": model.ENTITY_TYPE,
-            "declared": list(declared) if isinstance(declared, tuple) else ("KEYLESS" if declared is KEYLESS else "None"),
+            "declared": list(declared)
+            if isinstance(declared, tuple)
+            else ("KEYLESS" if declared is KEYLESS else "None"),
             "fields": fields,
             "composition": [COMPOSITION_VERSION, KEY_SEPARATOR, KEY_ESCAPE],
         },
