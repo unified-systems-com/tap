@@ -356,7 +356,7 @@ def _refused_at_admission(
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, str(wanted - 1))
     Workers.ran.clear()
     job = run_collection(collector)
-    assert (job.status, job.refusal_reason) == ("failed", "overlap_refused"), report
+    assert (job.status, job.refusal_reason) == ("failed", "import_workers_refused"), report
     assert serving.IMPORT_WORKERS_TOTAL_ENV in report_summary(job), f"{report}\n  the record does not say why"
     assert job.task_result_id == "", f"{report}\n  a task was queued for a refused run"
     assert Workers.ran == [], f"{report}\n  the refused run's code ran"

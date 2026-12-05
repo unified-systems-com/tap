@@ -214,3 +214,18 @@ call = { workers = 2, on_rejection = "abort", iterable = "synchronised_generator
   { batch = "d3", fate = "never_taken" },
 ] }
 outcome = { outcomes = ["rejected", "crashed"], raises = "GriftRejectedError", stopped_early = true, stop_reason = "rejection", generator_advanced = 2 }
+
+[[scenarios]]
+id = "B-16"
+name = "two documents of one call both create the same new object"
+likelihood = "rare"
+why = "It needs the component to break its declaration as in B-10, and the shared object to be new in that very call: after its first run the object exists, and B-10 is what happens."
+must_hold = "Both documents commit, serialised on the object as they are when it exists; neither is rejected on the other's insert."
+covers = ["req-tap-cares-collector-parallel"]
+pending = "req-tap-cares-collector-parallel"
+needs = ["insert_only_create"]
+call = { workers = 2, on_rejection = "return", documents = [
+  { batch = "d1", fate = "commits", writes = ["shared_new", "a"] },
+  { batch = "d2", fate = "commits", writes = ["shared_new", "b"] },
+] }
+outcome = { outcomes = ["committed", "committed"], stopped_early = false, also = ["today one of the two is rejected with a duplicate key, because there is no row to wait on; the insert-only create (Issue# 1071 - tap) removes that"] }

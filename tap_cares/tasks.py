@@ -704,6 +704,48 @@ def _fail_misconfigured(run: RunHandle, collector_registry: str, exc: Exception)
     raise _MISCONFIGURED(summary) from None  # the summary is scrubbed; the original stays out of the chain
 
 
+def _readmit_import_workers(run: RunHandle, job: CollectionJob, snapshot: Any) -> None:
+    """Refuse a run whose import workers no longer fit the instance's total as it starts (rule 20).
+
+    Nothing is downgraded: a run that declared workers and cannot have them is closed, failed, with
+    the refusal reason, and no component code runs. A self-test starts no worker and is not judged.
+    """
+    from django.db import transaction
+
+    from tap_cares.run_record import readmit_import_workers
+
+    if job.run_mode == CollectionJobRunMode.SELF_TEST_ONLY:
+        return
+    with transaction.atomic():
+        refusal = readmit_import_workers(job.entity_id, snapshot.import_workers)
+    if refusal is None:
+        return
+    summary = refusal.summary()[:_SUMMARY_CAP]
+    blocked_by = str(refusal.blocking_job_id) if refusal.blocking_job_id else None
+    _core_close(
+        run,
+        RunStatus.FAILED.value,
+        reason=refusal.reason,
+        report=core_report(
+            summary=summary,
+            diagnostics=[
+                (
+                    "warn",
+                    "67bb",
+                    "RUN_REFUSED_IMPORT_WORKERS",
+                    "The run was refused as it started: the import workers its pinned configuration "
+                    "declares do not fit this instance's total. Nothing was run on fewer.",
+                    {"blocked_by_job_id": blocked_by, "rule": refusal.rule},
+                )
+            ],
+        ),
+        failure=summary,
+        extra={"refusal_reason": refusal.reason, "blocked_by_job_id": blocked_by},
+    )
+    # Already recorded on the job, like a configuration refused at start: the start passes it on.
+    raise _MISCONFIGURED(summary) from None
+
+
 @dataclass(frozen=True, slots=True)
 class _Started:
     """What the task's start resolved and claimed, for the run's body."""
@@ -764,6 +806,10 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
                 # Core checks the configuration before any component code: a refusal ends the run
                 # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
                 _fail_misconfigured(run, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
+            # The instance's import workers must have room for the run at the revision it has
+            # just pinned: the start is the authoritative moment, not the kickoff
+            # (req-tap-cares-collector-parallel rule 20).
+            _readmit_import_workers(run, job, snapshot)
             identity = code_identity(cls, collector.collector_registry)
     except _MISCONFIGURED:
         raise  # TAP-SECRET-FLOW: core's own refusal, its text already scrubbed and raised from None

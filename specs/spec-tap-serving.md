@@ -566,7 +566,9 @@ The last term is `TAP_IMPORT_WORKERS_TOTAL`, a required setting with no default
 one connection, and admission keeps the workers of all live runs at or under that number. So it is
 added once: it is a count admission enforces from the grid, across a restart as at any other time,
 and is not doubled for the overlap. An instance that does not set it admits no such worker, and
-the term is nothing.
+the term is nothing. `0` is a valid value and means the same on purpose: no parallel import on
+this instance. Anything that is not a non-negative integer is an error at the point it is read,
+never a fallback.
 
 There are two aliases today: `default` and `search_readonly` (`tap/settings.py:376`), the
 least-privilege role the Gryphon read path authenticates as.

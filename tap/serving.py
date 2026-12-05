@@ -573,7 +573,8 @@ def import_workers_total() -> int | None:
     """The instance's total of in-run import workers, or None when it sets none.
 
     None is not a number to compute with: it means the instance made no statement, and admission
-    refuses a run that asks for more than one worker.
+    refuses a run that asks for more than one worker. 0 is a statement: no parallel import on
+    this instance (maintainer ruling, make-it-fast Q181c).
 
     Raises:
         ValueError: if `TAP_IMPORT_WORKERS_TOTAL` is set and is not a non-negative integer.

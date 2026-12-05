@@ -699,7 +699,7 @@ def run_collection(
     # the real queue, where the worker runs on its own connection after this commits.
     from tap_auth.actors import acting_as
     from tap_cares.run_lifecycle import mop_up
-    from tap_cares.run_record import IMPORT_WORKERS_RULE, OVERLAP_REFUSED, check_admission
+    from tap_cares.run_record import IMPORT_WORKERS_RULE, check_admission
     from tap_cares.runs import SELF, open_run
 
     # A stale run of a dead task must not hold the slot this run wants (req-tap-cares-run-mopup-2):
@@ -752,11 +752,11 @@ def run_collection(
                         "status": RunStatus.FAILED.value,
                         "finished_at": now.isoformat(),
                         "closed_by": ClosedBy.RUN.value,
-                        "failure_kind": OVERLAP_REFUSED,
+                        "failure_kind": refusal.reason,
                         "failure": refusal.summary(),
                         # A core-only ending: no component code ran (req-tap-cares-run-report).
                         "conclusion": "failed",
-                        "conclusion_reason": OVERLAP_REFUSED,
+                        "conclusion_reason": refusal.reason,
                         "report": core_report(
                             summary=refusal.summary(),
                             diagnostics=[
@@ -774,7 +774,7 @@ def run_collection(
                                 )
                             ],
                         ),
-                        "refusal_reason": OVERLAP_REFUSED,
+                        "refusal_reason": refusal.reason,
                         "blocked_by_job_id": blocked_by,
                     }
                 )

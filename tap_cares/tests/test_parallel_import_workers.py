@@ -45,6 +45,12 @@ def contexts() -> Iterator[Any]:
         ctx.close_import_pool()
 
 
+def _pool(ctx: CollectionContext) -> Any:
+    """The context's live worker pool, for a test that looks inside it."""
+    assert ctx._import_pool is not None
+    return ctx._import_pool
+
+
 @pytest.mark.spec("req-tap-cares-collector-parallel-1")
 def test_two_workers_commit_every_document_in_input_order(room: None, contexts: Any) -> None:
     documents = [_doc(_panel(f"w-{i}")) for i in range(5)]
@@ -78,8 +84,10 @@ def _written(document: dict[str, Any]) -> dict[str, Any]:
     """What the grid records about who wrote a document's batch, and its stamp."""
     from tap_grid.models import Batch
 
-    [row] = cast("Any", Batch).all_objects.filter(entity_id=_batch_id(document)).values(
-        "actor_id", "write_identity", "metadata", "source", "status"
+    [row] = (
+        cast("Any", Batch)
+        .all_objects.filter(entity_id=_batch_id(document))
+        .values("actor_id", "write_identity", "metadata", "source", "status")
     )
     return dict(row)
 
@@ -128,14 +136,14 @@ def test_the_pool_lives_for_the_run_and_ends_with_it(room: None, contexts: Any) 
 def test_workers_are_never_forked(room: None, contexts: Any) -> None:
     ctx = contexts(2)
     ctx.submit_grift_batches([_doc(_panel("start-method"))], on_rejection="abort")
-    assert ctx._import_pool._mp_context.get_start_method() in ("forkserver", "spawn")
+    assert _pool(ctx)._mp_context.get_start_method() in ("forkserver", "spawn")
 
 
 def test_a_worker_checks_for_a_lost_client(room: None, contexts: Any) -> None:
     """Each worker sets client_connection_check_interval to 5 s on its connection (rule 9, Q145c)."""
     ctx = contexts(2)
     ctx.submit_grift_batches([_doc(_panel("warm"))], on_rejection="abort")
-    assert ctx._import_pool.submit(_interval).result() == "5s"
+    assert _pool(ctx).submit(_interval).result() == "5s"
 
 
 def _interval() -> str:
@@ -169,3 +177,56 @@ def test_a_malformed_document_ends_the_call_after_the_ones_in_flight(room: None,
     assert [o.disposition for o in outcomes] == ["committed"]
     assert outcomes.stop_reason == "malformed_document"
     assert _in_grid(good)
+
+
+def test_ending_the_pool_leaves_no_worker_process(room: None, contexts: Any) -> None:
+    ctx = contexts(2)
+    ctx.submit_grift_batches([_doc(_panel(f"reaped-{i}")) for i in range(2)], on_rejection="abort")
+    workers = list(_pool(ctx)._processes.values())
+    assert workers and all(process.is_alive() for process in workers)
+    ctx.close_import_pool()
+    assert not any(process.is_alive() for process in workers), "a worker process outlived its run's pool"
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-6")
+def test_the_pool_starts_from_a_thread_of_a_threaded_process(room: None) -> None:
+    """A queue worker runs a run on one of several threads: the pool must start from there (rule 7).
+
+    The run's thread is not the main thread, and other threads are alive when the workers are
+    started. A fork here is what could deadlock; forkserver or spawn does not copy the threads.
+    """
+    import contextvars
+    import threading
+
+    from django.db import connections
+
+    documents = [_doc(_panel(f"from-a-thread-{i}")) for i in range(3)]
+    idle = threading.Event()
+    bystanders = [threading.Thread(target=idle.wait, daemon=True) for _ in range(3)]
+    for thread in bystanders:
+        thread.start()
+    seen: dict[str, Any] = {}
+
+    def run() -> None:
+        ctx = CollectionContext(fake_config(), collector_class=_Parallel, registry_key="", import_workers=2)
+        try:
+            seen["outcomes"] = ctx.submit_grift_batches(documents, on_rejection="abort")
+            seen["method"] = _pool(ctx)._mp_context.get_start_method()
+            seen["workers"] = list(_pool(ctx)._processes.values())
+        except BaseException as raised:  # noqa: BLE001 - handed to the test's thread to fail on
+            seen["raised"] = raised
+        finally:
+            ctx.close_import_pool()
+            connections.close_all()
+
+    # A new thread does not inherit the context that binds the run's actor, so hand it a copy,
+    # as the queue worker's task body binds its own.
+    runner = threading.Thread(target=contextvars.copy_context().run, args=(run,))
+    runner.start()
+    runner.join()
+    idle.set()
+    assert "raised" not in seen, seen.get("raised")
+    assert threading.active_count() >= 1 and seen["method"] in ("forkserver", "spawn")
+    assert [o.disposition for o in seen["outcomes"]] == ["committed"] * 3
+    assert all(_in_grid(d) for d in documents)
+    assert not any(process.is_alive() for process in seen["workers"])
