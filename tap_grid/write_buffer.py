@@ -2,8 +2,8 @@
 
 `write_batch` runs one operation at a time. Some of the rows an operation writes are read back
 by no later operation of the same batch, so they need not be written at their own operation.
-The buffer holds them and writes them with one bulk call at each flush point. Today it holds the
-batch events and the observe stamps; the history rows join it in their own change.
+The buffer holds them and writes them with one bulk call at each flush point. It holds the batch
+events, the observe stamps and the history rows.
 
 What makes this safe is rule 16: the buffer is flushed before anything can read it, and an
 operation whose type has behaviour of its own (a hook override, a save receiver) is never
@@ -20,7 +20,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models.signals import post_save, pre_save
 
 logger = logging.getLogger(__name__)
@@ -209,8 +209,9 @@ class WriteBuffer:
         # The service pipeline's own stamp UPDATE, handed in: one definition for the stamp an
         # operation issues at once and the one this buffer issues for many rows.
         self._stamp_writer = stamp_writer
-        # (operation index, verb, kind, payload), kind "event" or "stamp". An operation's event
-        # comes before its stamp, as the pipeline writes them.
+        # (operation index, verb, kind, payload), kind "history", "event" or "stamp", in the
+        # order the pipeline issues them: an operation's history row with its save, then its
+        # event, then its stamp.
         self._pending: list[tuple[int, str, str, Any]] = []
         # One write time per group of stamps that one UPDATE will write: (batch, window) -> time.
         self._stamp_times: dict[tuple[Any, Any, Any], Any] = {}
@@ -271,6 +272,11 @@ class WriteBuffer:
     def add_event(self, verb: str, event: Any) -> None:
         self._pending.append((self._index, verb, "event", event))
         self._targets.add(event.entity_id)
+
+    def add_history(self, row: Any) -> None:
+        """Hold a history row the recorder built and filled at its operation; inserted at the next flush."""
+        self._pending.append((self._index, self._verb, "history", row))
+        self._targets.add(getattr(row, "entity_id", None))
 
     def add_stamp(self, entity_id: Any, observed_by: Any, start: Any, end: Any) -> Any:
         """Hold the observe stamp of a re-observed-unchanged object; returns the time it will carry.
@@ -353,11 +359,23 @@ def _write_in_bulk(pending: list[tuple[int, str, str, Any]], stamp_writer: Stamp
     for (observed_by, when, start, end), entity_ids in groups.items():
         for first in range(0, len(entity_ids), ids_per_statement):
             stamp_writer(entity_ids[first : first + ids_per_statement], observed_by, when, start, end)
+    # History rows last, one insert per history model (and per chunk), in operation order within
+    # each. The rows were built and filled at their own operations; nothing is derived here.
+    by_model: dict[Any, list[Any]] = {}  # history model class -> its rows
+    for _index, _verb, kind, payload in pending:
+        if kind == "history":
+            by_model.setdefault(type(payload), []).append(payload)
+    for model, rows in by_model.items():
+        per_statement = max(1, MAX_BIND_PARAMETERS // len(model._meta.concrete_fields))
+        model._default_manager.bulk_create(rows, batch_size=per_statement)
 
 
 def _write_one(kind: str, payload: Any, stamp_writer: StampWriter) -> None:
     if kind == "event":
         payload.save(force_insert=True)
+    elif kind == "history":
+        # Past the buffer: the stock insert, as the recorder would have issued it.
+        models.Model.save(payload, force_insert=True)
     else:
         entity_id, observed_by, when, start, end = payload
         stamp_writer([entity_id], observed_by, when, start, end)

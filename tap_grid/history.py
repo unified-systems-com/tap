@@ -152,6 +152,24 @@ class HistoricalBatchRecord(models.Model):
     class Meta:
         abstract = True
 
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Insert the history row, or hand it to the write buffer when one is taking this operation's rows.
+
+        simple-history's recorder builds the row at the operation that saved the object, sends
+        ``pre_create_historical_record`` (so ``fill_history_row`` has set its copies, event time and
+        batch) and then calls this. Inside a buffered ``write_batch`` operation the insert waits:
+        the buffer writes the batch's history rows together, each still holding the values, the
+        history date and the copies its own operation gave it
+        (``req-grid-service-batch-setbased`` rule 15). Everywhere else this is the stock save.
+        """
+        from tap_grid import write_buffer
+
+        buffer = write_buffer.active()
+        if buffer is not None and buffer.accepting and self._state.adding:
+            buffer.add_history(self)
+            return
+        super().save(*args, **kwargs)
+
 
 class TapHistoricalRecords(HistoricalRecords):
     """``HistoricalRecords`` that honours a per-model ``TRACK_HISTORY`` declaration.
