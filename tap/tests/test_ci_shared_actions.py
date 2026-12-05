@@ -876,6 +876,11 @@ def test_every_image_scan_reads_the_digest_the_action_verified() -> None:
 _REFS_V064 = f"{'a' * 40}\\trefs/tags/v0.6.4\\n{_PEELED}\\trefs/tags/v0.6.4^{{}}\\n"
 # The registry as a listed tag must find it: both images answer "not found".
 _DOCKER_ABSENT = '#!/bin/sh\necho "ERROR: $5: not found" >&2\nexit 1\n'
+# Every listed reference absent, except those named in $STUB_PRESENT, which exist.
+_DOCKER_SOME = (
+    '#!/bin/sh\nfor p in $STUB_PRESENT; do [ "$5" = "$p" ] && { echo "{}"; exit 0; }; done\n'
+    'echo "ERROR: $5: not found" >&2\nexit 1\n'
+)
 
 
 def _skip_env(tmp_path: Path, frm: str, action_dir: Path) -> dict[str, str]:
@@ -935,6 +940,12 @@ def test_latest_release_steps_over_listed_releases_to_the_newest_older_by_versio
     [
         ("#!/bin/sh\necho '{}'\n", "v0.6.5 is listed as never published, but tap-web:0.6.5 exists"),
         ("#!/bin/sh\necho 'ERROR: 403 Forbidden' >&2\nexit 1\n", "could not confirm tap-web:0.6.5 is unpublished"),
+        # An unrelated "not found" line ahead of the real error is not the registry's answer.
+        (
+            "#!/bin/sh\nprintf 'ERROR: helper: not found\\nERROR: 403 Forbidden\\n' >&2\nexit 1\n",
+            "could not confirm tap-web:0.6.5 is unpublished",
+        ),
+        ("#!/bin/sh\necho 'ERROR: helper: not found' >&2\nexit 1\n", "could not confirm tap-web:0.6.5 is unpublished"),
     ],
 )
 def test_a_listed_release_is_stepped_over_only_while_the_registry_confirms_it_absent(
@@ -1102,3 +1113,33 @@ def test_a_release_image_with_no_attestations_fails_and_pulls_nothing(tmp_path: 
     done, calls = _release_pull(tmp_path, [0], "0")
     assert done.returncode == 1 and "carries no attestations" in done.stdout
     assert not any(c.startswith(("gh attestation", "docker pull")) for c in calls)
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_a_listed_release_whose_nginx_image_exists_is_not_stepped_over(tmp_path: Path) -> None:
+    action_dir = _listing(tmp_path, "v0.6.6 x/y#1\n")
+    stubs = {"gh": _LATEST_GH, "git": _LS_REMOTE_GIT, "docker": _DOCKER_SOME}
+    env = {**_skip_env(tmp_path, "latest-release", action_dir), "IMAGES": "tap-nginx"}
+    env["STUB_PRESENT"] = "ghcr.io/unified-systems-com/tap-nginx:0.6.6"
+    done = _run(_body("ci-release-images"), tmp_path, stubs, env)
+    assert done.returncode == 1 and "v0.6.6 is listed as never published, but tap-nginx:0.6.6 exists" in done.stdout
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_a_listed_tag_outside_the_lookups_history_is_neither_probed_nor_named(tmp_path: Path) -> None:
+    """v0.6.5 is listed but not in HEAD^'s history, and the registry says it exists."""
+    repo = _tagged_history(tmp_path, ["v0.6.4", "v0.6.6"])
+    action_dir = _listing(tmp_path, "v0.6.5 x/y#1\nv0.6.6 x/y#1\n")
+    stubs = {"git": _real_git_but_ls_remote(), "docker": _DOCKER_SOME}
+    env = {**_skip_env(tmp_path, "previous-release", action_dir)}
+    env["STUB_PRESENT"] = "ghcr.io/unified-systems-com/tap-web:0.6.5"
+    done = _run(_body("ci-release-images"), repo, stubs, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
+    assert "stepped over v0.6.6" in done.stdout and "v0.6.5" not in done.stdout
+
+
+def test_a_miss_at_a_count_that_fell_stops_rather_than_retrying(tmp_path: Path) -> None:
+    done, calls = _release_pull(tmp_path, [40, 39, 40], "41")
+    assert done.returncode == 1 and "does not verify as publish-images on main" in done.stdout
+    assert len([c for c in calls if c.startswith("gh attestation verify")]) == 2

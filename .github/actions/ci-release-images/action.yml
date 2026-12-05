@@ -131,23 +131,27 @@ runs:
         older_than() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
         # A listed tag is stepped over only while the registry confirms it has no images: if either
         # image appears, the entry is wrong and the lookup fails, so a stale entry cannot hide one.
-        # "Not found" is the only answer read as absent; any other error means it could not look.
+        # Every image publish-images promotes is checked, so a scan of any one of them (tap-nginx
+        # included) cannot step past a release that has it. The only answer read as absent is the
+        # registry's exact "not found" for that very reference; anything else means it could not look.
         confirm_unpublished() {
-          local s="$1" img out
-          for img in tap-web tap-db; do
-            if out="$(docker buildx imagetools inspect --raw "ghcr.io/unified-systems-com/${img}:${s#v}" 2>&1)"; then
+          local s="$1" img ref out
+          for img in tap-web tap-db tap-nginx; do
+            ref="ghcr.io/unified-systems-com/${img}:${s#v}"
+            if out="$(docker buildx imagetools inspect --raw "$ref" 2>&1)"; then
               echo "::error::ci-release-images: ${s} is listed as never published, but ${img}:${s#v} exists; remove it from never-published"
               exit 1
             fi
-            printf '%s\n' "$out" | grep -q ': not found$' \
+            [ "$out" = "ERROR: ${ref}: not found" ] \
               || { echo "::error::ci-release-images: could not confirm ${img}:${s#v} is unpublished: ${out}"; exit 1; }
           done
         }
-        # For each listed tag stepped over (newer than the chosen tag, not newer than $2): confirm
-        # it is unpublished, then name it.
+        # For each listed tag stepped over: one the lookup actually met (in $3, the candidates, one
+        # per line), newer than the chosen tag and not newer than $2. Confirm it unpublished, name it.
         notice_skips() {
-          local chosen="$1" ceiling="$2" s
+          local chosen="$1" ceiling="$2" pool="$3" s
           for s in "${skipped[@]}"; do
+            grep -qxF -- "$s" <<< "$pool" || continue
             if older_than "$chosen" "$s" && ! older_than "$ceiling" "$s"; then
               confirm_unpublished "$s"
               echo "::notice::ci-release-images: stepped over ${s}, listed as never published; using ${chosen}"
@@ -185,7 +189,7 @@ runs:
                 || { echo "::error::ci-release-images: the releases could not be listed"; exit 1; }
               tag="$(newest_unlisted_below "$listed" <<< "$releases")"
               [ -n "$tag" ] || { echo "::error::ci-release-images: no unlisted release is older than ${listed}"; exit 1; }
-              notice_skips "$tag" "$listed"
+              notice_skips "$tag" "$listed" "$releases"
             fi
             ;;
           previous-release)
@@ -206,7 +210,7 @@ runs:
                 || { echo "::error::ci-release-images: the tags behind HEAD could not be listed"; exit 1; }
               tag="$(newest_unlisted_below "$listed" <<< "$merged")"
               [ -n "$tag" ] || { echo "::error::ci-release-images: no unlisted release behind HEAD is older than ${listed}"; exit 1; }
-              notice_skips "$tag" "$listed"
+              notice_skips "$tag" "$listed" "$merged"
             fi
             ;;
           main-tip)
@@ -288,8 +292,8 @@ runs:
           # later main publish, so an older release's own attestation sinks below the newest 30
           # (tap-db:0.6.4 carried 39 on 2026-12-05). The count comes from the API, so no cap.
           # A publish can attest the digest between the count and the verify, pushing the release's
-          # own attestation past the count. So a miss is retried with a fresh count while the count
-          # keeps growing, and fails once a verify misses at a count that did not move.
+          # own attestation past the count. So a miss is retried with a fresh count only while the
+          # count strictly grows; a miss at a count that held or fell fails.
           tried=""
           while true; do
             count="$(gh api --paginate "repos/unified-systems-com/tap/attestations/$index?per_page=100" \
@@ -309,7 +313,7 @@ runs:
                 --deny-self-hosted-runners > "$RUNNER_TEMP/$name-release-attestation.log" 2>&1; then
               break
             fi
-            if [ "$count" = "$tried" ]; then
+            if [ -n "$tried" ] && [ "$count" -le "$tried" ]; then
               tail -n 5 "$RUNNER_TEMP/$name-release-attestation.log"
               echo "::error::the provenance of $image@$index ($ref) does not verify as publish-images on main at $COMMIT"
               exit 1
