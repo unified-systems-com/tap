@@ -290,16 +290,21 @@ fi
 # alphabet as secrets.token_urlsafe(64). It calls no other repository script: this
 # is the one script the tap-web image ships (`.dockerignore`,
 # req-cicd-image-context-reason-2), so it may not depend on anything excluded.
-# openssl is in the image, on the Codespace devbox and on dev hosts; a Python
-# interpreter is the fallback where it is not.
+# openssl is in the image, on the Codespace devbox and on dev hosts. Where it is
+# not: the image's venv interpreter, then a checkout's scripts/py (host tools never
+# call a bare python3; test_host_syntax_floor). With none of them it fails loudly
+# rather than writing an empty key.
 _mint_key() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -base64 64 | tr -d '\n=' | tr '+/' '-_'
     echo
   elif [[ -x /app/.venv/bin/python ]]; then
     /app/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(64))'
+  elif [[ -x scripts/py ]]; then
+    scripts/py -c 'import secrets; print(secrets.token_urlsafe(64))'
   else
-    python3 -c 'import secrets; print(secrets.token_urlsafe(64))'
+    echo "codespace-env: no openssl, /app/.venv/bin/python or scripts/py to mint the signing key" >&2
+    return 1
   fi
 }
 secret_line=""
