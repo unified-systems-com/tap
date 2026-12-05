@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
+import string
 import subprocess
 import threading
 import time
@@ -21,8 +23,8 @@ def _derive(
     # A copy of the script, so the signing key it generates lands in the throwaway tree, not the repository.
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True, exist_ok=True)
-    for name in ("codespace-env", "py"):
-        shutil.copy2(REPO / "scripts" / name, tree / "scripts" / name)
+    # codespace-env alone: it is the one script the image ships, so it may not lean on another.
+    shutil.copy2(REPO / "scripts" / "codespace-env", tree / "scripts" / "codespace-env")
     base = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
@@ -198,6 +200,21 @@ def test_without_the_flag_the_workspace_key_is_kept(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     key = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
     assert f"SECRET_KEY={key}" in (tmp_path / "out.env").read_text().splitlines()
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+def test_the_key_is_minted_alone_at_token_urlsafe_64_strength(tmp_path: Path) -> None:
+    """The tree holds codespace-env and nothing else of scripts/, as the image does (req-cicd-image-context-reason-2)."""
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-three"))
+    proc = _derive(tmp_path, str(ident))
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(p.name for p in (tmp_path / "tree" / "scripts").iterdir()) == ["codespace-env"]
+    key_file = tmp_path / "tree" / ".codespace-secret-key"
+    key = key_file.read_text().strip()
+    # 64 random bytes in unpadded URL-safe base64 is 86 characters: token_urlsafe(64)'s shape.
+    assert len(key) >= 86 and set(key) <= set(string.ascii_letters + string.digits + "-_"), key
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
 
 
 def _line(tmp_path: Path, key: str) -> str | None:

@@ -285,11 +285,28 @@ fi
 # Codespace's own durable storage, because a key regenerated on every container
 # start invalidates every session cookie — the visitor would be logged out by a
 # restart with no explanation. 0600, and gitignored.
+#
+# The key is 64 random bytes (512 bits) in URL-safe base64, the same strength and
+# alphabet as secrets.token_urlsafe(64). It calls no other repository script: this
+# is the one script the tap-web image ships (`.dockerignore`,
+# req-cicd-image-context-reason-2), so it may not depend on anything excluded.
+# openssl is in the image, on the Codespace devbox and on dev hosts; a Python
+# interpreter is the fallback where it is not.
+_mint_key() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -base64 64 | tr -d '\n=' | tr '+/' '-_'
+    echo
+  elif [[ -x /app/.venv/bin/python ]]; then
+    /app/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(64))'
+  else
+    python3 -c 'import secrets; print(secrets.token_urlsafe(64))'
+  fi
+}
 secret_line=""
 if [[ "$secret" == true ]]; then
   key_file=".codespace-secret-key"
   if [[ ! -s "$key_file" ]]; then
-    ( umask 077; scripts/py -c 'import secrets; print(secrets.token_urlsafe(64))' > "$key_file" )
+    ( umask 077; _mint_key > "$key_file" )
   fi
   secret_line="SECRET_KEY=$(cat "$key_file")"
 fi
