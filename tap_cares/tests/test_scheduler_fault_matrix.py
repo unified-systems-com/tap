@@ -631,6 +631,31 @@ class TestSingleFaults:
         assert kit.TOKEN not in job.failure and kit.TOKEN not in str(job.report)
         inv.check()
 
+    def test_interrupt_masked_by_the_runs_redact_values_after_its_block_exits(self, world, queue, inv):
+        """The boundary reads the run's redact values after the run's own block has exited and sealed
+        the report. With the process masker emptied, the envelope's token is known only to those
+        values, and it is still masked in the queue's failure row and the worker's error."""
+        from steady_queue.models import FailedExecution
+
+        import tap.secret_masker as masker
+
+        config = _armed(world, [{"secret_in_interrupt": "KeyboardInterrupt"}])
+        schedule(config)
+        tick(0)
+        masker._reset_for_testing()  # the harness restores the masker's registrations after the test
+        worker = Worker("w1")
+        worker.run_next(queue)
+        assert masker.mask(kit.TOKEN) == kit.TOKEN  # the masker never learnt it during the run
+        (error,) = worker.errors
+        assert type(error) is KeyboardInterrupt
+        assert "stopped while holding" in str(error) and kit.TOKEN not in str(error)
+        (failed,) = FailedExecution.objects.all()
+        assert kit.TOKEN not in failed.error
+        job = emissions_of(config)[0]
+        assert (job.status, job.failure_kind) == ("failed", "cancelled")
+        assert kit.TOKEN not in job.failure and kit.TOKEN not in str(job.report)
+        inv.check()
+
     # -- K: concurrency ----------------------------------------------------
 
     def test_manual_run_while_a_scheduled_run_is_queued_is_refused(self, world, queue, inv):

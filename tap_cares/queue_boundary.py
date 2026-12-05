@@ -7,18 +7,21 @@ that is not an `Exception` (a `KeyboardInterrupt`, a `SystemExit`, a `CancelledE
 the run row with masked text and then propagates as itself, so its message, its notes and its chain
 would reach the queue as they were.
 
-`at_queue_boundary` runs a task body and, when anything escapes it whose text the masker or the
-run's redact values change, raises in its place an exception of the same class carrying the
-scrubbed text instead, outside the handler and from None so the original is chained in nowhere.
-The class is kept exactly where it can be built from the scrubbed arguments, and otherwise the
-nearest base class that can be, so a worker still sees an interrupt as an interrupt and a shutdown
-as a shutdown. An exception with nothing to mask is re-raised untouched. Nothing is swallowed.
+`at_queue_boundary` runs a task body and, when anything escapes it, looks at everything reachable
+from it: its message, arguments and notes, its cause and its context (suppressed or not), and a
+group's children. When the masker or the run's redact values change none of it, the exception is
+re-raised untouched. Otherwise an exception of the same class carrying the scrubbed text is raised
+in its place, outside the handler and from None so the original is reachable from nowhere. The
+class is kept exactly where it can be built from the scrubbed arguments, and otherwise the nearest
+base class that can be, so a worker still sees an interrupt as an interrupt and a shutdown as a
+shutdown. When the scrub cannot be done (a redact source that cannot be read, a constructor that
+raises, even with an interrupt) the text is withheld instead, under the nearest built-in class. An
+interrupt that arrives during the scrub wins. Nothing is swallowed.
 """
 
 from __future__ import annotations
 
-import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 
@@ -45,17 +48,64 @@ class QueueBoundary:
         return out
 
 
-def _rendered(exc: BaseException) -> str:
-    """Everything a worker or a log would print for `exc`: its message, notes and chain."""
-    return "".join(traceback.format_exception(exc))
+WITHHELD = "failure text withheld: it could not be scrubbed"
+
+
+def _graph(exc: BaseException) -> Iterator[BaseException]:
+    """Every exception reachable from `exc`: its cause and context, whether or not the context is
+    suppressed (`raise ... from None` hides it from a traceback, not from the object), and a group's
+    children, each once."""
+    seen: set[int] = set()
+    stack = [exc]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        for linked in (node.__cause__, node.__context__):
+            if linked is not None:
+                stack.append(linked)
+        if isinstance(node, BaseExceptionGroup):
+            stack.extend(node.exceptions)
+
+
+def _text(node: BaseException) -> str:
+    """What can be printed for `node` alone: its class, message, arguments and notes."""
+    notes = getattr(node, "__notes__", None) or []
+    return "\n".join([f"{type(node).__name__}: {node}", repr(node.args), *(str(n) for n in notes)])
+
+
+def _graph_clean(exc: BaseException, values: list[Any]) -> bool:
+    from tap.secret_masker import scrub_text
+
+    for node in _graph(exc):
+        text = _text(node)
+        if scrub_text(text, values) != text:
+            return False
+    return True
 
 
 def _build(cls: type[BaseException], args: tuple[Any, ...]) -> BaseException | None:
     try:
         built = cls(*args)
-    except Exception:  # noqa: BLE001 - a class that cannot be rebuilt from these arguments
+    except BaseException:  # noqa: BLE001 - a class that cannot be rebuilt, an interrupt in its constructor included
         return None
     return built if isinstance(built, BaseException) else None
+
+
+def _builtin_of(exc: BaseException, message: str) -> BaseException:
+    """`exc`'s nearest built-in class, from `message`: a constructor TAP did not write is not called."""
+    for cls in type(exc).__mro__:
+        if (
+            isinstance(cls, type)
+            and issubclass(cls, BaseException)
+            and cls.__module__ in ("builtins", "asyncio.exceptions")
+        ):
+            built = _build(cls, (message,))
+            if built is not None:
+                return built
+    return BaseException(message)
 
 
 def _twin(
@@ -75,39 +125,63 @@ def _twin(
 
 
 def _withheld(exc: BaseException) -> BaseException:
-    """`exc`'s class carrying no text of its own, for when its text could not be scrubbed."""
-    message = "failure text withheld: it could not be scrubbed"
-    return _twin(exc, (message,), lambda built: True, message)
+    """`exc`'s nearest built-in class carrying no text of its own, for when its text could not be
+    scrubbed. Never raises, and calls no constructor but a built-in one."""
+    try:
+        return _builtin_of(exc, WITHHELD)
+    except BaseException:  # noqa: BLE001 - the last fallback must not fail
+        return BaseException(WITHHELD)
+
+
+def _scrubbed_node(exc: BaseException, values: list[Any]) -> BaseException:
+    """A twin of `exc` alone, with no chain: scrubbed message, arguments and notes, and for a group,
+    scrubbed twins of its children."""
+    from tap.secret_masker import scrub_text
+
+    message = scrub_text(str(exc), values)
+    if isinstance(exc, BaseExceptionGroup):
+        children = [_scrubbed_node(child, values) for child in exc.exceptions]
+        label = scrub_text(exc.message, values)
+        built = _build(type(exc), (label, children))
+        if built is None or not isinstance(built, BaseExceptionGroup):
+            # BaseExceptionGroup picks ExceptionGroup itself when every child is an Exception.
+            built = BaseExceptionGroup(label, children)
+        clean: BaseException = built
+    else:
+
+        def node_clean(built: BaseException) -> bool:
+            text = _text(built)
+            return scrub_text(text, values) == text
+
+        args = tuple(scrub_text(a, values) if isinstance(a, str) else a for a in exc.args)
+        clean = _twin(exc, args, node_clean, message)
+    for note in getattr(exc, "__notes__", None) or []:
+        clean.add_note(scrub_text(str(note), values))
+    return clean
 
 
 def scrubbed_for_queue(exc: BaseException, extra: Iterable[Any] = ()) -> BaseException:
-    """`exc` itself when nothing in what would be printed for it is masked, else a scrubbed twin.
+    """`exc` itself only when nothing reachable from it is masked, else a scrubbed twin.
 
-    The twin is of `exc`'s own class, or the nearest base class that can be built, with every string
-    argument scrubbed (a non-string argument, such as a `SystemExit` code, is kept as it is), and
-    scrubbed notes. When a kept argument still renders a masked value, the twin carries the scrubbed
-    text of the whole message as its one argument instead.
+    Reachable is the whole exception graph: cause, context (suppressed or not) and a group's
+    children, so the original is never handed on while it still holds a masked value anywhere. The
+    twin is of `exc`'s own class, or the nearest base class that can be built, with every string
+    argument scrubbed (a non-string argument, such as a `SystemExit` code, is kept as it is) and
+    scrubbed notes; a group's children are twinned the same way. It carries no chain. When a kept
+    argument still renders a masked value, the twin carries the scrubbed message as its one argument
+    instead, and when the twin itself is not clean, its text is withheld.
     """
-    from tap.secret_masker import scrub_text
-
     values = list(extra)
-    rendered = _rendered(exc)
-    if scrub_text(rendered, values) == rendered:
+    if _graph_clean(exc, values):
         return exc
-    message = scrub_text(str(exc), values)
-    args = tuple(scrub_text(a, values) if isinstance(a, str) else a for a in exc.args)
-    clean = _twin(exc, args, lambda built: scrub_text(str(built), values) == str(built), message)
-    notes = getattr(exc, "__notes__", None)
-    if notes:
-        for note in notes:
-            clean.add_note(scrub_text(str(note), values))
-    return clean
+    clean = _scrubbed_node(exc, values)
+    return clean if _graph_clean(clean, values) else _withheld(exc)
 
 
 def at_queue_boundary[T](body: Callable[[QueueBoundary], T]) -> T:
     """Run `body` with a fresh boundary; what escapes it reaches the queue scrubbed, as its own class.
 
-    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@c9d190fc9f1c/6f0d7e798c5d (enforcement) — the one
+    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@95382935c0c2/82aa59c6754c (enforcement) — the one
         boundary every CARES run task raises through, masking the text the queue records whatever
         the exception's class.
     """
@@ -118,8 +192,10 @@ def at_queue_boundary[T](body: Callable[[QueueBoundary], T]) -> T:
     except BaseException as exc:  # noqa: BLE001 - never swallowed: re-raised as itself or as its scrubbed twin
         try:
             clean = scrubbed_for_queue(exc, boundary.extra())
-        except Exception:  # noqa: BLE001 - a failed scrub must not chain the original in; withhold its text
-            clean = _withheld(exc)
+        except BaseException as failed:  # noqa: BLE001 - a failed scrub must not chain the original in
+            # Its text is withheld. An interrupt or a shutdown that arrived during the scrub wins, so
+            # the worker still stops; an ordinary failure of the scrub keeps the original's class.
+            clean = _withheld(exc if isinstance(failed, Exception) else failed)
         if clean is exc:
             raise
     # Raised outside the handler, so the original is neither the cause nor the context of what the

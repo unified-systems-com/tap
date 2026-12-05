@@ -38,7 +38,10 @@ def _raise_in_task(exc: BaseException, *, watch: bool = True) -> BaseException:
 
 
 def _printed(exc: BaseException) -> str:
-    return "".join(traceback.format_exception(exc))
+    """The traceback, and every exception still reachable from `exc` whether a traceback shows it or not."""
+    from tap_cares.queue_boundary import _graph, _text
+
+    return "".join(traceback.format_exception(exc)) + "\n".join(_text(node) for node in _graph(exc))
 
 
 @pytest.mark.parametrize("exc_class", [KeyboardInterrupt, SystemExit, asyncio.CancelledError, GeneratorExit])
@@ -103,6 +106,87 @@ def test_class_that_cannot_be_rebuilt_falls_back_to_its_nearest_base() -> None:
 
     raised = scrubbed_for_queue(Stopped(f"holding {_LEAK_CANARY}", 7), [_LEAK_CANARY])
     assert isinstance(raised, KeyboardInterrupt)
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_exception_group_children_are_scrubbed() -> None:
+    """A group whose own label is clean but whose child carries the value: every child is twinned."""
+    group = ExceptionGroup("batch failed", [ValueError(f"inner {_LEAK_CANARY}"), RuntimeError("clean")])
+    raised = _raise_in_task(group)
+    assert type(raised) is ExceptionGroup and raised is not group
+    assert [type(child) for child in raised.exceptions] == [ValueError, RuntimeError]
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_base_exception_group_keeps_its_interrupt_child() -> None:
+    group = BaseExceptionGroup("stopped", [KeyboardInterrupt(f"holding {_LEAK_CANARY}")])
+    raised = _raise_in_task(group)
+    assert type(raised) is BaseExceptionGroup
+    assert [type(child) for child in raised.exceptions] == [KeyboardInterrupt]
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_value_only_in_a_suppressed_context_is_not_handed_on() -> None:
+    """`raise ... from None` hides the context from a traceback, not from the object the worker keeps."""
+    inner_holder: list[BaseException] = []
+
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": _LEAK_CANARY})
+        try:
+            raise ValueError(f"inner {_LEAK_CANARY}")
+        except ValueError as inner:
+            inner_holder.append(inner)
+            raise KeyboardInterrupt("stopped") from None
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    raised = caught.value
+    assert raised.__context__ is not inner_holder[0] and raised.__context__ is None
+    assert str(raised) == "stopped"
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_clean_graph_is_reraised_as_the_original() -> None:
+    def body(boundary: QueueBoundary) -> None:
+        boundary.redact({"token": _LEAK_CANARY})
+        try:
+            raise ValueError("inner, nothing to mask")
+        except ValueError:
+            raise KeyboardInterrupt("stopped") from None
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(body)
+    assert isinstance(caught.value.__context__, ValueError)  # the original, untouched
+
+
+def test_constructor_raising_an_interrupt_falls_back_without_chaining() -> None:
+    """Rebuilding a class whose constructor raises (an interrupt included) falls back to its base."""
+
+    class Fussy(RuntimeError):
+        built = 0
+
+        def __init__(self, message: str) -> None:
+            Fussy.built += 1
+            if Fussy.built > 1:
+                raise KeyboardInterrupt("constructor interrupted")
+            super().__init__(message)
+
+    raised = _raise_in_task(Fussy(f"bad credential {_LEAK_CANARY}"))
+    assert type(raised) is RuntimeError
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_an_interrupt_during_the_scrub_wins_and_chains_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tap_cares.queue_boundary as boundary_module
+
+    def interrupted(exc: BaseException, extra: Any = ()) -> BaseException:
+        raise KeyboardInterrupt(f"interrupted mid-scrub, {_LEAK_CANARY}")
+
+    monkeypatch.setattr(boundary_module, "scrubbed_for_queue", interrupted)
+    raised = _raise_in_task(ValueError(f"bad credential {_LEAK_CANARY}"))
+    assert type(raised) is KeyboardInterrupt and "withheld" in str(raised)
+    assert raised.__context__ is None and raised.__cause__ is None
     assert _LEAK_CANARY not in _printed(raised)
 
 
