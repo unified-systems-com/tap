@@ -184,7 +184,7 @@ def reconcile_emitter_nodes() -> dict[str, int]: ...
 
 Registration validates the class and refuses it, naming the problem, when: `EMITTER_VERSION` is missing from the class's own body or is not an integer of 1 or more; `DEADLINE` is missing or not a positive duration; or `SECRET_KIND` / `SECRET_SCHEMA` is missing. It also refuses a class that declares neither or both of `CONFIG_SCHEMA` and `RUN_CONFIGURATION = NOT_CONFIGURABLE` (`req-tap-cares-runconfig-schema-4`); a not-configurable emitter's configuration, with its `secret_ref`, is seeded by its plugin (`req-tap-cares-runconfig-not-configurable`).
 
-`Emitter` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (emitter_registry,)` (owner ruling 2026-11-25, as `Collector` declares `(collector_registry,)`), and its id is **assigned**, never derived (`req-grid-entity-natural-key-1`; the Collector's derived id is not copied). Reconcile finds the row by its unique `emitter_registry`. Default dimension `{"tap_cares": "emitter"}`. Fields:
+`Emitter` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (emitter_registry,)` (owner ruling 2026-11-25, as `Collector` declares `(collector_registry,)`), and its id is **assigned**, never derived (`req-grid-entity-natural-key-1`; the Collector's derived id is not copied). Reconcile finds the row by its unique `emitter_registry`. Default dimension `{"tap.cares": "emitter"}`. Fields:
 
 | Field | Notes |
 | --- | --- |
@@ -257,7 +257,7 @@ The task runs these steps in order: write `task_started_at` and persist `deadlin
 
 One run may make several requests (one payload sent as several requests, or several operations), and a request may take several attempts; each attempt has its own record. Requests to more than one destination are Backlog.
 
-`EmissionJob` is `INTERNAL_ONLY`, `KEYLESS` ("a run: an act of this grid"), default dimension `{"tap_cares": "emission_job"}`. Fields, beyond `RunMixin`'s:
+`EmissionJob` is `INTERNAL_ONLY`, `KEYLESS` ("a run: an act of this grid"), default dimension `{"tap.cares": "emission_job"}`. Fields, beyond `RunMixin`'s:
 
 | Field | Notes |
 | --- | --- |

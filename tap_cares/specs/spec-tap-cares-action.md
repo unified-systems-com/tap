@@ -161,7 +161,7 @@ def reconcile_action_nodes() -> dict[str, int]: ...
 
 **One registry key names one component.** A run configuration, its form and a boot profile entry find a component by its `scope:key`. So `register_action` refuses a key a collector or an emitter already holds, and a lookup that finds one key under more than one kind refuses to choose, whichever was registered first.
 
-`Action` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (action_registry,)`, with an assigned id. Default dimension `{"tap_cares": "action"}`.
+`Action` is a standard `BaseModel` (via `add-model`), `INTERNAL_ONLY`, `NATURAL_KEY = (action_registry,)`, with an assigned id. Default dimension `{"tap.cares": "action"}`.
 
 | Field | Notes |
 | --- | --- |

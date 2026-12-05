@@ -71,7 +71,7 @@ class TestReconcile:
         outbound = rows[f"{ACTION_SCOPE}:outbound"]
         assert (outbound.action_version, outbound.deadline_seconds) == (1, 60.0)
         assert outbound.secret_kinds == [FAKE_EMITTER_ENVELOPE_KIND]
-        assert view(fixed.entity.dimensions) == {"tap_cares": "action"}
+        assert view(fixed.entity.dimensions) == {"tap.cares": "action"}
         assert fixed.entity.name == "Fixed"
 
     @pytest.mark.spec("req-tap-cares-action-node-2")
@@ -268,7 +268,7 @@ class TestActionJob:
         assert job.owner_job_id == job.entity_id == job_id
         assert (job.status, job.run_mode, job.requested_by, job.effects_recorded) == ("running", "full", 41, 0)
         assert (job.action_version, job.run_configuration_history_id, job.deadline_at) == (None, None, None)
-        assert view(job.entity.dimensions) == {"tap_cares": "action_job"}
+        assert view(job.entity.dimensions) == {"tap.cares": "action_job"}
 
     @pytest.mark.spec("req-tap-cares-action-job-1")
     def test_a_user_cannot_create_one_through_the_service(self):

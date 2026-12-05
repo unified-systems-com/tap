@@ -30,7 +30,7 @@
             "entity_type": "run_configuration",
             "name": "Validation sample",
             "dimensions": {
-              "tap_cares": "run_configuration"
+              "tap.cares": "run_configuration"
             }
           },
           "node": {

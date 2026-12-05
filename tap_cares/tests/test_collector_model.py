@@ -31,7 +31,7 @@ class TestCollectorIsEntity:
         assert Collector.ENTITY_TYPE == "collector"
 
     def test_default_dimensions(self):
-        assert Collector.DEFAULT_DIMENSIONS == {"tap_cares": "collector"}
+        assert Collector.DEFAULT_DIMENSIONS == {"tap.cares": "collector"}
 
     def test_creates_backing_entity_on_save(self):
         c = Collector.objects.create(**_kwargs())
@@ -40,7 +40,7 @@ class TestCollectorIsEntity:
 
     def test_save_applies_default_dimension(self):
         c = Collector.objects.create(**_kwargs())
-        assert view(c.entity.dimensions) == {"tap_cares": "collector"}
+        assert view(c.entity.dimensions) == {"tap.cares": "collector"}
 
 
 # ---------------------------------------------------------------------------

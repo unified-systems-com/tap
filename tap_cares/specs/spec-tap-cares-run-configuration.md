@@ -59,7 +59,7 @@ RID: `req-tap-cares-runconfig-model`
 
 Status: `Proposed`
 
-`RunConfiguration` is a standard `BaseModel` node declared in `tap_cares` through the `add-model` skill. There is one such type for every collector and emitter; a plugin does not declare its own configuration node type. Default dimension `{"tap_cares": "run_configuration"}`.
+`RunConfiguration` is a standard `BaseModel` node declared in `tap_cares` through the `add-model` skill. There is one such type for every collector and emitter; a plugin does not declare its own configuration node type. Default dimension `{"tap.cares": "run_configuration"}`.
 
 It is **user-creatable**, not `INTERNAL_ONLY`, on the `Schedule` precedent (`req-tap-cares-scheduler-model-6`): users write a configurable component's configurations through the standard CRUD API, the editor and boot, and a plugin may seed them through GRIFT (`req-tap-cares-runconfig-boot`). A `not_configurable` configuration is written only by its plugin's seed (`req-tap-cares-runconfig-not-configurable`). Every write routes through a `tap_cares` configuration service so that validation (`req-tap-cares-runconfig-validation`) is the same on every path.
 
