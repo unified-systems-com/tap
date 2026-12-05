@@ -40,9 +40,11 @@ brought in step by its own catch-up, called here for the type.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, cast
 
 from django.db import DEFAULT_DB_ALIAS, connections, models, transaction
 from django.utils import timezone
@@ -98,6 +100,8 @@ class MigrationReport:
     batch_id: str | None = None
     applied: bool = False
     note: str = ""
+    # FLIP entries a carried version could not place before or after it (rule 34); left as they were.
+    flip_unplaced: int = 0
 
 
 @dataclass(frozen=True)
@@ -396,6 +400,94 @@ def _carry_flip(flip: Any, step: version_links.Step) -> dict[str, Any]:
     return after
 
 
+def _carried_at(type_slug: str, carried_by: str, using: str) -> datetime:
+    """When the migration ``carried_by`` names was applied on this database (rule 34).
+
+    That moment divides a row's FLIP entries: a batch opened before it asserted a value of the
+    version before, and one opened at or after it was written by code that already knew the
+    version. A name the database has no record of applying is refused, so the repair never
+    guesses which side an entry is on.
+    """
+    from django.db.migrations.recorder import MigrationRecorder
+
+    app_label, _, name = carried_by.partition(".")
+    applied = (
+        MigrationRecorder(connections[using])
+        .migration_qs.filter(app=app_label, name=name)
+        .values_list("applied", flat=True)
+        .first()
+    )
+    if not app_label or not name or applied is None:
+        raise VersionMigrationRefused(
+            f"{type_slug!r}: carried_by names {carried_by!r}, and this database has no record of applying a "
+            "migration of that app and name. Name the migration that converted the rows, as 'app_label.name'"
+        )
+    return cast("datetime", applied)
+
+
+class _EntryAges:
+    """Which FLIP entries a carried version still has to move: those asserted before it (rule 34).
+
+    A FLIP entry is the id of the batch that asserted the field. The batch's own creation time
+    places the entry before or after the migration that carried the rows. An entry whose batch
+    the grid no longer holds cannot be placed, and is left where it is and counted.
+    """
+
+    def __init__(self, carried_at: datetime, using: str) -> None:
+        self.carried_at = carried_at
+        self.using = using
+        self.opened: dict[str, datetime | None] = {}
+        self.unplaced = 0
+
+    def before(self, flip: Mapping[str, Any]) -> dict[str, Any]:
+        """The entries of ``flip`` whose batch was opened before the version was carried."""
+        from tap_grid.models import Entity
+
+        ids = {value for value in flip.values() if isinstance(value, str)}
+        unknown = [value for value in ids if value not in self.opened]
+        if unknown:
+            found: dict[str, datetime] = {}
+            for entity_id, created_at in (
+                Entity._base_manager.using(self.using).filter(pk__in=_uuids(unknown)).values_list("pk", "created_at")
+            ):
+                found[str(entity_id)] = created_at
+            for value in unknown:
+                self.opened[value] = found.get(value)
+        legacy: dict[str, Any] = {}
+        for name, value in flip.items():
+            opened = self.opened.get(value) if isinstance(value, str) else None
+            if opened is None:
+                self.unplaced += 1
+            elif opened < self.carried_at:
+                legacy[name] = value
+        return legacy
+
+
+def _uuids(values: list[str]) -> list[uuid.UUID]:
+    """The values that are ids; a FLIP entry that is not one names no batch."""
+    out: list[uuid.UUID] = []
+    for value in values:
+        try:
+            out.append(uuid.UUID(value))
+        except ValueError:
+            continue
+    return out
+
+
+def _carry_flip_asserted_before(flip: Any, step: version_links.Step, ages: _EntryAges) -> dict[str, Any]:
+    """A row's FLIP map after a version carried earlier, decided entry by entry (rule 34).
+
+    The entries asserted before the version was carried are moved by the step's declaration, as
+    :func:`_carry_flip` moves a whole map. Every other entry stands exactly as it is, and where
+    both name a field the standing one wins: it was written by code that knew the version, and
+    names the source of the value the field holds now.
+    """
+    whole: dict[str, Any] = dict(flip) if isinstance(flip, dict) else {}
+    legacy = ages.before(whole)
+    standing = {name: value for name, value in whole.items() if name not in legacy}
+    return {**_carry_flip(legacy, step), **standing}
+
+
 def _derived_spine(target: _Target, pk: Any, entity: Any, using: str) -> dict[str, Any]:
     """The name and event time the installed class derives from the row as now stored, where they
     differ. The stored key is brought in step for the whole type afterwards, by its own catch-up."""
@@ -453,8 +545,9 @@ def apply_version(
     ``to_version`` with its own statements and never recorded the version (rule 18's data half,
     done without this adapter). The step's function is then not run: the rows are no longer
     version ``to_version - 1`` records, and the function would refuse or change them. What that
-    migration did not do is done here: each row's FLIP map is carried by the step's declaration
-    (rule 31), and the applied version is recorded. The checks before any change still run, and
+    migration did not do is done here: of each row's FLIP map, the entries asserted before that
+    migration was applied are carried by the step's declaration (rule 31) and every later entry
+    is left as it is (rule 34), and the applied version is recorded. The checks before any change still run, and
     a grid at another version than ``to_version - 1`` is refused or left alone exactly as above.
     """
     from tap_auth.capabilities import WRITE_CAPABILITY
@@ -498,6 +591,7 @@ def apply_version(
 
     with transaction.atomic(using=using):
         held = _held(target, using)
+        ages: _EntryAges | None = None
         applied = _locked_applied_version(target, held, using)
         if applied is None:
             report.note = "the grid holds no rows of the type and has not catalogued it; nothing to carry"
@@ -531,7 +625,9 @@ def apply_version(
         if held:
             actor = _actor()
             with authorized(CallerContext(user=actor), WRITE_CAPABILITY, operation="apply_version"):
-                _carry_rows(target, link, to_version, using, actor, report, run_step=not carried_by)
+                if carried_by:
+                    ages = _EntryAges(_carried_at(type_slug, carried_by, using), using)
+                _carry_rows(target, link, to_version, using, actor, report, ages=ages)
         # History outlives the rows it describes, so a declared discard is applied whether or not
         # the type holds a live row: a value left behind would fail the column change that follows.
         for name, new_type in discard:
@@ -544,6 +640,9 @@ def apply_version(
         report.applied = True
         if carried_by:
             report.note = f"the rows' values were carried by {carried_by}; the version and the FLIP maps are recorded here"
+            if ages is not None and ages.unplaced:
+                report.flip_unplaced = ages.unplaced
+                report.note += f"; {ages.unplaced} FLIP entr(ies) name no batch the grid holds and were left as they are"
         _settle_deferred_checks(schema_editor, using)
     logger.info(
         "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s",
@@ -657,12 +756,13 @@ def _carry_rows(
     actor: Any,
     report: MigrationReport,
     *,
-    run_step: bool = True,
+    ages: _EntryAges | None = None,
 ) -> None:
     """Every row of the type through the step: retired rows with live ones (rule 30).
 
-    With ``run_step`` false the rows' values were converted earlier (``apply_version``'s
-    ``carried_by``): the step's function is not called, and only the FLIP map moves.
+    With ``ages`` the rows' values were converted earlier (``apply_version``'s ``carried_by``):
+    the step's function is not called, and of each row's FLIP map only the entries asserted
+    before that conversion move (rule 34).
     """
     from tap_grid.batch import close_batch, record_batch_event
     from tap_grid.models import BatchEventType, Entity
@@ -680,7 +780,7 @@ def _carry_rows(
         report.rows += 1
         before = _record(target, row, fields)
         try:
-            after = step.upgrade(dict(before)) if run_step else dict(before)
+            after = step.upgrade(dict(before)) if ages is None else dict(before)
         except version_links.RecordRefused as refusal:
             refused.append(f"{row.entity_id}: {refusal}")
             continue
@@ -710,7 +810,12 @@ def _carry_rows(
                 if value != before.get(name):
                     values[by_name[name].attname] = by_name[name].to_python(value)
                     changed.append(name)
-        flip = _carry_flip(row.flip_map, step) if target.kind == NODE else row.flip_map
+        if target.kind != NODE:
+            flip = row.flip_map
+        elif ages is None:
+            flip = _carry_flip(row.flip_map, step)
+        else:
+            flip = _carry_flip_asserted_before(row.flip_map, step, ages)
         if not values and flip == row.flip_map:
             continue  # a row the step returns unchanged is not written
 

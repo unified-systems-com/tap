@@ -11,13 +11,16 @@ version 6).
 
 This guard reads each core app's links (`<app>/model_links.py`) and its migrations, and fails for
 a step version that no migration of the app carries the type to through
-`tap_grid.version_migration.apply_version`. It reads the migrations' source, in the two forms they
-use:
+`tap_grid.version_migration.apply_version`. It reads the migrations' source. A call counts only where Django runs
+it: inside the module-level function a `RunPython` in the migration's `operations` names as its
+forward callable. There it is read in the two forms the migrations use:
 
 - a call that states the type and the version, `apply_version(apps, schema_editor, "widget", to_version=2)`;
 - a loop over a module-level table of them, `for slug, version in _VERSIONS: apply_version(..., slug, to_version=version)`.
 
-A call in any other form fails the guard too, so a form it cannot read does not pass unread.
+Anything else fails the guard, so nothing it cannot follow passes unread: a call in another
+form, a call in a helper or in the reverse callable (which a migrating grid never runs), and a
+forward callable that is not a module-level function.
 
 It covers core's apps only, as the fingerprint guard does: a plugin's migrations are in the
 plugin's repository.
@@ -26,7 +29,6 @@ plugin's repository.
 from __future__ import annotations
 
 import ast
-from importlib import import_module
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -54,6 +56,10 @@ def _is_adapter_call(node: ast.AST) -> bool:
     )
 
 
+def _adapter_calls(node: ast.AST) -> list[ast.Call]:
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call) and _is_adapter_call(n)]
+
+
 def _call_parts(call: ast.Call) -> tuple[ast.AST | None, ast.AST | None]:
     """The expressions a call gives for the type slug (third positional) and ``to_version``."""
     slug = call.args[2] if len(call.args) >= 3 else None
@@ -69,8 +75,50 @@ def _value(node: ast.AST | None, bound: dict[str, Any]) -> Any:
     return _literal(node)
 
 
+def _forward_callables(tree: ast.Module) -> tuple[list[ast.FunctionDef], int]:
+    """The functions a migration's ``operations`` run forwards, and how many it names that this guard cannot follow.
+
+    ``operations`` is read from the ``Migration`` class: each ``RunPython(...)`` gives its forward
+    callable as its first argument (or ``code=``). Only a module-level function named there is
+    followed. The reverse callable, the second argument, is not run when a grid is migrated, so a
+    call in it applies nothing.
+    """
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    forwards: list[ast.FunctionDef] = []
+    unfollowed = 0
+    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Migration"):
+        for stmt in cls.body:
+            targets = (
+                stmt.targets
+                if isinstance(stmt, ast.Assign)
+                else [stmt.target]
+                if isinstance(stmt, ast.AnnAssign)
+                else []
+            )
+            if not any(isinstance(t, ast.Name) and t.id == "operations" for t in targets):
+                continue
+            for call in (n for n in ast.walk(stmt) if isinstance(n, ast.Call)):
+                func = call.func
+                name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+                if name != "RunPython":
+                    continue
+                code = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "code"), None)
+                if isinstance(code, ast.Name) and code.id in functions:
+                    forwards.append(functions[code.id])
+                else:
+                    unfollowed += 1
+    return forwards, unfollowed
+
+
 def applied_in_source(source: str) -> tuple[set[tuple[str, int]], int]:
-    """The (type, version) pairs a migration's source applies, and how many calls could not be read."""
+    """The (type, version) pairs a migration applies when it runs, and how many calls could not be counted.
+
+    A call counts only inside a function the migration's ``operations`` run forwards. A call
+    anywhere else (a helper nothing runs, the reverse callable) applies no version on a grid, and
+    is returned among the uncounted so that it fails the guard: it reads as an applied version
+    and is not one. So is a call whose type or version cannot be read, and a forward callable
+    that is not a module-level function.
+    """
     tree = ast.parse(source)
     tables = {
         node.targets[0].id: _literal(node.value)
@@ -78,37 +126,49 @@ def applied_in_source(source: str) -> tuple[set[tuple[str, int]], int]:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
     }
     applied: set[tuple[str, int]] = set()
-    unread = 0
-    seen: set[int] = set()
+    forwards, uncounted = _forward_callables(tree)
+    reached: set[int] = set()
 
-    def take(call: ast.Call, bound: dict[str, Any]) -> bool:
+    def read(call: ast.Call, bound: dict[str, Any]) -> tuple[str, int] | None:
         slug_node, version_node = _call_parts(call)
         slug, version = _value(slug_node, bound), _value(version_node, bound)
         if isinstance(slug, str) and isinstance(version, int) and not isinstance(version, bool):
-            applied.add((slug, version))
-            return True
-        return False
+            return slug, version
+        return None
 
-    # A loop over a module-level table: each row binds the loop's names.
-    for loop in (n for n in ast.walk(tree) if isinstance(n, ast.For)):
-        rows = tables.get(loop.iter.id, _UNREAD) if isinstance(loop.iter, ast.Name) else _UNREAD
-        names = (
-            [t.id for t in loop.target.elts if isinstance(t, ast.Name)] if isinstance(loop.target, ast.Tuple) else []
-        )
-        if rows is _UNREAD or not isinstance(rows, (tuple, list)) or not names:
-            continue
-        for call in (n for n in ast.walk(loop) if _is_adapter_call(n)):
-            read = [
-                take(call, dict(zip(names, row, strict=False)))  # type: ignore[arg-type]
-                for row in rows
-                if isinstance(row, (tuple, list)) and len(row) == len(names)
-            ]
-            if read and all(read) and len(read) == len(rows):
-                seen.add(id(call))
-    for call in (n for n in ast.walk(tree) if _is_adapter_call(n) and id(n) not in seen):
-        if not take(call, {}):  # type: ignore[arg-type]
-            unread += 1
-    return applied, unread
+    for function in forwards:
+        in_loops: set[int] = set()
+        # A loop over a module-level table: each row binds the loop's names.
+        for loop in (n for n in ast.walk(function) if isinstance(n, ast.For)):
+            rows = tables.get(loop.iter.id, _UNREAD) if isinstance(loop.iter, ast.Name) else _UNREAD
+            names = (
+                [t.id for t in loop.target.elts if isinstance(t, ast.Name)]
+                if isinstance(loop.target, ast.Tuple)
+                else []
+            )
+            if rows is _UNREAD or not isinstance(rows, (tuple, list)) or not names:
+                continue
+            for call in _adapter_calls(loop):
+                pairs = [
+                    read(call, dict(zip(names, row, strict=False)))
+                    for row in rows
+                    if isinstance(row, (tuple, list)) and len(row) == len(names)
+                ]
+                if pairs and all(pair is not None for pair in pairs) and len(pairs) == len(rows):
+                    applied.update(pair for pair in pairs if pair is not None)
+                    in_loops.add(id(call))
+        for call in _adapter_calls(function):
+            reached.add(id(call))
+            if id(call) in in_loops:
+                continue
+            pair = read(call, {})
+            if pair is None:
+                uncounted += 1
+            else:
+                applied.add(pair)
+    # A call no forward callable reaches applies nothing, however complete it reads.
+    uncounted += sum(1 for call in _adapter_calls(tree) if id(call) not in reached)
+    return applied, uncounted
 
 
 def app_problems(owner: str, links: dict[str, Any], migrations: Path) -> list[str]:
@@ -118,12 +178,14 @@ def app_problems(owner: str, links: dict[str, Any], migrations: Path) -> list[st
     applied: set[tuple[str, int]] = set()
     problems: list[str] = []
     for path in sorted(migrations.glob("[0-9]*.py")):
-        found, unread = applied_in_source(path.read_text())
+        found, uncounted = applied_in_source(path.read_text())
         applied |= found
-        if unread:
+        if uncounted:
             problems.append(
-                f"{owner}/migrations/{path.name}: {unread} call(s) of {ADAPTER} whose type or version this guard "
-                "cannot read. State them in the call, or loop over a module-level table of them"
+                f"{owner}/migrations/{path.name}: {uncounted} use(s) of {ADAPTER} this guard cannot count as "
+                "applying a version: a call outside the function the migration's operations run forwards "
+                "(RunPython's first argument), a forward callable that is not a module-level function, or a "
+                "call whose type or version is not stated in it or in a module-level table it loops over"
             )
     for slug, chain in sorted(links.items()):
         for version, link in sorted(chain.links.items()):
@@ -138,21 +200,32 @@ def app_problems(owner: str, links: dict[str, Any], migrations: Path) -> list[st
 
 
 def core_problems() -> list[str]:
-    from tap_grid.model_definition import core_states
-    from tap_grid.version_links import LINKS_MODULE, LINKS_NAME
+    """Core's apps: each one's declared chains against its own migrations.
 
+    The links are the ones the installed apps declared, read where core's own discovery leaves
+    them (`tap_grid.version_links`), and the migrations are found from the app's configured path.
+    Nothing is imported by a name this guard builds.
+    """
+    import sys
+
+    from django.apps import apps
+
+    from tap_grid import version_links
+    from tap_grid.model_definition import core_states
+
+    version_links.any_declared()  # core's discovery: every installed app's links module is loaded
+    configs = {config.name: config for config in apps.get_app_configs()}
     problems: list[str] = []
     for owner in sorted(core_states()):
-        try:
-            module = import_module(f"{owner}.{LINKS_MODULE}")
-        except ModuleNotFoundError as missing:
-            if missing.name == f"{owner}.{LINKS_MODULE}":
-                continue  # an app that declares no links has no version to apply
-            raise
-        links = getattr(module, LINKS_NAME, {})
-        package = import_module(owner)
-        migrations = Path(str(package.__file__)).parent / "migrations"
-        problems.extend(app_problems(owner, links, migrations))
+        module = sys.modules.get(f"{owner}.{version_links.LINKS_MODULE}")
+        links = getattr(module, version_links.LINKS_NAME, None) if module is not None else None
+        if not links:
+            continue  # an app that declares no links has no version to apply
+        config = configs.get(owner)
+        if config is None:
+            problems.append(f"{owner} declares model links and is not an installed app; its migrations cannot be read")
+            continue
+        problems.extend(app_problems(owner, links, Path(config.path) / "migrations"))
     return problems
 
 

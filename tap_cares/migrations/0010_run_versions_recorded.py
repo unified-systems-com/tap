@@ -17,9 +17,13 @@ grid (Issue# 1717 - tap, found by a real run of PR# 1715 - tap, 2026-12-05).
 
 This migration records the three versions. The steps' functions are not run again: the rows'
 values are already what the steps produce, and a version-3 step would refuse a version-5 row.
-What the earlier migrations left undone is done: each row's FLIP map is carried by its step's
-declaration (rule 31). A grid created at v0.6.4 or later registered the types at the versions
-their classes declare, and is left alone, as is a grid that has never held or catalogued them.
+What the earlier migrations left undone is done, entry by entry (rule 34). Such a grid has kept
+running, so it holds jobs from before the upgrade beside jobs written since, and the catalog's
+version says nothing about which a row is. A FLIP entry names the batch that asserted the field:
+an entry whose batch was opened before 0003 or 0005 was applied here is carried by its step's
+declaration (rule 31), and every later entry is left exactly as it is. A grid created at v0.6.4
+or later registered the types at the versions their classes declare, and is left alone, as is a
+grid that has never held or catalogued them.
 
 A migration of its own because one that rewrites rows does nothing else
 (req-boot-upgrade-parity-9).
@@ -53,8 +57,9 @@ class Migration(migrations.Migration):
     ]
 
     # For the upgrade harness (req-boot-upgrade-parity-3): the catalog value of each type, and on
-    # a grid that held rows from before v0.6.4, the FLIP map of each row whose entries the two
-    # steps move or drop. No other value of a row changes.
+    # a grid that held rows from before v0.6.4, the FLIP map of each row that still has an entry
+    # asserted before the upgrade which the two steps move or drop. No other value of a row
+    # changes, and a row written since the upgrade is not written at all.
     tap_transforms = (
         Transform(
             table="tap_entity_type",

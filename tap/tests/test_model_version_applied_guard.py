@@ -25,14 +25,40 @@ def _migrations(tmp_path: Path, **files: str) -> Path:
     return tmp_path
 
 
-DIRECT = 'def forwards(apps, schema_editor):\n    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+#: What every migration ends with: the class whose operations name the function Django runs.
+RUNS = "class Migration(migrations.Migration):\n    operations = [migrations.RunPython({})]\n"
+DIRECT = (
+    'def forwards(apps, schema_editor):\n    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    + RUNS.format("forwards")
+)
 TABLE = (
     '_VERSIONS = (("widget", 3, "an_app.0002_values"), ("gadget", 2, "an_app.0002_values"))\n'
     "def forwards(apps, schema_editor):\n"
     "    for slug, version, carried_by in _VERSIONS:\n"
     "        apply_version(apps, schema_editor, slug, to_version=version, carried_by=carried_by)\n"
+) + RUNS.format("forwards")
+COMPUTED = (
+    "def forwards(apps, schema_editor):\n    apply_version(apps, schema_editor, name(), to_version=latest())\n"
+    + RUNS.format("forwards")
 )
-COMPUTED = "def forwards(apps, schema_editor):\n    apply_version(apps, schema_editor, name(), to_version=latest())\n"
+#: The call is written and nothing runs it: `operations` names no function.
+NEVER_RUN = (
+    'def forwards(apps, schema_editor):\n    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    "class Migration(migrations.Migration):\n    operations = []\n"
+)
+#: The call is only in the reverse callable, which a migrating grid never runs.
+ONLY_REVERSE = (
+    "def forwards(apps, schema_editor):\n    pass\n"
+    'def backwards(apps, schema_editor):\n    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    + RUNS.format("forwards, backwards")
+)
+#: The call is in a helper the forward callable would have to call: the guard does not follow it.
+IN_A_HELPER = (
+    'def _carry(apps, schema_editor):\n    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    "def forwards(apps, schema_editor):\n    _carry(apps, schema_editor)\n" + RUNS.format("forwards")
+)
+#: The forward callable is not a module-level function the guard can open.
+A_LAMBDA = RUNS.format('lambda apps, schema_editor: apply_version(apps, schema_editor, "widget", to_version=2)')
 
 
 @pytest.mark.spec("req-grid-entity-model-version-35")
@@ -59,7 +85,21 @@ def test_both_forms_of_the_call_are_read(tmp_path: Path) -> None:
 @pytest.mark.spec("req-grid-entity-model-version-35")
 def test_a_call_the_guard_cannot_read_fails_it(tmp_path: Path) -> None:
     problems = guard.app_problems("an_app", {}, _migrations(tmp_path, **{"0002_computed": COMPUTED}))
-    assert len(problems) == 1 and "cannot read" in problems[0] and "0002_computed.py" in problems[0]
+    assert len(problems) == 1 and "cannot count" in problems[0] and "0002_computed.py" in problems[0]
+
+
+@pytest.mark.spec("req-grid-entity-model-version-35")
+@pytest.mark.parametrize(
+    "source",
+    [NEVER_RUN, ONLY_REVERSE, IN_A_HELPER, A_LAMBDA],
+    ids=["operations-do-not-run-it", "only-in-the-reverse", "in-a-helper", "forward-is-a-lambda"],
+)
+def test_a_call_django_does_not_run_forwards_applies_nothing(tmp_path: Path, source: str) -> None:
+    """A call that exists is not a call that runs: the version stays unapplied, and the file is named."""
+    links = {"widget": TypeLinks({2: Step(_unchanged)})}
+    problems = guard.app_problems("an_app", links, _migrations(tmp_path, **{"0002_widget": source}))
+    assert any("widget declares a step to version 2" in p for p in problems), problems
+    assert any("0002_widget.py" in p and "cannot count" in p for p in problems), problems
 
 
 @pytest.mark.spec("req-grid-entity-model-version-35")
