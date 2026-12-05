@@ -1048,7 +1048,11 @@ Future strict isolation may replace the in-process call with a TAP API result-su
 ----
 RID: `req-tap-cares-collector-parallel`
 
-Status: `Approved for Development`
+Status: `In Development`
+
+Built so far (Issue# 1588 - tap): the call in inline mode, its outcomes, rejection and lazy input (rules 1, 2, 5, 6 and 10), and the two declarations it needs (rule 11). With more than one declared worker the call refuses to run until worker processes are built (rules 7 to 9), and admission does not count workers yet (rule 20).
+
+**Any component that imports, not only a collector.** The call is on the run context every kind of component is given (`RunContext.submit_grift_batches`), so a collector and an action make the same call and a kind that imports no GRIFT is refused it. Where the rules below say "collector" for the actor and scopes a worker enters, read the run's own: the context supplies them. The requirement stays in this spec because the collector is its first consumer. Emitters keep their own threads (Q144c). Ruled by George, make-it-fast, 2026-12-05.
 
 A run has two kinds of work that can go in parallel. It **fetches** from a vendor, and it **imports** what it fetched into the grid. They need different tools, and they have different owners.
 
@@ -1073,6 +1077,8 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
 # documents: an iterable of single-batch GRIFT documents the caller declares independent
 # results:  one GriftBatchOutcome per document core took from the iterable, in input order
 ```
+
+`on_rejection` has no default. The result is a sequence of `GriftBatchOutcome` (`index`, `disposition`, `batch_entity_id`, `result`, `errors`) that also says whether the call stopped early and why (`stopped_early`, `stop_reason`), and offers the two-part gate of rule 3 as `all_landed`. A document that is not exactly one batch is refused before anything of it is imported (`ParallelImportRefused`, carrying the outcomes of the documents already imported): core never splits a document.
 
 1. **One call is one phase.**
    - Every document in a call is independent of every other: no document's refs or key endpoints depend on another document in the same call.
@@ -1149,7 +1155,9 @@ results = ctx.submit_grift_batches(documents, on_rejection="return" | "abort")
 
 ### What a component declares
 
-11. **`import_workers`.** (It joins the `RunConfiguration` field table in `spec-tap-cares-run-configuration.md` in the change that adds it to the model.)
+11. **`import_workers`.** (In the `RunConfiguration` field table of `spec-tap-cares-run-configuration.md`.)
+    - The component declares `PARALLEL_IMPORT = True` on its class. Parallel import is opt-in, so the declaration is optional, like `SECRET_SCOPES`: a class that leaves it out may not make the call, which then refuses loudly, so nothing is chosen for it in silence. Declared, it must be `True` or `False` (maintainer ruling, make-it-fast Q173a, 2026-12-05).
+    - Core reads the configuration's `import_workers` at run start and holds it on the run context. It is not part of the configuration object the component's code is handed, whose shape is the component's contract (`req-tap-cares-runconfig-delivery-1`).
     - A core `RunConfiguration` field (Q144b).
     - Required, with no default, on every configuration whose component declares `PARALLEL_IMPORT = True`. `submit_grift_batches` refuses to run without it.
     - Its description states the cost: about 300 MB resident and one database connection per worker.

@@ -884,7 +884,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector or an emitter is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@b75c6419c03e/c8197845c058 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@0667027c3f6e/9b58f0bb2b7f (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -904,6 +904,9 @@ class RunConfiguration(BaseModel):
         "What a collector or emitter does on a run: its settings, validated against the component's "
         "declared schema, and the secret it uses."
     )
+    # Version 2: `import_workers` (req-tap-cares-collector-parallel rule 11). No stored value changes;
+    # the step is the identity (model_links).
+    MODEL_VERSION: ClassVar[int] = 2
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = (
         "authored, not observed: a configuration is declared, and the declaration carries its id"
@@ -927,6 +930,7 @@ class RunConfiguration(BaseModel):
         "secret_ref": {"type": "string"},
         "seeded_by": {"type": "string"},
         "max_concurrent_runs": {"type": ["integer", "null"], "minimum": 1},
+        "import_workers": {"type": ["integer", "null"], "minimum": 1},
         # The arming fields: in the schema so arm_emitter's patch is well-formed; validate() refuses
         # any change to them outside arming_write() (req-tap-cares-runconfig-emitter-arming-3).
         "send_authority": {"type": "boolean"},
@@ -950,6 +954,7 @@ class RunConfiguration(BaseModel):
         "secret_ref": {"validation": "jsonschema", "schema": {"type": "string"}},
         "seeded_by": {"validation": "jsonschema", "schema": {"type": "string"}},
         "max_concurrent_runs": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
+        "import_workers": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
     }
 
     name = models.CharField(max_length=255)
@@ -962,6 +967,11 @@ class RunConfiguration(BaseModel):
     # An open list of conventions (`plugin:<slug>`, `boot_profile:<name>`); set by the seed, never derived.
     seeded_by = models.CharField(max_length=255, blank=True, default="")
     max_concurrent_runs = models.PositiveIntegerField(null=True, blank=True)
+    # How many worker processes `ctx.submit_grift_batches` imports a phase on; 1 imports in the
+    # run's own process. No default: a component that declares PARALLEL_IMPORT cannot use the call
+    # until a configuration says (req-tap-cares-collector-parallel rule 11). Each worker costs
+    # about 300 MB resident and one database connection.
+    import_workers = models.PositiveIntegerField(null=True, blank=True)
 
     # Emitter arming (req-tap-cares-runconfig-emitter-arming): written only by arm_emitter.
     send_authority = models.BooleanField(default=False)
@@ -1079,6 +1089,10 @@ class RunConfiguration(BaseModel):
             if self.max_concurrent_runs is not None and not declaration.overlap_within_configuration:
                 errors.setdefault("max_concurrent_runs", []).append(
                     "a cap is allowed only where the component declares OVERLAP_WITHIN_CONFIGURATION = True"
+                )
+            if self.import_workers is not None and not declaration.parallel_import:
+                errors.setdefault("import_workers", []).append(
+                    "import workers are allowed only where the component declares PARALLEL_IMPORT = True"
                 )
             if self.secret_ref and "secret_ref" not in errors:
                 from tap_cares.run_configuration import secret_scope_problem

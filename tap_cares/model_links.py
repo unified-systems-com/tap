@@ -43,6 +43,11 @@ def _collection_job_4(record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _run_configuration_2(record: dict[str, Any]) -> dict[str, Any]:
+    """run_configuration 1 -> 2: every field carries over; `import_workers` is new and not derived."""
+    return dict(record)
+
+
 def _conclusion_from_status(out: dict[str, Any]) -> dict[str, Any]:
     """The run report's conclusion fields for a record stated before them (req-tap-cares-run-report).
 
@@ -107,4 +112,7 @@ LINKS: dict[str, TypeLinks] = {
     "SCHEDULED_TARGET": TypeLinks({}, oldest=2),
     # 3: a fire may also trigger an emission (TRIGGERED_EMISSION, req-tap-cares-v0-emitter-2).
     "schedule_fire": TypeLinks({}, oldest=3),
+    # 2: `import_workers` (req-tap-cares-collector-parallel rule 11). A record stated at 1 says
+    # nothing about workers, and nothing is derived for it: the field stays unset, which declares none.
+    "run_configuration": TypeLinks({2: Step(_run_configuration_2)}, oldest=1),
 }

@@ -295,6 +295,7 @@ Status: `Proposed`
 | --- | --- |
 | `ctx.report` | The run report: scopes, diagnostics, counts, summary, extensions, conclusion |
 | `ctx.submit_grift(document, ...)` | Imports one GRIFT batch as the action actor, stamps the batch with the reserved `metadata.action` and `metadata.run_configuration` keys, stamps `run_id` on nodes of run-minted types, records the batch as produced, and by default aborts on a rejected batch as `CollectorBase.submit_grift` does |
+| `ctx.submit_grift_batches(documents, on_rejection=...)` | Imports a phase of independent single-batch documents and returns one outcome per document, in input order. The same call a collector makes, on the shared run context (`req-tap-cares-collector-parallel`) |
 | `ctx.files` | The file store's gateway bound to this run: create, update and hold. Each call announces its effect first (below), and the batch the holding helper mints carries the same reserved keys |
 | `ctx.record_effect(kind, reference="")` | Announces a mutation the action is about to make by any other means: a service-layer verb, an outbound request |
 | `ctx.previous_run()` | The previous complete `ActionJob` of this configuration and credential, or `None` (`req-tap-cares-action-series`) |

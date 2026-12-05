@@ -28,7 +28,10 @@ from tap_grid.write_matrix import loader
 from tap_grid.write_matrix.loader import Scenario, load_corpus
 
 CARES = Path(tap_cares.__file__).resolve().parent
-SCENARIOS = load_corpus(CARES / "write_matrix")
+CORPUS = load_corpus(CARES / "write_matrix")
+#: The scenarios still waiting. A scenario with no `pending` is built and run by its family's runner
+#: (`test_write_matrix_parallel_import.py`).
+SCENARIOS = [s for s in CORPUS if s.pending is not None]
 MATRIX = Path(loader.__file__).resolve().parent / "MATRIX.md"
 
 #: What each awaited requirement adds to tap_cares, as the definitions its spec names. A scenario's
@@ -87,8 +90,8 @@ def test_the_scan_counts_definitions_and_not_mentions() -> None:
 
 
 def test_every_scenario_waits_on_a_requirement_the_matrix_knows() -> None:
-    assert {s.area for s in SCENARIOS} == {"B", "C"}
-    assert {s.family for s in SCENARIOS} == {"parallel_import", "cancel"}
+    assert {s.area for s in CORPUS} == {"B", "C"}
+    assert {s.family for s in CORPUS} == {"parallel_import", "cancel"}
     for scenario in SCENARIOS:
         assert scenario.waits_on_a_feature, f"{scenario.id} must name the requirement it waits on"
         assert scenario.pending in SURFACES, f"{scenario.id} waits on {scenario.pending}, which names no surface here"
@@ -96,14 +99,14 @@ def test_every_scenario_waits_on_a_requirement_the_matrix_knows() -> None:
 
 def test_the_ids_are_the_matrix_order_with_no_gap() -> None:
     for area in ("B", "C"):
-        ids = sorted(s.id for s in SCENARIOS if s.area == area)
+        ids = sorted(s.id for s in CORPUS if s.area == area)
         assert ids == [f"{area}-{n:02d}" for n in range(1, len(ids) + 1)]
 
 
 def test_the_most_likely_situations_come_first_in_every_file() -> None:
     order = {"common": 0, "occasional": 1, "rare": 2}
     for family in ("parallel_import", "cancel"):
-        ranks = [order[s.likelihood] for s in SCENARIOS if s.family == family]
+        ranks = [order[s.likelihood] for s in CORPUS if s.family == family]
         assert ranks == sorted(ranks), f"{family}: a rarer situation is listed before a likelier one"
 
 
@@ -111,9 +114,10 @@ def test_the_matrix_document_lists_every_scenario_and_no_other() -> None:
     found = re.findall(r"^\| ([BC]-\d\d) \|.*\| (built|pending[^|]*) \|[^|]*\|$", MATRIX.read_text("utf-8"), re.M)
     assert len(found) == len({row_id for row_id, _status in found}), "a scenario has two rows in the table"
     rows = dict(found)
-    assert set(rows) == {s.id for s in SCENARIOS}
-    for scenario in SCENARIOS:
-        assert rows[scenario.id].strip() == f"pending: {scenario.pending}", scenario.id
+    assert set(rows) == {s.id for s in CORPUS}
+    for scenario in CORPUS:
+        status = "built" if scenario.pending is None else f"pending: {scenario.pending}"
+        assert rows[scenario.id].strip() == status, scenario.id
 
 
 def test_every_covers_entry_names_a_requirement_that_exists() -> None:
@@ -121,7 +125,7 @@ def test_every_covers_entry_names_a_requirement_that_exists() -> None:
     for name in ("spec-tap-cares-collector.md", "spec-tap-cares-run-cancel.md"):
         known |= set(re.findall(r"\| (req-[a-z0-9-]+) \|", (CARES / "specs" / name).read_text(encoding="utf-8")))
     assert {"req-tap-cares-collector-parallel-1", "req-tap-cares-cancel-threads-1"} <= known, "the scan read nothing"
-    cited = {rid for s in SCENARIOS for rid in (*s.covers, s.pending or "")}
+    cited = {rid for s in CORPUS for rid in (*s.covers, *([s.pending] if s.pending else []))}
     assert sorted(cited - known) == [], "scenarios cite requirements the specs do not have"
 
 
@@ -134,16 +138,24 @@ def test_every_acceptance_criterion_of_the_awaited_requirements_has_a_scenario()
         for requirement in SURFACES:
             wanted |= set(re.findall(rf"\| ({re.escape(requirement)}-\d+) \|", text))
     assert {"req-tap-cares-collector-parallel-9", "req-tap-cares-cancel-threads-2"} <= wanted, "the scan read nothing"
-    covered = {rid for s in SCENARIOS for rid in s.covers}
+    covered = {rid for s in CORPUS for rid in s.covers}
     assert sorted(wanted - covered) == []
 
 
 @pytest.mark.parametrize("scenario", _params())
 def test_scenario(scenario: Scenario) -> None:
-    waiting_on = [text for text in SURFACES[scenario.pending or ""] if not _defined_in_tap_cares(text)]
+    wanted = (*SURFACES[scenario.pending or ""], *scenario.raw.get("needs", ()))
+    waiting_on = [name for name in wanted if not _defined_in_tap_cares(name)]
     if waiting_on:
         pytest.xfail(f"pending {scenario.pending}: not built ({', '.join(waiting_on)} is not defined in tap_cares)")
     pytest.fail(
-        f"{scenario.id} waits on {scenario.pending}, and what that requirement adds is now defined in tap_cares: "
-        "build this family's runner, run the scenario for real, and remove the tag"
+        f"{scenario.id} waits on {scenario.pending}, and everything it names is now defined in tap_cares: "
+        "run the scenario for real in its family's runner, and remove the tag"
     )
+
+
+def test_a_pending_scenario_waits_on_something_that_does_not_exist_yet() -> None:
+    """A requirement built in stages: each pending scenario must still name a definition to come."""
+    for scenario in SCENARIOS:
+        wanted = (*SURFACES[scenario.pending or ""], *scenario.raw.get("needs", ()))
+        assert any(not _defined_in_tap_cares(name) for name in wanted), scenario.id

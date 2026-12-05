@@ -1,6 +1,6 @@
 family = "parallel_import"
 area = "B"
-description = "Parallel import inside one run: ctx.submit_grift_batches(documents, on_rejection=...) imports independent single-batch documents on worker processes and gives one outcome per document it took, in input order (req-tap-cares-collector-parallel, tap_cares/specs/spec-tap-cares-collector.md). The call is not built. Every scenario here is the spec's statement of one situation, as data, waiting on the requirement; none is run. Each document is named by what happens to it, and the outcome lists what the call must give."
+description = "Parallel import inside one run: ctx.submit_grift_batches(documents, on_rejection=...) imports independent single-batch documents on worker processes and gives one outcome per document it took, in input order (req-tap-cares-collector-parallel, tap_cares/specs/spec-tap-cares-collector.md). The call is built in stages. A scenario with no `pending` is run for real by tap_cares/tests/test_write_matrix_parallel_import.py; the rest are the spec's statement of one situation, as data, each waiting on the definitions its `needs` names. Each document is named by what happens to it, and the outcome lists what the call must give."
 
 [[scenarios]]
 id = "B-01"
@@ -10,6 +10,7 @@ why = "This is the call's whole purpose: every healthy run of a parallel collect
 must_hold = "One committed outcome per document in input order; the run report, produced batches, diagnostics and scope statuses are identical at every worker count."
 covers = ["req-tap-cares-collector-parallel-1", "req-tap-cares-collector-parallel-2"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers"]
 call = { workers = 2, on_rejection = "abort", compare_with = "workers 1 and 4", documents = [
   { batch = "d1", fate = "commits" },
   { batch = "d2", fate = "commits" },
@@ -26,7 +27,6 @@ likelihood = "common"
 why = "Every plugin test suite uses inline mode, and small deployments declare one worker."
 must_hold = "No pool is started, and the report, batches and stamps equal calling submit_grift on each document in turn."
 covers = ["req-tap-cares-collector-parallel-3"]
-pending = "req-tap-cares-collector-parallel"
 call = { workers = 1, on_rejection = "abort", compare_with = "submit_grift on each document in turn", documents = [
   { batch = "d1", fate = "commits" },
   { batch = "d2", fate = "commits" },
@@ -42,6 +42,7 @@ why = "A re-run of the run is the only retry there is, so a run that stopped ear
 must_hold = "A document whose batch id is present before dispatch is skipped and writes nothing; the rest commit; a later phase may be gated on the result."
 covers = ["req-tap-cares-collector-parallel-1"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers"]
 call = { workers = 2, on_rejection = "abort", documents = [
   { batch = "d1", fate = "already_present" },
   { batch = "d2", fate = "already_present" },
@@ -58,6 +59,7 @@ why = "One bad slice among many is the usual failure, and a collector that repor
 must_hold = "Every document has its real outcome and its diagnostic, folded in input order; the report is the same at one, two and four workers."
 covers = ["req-tap-cares-collector-parallel-1", "req-tap-cares-collector-parallel-2"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers"]
 call = { workers = 4, on_rejection = "return", compare_with = "workers 1 and 2", documents = [
   { batch = "d1", fate = "commits" },
   { batch = "d2", fate = "rejected" },
@@ -73,7 +75,6 @@ likelihood = "common"
 why = "abort is the default a collector inherits, and inline mode with a generator is how plugin suites exercise it."
 must_hold = "The call raises GriftRejectedError carrying the outcomes of the documents it took, and the generator is not advanced again."
 covers = ["req-tap-cares-collector-parallel-4"]
-pending = "req-tap-cares-collector-parallel"
 call = { workers = 1, on_rejection = "abort", iterable = "generator", documents = [
   { batch = "d1", fate = "commits" },
   { batch = "d2", fate = "rejected" },
@@ -89,6 +90,7 @@ why = "Every document a worker imports crosses the process boundary; the actor, 
 must_hold = "The batch is written as the run's collector actor, inside its write and derivation scopes, with the run's batch stamp and redaction values."
 covers = ["req-tap-cares-collector-parallel-5"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers"]
 call = { workers = 2, on_rejection = "abort", compare_with = "the same documents at workers 1", documents = [
   { batch = "d1", fate = "commits" },
   { batch = "d2", fate = "commits" },
@@ -103,6 +105,7 @@ why = "With more than one worker a rejection always lands while other documents 
 must_hold = "Dispatch stops and no worker is killed; in-flight documents finish with their real outcome; a document taken and not dispatched is not_attempted; then GriftRejectedError carries every outcome."
 covers = ["req-tap-cares-collector-parallel-4"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers"]
 call = { workers = 2, on_rejection = "abort", iterable = "synchronised_generator", documents = [
   { batch = "d1", fate = "rejected" },
   { batch = "d2", fate = "commits", note = "in flight on the second worker when the rejection of d1 is observed" },
@@ -118,7 +121,6 @@ likelihood = "occasional"
 why = "A component turns PARALLEL_IMPORT on and an existing configuration has not been edited yet."
 must_hold = "The call refuses to run; nothing is imported and no default is assumed."
 covers = ["req-tap-cares-collector-parallel-7"]
-pending = "req-tap-cares-collector-parallel"
 call = { on_rejection = "abort", component = "the component declares PARALLEL_IMPORT = True and the configuration has no import_workers", documents = [{ batch = "d1", fate = "never_taken" }] }
 outcome = { raises = "refused", generator_advanced = 0 }
 
@@ -130,6 +132,7 @@ why = "Each worker costs a database connection and about 300 MB; a small box wit
 must_hold = "The run is refused at admission and recorded, never queued."
 covers = ["req-tap-cares-collector-parallel-8"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["admit_import_workers"]
 call = { workers = 4, on_rejection = "abort", component = "the run is started while the budget has room for fewer than four more workers", documents = [] }
 outcome = { raises = "refused", also = ["the refusal is recorded on the grid", "no task is queued for the run"] }
 
@@ -141,6 +144,7 @@ why = "Deduplication before slicing is the component's job and is easy to get wr
 must_hold = "Core raises no error; the two documents are serialised by the object's locks and never interleave; each is one whole transaction."
 covers = ["req-tap-cares-collector-parallel"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers"]
 call = { workers = 2, on_rejection = "return", documents = [
   { batch = "d1", fate = "commits", writes = ["shared", "a"] },
   { batch = "d2", fate = "commits", writes = ["shared", "b"] },
@@ -155,6 +159,7 @@ why = "A fetch thread that reports its own shortfall through ctx is the natural 
 must_hold = "The collector test harness fails the test: a component's threads and processes never call the ORM, ctx or grid services."
 covers = ["req-tap-cares-collector-parallel-9"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["refuse_off_thread_calls"]
 call = { workers = 1, on_rejection = "abort", component = "a fetch thread the component started calls ctx.report", documents = [] }
 outcome = { also = ["the harness check refuses the call and the test fails"] }
 
@@ -166,6 +171,7 @@ why = "A worker killed by the kernel for memory, or crashing in native code, is 
 must_hold = "Core ends the dead worker's database session, then finds its batch absent: crashed. The pool is broken, so every other in-flight document is resolved the same way, the call returns saying it stopped on a worker death, and nothing is retried."
 covers = ["req-tap-cares-collector-parallel-1", "req-tap-cares-collector-parallel-6"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers", "resolve_lost_document"]
 call = { workers = 2, on_rejection = "return", iterable = "synchronised_generator", documents = [
   { batch = "d1", fate = "commits" },
   { batch = "d2", fate = "worker_dies_before_commit" },
@@ -183,6 +189,7 @@ why = "The window between a commit and its report is short, so this is the rares
 must_hold = "The batch was absent at dispatch and is present once the worker's session has ended, with this run's job in its stamp: committed_unreported, and core claims the batch as imported."
 covers = ["req-tap-cares-collector-parallel-6"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers", "resolve_lost_document"]
 call = { workers = 2, on_rejection = "return", documents = [
   { batch = "d1", fate = "worker_dies_after_commit" },
   { batch = "d2", fate = "in_flight_at_interrupt" },
@@ -197,6 +204,7 @@ why = "It needs a worker death and another writer committing the same batch id i
 must_hold = "The document is skipped, the outcome names the job the stamp carries (or that it carries none), and core claims nothing for it."
 covers = ["req-tap-cares-collector-parallel-6"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers", "resolve_lost_document"]
 call = { workers = 2, on_rejection = "return", documents = [
   { batch = "d1", fate = "worker_dies_other_job_committed" },
   { batch = "d2", fate = "already_present" },
@@ -211,6 +219,7 @@ why = "Two independent failures in one call."
 must_hold = "The documents that lost their worker are resolved as a worker death resolves them, and the call still raises GriftRejectedError carrying every outcome, not a worker-death result."
 covers = ["req-tap-cares-collector-parallel-4"]
 pending = "req-tap-cares-collector-parallel"
+needs = ["start_import_workers", "resolve_lost_document"]
 call = { workers = 2, on_rejection = "abort", iterable = "synchronised_generator", documents = [
   { batch = "d1", fate = "rejected" },
   { batch = "d2", fate = "worker_dies_before_commit" },

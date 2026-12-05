@@ -587,7 +587,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/ba7aa9413308 (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/37a66d4179c1 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
@@ -642,6 +642,17 @@ def form_class_for(
             label="Max concurrent runs",
             help_text="Optional: a tighter cap on live runs of this configuration. Blank adds no cap.",
         )
+    if declaration.parallel_import:
+        fields["import_workers"] = forms.IntegerField(
+            required=False,
+            min_value=1,
+            label="Import workers",
+            help_text=(
+                "How many worker processes import a phase of batches. 1 imports in the run's own process. "
+                "Each worker costs about 300 MB of memory and one database connection. Blank declares none, "
+                "and a run that imports a phase in parallel is then refused."
+            ),
+        )
     attrs = {
         **fields,
         "declaration": declaration,
@@ -660,6 +671,8 @@ def initial_for(form_class: type[RunConfigurationForm], config: RunConfiguration
         initial["secret_ref"] = config.secret_ref
     if "max_concurrent_runs" in form_class.base_fields:
         initial["max_concurrent_runs"] = config.max_concurrent_runs
+    if "import_workers" in form_class.base_fields:
+        initial["import_workers"] = config.import_workers
     if form_class.settings_plan is None:
         initial[SETTINGS_JSON] = json.dumps(settings, indent=2, sort_keys=True)
     else:
@@ -721,7 +734,7 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
 
         data = form.cleaned_data
         changes: dict[str, Any] = {}
-        for key in ("name", "description", "settings", "secret_ref", "max_concurrent_runs"):
+        for key in ("name", "description", "settings", "secret_ref", "max_concurrent_runs", "import_workers"):
             if key in data and data[key] != getattr(obj, key):
                 changes[key] = data[key]
         if not changes:
@@ -750,6 +763,7 @@ class RunConfigurationEditorDescriptor(EditorDescriptor):
                 settings=data["settings"],
                 secret_ref=data.get("secret_ref") or "",
                 max_concurrent_runs=data.get("max_concurrent_runs"),
+                import_workers=data.get("import_workers"),
             )
         except RunConfigurationRefused as exc:
             put_refusals(form, exc.errors)

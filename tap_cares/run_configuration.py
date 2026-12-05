@@ -109,6 +109,9 @@ class Declaration:
     migrations: Mapping[int, Callable[[dict[str, Any]], dict[str, Any]]]
     overlap_within_configuration: bool
     overlap_across_configurations: bool
+    # Whether the component may import a phase of documents through `ctx.submit_grift_batches`
+    # (req-tap-cares-collector-parallel rule 11). Declared by the class as PARALLEL_IMPORT.
+    parallel_import: bool = False
     # The envelope kinds a configuration may name, each with the JSON Schema of its data, or None
     # for no data schema (req-tap-cares-runconfig-credential). Empty: no secret_ref is allowed.
     secret_kinds: Mapping[str, dict[str, Any] | None] = field(default_factory=dict)
@@ -331,6 +334,13 @@ def check_declaration(cls: type) -> Declaration:
             else:
                 secret_kinds[kind] = kind_schema
 
+    parallel_import = False
+    if hasattr(cls, "PARALLEL_IMPORT"):
+        if type(cls.PARALLEL_IMPORT) is not bool:
+            problems.append(f"PARALLEL_IMPORT is {cls.PARALLEL_IMPORT!r}; it must be True or False")
+        else:
+            parallel_import = cls.PARALLEL_IMPORT
+
     secret_scopes: frozenset[str] = frozenset()
     if hasattr(cls, "SECRET_SCOPES"):
         raw_scopes = cls.SECRET_SCOPES
@@ -365,6 +375,7 @@ def check_declaration(cls: type) -> Declaration:
         migrations=migrations,
         overlap_within_configuration=cls.OVERLAP_WITHIN_CONFIGURATION,  # type: ignore[attr-defined]
         overlap_across_configurations=cls.OVERLAP_ACROSS_CONFIGURATIONS,  # type: ignore[attr-defined]
+        parallel_import=parallel_import,
         secret_kinds=secret_kinds,
         secret_scopes=secret_scopes,
     )
