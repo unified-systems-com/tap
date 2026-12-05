@@ -6,8 +6,8 @@ differential: every scenario is run once with ``TAP_GRID_WRITE_ENGINE=per_row``,
 it was, and once buffered, from the same starting grid, and the results and the rows left in
 every table must be the same, generated ids and timestamps excepted.
 
-The observe stamps and the history rows are not buffered yet, so the statement-count claim is
-made for events only; the differential already compares every table. For the same reason no test
+The history rows are not buffered yet, so the statement-count claim is made for events and
+observe stamps only; the differential already compares every table. For the same reason no test
 here cites an acceptance criterion: ACIDs 16, 17, 18 and 21 each also speak of the stamps or the
 history rows, and the markers land with the change that completes them.
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -31,7 +32,7 @@ from tap_plugin.grid_fixtures.models.pg_node import PgNode
 from tap_grid import write_buffer
 from tap_grid.caller_context import CallerContext
 from tap_grid.models import BatchEvent, Dimension, Edge, Entity
-from tap_grid.service_types import BatchWriteResult, WriteOperation
+from tap_grid.service_types import BatchWriteResult, CollectionWindow, WriteOperation
 from tap_grid.services import create_node, write_batch
 
 pytestmark = pytest.mark.django_db
@@ -59,6 +60,16 @@ def _patch(n: int, **payload: Any) -> WriteOperation:
     return WriteOperation(verb="patch_node", target=_id(n), payload=payload)
 
 
+def _window(hour: int) -> CollectionWindow:
+    start = datetime(2026, 12, 1, hour, 0, tzinfo=UTC)
+    return CollectionWindow(start=start, end=start + timedelta(minutes=5))
+
+
+def _observe(n: int, name: str, window: CollectionWindow | None = None) -> WriteOperation:
+    """A patch that restates what the row holds: a re-observation that changes nothing."""
+    return WriteOperation(verb="patch_node", target=_id(n), payload={"name": name}, collected=window)
+
+
 def _edge(n: int, a: int, b: int) -> WriteOperation:
     return WriteOperation(verb="create_edge", edge_type=LINK, from_target=_id(a), to_target=_id(b), entity_id=_id(n))
 
@@ -69,6 +80,15 @@ def _delete(n: int) -> WriteOperation:
 
 def _run(ops: list[WriteOperation], *, batch: int = 0, dry_run: bool = False) -> BatchWriteResult:
     return write_batch(ops, caller_context=_ctx(batch), dry_run=dry_run)
+
+
+def _stamp_updates(captured: CaptureQueriesContext) -> list[str]:
+    spine = Entity._meta.db_table
+    return [
+        q["sql"]
+        for q in captured
+        if q["sql"].startswith(f'UPDATE "{spine}"') and '"last_observed_batch_id" =' in q["sql"].split("WHERE")[0]
+    ]
 
 
 def _event_inserts(captured: CaptureQueriesContext) -> list[str]:
@@ -149,6 +169,74 @@ def test_the_events_are_inserted_in_chunks_under_the_bind_parameter_bound(monkey
     assert result.success, result.errors
     assert len(_event_inserts(captured)) == 3
     assert len(_events()) == 5
+
+
+def test_unchanged_observations_are_stamped_by_one_update_per_collection_window() -> None:
+    names = {i: f"n{i}" for i in range(12)}
+    assert _run([_create(i, name) for i, name in names.items()], batch=1).success
+
+    def stamps(ops: list[WriteOperation], batch: int) -> int:
+        with CaptureQueriesContext(connection) as captured:
+            result = _run(ops, batch=batch)
+        assert result.success, result.errors
+        assert all(r.state == "unchanged" for r in result.results)
+        return len(_stamp_updates(captured))
+
+    assert stamps([_observe(i, names[i]) for i in range(3)], 2) == 1
+    assert stamps([_observe(i, names[i]) for i in range(12)], 3) == 1
+    # Two windows in one batch: one UPDATE each, and every row carries its own window.
+    mixed = [_observe(i, names[i], _window(8 if i % 2 else 9)) for i in range(12)]
+    assert stamps(mixed, 4) == 2
+    rows = {str(e.pk): e for e in Entity.objects.filter(pk__in=[_id(i) for i in range(12)])}
+    for i in range(12):
+        row = rows[_id(i)]
+        assert str(row.last_observed_batch_id) == _id(9004)
+        assert row.collected_start == _window(8 if i % 2 else 9).start
+    # Rows of one window share one write time: one statement wrote them.
+    assert len({rows[_id(i)].last_observed_at for i in range(0, 12, 2)}) == 1
+
+
+def test_per_row_stamps_each_observation_at_its_own_operation(per_row: None) -> None:
+    assert _run([_create(i, f"n{i}") for i in range(3)], batch=1).success
+    with CaptureQueriesContext(connection) as captured:
+        result = _run([_observe(i, f"n{i}") for i in range(3)], batch=2)
+    assert result.success, result.errors
+    assert len(_stamp_updates(captured)) == 3
+
+
+def test_the_stamps_are_written_in_chunks_under_the_bind_parameter_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tap_grid import set_lookup
+
+    assert _run([_create(i, f"n{i}") for i in range(5)], batch=1).success
+    # Wide enough for one insert of all five events, narrow enough to split five ids into three.
+    monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", 2)
+    monkeypatch.setattr(write_buffer, "_events_per_statement", lambda: 5)
+    with CaptureQueriesContext(connection) as captured:
+        result = _run([_observe(i, f"n{i}") for i in range(5)], batch=2)
+    assert result.success, result.errors
+    assert len(_stamp_updates(captured)) == 3
+    assert Entity.objects.filter(last_observed_batch_id=_id(9002)).count() == 5
+
+
+def test_a_stamp_that_cannot_be_written_is_reported_on_its_own_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run([_create(i, f"n{i}") for i in range(3)], batch=1).success
+    import tap_grid.services as services
+
+    pipeline = services._impl
+    real = pipeline._write_observe_stamp
+
+    def failing(entity_ids: list[Any], *args: Any) -> None:
+        if uuid.UUID(_id(1)) in [uuid.UUID(str(e)) for e in entity_ids]:
+            raise RuntimeError("the spine refused the stamp")
+        real(entity_ids, *args)
+
+    monkeypatch.setattr(pipeline, "_write_observe_stamp", failing)
+    result = _run([_observe(0, "n0"), _observe(1, "n1"), _observe(2, "n2")], batch=2)
+    assert not result.success
+    assert [r.success for r in result.results] == [True, False]
+    assert result.results[1].errors[0].code == "evidence_not_recorded"
+    assert not Entity.objects.filter(last_observed_batch_id=_id(9002)).exists()
+    assert not _events(2)
 
 
 def test_a_delete_lands_after_the_events_of_the_operations_before_it() -> None:
@@ -312,7 +400,7 @@ def test_a_failure_of_the_bulk_statement_alone_writes_the_rows_singly_and_the_ba
         result = _run([_create(1, "a"), _create(2, "b"), _create(3, "c")])
     assert result.success, result.errors
     assert _events() == [("create", _id(1)), ("create", _id(2)), ("create", _id(3))]
-    assert [r for r in caplog.records if "[7c1e]" in r.getMessage() and "3 batch events" in r.getMessage()]
+    assert [r for r in caplog.records if "[7c1e]" in r.getMessage() and "3 pending writes" in r.getMessage()]
 
 
 def test_a_recovered_flush_does_not_rescue_an_operation_that_had_already_failed(
@@ -467,6 +555,24 @@ def _observed_then_changed(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteRe
     return [first, second]
 
 
+def _observations_in_two_windows(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
+    """Unchanged observations under two collection windows, one object observed twice, one changed."""
+    del monkeypatch
+    first = _run([_create(i, f"n{i}") for i in range(5)], batch=1)
+    second = _run(
+        [
+            _observe(0, "n0", _window(9)),
+            _observe(1, "n1", _window(8)),
+            _observe(2, "n2", _window(9)),
+            _observe(0, "n0", _window(7)),
+            _patch(3, kind="changed"),
+            _observe(4, "n4"),
+        ],
+        batch=2,
+    )
+    return [first, second]
+
+
 def _delete_between(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
     del monkeypatch
     first = _run([_create(1, "old"), _create(2, "kept")], batch=1)
@@ -535,6 +641,7 @@ def _dry_run(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
 SCENARIOS: dict[str, Scenario] = {
     "plain creates and an edge": _plain,
     "an unchanged observation, then a changed patch of the same object": _observed_then_changed,
+    "unchanged observations in two windows, one object twice": _observations_in_two_windows,
     "a delete between creates": _delete_between,
     "a validation failure in the middle": _validation_failure,
     "an event insert fails at an earlier operation than a validation failure": _event_failure_before_a_validation_failure,

@@ -78,6 +78,7 @@ from tap_grid.service_types import (
     WriteOperation,
     WriteResult,
 )
+from tap_grid.services import _impl
 from tap_grid.services._impl import (
     _assert_debug_for_purge,
     _assert_test_or_debug,
@@ -363,7 +364,7 @@ def write_batch(
     if configured_engine != write_buffer.ENGINE_PER_ROW:
         missed = write_buffer.event_receiver()
         if missed is None:
-            buffer = write_buffer.WriteBuffer()
+            buffer = write_buffer.WriteBuffer(stamp_writer=_stamp_writer)
         else:
             engine_reason = f"receiver:{missed}"
 
@@ -513,6 +514,11 @@ def write_batch(
         engine="per_operation",
         engine_reason=engine_reason,
     )
+
+
+def _stamp_writer(entity_ids: list[Any], observed_by: Any, when: Any, start: Any, end: Any) -> None:
+    """The pipeline's stamp UPDATE, looked up at each call so the buffer and the pipeline share one."""
+    _impl._write_observe_stamp(entity_ids, observed_by, when, start, end)
 
 
 def _flush_into_results(

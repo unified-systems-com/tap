@@ -684,6 +684,20 @@ def _pointer_uuid(batch_id: str | uuid.UUID) -> uuid.UUID:
     return batch_id if isinstance(batch_id, uuid.UUID) else uuid.UUID(str(batch_id))
 
 
+def _write_observe_stamp(entity_ids: list[Any], observed_by: uuid.UUID, when: Any, start: Any, end: Any) -> None:
+    """The observe stamp, for one spine row or for many that share a batch and a collection window.
+
+    One definition for both ways it is issued: at its own operation, and by the write buffer's
+    flush for every buffered stamp of the same window at once.
+    """
+    Entity.objects.filter(pk__in=entity_ids).update(
+        last_observed_batch_id=observed_by,
+        last_observed_at=when,
+        collected_start=start,
+        collected_end=end,
+    )
+
+
 def _stamp_observed(entity: Entity, batch_id: str, collected: Settled) -> None:
     """Record on the spine that this batch named an object it did not change.
 
@@ -699,13 +713,14 @@ def _stamp_observed(entity: Entity, batch_id: str, collected: Settled) -> None:
     is always the one of the batch ``last_observed_batch_id`` names (rule 5).
     """
     observed_by = _pointer_uuid(batch_id)
-    now = timezone.now()
-    Entity.objects.filter(pk=entity.pk).update(
-        last_observed_batch_id=observed_by,
-        last_observed_at=now,
-        collected_start=collected.start,
-        collected_end=collected.end,
-    )
+    buffer = write_buffer.active()
+    if buffer is not None and buffer.accepting:
+        # Held and written with the batch's other stamps of the same collection window, by one
+        # UPDATE at the next flush (req-grid-service-batch-setbased rule 15).
+        now = buffer.add_stamp(entity.pk, observed_by, collected.start, collected.end)
+    else:
+        now = timezone.now()
+        _write_observe_stamp([entity.pk], observed_by, now, collected.start, collected.end)
     entity.last_observed_batch_id = observed_by
     entity.last_observed_at = now
     entity.collected_start = collected.start
@@ -831,6 +846,12 @@ def _execute_write_pipeline(
         from_entity: Entity | None = None
         to_entity: Entity | None = None
         target_uuid = _coerce_uuid(op.target)
+        # An operation on an object that already has a write waiting in the buffer must load what
+        # the unbuffered pipeline would have stored by now (the collection window an earlier
+        # observation stamped, for one), so the buffer is written before the load (rule 16).
+        pending = write_buffer.active()
+        if pending is not None:
+            pending.before_load(target_uuid)
 
         if op.verb == "create_node":
             if not op.type_slug:
@@ -1057,9 +1078,8 @@ def _execute_write_pipeline(
 
         # The type and the target are known and no hook has run yet: the write buffer flushes here
         # if this operation must see, or land after, what is pending (rule 16).
-        pending = write_buffer.active()
         if pending is not None:
-            pending.before_write(op.verb, model_cls, target_uuid)
+            pending.before_write(op.verb, model_cls)
 
         # Step 6: Model validation (full_validate + Django full_clean), on the values in the form
         # they are stored in. The model's write hook and every check a save would run happen here,

@@ -3,7 +3,7 @@
 `write_batch` runs one operation at a time. Some of the rows an operation writes are read back
 by no later operation of the same batch, so they need not be written at their own operation.
 The buffer holds them and writes them with one bulk call at each flush point. Today it holds the
-batch events; the observe stamps and the history rows join it in their own changes.
+batch events and the observe stamps; the history rows join it in their own change.
 
 What makes this safe is rule 16: the buffer is flushed before anything can read it, and an
 operation whose type has behaviour of its own (a hook override, a save receiver) is never
@@ -14,6 +14,7 @@ it was, and the reference the differential test holds the buffered pipeline to.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
@@ -23,6 +24,9 @@ from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 
 logger = logging.getLogger(__name__)
+
+# (entity ids, batch, write time, window start, window end) -> None
+StampWriter = Callable[[list[Any], Any, Any, Any, Any], None]
 
 ENGINE_SETTING = "TAP_GRID_WRITE_ENGINE"
 ENGINE_AUTO = "auto"
@@ -166,33 +170,51 @@ class FlushFailed(Exception):
 
 
 class WriteBuffer:
-    """One `write_batch` call's pending writes, in operation order."""
+    """One `write_batch` call's pending writes, in the order the unbuffered pipeline issues them."""
 
-    def __init__(self) -> None:
-        # (operation index, verb, unsaved BatchEvent)
-        self._events: list[tuple[int, str, Any]] = []
+    def __init__(self, stamp_writer: StampWriter) -> None:
+        # The service pipeline's own stamp UPDATE, handed in: one definition for the stamp an
+        # operation issues at once and the one this buffer issues for many rows.
+        self._stamp_writer = stamp_writer
+        # (operation index, verb, kind, payload), kind "event" or "stamp". An operation's event
+        # comes before its stamp, as the pipeline writes them.
+        self._pending: list[tuple[int, str, str, Any]] = []
+        # One write time per group of stamps that one UPDATE will write: (batch, window) -> time.
+        self._stamp_times: dict[tuple[Any, Any, Any], Any] = {}
         # Entity ids with a write still in the buffer: a later operation on one flushes first.
         self._targets: set[Any] = set()
         self._index = -1
+        self._verb = ""
         self._accepting = False
         self._own_behaviour: dict[type, str | None] = {}
         self.flushes = 0
 
     def start_operation(self, index: int) -> None:
         self._index = index
+        self._verb = ""
         self._accepting = False
 
-    def before_write(self, verb: str, model: type, target_id: Any) -> None:
-        """Called once the operation's type and target are known and before its hooks run.
+    def before_load(self, target_id: Any) -> None:
+        """Called before the operation loads its target: flush if that object has a write pending.
+
+        The load reads the row, and a later operation on the same object must read what the
+        unbuffered pipeline would have stored by then (rule 16).
+        """
+        if target_id is not None and target_id in self._targets:
+            self.flush()
+
+    def before_write(self, verb: str, model: type) -> None:
+        """Called once the operation's type is known and before its hooks run.
 
         Flushes when this operation must see, or must land after, what is pending (rule 16), and
-        settles whether this operation's own event may wait in the buffer.
+        settles whether this operation's own writes may wait in the buffer.
         """
         if model not in self._own_behaviour:
             self._own_behaviour[model] = own_behaviour(model)
         plain = verb in BUFFERED_VERBS and self._own_behaviour[model] is None
-        if not plain or (target_id is not None and target_id in self._targets):
+        if not plain:
             self.flush()
+        self._verb = verb
         self._accepting = plain
 
     @property
@@ -200,48 +222,96 @@ class WriteBuffer:
         return self._accepting
 
     def add_event(self, verb: str, event: Any) -> None:
-        self._events.append((self._index, verb, event))
+        self._pending.append((self._index, verb, "event", event))
         self._targets.add(event.entity_id)
 
+    def add_stamp(self, entity_id: Any, observed_by: Any, start: Any, end: Any) -> Any:
+        """Hold the observe stamp of a re-observed-unchanged object; returns the time it will carry.
+
+        Stamps of one batch that share a collection window are written by one `UPDATE`, so they
+        share one write time, taken when the first of them is buffered. The caller puts the same
+        time on the object in memory, so what an operation reports is what the row will hold.
+        """
+        from django.utils import timezone
+
+        key = (observed_by, start, end)
+        if key not in self._stamp_times:
+            self._stamp_times[key] = timezone.now()
+        when = self._stamp_times[key]
+        self._pending.append((self._index, self._verb, "stamp", (entity_id, observed_by, when, start, end)))
+        self._targets.add(entity_id)
+        return when
+
     def __len__(self) -> int:
-        return len(self._events)
+        return len(self._pending)
 
     def flush(self) -> None:
         """Write everything pending. Raises `FlushFailed` naming the first operation whose write fails.
 
-        One bulk insert, inside a savepoint. If it fails, the savepoint is undone and the pending
-        rows are written one at a time in operation order: the first that fails names the
-        operation. If none fails, the failure belonged to the bulk statement and not to any row;
-        the rows stand, as `per_row` would have written them, and the bulk failure is logged
-        (maintainer ruling Q153a). That pass is the only second attempt.
+        The buffers are written in bulk, events then stamps, inside one savepoint. If anything in
+        it fails, the savepoint is undone and every pending write is issued on its own, in the
+        order the unbuffered pipeline issues them: the first that fails names the operation. If
+        none fails, the failure belonged to a bulk statement and not to any row; the rows stand,
+        as `per_row` would have written them, and the bulk failure is logged (maintainer ruling
+        Q153a). That pass is the only second attempt.
         """
-        if not self._events:
+        if not self._pending:
             return
-        from tap_grid.models import BatchEvent
-        from tap_grid.set_lookup import MAX_BIND_PARAMETERS
-
-        pending, self._events = self._events, []
+        pending, self._pending = self._pending, []
+        self._stamp_times = {}
         self._targets = set()
         self.flushes += 1
-        events = [event for _index, _verb, event in pending]
-        # Chunked under the bind-parameter bound, one value per column per row.
-        per_statement = MAX_BIND_PARAMETERS // len(BatchEvent._meta.concrete_fields)
         try:
             with transaction.atomic():
-                BatchEvent.objects.bulk_create(events, batch_size=per_statement)
+                _write_in_bulk(pending, self._stamp_writer)
             return
         except Exception as bulk_failure:
-            for index, verb, event in pending:
+            for index, verb, kind, payload in pending:
                 try:
                     with transaction.atomic():
-                        event.save(force_insert=True)
+                        _write_one(kind, payload, self._stamp_writer)
                 except Exception as row_failure:
-                    raise FlushFailed(index, verb, event.entity_id, row_failure) from row_failure
+                    entity_id = payload.entity_id if kind == "event" else payload[0]
+                    raise FlushFailed(index, verb, entity_id, row_failure) from row_failure
             logger.warning(
-                "[7c1e] a bulk insert of %d batch events failed and every row was then written singly: %r",
+                "[7c1e] a bulk flush of %d pending writes failed and each was then written singly: %r",
                 len(pending),
                 bulk_failure,
             )
+
+
+def _events_per_statement() -> int:
+    """Rows per insert: under the bind-parameter bound, one value per column per row."""
+    from tap_grid.models import BatchEvent
+    from tap_grid.set_lookup import MAX_BIND_PARAMETERS
+
+    return max(1, MAX_BIND_PARAMETERS // len(BatchEvent._meta.concrete_fields))
+
+
+def _write_in_bulk(pending: list[tuple[int, str, str, Any]], stamp_writer: StampWriter) -> None:
+    from tap_grid.models import BatchEvent
+    from tap_grid.set_lookup import MAX_BIND_PARAMETERS
+
+    events = [payload for _index, _verb, kind, payload in pending if kind == "event"]
+    if events:
+        BatchEvent.objects.bulk_create(events, batch_size=_events_per_statement())
+    # One UPDATE per (batch, collection window, write time), and per chunk of ids under the bound.
+    groups: dict[tuple[Any, Any, Any, Any], list[Any]] = {}
+    for _index, _verb, kind, payload in pending:
+        if kind == "stamp":
+            entity_id, observed_by, when, start, end = payload
+            groups.setdefault((observed_by, when, start, end), []).append(entity_id)
+    for (observed_by, when, start, end), entity_ids in groups.items():
+        for first in range(0, len(entity_ids), MAX_BIND_PARAMETERS):
+            stamp_writer(entity_ids[first : first + MAX_BIND_PARAMETERS], observed_by, when, start, end)
+
+
+def _write_one(kind: str, payload: Any, stamp_writer: StampWriter) -> None:
+    if kind == "event":
+        payload.save(force_insert=True)
+    else:
+        entity_id, observed_by, when, start, end = payload
+        stamp_writer([entity_id], observed_by, when, start, end)
 
 
 def active() -> WriteBuffer | None:
