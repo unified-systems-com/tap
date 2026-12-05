@@ -16,7 +16,13 @@ The call path, in order:
 6. the result is validated against the tool's output schema (a violation is a server error);
 7. one log record is written, whatever happened (req-tap-ai-audit-1).
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/11d3d615bce4 (derivation) —
+Any app, core or plugin, registers its own tools from its own ``AppConfig.ready()`` with
+:func:`register`, passing itself as ``app``; the registry records that app's label on the tool
+(req-tap-ai-plugin-tools; owner ruling 2026-12-04, Q44). A registration made before ``tap_ai``'s
+own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
+the order of apps in ``INSTALLED_APPS`` does not matter.
+
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/32510bb701f2 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -25,12 +31,14 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jsonschema
+from django.db import InterfaceError, OperationalError
 
 from tap_ai import audit, bounds
 from tap_ai.errors import ErrorCode, ReadOnlyViolation, ToolDeclarationError, ToolError
@@ -38,6 +46,9 @@ from tap_auth import capabilities as caps
 from tap_auth import policy
 from tap_auth.errors import AuthzError, CapabilityDenied, InactiveActor, MissingActor
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+
+if TYPE_CHECKING:
+    from django.apps import AppConfig
 
 
 class ToolClass(StrEnum):
@@ -70,6 +81,8 @@ class Tool:
             owning app's service functions and holds no data logic of its own.
         over_bound_remedy: What to do when a result is over a row or byte bound, for a tool whose
             input is not a query (``None``: the query remedy, narrow it or add a LIMIT).
+        app: The label of the app that registered the tool. A declaration leaves it ``None``;
+            :func:`register` sets it from the registering app, so every registered tool has one.
     """
 
     name: str
@@ -80,11 +93,13 @@ class Tool:
     tool_class: ToolClass
     fn: Callable[[dict[str, Any]], ToolResult]
     over_bound_remedy: str | None = None
+    app: str | None = None
 
     def describe(self) -> dict[str, Any]:
-        """The tool as an adapter presents it: everything but the function."""
+        """The tool as an adapter presents it: everything but the function, with the app that registered it."""
         return {
             "name": self.name,
+            "app": self.app,
             "description": self.description,
             "capability": self.capability,
             "class": self.tool_class.value,
@@ -94,6 +109,11 @@ class Tool:
 
 
 _REGISTRY: dict[str, Tool] = {}
+
+# Registrations made before tap_ai's ready() marked the registry ready, in arrival order
+# (req-tap-ai-plugin-tools, owner ruling 2026-12-04, Q44b). mark_ready() applies them.
+_PENDING: list[tuple[Tool, str]] = []
+_ready = False
 
 
 def _undescribed(schema: Any, path: str) -> list[str]:
@@ -115,10 +135,50 @@ def _undescribed(schema: Any, path: str) -> list[str]:
     return found
 
 
-def register(tool: Tool) -> Tool:
+def register(tool: Tool, *, app: AppConfig) -> Tool:
+    """Register ``tool`` for ``app``, the app whose ``ready()`` is calling; queued until the registry is ready.
+
+    Any app, core or plugin, registers its own tools this way (owner ruling 2026-12-04, Q44a).
+    ``app`` is required, never inferred: the registry records its label on the tool, and every
+    listing, description and call record shows it. Before ``tap_ai``'s ``ready()`` has run
+    :func:`mark_ready`, the registration is queued and returns the declaration unregistered;
+    :func:`mark_ready` applies it through the same checks, so a refused declaration still fails
+    start-up (Q44b).
+
+    TAP-IMPLEMENTS: req-tap-ai-plugin-tools@923724017a66/5a1be3788cd8 (enforcement) —
+        every app's registration enters here: the registering app is required and recorded; early ones queue.
+
+    Returns:
+        The registered tool, carrying ``app``; or, while queued, the declaration as given.
+
+    Raises:
+        ReadOnlyViolation, ToolDeclarationError: As :func:`_apply`, once the registry is ready.
+    """
+    if not _ready:
+        _PENDING.append((tool, app.label))
+        return tool
+    return _apply(tool, app.label)
+
+
+def mark_ready() -> None:
+    """Mark the registry ready and apply every queued registration, in arrival order.
+
+    Called once from ``TapAiConfig.ready()``. Idempotent: a second call finds nothing queued.
+
+    Raises:
+        ReadOnlyViolation, ToolDeclarationError: A queued declaration is refused; start-up fails.
+    """
+    global _ready
+    _ready = True
+    while _PENDING:
+        tool, label = _PENDING.pop(0)
+        _apply(tool, label)
+
+
+def _apply(tool: Tool, app_label: str) -> Tool:
     """Add a tool to the registry, refusing a malformed or forbidden declaration.
 
-    TAP-IMPLEMENTS: req-tap-ai-read-only@5910744bd320/9eb9e8767066 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-read-only@5910744bd320/496ab11596fd (enforcement) —
         every tool enters through here, so a write-class tool is refused at start-up in this one place.
 
     Raises:
@@ -132,7 +192,10 @@ def register(tool: Tool) -> Tool:
             "while req-ai-readonly-v0 stands — adding a write tool is a spec change, not a code change"
         )
     if tool.name in _REGISTRY:
-        raise ToolDeclarationError(f"tool {tool.name!r} is already registered")
+        raise ToolDeclarationError(
+            f"tool {tool.name!r} is already registered (by app {_REGISTRY[tool.name].app!r}); "
+            f"app {app_label!r} cannot register it again"
+        )
     if caps.get_capability(tool.capability) is None:
         raise ToolDeclarationError(f"tool {tool.name!r} requires unknown capability {tool.capability!r}")
     if not tool.description.strip():
@@ -147,8 +210,9 @@ def register(tool: Tool) -> Tool:
         undescribed = _undescribed(schema, label)
         if undescribed:
             raise ToolDeclarationError(f"tool {tool.name!r}: properties without a description: {undescribed}")
-    _REGISTRY[tool.name] = tool
-    return tool
+    registered = replace(tool, app=app_label)
+    _REGISTRY[tool.name] = registered
+    return registered
 
 
 def all_tools() -> list[Tool]:
@@ -178,6 +242,28 @@ def get_tool(name: str, caller: CallerContext | None = None) -> Tool:
     if caller is not None:
         details["known"] = [t.name for t in list_tools(caller)]
     raise ToolError(ErrorCode.UNKNOWN_TOOL, f"no tool named {name!r}", **details)
+
+
+@contextmanager
+def database_reachable(step: str) -> Iterator[None]:
+    """Turn a lost database connection during ``step`` into the typed ``database_unavailable`` refusal.
+
+    Resolving the actor and authorizing a capability both read the database, so when it is
+    unreachable every call, listing and description fails before any tool runs. That is an
+    answer an agent can act on, not a traceback (owner ruling 2026-12-04, Q43d). The driver's
+    message is dropped (``from None``): it can carry the host, port and role. An adapter may add
+    the ``db`` health probe's own result to the refusal; the registry stays free of health code.
+
+    Raises:
+        ToolError: ``database_unavailable``, naming ``step``.
+    """
+    try:
+        yield
+    except OperationalError, InterfaceError:
+        raise ToolError(
+            ErrorCode.DATABASE_UNAVAILABLE,
+            f"the database could not be reached while {step}; nothing ran",
+        ) from None
 
 
 def _authorize(caller: CallerContext, tool: Tool) -> None:
@@ -263,6 +349,12 @@ def logged_name(name: Any) -> str:
     return tool.name if tool is not None else audit.UNKNOWN_TOOL
 
 
+def logged_app(name: Any) -> str | None:
+    """The app a call record names: the registered tool's app, or ``None`` when no registered tool is named."""
+    tool = _REGISTRY.get(name) if isinstance(name, str) else None
+    return tool.app if tool is not None else None
+
+
 def call(
     name: str,
     inputs: Any,
@@ -274,7 +366,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/a4a5ad6c88a4 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/fb66b071be56 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -294,6 +386,7 @@ def call(
         correlation_id=uuid.uuid4().hex,
         adapter=adapter,
         tool=logged_name(name),
+        app=logged_app(name),
         actor=getattr(user, "username", None),
         actor_id=getattr(user, "pk", None),
         delegator=delegator,
@@ -308,8 +401,9 @@ def call(
     try:
         if user is None:
             raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
-        tool = get_tool(name, caller)
-        _authorize(caller, tool)
+        with database_reachable("authorizing the call"):
+            tool = get_tool(name, caller)
+            _authorize(caller, tool)
         try:
             encode(inputs)
         except ValueError:
@@ -377,7 +471,10 @@ def call(
 
 
 def _reset_for_tests() -> dict[str, Tool]:
-    """Detach the registry so a test can register throwaway tools; returns the saved state."""
+    """Detach the registry so a test can register throwaway tools; returns the saved state.
+
+    Readiness is left as it is; a test of the queue sets ``_ready`` and ``_PENDING`` itself.
+    """
     saved = dict(_REGISTRY)
     _REGISTRY.clear()
     return saved

@@ -1286,6 +1286,8 @@ them to disk first"). It brings the hostile-content surface this release avoids 
 programs write: enforcing the size ceiling on the request body before it is buffered, cross-site
 request forgery protection on the route, a decision about which roles hold `files.create`, and
 abandoned partial uploads. The write path of `req-tap-files-write` is already the right one for it.
+Until then every multipart file part is refused before it is stored; the upload view opts in with
+`tap.uploads.accepts_uploads` and its own ceiling (`req-tap-serving-upload-gate`).
 
 ### Reading Inside Files
 ----

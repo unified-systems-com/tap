@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 3 |
+| mapped | 4 |
 | unbuilt | 39 |
 | retired | 3 |
 | 0-ACID (payable) | 0 |
@@ -16,3 +16,4 @@
 | `req-tap-aws-boot-record` | Proposed | Tested | — | `req-tap-aws-boot-record-1`, `req-tap-aws-boot-record-8`, `req-tap-aws-boot-record-9` |
 | `req-tap-aws-runtime` | Proposed | Tested | — | `req-tap-aws-runtime-8` |
 | `req-tap-aws-secrets` | Proposed | Tested | — | `req-tap-aws-secrets-1`, `req-tap-aws-secrets-2`, `req-tap-aws-secrets-5` |
+| `req-tap-aws-tls-edge` | Proposed | Tested | — | `req-tap-aws-tls-edge-5` |

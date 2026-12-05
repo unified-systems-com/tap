@@ -1,6 +1,6 @@
 ---
 name: read-the-grid
-description: Read a running TAP grid through the supported agent tools — `manage.py agent_tools` inside the stack — instead of `manage.py shell` scripts, raw SQL or `acting_as` to the superuser. Use whenever you need to know what a live grid holds — a query, a stored Search, the schema, how a collector or emitter run went, the loaded plugins — while building or debugging in a session. NOT for database administration (locks, plans, test databases), which stays a developer's job, and NOT for writes (phase 1 is read only).
+description: Read a running TAP grid through the supported agent tools — `manage.py agent_tools` inside the stack — instead of `manage.py shell` scripts, raw SQL or `acting_as` to the superuser. Use whenever you need to know what a live grid holds — a query, a stored Search, the schema, how a collector or emitter run went, the loaded plugins, the instance's health — while building or debugging in a session. NOT for database administration (locks, plans, test databases), which stays a developer's job, and NOT for writes (phase 1 is read only).
 allowed-tools: Read
 ---
 
@@ -58,6 +58,7 @@ scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <
 | How a collector or emitter run went, and what it minted | `cares.run.inspect` with `{"run_id": ...}`, `{"job_id": ...}`, or `{"run_configuration_id": ..., "count": N}` |
 | How a node or edge changed, who changed it, or when | `grid.history.timeline` with `{"subject": "<entity_id>"}`, plus `"fields": [...]` to keep only the versions that changed those fields (needs `grid.read_history`; Gryphon cannot read history) |
 | Which plugin versions produced the data | `plugins.list` |
+| Whether the instance is healthy, and what is wrong if not (database, cache, migrations, serving, secrets, plugins, grid tables, files) | `health.report` with `{"selection": "readiness"}` (or `all`; `liveness` answers `unknown` by design). Needs `health.read`, which only admins hold. An unhealthy instance is a normal answer: read `status`, `ok` and each probe's `code`. It writes a cache key and a probe file and makes loopback HTTP calls, so do not poll it in a loop |
 
 ```bash
 scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <id> \
@@ -88,6 +89,12 @@ a non-zero exit. The codes you will meet:
 - `not_found` — the Search, type, run, job or run configuration the input names does not exist.
 - `capability_denied` — the user you named lacks the capability the error names.
 - `invalid_input` — the input fails the tool's schema or the Search's `input_schema`.
+- `database_unavailable` — the database could not be reached to resolve the user or authorize the call, so nothing
+  ran. The error's `db` field is the `db` health probe's own result (`status`, `code` such as `db.query_failed`).
+  Retrying the call will not help until the database is back; say so rather than guessing at an answer.
+
+Every tool listing and description names the `app` that registered the tool (`tap_ai` for most; `tap_health` for
+`health.report`).
 
 A Gryphon wrong answer or crash is a defect: run `gryphon-defect-response`.
 

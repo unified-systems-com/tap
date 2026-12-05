@@ -150,11 +150,53 @@ for top in sys.argv[1:]:
             except OSError as exc:
                 print(f"    ? ? ? ? {path!a} ({exc.strerror})")
 TAP_LEFT_BEHIND
+      # What this container may not delete it can still move, because the refusal is on the file
+      # and not on the directory above it (Issue# 1626 - tap: a wheel an earlier container copied
+      # in keeps that container's label). So what is left in the cache is set aside, under one
+      # directory uv never reads, and the start goes on to the seed. The venv gets no such
+      # treatment: anything left in it is on the import path, so that still stops the start.
+      local hold="$cache/.tap-left-behind" slot="" entry aside=1
+      if [[ " ${held[*]} " == *" $venv "* || ! -d "$cache" ]]; then
+        aside=0
+      elif [[ -L "$hold" ]] || ! mkdir -p "$hold" || ! slot="$(mktemp -d "$hold/XXXXXX")"; then
+        aside=0
+      else
+        for entry in "$cache"/* "$cache"/.[!.]* "$cache"/..?*; do
+          [[ -e "$entry" || -L "$entry" ]] || continue
+          [[ "$entry" == "$hold" ]] && continue
+          # The first entry that cannot be moved ends the attempt. What was moved before it
+          # stays set aside: the start stops either way, and moving it back could fail too.
+          mv -- "$entry" "$slot/" || { aside=0; break; }
+        done
+        rmdir "$slot" 2>/dev/null || true
+        listing="$(ls -A -- "$cache")" && [[ "$listing" == ".tap-left-behind" ]] || aside=0
+      fi
+      if [[ "$aside" -eq 1 ]]; then
+        echo "==> WARN: cache-clear: this container may not delete the entries listed above, left by an earlier container. They are set aside in ${hold}, which nothing reads, and the start continues. Remove the volume from the host (docker/podman volume rm <project>_uv_cache) to reclaim the space." >&2
+        printf '%s\n' "$image_id"
+        return 0
+      fi
       emit_abort cache-clear "could not empty the ${left} for this image, so the image's wheel seed would be skipped; remove the volume(s) from the host (docker/podman volume rm <project>_uv_cache <project>_venv) and start again"
       return 1
     fi
   fi
   printf '%s\n' "$image_id"
+}
+
+# tap_cache_is_empty <uv cache dir>
+#   0 when the cache holds nothing, or only what a clear set aside (.tap-left-behind). That
+#   directory is not cache content: uv reads its own named buckets and nothing else at the
+#   cache's top level, so the seed may be copied in beside it. 1 when it holds anything else.
+#   2 when it cannot be listed, which is not the same as empty. find does the listing because
+#   its exit code says whether the read worked: a shell pattern gives no matches both for an
+#   empty directory and for one it was refused, and mode bits do not show a refusal by label.
+#   The trailing slash makes find list the directory a link points at; without it a cache path
+#   that is itself a link would list nothing and read as empty.
+tap_cache_is_empty() {
+  local dir="$1" listing
+  [[ -d "$dir" ]] || return 2
+  listing="$(find "$dir/" -mindepth 1 -maxdepth 1 ! -name '.tap-left-behind' 2>/dev/null)" || return 2
+  [[ -z "$listing" ]]
 }
 
 # Build temp directory inside the uv cache volume (Issue# 1626 - tap). A build backend may write
@@ -315,7 +357,13 @@ if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
 _tap_image_stamp="${UV_CACHE_DIR}/.tap-image-id"
 _tap_image_id="$(tap_clear_if_other_image /opt/uv-cache-seed.manifest.json "${UV_CACHE_DIR}" /app/.venv)"
 
-if [[ -z "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null)" ]]; then
+_tap_cache_state=0
+tap_cache_is_empty "${UV_CACHE_DIR}" || _tap_cache_state=$?
+if [[ "${_tap_cache_state}" -eq 2 ]]; then
+  emit_abort cache-clear "could not list the uv cache (${UV_CACHE_DIR}), so whether it needs the image's wheel seed is unknown; check the volume's owner and mode, or remove it from the host (docker/podman volume rm <project>_uv_cache) and start again"
+  exit 1
+fi
+if [[ "${_tap_cache_state}" -eq 0 ]]; then
   if [[ -d /opt/uv-cache-seed && -f /opt/uv-cache-seed.manifest.json ]]; then
     # Verifier is taken from the TREE when running under the dev bind mount is
     # impossible here: this script itself runs from /app (compose entrypoint), but

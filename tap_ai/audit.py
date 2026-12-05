@@ -5,7 +5,7 @@ and identities, never content: no query literal, no returned value, and no hash 
 Gryphon parameters can hold low-entropy values an unkeyed hash would let anyone holding the log
 confirm by guessing (req-tap-ai-audit-2).
 
-TAP-IMPLEMENTS: req-tap-ai-audit@e2902bdf6029/0ba9ac6e82e2 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-audit@e2902bdf6029/d0a28caa9c77 (enforcement) —
     the one writer of tool-call records: registry.call logs every call it sees, and
     log_refused_before_call logs a call an adapter refused before it, so each call writes exactly one.
 """
@@ -35,6 +35,8 @@ class CallRecord:
     correlation_id: str
     adapter: str
     tool: str
+    app: str | None
+    """The app that registered the tool (req-tap-ai-plugin-tools-6); ``None`` when no registered tool was named."""
     actor: str | None
     actor_id: int | None
     delegator: str | None
@@ -50,8 +52,9 @@ class CallRecord:
 def log_call(record: CallRecord) -> None:
     """Write the record: one line for a person, the object for a machine."""
     logger.info(
-        "[a1c7] agent tool call: tool=%s adapter=%s actor=%s outcome=%s duration_ms=%s",
+        "[a1c7] agent tool call: tool=%s app=%s adapter=%s actor=%s outcome=%s duration_ms=%s",
         record.tool,
+        record.app,
         record.adapter,
         record.actor,
         record.outcome,
@@ -64,6 +67,7 @@ def log_refused_before_call(
     *,
     adapter: str,
     tool: str,
+    app: str | None,
     error_code: str,
     started: float,
     actor: str | None = None,
@@ -77,13 +81,15 @@ def log_refused_before_call(
     one record (req-tap-ai-audit-1), shaped like the registry's own refusals.
 
     ``started`` is the adapter's ``time.monotonic()`` at the start of the call. ``tool`` is the
-    registered name or :data:`UNKNOWN_TOOL`, never the caller's raw text (``registry.logged_name``).
+    registered name or :data:`UNKNOWN_TOOL`, never the caller's raw text (``registry.logged_name``),
+    and ``app`` the app that registered it (``registry.logged_app``).
     """
     log_call(
         CallRecord(
             correlation_id=uuid.uuid4().hex,
             adapter=adapter,
             tool=tool,
+            app=app,
             actor=actor,
             actor_id=actor_id,
             delegator=None,

@@ -54,6 +54,22 @@ on:
         required: false
         type: string
         default: ""
+    # What the lane gated and attested, for a caller that publishes it (req-cicd-release-artifacts-4).
+    # Publishing lives in the opting-in CALLER, not here: a reusable workflow's job may not request
+    # more than every caller grants, and plugin callers grant contents: read only (PR 1658 review).
+    outputs:
+      version:
+        description: "The released version (no v prefix)."
+        value: ${{ jobs.release-sbom.outputs.version }}
+      wheel:
+        description: "The gated wheel's file name."
+        value: ${{ jobs.release-sbom.outputs.wheel }}
+      wheel_sha256:
+        description: "The gated wheel's sha256, which the attestations cover."
+        value: ${{ jobs.release-sbom.outputs.wheel_sha256 }}
+      artifact:
+        description: "The run artifact holding the wheel and both SBOMs."
+        value: ${{ jobs.release-sbom.outputs.artifact }}
 
 permissions: {}
 
@@ -172,7 +188,7 @@ jobs:
       # bytes (tap#507, SonarCloud S8541). No Actions cache: this job feeds a signing job.
       # uv's version from core's `required-version`; the plugin checkout at the workspace root
       # has none of its own, and unpinned setup-uv falls back to `latest` (tap#1008).
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
           version-file: _core/pyproject.toml

@@ -12,6 +12,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management import call_command
+from django.db import InterfaceError, OperationalError
 
 from tap.pytest_harness import make_admin_user
 from tap_ai import registry
@@ -264,6 +265,92 @@ class TestCli:
         code, err = _run("--user-id", str(viewer.pk), "call", "plugins.list")
         assert code == 1 and err["error"]["code"] == "capability_denied"
 
+
+# A driver message a lost connection can carry; no refusal may repeat it.
+_DRIVER_TEXT = 'connection to server at "db-host-7f3a" (10.0.0.9), port 5432 failed: role "tap"'
+
+
+class _DeadConnection:
+    """Stands in for the default connection inside the db probe: every cursor fails as a dead server's does."""
+
+    def cursor(self) -> Any:
+        raise OperationalError(_DRIVER_TEXT)
+
+
+def _db_down(monkeypatch: pytest.MonkeyPatch, where: str, exc_type: type[Exception] = OperationalError) -> None:
+    """Make the database unreachable at ``where`` (actor lookup or authorization), and to the db probe."""
+    from tap_ai.management.commands.agent_tools import Command
+    from tap_auth import policy
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise exc_type(_DRIVER_TEXT)
+
+    if where == "actor":
+        monkeypatch.setattr(Command, "_resolve_actor", staticmethod(fail))
+    elif where == "authorize":
+        monkeypatch.setattr(policy, "authorize", fail)
+    else:  # listing and describe go through policy.can
+        monkeypatch.setattr(policy, "can", fail)
+    monkeypatch.setattr("tap_health.probes.connection", _DeadConnection())
+
+
+class TestDatabaseUnavailable:
+    """req-tap-ai-cli-4 (owner ruling 2026-12-04, Q43d): a dead database is a typed answer, never a traceback."""
+
+    _PROBE = {"status": "unhealthy", "code": "db.query_failed", "detail": "OperationalError"}
+
+    @pytest.mark.spec("req-tap-ai-cli-4")
+    @pytest.mark.spec("req-tap-ai-audit-1")
+    @pytest.mark.parametrize("exc_type", [OperationalError, InterfaceError])
+    def test_call_when_the_actor_cannot_be_resolved(
+        self, admin_id: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, exc_type: type
+    ) -> None:
+        import logging
+
+        from tap_ai import audit
+
+        _db_down(monkeypatch, "actor", exc_type)
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        code, err = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
+        assert code == 1 and err["error"]["code"] == "database_unavailable"
+        assert err["error"]["db"] == self._PROBE
+        assert "db-host-7f3a" not in json.dumps(err)
+        (record,) = [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
+        data = record.message_data  # type: ignore[attr-defined]
+        assert (data["tool"], data["app"], data["error_code"]) == ("grid.query", "tap_ai", "database_unavailable")
+
+    @pytest.mark.spec("req-tap-ai-cli-4")
+    @pytest.mark.parametrize("args", [("list",), ("describe", "grid.query")], ids=["list", "describe"])
+    @pytest.mark.parametrize("where", ["actor", "listing"])
+    def test_list_and_describe(
+        self, admin_id: str, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...], where: str
+    ) -> None:
+        _db_down(monkeypatch, where)
+        code, err = _run("--user-id", admin_id, *args)
+        assert code == 1 and err["error"]["code"] == "database_unavailable"
+        assert err["error"]["db"] == self._PROBE
+        assert "db-host-7f3a" not in json.dumps(err)
+
+    @pytest.mark.spec("req-tap-ai-cli-4")
+    @pytest.mark.spec("req-tap-ai-audit-1")
+    def test_call_when_authorization_cannot_reach_the_database(
+        self, admin_id: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The actor resolved, then the capability check lost the database: the registry's own refusal, one record."""
+        import logging
+
+        from tap_ai import audit
+
+        _db_down(monkeypatch, "authorize")
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        code, err = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
+        assert code == 1 and err["error"]["code"] == "database_unavailable"
+        assert "authorizing" in err["error"]["message"] and err["error"]["db"] == self._PROBE
+        assert "db-host-7f3a" not in json.dumps(err)
+        (record,) = [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
+        assert record.message_data["error_code"] == "database_unavailable"  # type: ignore[attr-defined]
+        assert record.message_data["actor_id"] == int(admin_id)  # type: ignore[attr-defined]
+
     @pytest.mark.spec("req-tap-ai-cli-3")
     def test_errors_are_json_and_exit_non_zero(self, admin_id: str) -> None:
         """req-tap-ai-cli-3."""
@@ -297,9 +384,18 @@ def test_adapter_holds_no_tool_logic() -> None:
 
 @pytest.mark.spec("req-tap-ai-caller-3")
 def test_tool_functions_make_no_raw_reads() -> None:
-    """req-tap-ai-caller-3: no raw SQL, cursor, acting_as or direct Entity/Edge reads in any tool."""
+    """req-tap-ai-caller-3: no raw SQL, cursor, acting_as or direct Entity/Edge reads in any tool.
+
+    Scans ``tap_ai/tools`` and the module of every registered tool's function, so a tool another
+    app declares and registers (``tap_health.agent_tools``) is held to the same rule.
+    """
+    import sys
+
     tools_dir = Path(__file__).resolve().parents[1] / "tools"
-    for path in tools_dir.glob("*.py"):
+    paths = set(tools_dir.glob("*.py"))
+    paths |= {Path(str(sys.modules[t.fn.__module__].__file__)) for t in registry.all_tools()}
+    assert any(p.name == "agent_tools.py" and p.parent.name == "tap_health" for p in paths)
+    for path in sorted(paths):
         text = path.read_text()
         for needle in (
             "connection.cursor",

@@ -29,7 +29,11 @@ from tap.spec_trace import code_hash_of, full_code_hash_of
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTIVATION_SCRIPT = REPO_ROOT / "docker" / "activate-fips-system-wide.sh"
 PROOF_SCRIPT = REPO_ROOT / "docker" / "prove-fips-governs.sh"
-DOCKERFILES = (REPO_ROOT / "Dockerfile", REPO_ROOT / "docker" / "postgres" / "Dockerfile")
+DOCKERFILES = (
+    REPO_ROOT / "Dockerfile",
+    REPO_ROOT / "docker" / "postgres" / "Dockerfile",
+    REPO_ROOT / "docker" / "nginx" / "Dockerfile",
+)
 
 
 def _pyfile(root: Path, name: str, body: str) -> Path:

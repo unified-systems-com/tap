@@ -1,4 +1,8 @@
-"""Closing runs from outside, and their abort clean-up (req-tap-cares-run-mopup, -abort-cleanup).
+"""Opening and closing runs, from inside and from outside (req-tap-cares-run-helper, -mopup, -abort-cleanup).
+
+`open_run` (exported from `tap_cares.runs`) is the one opener of every run, owner jobs included,
+and its handle's `close` is the one conditional close a run's own code writes; both are at the end
+of this module. The rest of it is the mop-up and the abort clean-up.
 
 The mop-up is the one sweep for every run type carrying `RunMixin`, `CollectionJob` included: the
 job reaper keeps its derive steps but no status write of its own (req-tap-cares-run-collection-job-3).
@@ -28,8 +32,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from django.apps import apps
 from django.db import transaction
@@ -44,6 +49,7 @@ from tap_cares.runs import (
     ClosedBy,
     RunMixin,
     RunStatus,
+    is_run_type,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,12 +59,35 @@ BINDING_CHANGED = "binding_changed"
 
 
 def run_types() -> list[type[RunMixin]]:
-    """Every installed concrete model carrying `RunMixin`, so a type is swept after a restart."""
-    return [
-        m
-        for m in apps.get_models()
-        if issubclass(m, RunMixin) and not m._meta.abstract and not m.__name__.startswith("Historical")
-    ]
+    """Every installed concrete model carrying `RunMixin`, so a type is swept after a restart.
+
+    Enumerated from the app registry, so a type no run of has opened in this process is swept all
+    the same (req-tap-cares-run-helper-4). A type `open_run` registered is included while it is
+    still installed; one removed from the app registry since (a test's own model) is not.
+    """
+    installed = [m for m in apps.get_models() if is_run_type(m)]
+    for model in sorted(_REGISTERED, key=_label):
+        if model not in installed and _installed(model):
+            installed.append(model)
+    return installed
+
+
+def _installed(model: type[Any]) -> bool:
+    return apps.all_models.get(model._meta.app_label, {}).get(model._meta.model_name) is model
+
+
+def owner_job_types() -> list[type[RunMixin]]:
+    """The run types that may own runs: those that own themselves (`RunMixin.SELF_OWNING`)."""
+    return [m for m in run_types() if m.SELF_OWNING]
+
+
+def owner_job(owner_job_id: Any) -> Any:
+    """The owner job `owner_job_id` names, of whichever self-owning type, or None."""
+    for model in owner_job_types():
+        row = cast("Any", model).objects.filter(entity_id=owner_job_id).first()
+        if row is not None:
+            return row
+    return None
 
 
 def _label(model: type[Any]) -> str:
@@ -76,17 +105,12 @@ def _model(label: str) -> type[Any]:
 
 
 def _owner(run: Any) -> Any:
-    """The run's owner job: a CollectionJob or an EmissionJob (itself, for either job), or None."""
-    from tap_cares.models import CollectionJob, EmissionJob
-
+    """The run's owner job (itself, for an owner job), or None."""
     if run.owner_job_id is None:
         return None
-    if isinstance(run, (CollectionJob, EmissionJob)) and run.owner_job_id == run.entity_id:
+    if type(run).SELF_OWNING and run.owner_job_id == run.entity_id:
         return run
-    return (
-        CollectionJob.objects.filter(entity_id=run.owner_job_id).first()
-        or EmissionJob.objects.filter(entity_id=run.owner_job_id).first()
-    )
+    return owner_job(run.owner_job_id)
 
 
 def _owner_terminal(owner: Any) -> bool:
@@ -455,3 +479,538 @@ def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
         ),
         secret_data,
     )
+
+
+# ---------------------------------------------------------------------------
+# Opening a run (req-tap-cares-run-helper)
+# ---------------------------------------------------------------------------
+
+# Run types opened in this process (step 1). Registration is idempotent and only adds to what
+# `run_types` enumerates from the app registry, so a type is swept after a restart before its next
+# open (req-tap-cares-run-helper-4).
+_REGISTERED: set[type[Any]] = set()
+
+# Fields the helper writes itself: at the open, at the close, by the stamp, by the mop-up and the
+# clean-up. A caller passing one is refused, never silently overwritten.
+HELPER_FIELDS = frozenset(
+    {
+        "entity_id",
+        "status",
+        "started_at",
+        "finished_at",
+        "owner_job_id",
+        "closed_by",
+        "failure_kind",
+        "failure",
+        "results_written",
+        "conclusion",
+        "conclusion_reason",
+        "report",
+        "declared_scopes",
+        "cleanup_status",
+        "cleanup_task_id",
+        "cleanup_started_at",
+        "cleanup_failure",
+    }
+)
+
+
+def _write_run(run_id: uuid.UUID, fields: dict[str, Any]) -> None:
+    """Patch a run row under whatever actor and batch scope is bound (req-tap-cares-run-lifecycle-4)."""
+    from tap_grid.services import _patch_node_internal
+
+    result = _patch_node_internal(  # TAP-AUTHZ-COV: the run's own bookkeeping under the bound actor (a collector, emitter or plugin run body); grid.write re-checked at the write backstop
+        str(run_id), fields
+    )
+    if not result.success:
+        raise RuntimeError(f"run {run_id} write failed: {[(e.code, e.message) for e in result.errors]}")
+
+
+def _overlap_lock(run_type: type[Any]) -> None:
+    """The run type's transaction-scoped lock (req-tap-cares-run-overlap): a row claim on one key.
+
+    Taken through the identity-lock helper (req-grid-entity-identity-lock), whose claim is a row lock
+    held to the end of the caller's transaction, re-entrant, and refused outside one. The house bans
+    transaction-scoped advisory locks in runtime code (the identity lock replaced them, Issue# 1348 -
+    tap), so the open serialises on that row instead. The key is namespaced, so it cannot name a
+    grid identity.
+    """
+    from tap_grid.identity_lock import claim_identity_keys
+
+    claim_identity_keys([f"tap_cares.open_run.overlap:{_label(run_type)}"])
+
+
+def _executing(run_type: type[Any]) -> Any:
+    """A run of `run_type` still executing: `running`, or closed by the mop-up while its owner job's
+    task is still claimed by a live process (req-tap-cares-run-overlap, the scheduler's slot rule)."""
+    from tap_cares.run_record import task_still_executing
+
+    running = run_type.objects.filter(status=RunStatus.RUNNING.value).first()
+    if running is not None:
+        return running
+    for run in run_type.objects.filter(status=RunStatus.ABANDONED.value, closed_by=ClosedBy.MOP_UP.value):
+        owner = _owner(run)
+        if owner is not None and task_still_executing(owner):
+            return run
+    return None
+
+
+def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHandle:
+    """Open one run of `run_type` and return its handle (req-tap-cares-run-helper, steps 1 to 3).
+
+    1. Registers the type for mop-up.
+    2. Runs the mop-up for the type's own `running` rows; for a type with `ALLOW_OVERLAP = False`
+       whose owner is not a component's job, first takes the type's row lock, and refuses
+       (`RunOverlapRefused`) while a run of the type is still executing. Under a component's job
+       (a `SELF_OWNING` owner) overlap is the component's: an owner job type that declares
+       `ALLOW_OVERLAP`, or a type declaring it opened under one, is refused before any write
+       (req-tap-cares-run-overlap-3, owner ruling 2026-12-04 Q53a).
+    3. Validates the owner (req-tap-cares-run-node-2): `SELF` for a `SELF_OWNING` type, which then
+       owns itself in the one write that creates it (-node-5); otherwise an existing owner job (a
+       row of a `SELF_OWNING` type) that is still `running`. Then mints the UUIDv7 id and writes the
+       row `running` with `started_at`, under whatever actor and batch scope is bound.
+
+    Everything is refused before any write (`RunOpenRefused`). The handle closes the run when used
+    as a context manager (step 5); without `with`, the run is closed by another process through
+    `attach_run`, as an owner job opened at kickoff is closed by its task.
+
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/898dcd74ba9a (derivation) —
+        the one opener of every run, owner jobs included: registration, the open-time mop-up and
+        overlap lock, the owner check, the UUIDv7 mint and the open write.
+    """
+    from tap_cares.runs import (
+        COMPONENT_OVERLAP_RULE,
+        SELF,
+        RunOpenRefused,
+        declares_allow_overlap,
+        owner_job_overlap_problem,
+    )
+
+    if not is_run_type(run_type):
+        raise RunOpenRefused(f"{run_type!r} is not a concrete run type (a model carrying RunMixin)")
+    reserved = sorted(HELPER_FIELDS & fields.keys())
+    if reserved:
+        raise RunOpenRefused(f"open_run writes {', '.join(reserved)} itself; a caller does not pass them")
+    if (owner_job_id is SELF) != bool(run_type.SELF_OWNING):
+        raise RunOpenRefused(
+            f"{run_type.__name__} is {'an owner job: it opens with owner_job_id=SELF' if run_type.SELF_OWNING else 'not SELF_OWNING, so it may not own itself'} "
+            "(req-tap-cares-run-node-5)"
+        )
+    # Overlap under a component's job is the component's (owner ruling 2026-12-04, Q53a,
+    # req-tap-cares-run-overlap-3): an owner job type that declares ALLOW_OVERLAP is refused at its
+    # registration, and a type that declares it is refused under a component's job, both before the
+    # mop-up or any other write, and never read as one running row per type.
+    problem = owner_job_overlap_problem(run_type)
+    if problem:
+        raise RunOpenRefused(problem)
+    if owner_job_id is not SELF and declares_allow_overlap(run_type):
+        owner = owner_job(owner_job_id) if _is_uuid(owner_job_id) else None
+        if owner is not None:
+            raise RunOpenRefused(
+                f"{run_type.__name__} declares ALLOW_OVERLAP and owner job {owner.entity_id} is a "
+                f"{type(owner).__name__}: {COMPONENT_OVERLAP_RULE}"
+            )
+    if owner_job_id is not SELF:
+        # The owner is checked before the mop-up, so a refused open writes nothing at all; it is
+        # checked again, under the owner's row lock, in the transaction that writes the open.
+        _live_owner_id(owner_job_id, lock=False)
+    _REGISTERED.add(run_type)  # step 1
+    if run_type.ALLOW_OVERLAP:
+        mop_up(run_type)  # step 2
+        with transaction.atomic():
+            return _write_open(run_type, owner_job_id, fields)
+    return _open_refusing_overlap(run_type, owner_job_id, fields)
+
+
+def _live_owner_id(owner_job_id: Any, *, lock: bool) -> uuid.UUID:
+    """`owner_job_id` as the id of an owner job that is still `running`, or `RunOpenRefused`
+    (req-tap-cares-run-node-2). With `lock`, the owner's row is locked to the end of the caller's
+    transaction."""
+    from tap_cares.runs import RunOpenRefused
+
+    try:
+        owner_id = uuid.UUID(str(owner_job_id))
+    except ValueError:
+        raise RunOpenRefused(f"owner_job_id {owner_job_id!r} is not an entity id") from None
+    owner = None
+    for model in owner_job_types():
+        rows = cast("Any", model).objects
+        owner = (rows.select_for_update() if lock else rows).filter(entity_id=owner_id).first()
+        if owner is not None:
+            break
+    if owner is None:
+        raise RunOpenRefused(
+            f"owner_job_id {owner_id} resolves to no owner job ({', '.join(m.__name__ for m in owner_job_types())}) "
+            "(req-tap-cares-run-node-2)"
+        )
+    if owner.status != RunStatus.RUNNING.value:
+        raise RunOpenRefused(
+            f"owner job {owner_id} is {owner.status}; a run opens only under a live owner job (req-tap-cares-run-node-2)"
+        )
+    return owner_id
+
+
+def _is_uuid(value: Any) -> bool:
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def _open_refusing_overlap(run_type: type[Any], owner_job_id: Any, fields: dict[str, Any]) -> RunHandle:
+    """The open of a type with `ALLOW_OVERLAP = False` whose owner is not a component's job
+    (req-tap-cares-run-overlap-2): under the type's row lock, mop up, refuse while a run of the
+    type is still executing, and write the open in the same transaction."""
+    from tap_cares.runs import RunOverlapRefused
+
+    with transaction.atomic():
+        _overlap_lock(run_type)
+        mop_up(run_type)
+        blocking = _executing(run_type)
+        if blocking is not None:
+            raise RunOverlapRefused(
+                f"{run_type.__name__} refuses overlap and run {blocking.entity_id} is still executing "
+                "(req-tap-cares-run-overlap)"
+            )
+        return _write_open(run_type, owner_job_id, fields)
+
+
+def _write_open(run_type: type[Any], owner_job_id: Any, fields: dict[str, Any]) -> RunHandle:
+    from tap_cares.runs import SELF, RunOpenRefused
+    from tap_grid.services import _create_node_internal
+
+    run_id = uuid.uuid7()
+    # The owner's row lock is held from this check through the insert, to the end of the open's
+    # transaction: the owner's close takes the same lock, so a run never opens under an owner that
+    # closed between the check and the write (req-tap-cares-run-node-2).
+    owner_id = run_id if owner_job_id is SELF else _live_owner_id(owner_job_id, lock=True)
+    payload = {
+        **fields,
+        "status": RunStatus.RUNNING.value,
+        "started_at": datetime.now(UTC).isoformat(),
+        "owner_job_id": str(owner_id),
+    }
+    created = _create_node_internal(  # TAP-AUTHZ-COV: the open, under the bound actor and batch scope of whoever runs it; grid.write re-checked at the write backstop
+        run_type.ENTITY_TYPE, payload, entity_id=run_id
+    )
+    if not created.success:
+        raise RunOpenRefused(f"{run_type.__name__} open was refused: {[(e.code, e.message) for e in created.errors]}")
+    return RunHandle(run_type, run_id)
+
+
+def attach_run(run_type: type[Any], run_id: Any) -> RunHandle:
+    """The handle of an open run, for the process that closes it (an owner job's task); no write."""
+    if not is_run_type(run_type):
+        raise TypeError(f"{run_type!r} is not a concrete run type")
+    run_id = uuid.UUID(str(run_id))
+    if not cast("Any", run_type).objects.filter(entity_id=run_id).exists():
+        raise LookupError(f"no {run_type.__name__} {run_id}")
+    return RunHandle(run_type, run_id)
+
+
+class RunHandle:
+    """One open run: what `open_run` returns and `attach_run` re-creates (req-tap-cares-run-helper).
+
+    - `submit_grift(document)` imports results, stamping `run_id` (step 4);
+    - `add(name, n)` raises a count the type declares in `RUN_COUNTS`, committed at once and
+      refused once the run is no longer `running`;
+    - `fail(failure_kind, failure)` ends the run `failed` when the block leaves;
+    - `report` is the run's report (a `RunReport`), sealed at the close; a caller that builds it on
+      a context of its own assigns that context's report here;
+    - `close(...)` / `close_sealed(sealed)` is the conditional close itself, for a caller that seals
+      its own report; the block's exit then closes nothing further.
+
+    As a context manager it closes on the way out (step 5) and never swallows: `complete` on a
+    normal exit, `failed` with the exception's `failure_kind` (or `error`) for an `Exception`,
+    `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
+    propagates unchanged after the close. Nothing is retried; a retry is a new run.
+
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/e0fc498c1812 (enforcement) —
+        the run's stamp, its row lock inside each result batch's transaction, and the one
+        conditional close a run's own code writes, with the ending classified on the way out.
+    """
+
+    def __init__(self, run_type: type[Any], run_id: uuid.UUID) -> None:
+        from tap_cares.run_report import RunReport
+
+        self.run_type = run_type
+        self.run_id = run_id
+        self.report = RunReport()
+        # Fields the run's type adds at every close of this run, explicit or on the way out, read
+        # from the locked row (an emission's delivery outcome). None adds nothing.
+        self.close_fields: Callable[[Any], dict[str, Any]] | None = None
+        self._failed: tuple[str, str] | None = None
+        self._close_attempted = False
+
+    def __repr__(self) -> str:
+        return f"<RunHandle {self.run_type.__name__} {self.run_id}>"
+
+    # -- the block ----------------------------------------------------------
+
+    def __enter__(self) -> RunHandle:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: BaseException | None, tb: Any) -> Literal[False]:
+        if self._close_attempted:
+            return False
+        try:
+            self._close_on_exit(exc)
+        except Exception as failed:
+            if exc is None:
+                raise
+            # Best-effort on the way out (req-tap-cares-run-graceful-close): the run's own exception
+            # is what propagates, and the mop-up is what closes a run this could not. Logged as
+            # scrubbed text only, with no traceback: the close's error chains the run's own
+            # exception, whose text may echo a value only this run's report knows to mask.
+            from tap.secret_masker import safe_exception_text
+
+            logger.error(
+                "[c698] %s %s: the close on the way out failed (%s: %s); the mop-up will close it",
+                _label(self.run_type),
+                self.run_id,
+                type(failed).__name__,
+                safe_exception_text(failed, self.report.redact_values),
+            )
+        return False
+
+    def _close_on_exit(self, exc: BaseException | None) -> None:
+        from tap.secret_masker import safe_exception_text
+        from tap_cares.run_report import sanitize, seal
+        from tap_cares.runs import FAILURE_CANCELLED, FAILURE_ERROR
+
+        extra = self.report.redact_values
+        if exc is not None:
+            if isinstance(exc, Exception):
+                kind = str(getattr(exc, "failure_kind", "") or FAILURE_ERROR)
+            else:  # an interrupt or a shutdown: there is no `cancelled` state yet
+                kind = FAILURE_CANCELLED
+            failure = safe_exception_text(exc, extra)
+            sealed = seal(self.report, raised=True, raised_kind=kind, failure=failure, extra_values=extra)
+        elif self._failed is not None:
+            kind, text = self._failed
+            sealed = seal(
+                self.report,
+                raised=True,
+                raised_kind=kind,
+                failure=sanitize(text, extra_values=extra),
+                extra_values=extra,
+            )
+        else:
+            sealed = seal(self.report, extra_values=extra)
+        self.close_sealed(sealed)
+
+    # -- what the block calls ------------------------------------------------
+
+    def fail(self, failure_kind: str, failure: str) -> None:
+        """End the run `failed` with `failure_kind` when the block leaves, whatever else it does."""
+        if not isinstance(failure_kind, str) or not failure_kind:
+            raise ValueError("fail needs a failure_kind")
+        self._failed = (failure_kind, str(failure))
+
+    def add(self, name: str, n: int = 1) -> None:
+        """Raise one of the type's own counts (`RUN_COUNTS`) by `n`: a committed, checked write.
+
+        In its own transaction the run row is locked (as `submit_grift` locks it), the write is
+        refused with `RunNotRunning`, changing nothing, unless the run is still `running`, and the
+        count is persisted at once. So a count announced before an operation is on the row even if
+        the run is killed mid-operation, and nothing is added after the mop-up closed the run. That
+        durability holds only when `add` is called outside a caller's own transaction: inside one,
+        its transaction is a savepoint and commits with the caller's.
+        """
+        from tap_cares.runs import RunNotRunning
+
+        if name not in self.run_type.RUN_COUNTS:
+            raise ValueError(f"{name!r} is not in {self.run_type.__name__}.RUN_COUNTS {self.run_type.RUN_COUNTS}")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ValueError(f"a count rises by a non-negative integer; got {n!r}")
+        with transaction.atomic():
+            row = self.run_type.objects.select_for_update().filter(entity_id=self.run_id).first()
+            if row is None or row.status != RunStatus.RUNNING.value:
+                raise RunNotRunning(
+                    f"{self.run_type.__name__} {self.run_id} is {getattr(row, 'status', 'missing')}; "
+                    f"its {name} count was not raised (req-tap-cares-run-helper)"
+                )
+            _write_run(self.run_id, {name: int(getattr(row, name) or 0) + n})
+
+    def submit_grift(
+        self,
+        document: dict[str, Any] | str | bytes,
+        *,
+        dangling_edge_mode: str = "strict",
+        on_rejection: str = "abort",
+    ) -> Any:
+        """Import a GRIFT document as this run's results (req-tap-cares-run-helper, step 4).
+
+        Every node of a type that declares `run_id` gets this run's id; a node of such a type that
+        names another run's id refuses the whole document before anything is written
+        (`ForeignRunIdRefused`). In one transaction the run row is locked, the document is refused
+        whole (`RunNotRunning`) unless the run is still `running`, the import runs, and
+        `results_written` rises by the run-minted nodes it created. The mop-up's abandon takes the
+        same row lock, so an abandon and a result batch are serialized (-helper-5). A rejected batch
+        commits nothing of itself; with `on_rejection="abort"` the rejection raises
+        `GriftRejectedError` after what landed is committed and counted.
+        """
+        from tap_cares.exceptions import GriftRejectedError
+        from tap_cares.runs import RunNotRunning
+        from tap_grid.grift import grift_import
+
+        stamped, minted = self._stamp(document)
+        with transaction.atomic():
+            row = self.run_type.objects.select_for_update().filter(entity_id=self.run_id).first()
+            if row is None or row.status != RunStatus.RUNNING.value:
+                raise RunNotRunning(
+                    f"{self.run_type.__name__} {self.run_id} is {getattr(row, 'status', 'missing')}; its result batch "
+                    "was refused whole (req-tap-cares-run-helper)"
+                )
+            result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift as the bound actor
+                stamped,
+                dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+            )
+            created = _created(result, minted)
+            if created:
+                _write_run(self.run_id, {"results_written": row.results_written + created})
+        if result.errors and on_rejection == "abort":
+            raise GriftRejectedError(
+                f"GRIFT import rejected {len(result.errors)} issue(s) for run {self.run_id}; "
+                f"{created} result(s) landed and were counted"
+            )
+        return result
+
+    def _stamp(self, document: dict[str, Any] | str | bytes) -> tuple[Any, dict[str, dict[str, int]]]:
+        """A copy of `document` with `run_id` on every run-minted node; what each batch mints, by type."""
+        import copy
+        import json
+
+        from tap_cares.runs import ForeignRunIdRefused
+
+        if isinstance(document, (str, bytes)):
+            try:
+                document = json.loads(document)
+            except ValueError:
+                return document, {}  # not a document: the importer rejects it as it would
+        if not isinstance(document, dict):
+            return document, {}
+        stamped = copy.deepcopy(document)
+        minted: dict[str, dict[str, int]] = {}
+        foreign: list[str] = []
+        mine = str(self.run_id)
+        for batch in stamped.get("batches") or []:
+            if not isinstance(batch, dict):
+                continue
+            batch_id = str((batch.get("batch_entity") or {}).get("entity_id", ""))
+            for node in batch.get("nodes") or []:
+                entity = node.get("entity") if isinstance(node, dict) else None
+                body = node.get("node") if isinstance(node, dict) else None
+                if not isinstance(entity, dict) or not isinstance(body, dict):
+                    continue
+                entity_type = str(entity.get("entity_type", ""))
+                if not _mints(entity_type):
+                    continue  # a persistent node is written unchanged (req-tap-cares-run-id-3)
+                named = body.get("run_id")
+                if named in (None, ""):
+                    body["run_id"] = mine
+                elif str(named) != mine:
+                    foreign.append(f"{entity_type} {entity.get('entity_id', '?')} names run_id {named}")
+                    continue
+                per_batch = minted.setdefault(batch_id, {})
+                per_batch[entity_type] = per_batch.get(entity_type, 0) + 1
+        if foreign:
+            raise ForeignRunIdRefused(
+                f"run {mine} refused a document naming another run's id; nothing was written: {'; '.join(foreign[:5])}"
+            )
+        return stamped, minted
+
+    # -- the close -------------------------------------------------------------
+
+    def close(
+        self,
+        status: str,
+        *,
+        conclusion: str,
+        report: dict[str, Any],
+        conclusion_reason: str = "",
+        failure_kind: str = "",
+        failure: str = "",
+        fields: dict[str, Any] | Callable[[Any], dict[str, Any]] | None = None,
+    ) -> bool:
+        """The conditional close from `running` (req-tap-cares-run-lifecycle-3); whether it wrote.
+
+        Under the row lock, in one transaction: a row still `running` gets the terminal status,
+        `finished_at`, `closed_by = run`, the failure, the conclusion and the sealed report in one
+        row update (req-tap-cares-run-report-1), with the caller's own
+        `fields` (or what `fields(row)` returns for the locked row). A row already terminal is left
+        as it is, and the attempt is logged.
+        """
+        self._close_attempted = True
+        with transaction.atomic():
+            row = self.run_type.objects.select_for_update().get(entity_id=self.run_id)
+            if row.status != RunStatus.RUNNING.value:
+                logger.warning(
+                    "[ef63] %s %s is already %s (closed by %s); the run's %s close changes nothing",
+                    _label(self.run_type),
+                    self.run_id,
+                    row.status,
+                    row.closed_by,
+                    status,
+                )
+                return False
+            values: dict[str, Any] = {
+                "status": status,
+                "finished_at": datetime.now(UTC).isoformat(),
+                "closed_by": ClosedBy.RUN.value,
+                "failure_kind": failure_kind,
+                "failure": failure,
+                "conclusion": conclusion,
+                "conclusion_reason": conclusion_reason,
+                "report": report,
+            }
+            if self.close_fields is not None:
+                values.update(self.close_fields(row))
+            values.update((fields(row) if callable(fields) else fields) or {})
+            _write_run(self.run_id, values)
+        run_progress.clear(str(self.run_id))
+        return True
+
+    def close_sealed(
+        self, sealed: Any, *, fields: dict[str, Any] | Callable[[Any], dict[str, Any]] | None = None
+    ) -> bool:
+        """`close` with what `run_report.seal` returned."""
+        return self.close(
+            sealed.status,
+            conclusion=sealed.conclusion,
+            conclusion_reason=sealed.conclusion_reason,
+            report=sealed.report,
+            failure_kind=sealed.failure_kind,
+            failure=sealed.failure,
+            fields=fields,
+        )
+
+
+def _mints(entity_type: str) -> bool:
+    """Whether `entity_type` is run-minted: its model declares a `run_id` field (req-tap-cares-run-id)."""
+    from django.core.exceptions import FieldDoesNotExist
+
+    from tap_grid.registry import get_model_class
+
+    try:
+        model = cast("Any", get_model_class(entity_type))
+    except KeyError:
+        return False  # an unknown type: the importer refuses it
+    try:
+        model._meta.get_field("run_id")
+    except FieldDoesNotExist:
+        return False
+    return True
+
+
+def _created(result: Any, minted: dict[str, dict[str, int]]) -> int:
+    """Run-minted nodes the import created: those in batches that landed, less the ones it upserted."""
+    created = 0
+    for batch in result.imported_batches:
+        per_type = minted.get(str(batch.batch_entity_id), {})
+        if not batch.landed or not per_type:
+            continue
+        upserted = sum(1 for u in batch.upserted_entities if u.kind == "node" and u.entity_type in per_type)
+        created += sum(per_type.values()) - upserted
+    return created

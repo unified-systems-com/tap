@@ -18,6 +18,10 @@
 #     links `libcrypto.so.4`. Read from the Wolfi APKINDEX (x86_64), 2026-11-25. Pinning also
 #     changes the `apk add` line, so a later bump busts the registry build cache instead of
 #     being served a stale layer.
+#   * openssl-4.0 is 4.0.4-r0. It was 4.0.3-r8 until 2026-12-04: the release CVE gate refused to
+#     promote tap-db at v0.6.5 over CVE-2026-107494 (High, "fixed in 4.0.4-r0"), which left that
+#     release's images unpublished (tap#1636). Read from the Wolfi APKINDEX (x86_64), 2026-12-04.
+#     The web image pins the same build (Dockerfile, base stage).
 #
 # ⚠️ COLLATION, not crypto, is the load-bearing hazard (§5.4). The outgoing alpine image is
 # musl, which implements NO locale collation: it is *labelled* en_US.utf8 but *sorts like C*.
@@ -90,14 +94,14 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # (.so.3) that remain belong to `apk-tools` and never share a process with postgres.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    postgresql-18=18.7-r0 \
-    postgresql-18-client=18.7-r0 \
-    postgresql-18-oci-entrypoint=18.7-r0 \
-    libpq-18=18.7-r0 \
+    postgresql-18=18.7-r2 \
+    postgresql-18-client=18.7-r2 \
+    postgresql-18-oci-entrypoint=18.7-r2 \
+    libpq-18=18.7-r2 \
     krb5-libs=1.22.3-r0 \
     libldap-2.7=2.7.2-r1 \
     gosu \
-    openssl-4.0=4.0.3-r8 \
+    openssl-4.0=4.0.4-r0 \
     bash \
     tzdata \
       ; then break; fi; \

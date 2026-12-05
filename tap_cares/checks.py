@@ -77,6 +77,25 @@ def check_secret_load_failures(app_configs: Any, **kwargs: Any) -> list[Any]:
 
 
 @register()
+def check_owner_jobs_declare_no_overlap(app_configs: Any, **kwargs: Any) -> list[Any]:
+    """An owner job type (`SELF_OWNING`) that declares `ALLOW_OVERLAP` (req-tap-cares-run-overlap-3).
+
+    An owner job is a component's job, whose overlap comes from the component's declaration
+    (owner ruling 2026-12-04, Q53a); a declaration on it would be either honoured wrongly or
+    silently ignored, so it fails the check instead. Reads class attributes only.
+    """
+    from django.apps import apps
+
+    from tap_cares.runs import owner_job_overlap_problem
+
+    return [
+        Error(problem, id="tap_cares.E002")
+        for model in apps.get_models()
+        if (problem := owner_job_overlap_problem(model))
+    ]
+
+
+@register()
 def check_log_handlers_scrub(app_configs: Any, **kwargs: Any) -> list[Any]:
     """A live log handler whose formatter does not scrub secrets (req-tap-cares-secrets-masker-7).
 

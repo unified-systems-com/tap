@@ -51,8 +51,9 @@ ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b31
 # rotates its digest DAILY, which invalidated every downstream layer (apk toolchain, the
 # OpenSSL FIPS compile) on the first CI build of each day — and silently changed the FIPS
 # build environment. Pinning makes bumps deliberate, reviewed commits (Renovate wiring is
-# the deferred automation). Bump procedure: the WOLFI_BASE ARG above in BOTH Dockerfiles
-# (this one and docker/postgres/Dockerfile) and every COPY --from pin, in the same commit:
+# the deferred automation). Bump procedure: the WOLFI_BASE ARG above in ALL THREE Dockerfiles
+# (this one, docker/postgres/Dockerfile and docker/nginx/Dockerfile, which must equal this one —
+# req-tap-aws-tls-edge-5) and every COPY --from pin, in the same commit:
 #   docker buildx imagetools inspect cgr.dev/chainguard/wolfi-base:latest   # new digest
 #   docker buildx imagetools inspect ghcr.io/astral-sh/uv:<latest release>
 
@@ -161,27 +162,28 @@ WORKDIR /app
 # `py3-pip-wheel` is pulled in by python-3.14-base and pinned here for a different reason: the
 # registry build cache keeps this layer while the line is unchanged, so a fixed Wolfi revision
 # never reached the image (v0.3.2 CVE gate: CVE-2026-114613 in 26.2.2-r0, fixed in -r1). The pin
-# changes the line and so busts the cache; bump it when the release CVE gate names it again.
+# changes the line and so busts the cache. Renovate tracks it with the names above (tap#1643);
+# TAP never runs pip, the package only arrives as python-3.14-base's dependency.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    python-3.14=3.14.10_git20261125-r0 \
-    python-3.14-base=3.14.10_git20261125-r0 \
-    py3-pip-wheel=26.2.2-r2 \
+    python-3.14=3.14.10_git20261202-r0 \
+    python-3.14-base=3.14.10_git20261202-r0 \
+    py3-pip-wheel=26.3-r0 \
     git \
     bash \
-    postgresql-18-client=18.7-r0 \
-    libpq-18=18.7-r0 \
+    postgresql-18-client=18.7-r2 \
+    libpq-18=18.7-r2 \
     krb5-libs=1.22.3-r0 \
     libldap-2.7=2.7.2-r1 \
     curl \
     tzdata \
-    openssl-4.0=4.0.3-r8 \
+    openssl-4.0=4.0.4-r0 \
     build-base \
     rust \
-    openssl-4.0-dev=4.0.3-r8 \
+    openssl-4.0-dev=4.0.4-r0 \
     pkgconf \
-    python-3.14-dev=3.14.10_git20261125-r0 \
-    postgresql-18-dev=18.7-r0 \
+    python-3.14-dev=3.14.10_git20261202-r0 \
+    postgresql-18-dev=18.7-r2 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
@@ -233,16 +235,15 @@ RUN python3 /seed_manifest.py generate /root/.cache/uv /root/uv-cache-seed.manif
 # SAME digest-pinned wolfi-base as every other stage (req-cicd-base-image-sourcing):
 # no second registry to pull from. This stage used to pull node:24-alpine
 # anonymously from public.ecr.aws, whose per-IP data cap failed CI builds when
-# many repos built at once. Package versions are pinned exactly; Renovate does
-# not watch apk pins, so bump them by hand alongside the wolfi-base digest
-# (`apk policy nodejs-24 npm` inside the new base lists what is available).
+# many repos built at once. Package versions are pinned exactly and Renovate
+# tracks both names (renovate.json5, the apk-pins group; tap#1643).
 # The output is the lockfile's bytes, not the toolchain's: `npm ci` verifies every
 # tarball against the lock's integrity hash, so a toolchain bump cannot change them.
 # ============================================================================
 FROM ${WOLFI_BASE} AS js-vendor
 # Same bounded apk retry as the stages above (Wolfi's repo flakes under load).
 RUN for i in 1 2 3; do \
-      if apk add --no-cache nodejs-24=24.21.0-r3 npm=12.0.2-r0; then break; fi; \
+      if apk add --no-cache nodejs-24=24.22.3-r2 npm=12.0.2-r0; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
       sleep $((i*10)); \

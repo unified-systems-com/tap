@@ -371,6 +371,26 @@ class TestTheWritePaths:
         assert len(reads) == 3, reads
         assert all(Entity.objects.get(pk=p.entity_id).natural_key == p.slug for p in panels)
 
+    def test_a_bulk_write_re_reads_its_rows_in_chunks_under_the_bind_parameter_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The re-read of the stored rows after a bulk write is chunked too, and every key lands."""
+        from django.test.utils import CaptureQueriesContext
+
+        from tap_grid import set_lookup
+        from tap_grid.write_guard import unguarded_write
+
+        panels = [_panel(f"reread-{index}") for index in range(5)]
+        for index, panel in enumerate(panels):
+            panel.slug = f"reread-moved-{index}"
+        monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", 2)
+        table = Panel._meta.db_table
+        with unguarded_write(), CaptureQueriesContext(connection) as captured:
+            Panel.objects.bulk_update(panels, ["slug"])
+        rereads = [q["sql"] for q in captured if q["sql"].startswith("SELECT") and f'FROM "{table}"' in q["sql"]]
+        assert len(rereads) == 3, rereads
+        assert all(Entity.objects.get(pk=p.entity_id).natural_key == p.slug for p in panels)
+
     def test_key_maintenance_writes_a_row_given_under_an_uncoerced_id(self) -> None:
         """An id the read does not return as given (a string for a UUID column) is still written."""
         from tap_grid.models import _copy_keys_to_spine

@@ -34,6 +34,7 @@ PLUGIN_CI = WORKFLOWS / "plugin-ci.yml"
 PLUGIN_NIGHTLY = WORKFLOWS / "plugin-nightly.yml"
 OWNER_ISSUE = WORKFLOWS / "owner-issue.yml"
 RELEASE_TAGS = WORKFLOWS / "publish-release-tags.yml"
+PLUGIN_RELEASE_SBOM = WORKFLOWS / "plugin-release-sbom.yml"
 ACTIONS = REPO_ROOT / ".github" / "actions"
 WEB_IMAGE_ACTION = ACTIONS / "ci-web-image" / "action.yml"
 
@@ -1441,3 +1442,23 @@ def test_output_after_the_marker_cannot_break_the_pipe(tmp_path: Path) -> None:
     code, output, step_out, _ = _run_makemigrations(tmp_path, STUB_LABELS="grid_fixtures", STUB_TRAILING_LINES="200000")
     assert code == 0, output
     assert step_out == "labels=grid_fixtures\n"
+
+
+# --- what the release lane exposes to a publishing caller (req-cicd-release-artifacts-4, aws-box Q92a) --
+
+
+# No spec marker: req-cicd-release-artifacts is traced `process` (an org convention; the lane is
+# non-python), and an excluded requirement may carry no test evidence (req-tap-traceability-disposition).
+def test_the_release_lane_exposes_its_gated_outputs_and_never_requests_contents_write() -> None:
+    """A publishing caller needs the gated wheel's identity; the lane itself must stay read-only, because a
+    reusable workflow's jobs may not request more than every caller grants (PR 1658 review)."""
+    lane = _load(PLUGIN_RELEASE_SBOM)
+    raw: dict[Any, Any] = lane
+    triggers: dict[str, Any] = raw["on"] if "on" in raw else raw[True]  # PyYAML reads a bare `on:` as True
+    outputs = triggers["workflow_call"]["outputs"]
+    for name in ("version", "wheel", "wheel_sha256", "artifact"):
+        assert outputs[name]["value"] == "${{ jobs.release-sbom.outputs." + name + " }}", name
+    assert "github_release" not in triggers["workflow_call"]["inputs"]
+    assert _grants(lane["permissions"]) == {}, "the lane's workflow-level grant stays empty"
+    for job_name, job in lane["jobs"].items():
+        assert _grants(job.get("permissions", {})).get("contents", "none") != "write", job_name

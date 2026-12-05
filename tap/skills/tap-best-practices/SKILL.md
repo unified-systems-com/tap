@@ -86,9 +86,9 @@ only). Rules with a candidate are the backlog for guard rails.
   a history row every run, so core's `last_observed_batch_id` answers which run last saw it. "Every run that
   saw X" comes from the per-run nodes keyed on (X, run). A one-value-per-row classifier within one table, such
   as an algorithm, is a key field too, not a dimension. The convention is canon in
-  `tap_cares/specs/spec-tap-cares-run.md`. Once the tap_cares run helper (`open_run` and `RunMixin`) is built,
-  plugins use it rather than building run nodes by hand; both are Proposed, so until then plugins follow the
-  convention by hand. *owner ruling 2026-11-25 (regscale session, Q39).* Candidate: flag an edge type
+  `tap_cares/specs/spec-tap-cares-run.md`. Plugins open their run nodes with the tap_cares run helper
+  (`tap_cares.runs.open_run` on a type carrying `RunMixin`, and its handle's `submit_grift`, which stamps
+  `run_id`) rather than building run nodes by hand. *owner ruling 2026-11-25 (regscale session, Q39).* Candidate: flag an edge type
   whose source is a run node and whose targets are minted per run, and a `run_id` written to a node that a later
   batch re-observes.
 
@@ -202,6 +202,12 @@ the procedure. These are the guard rails around it.
 - **Read secrets through `tap_cares`,** never by opening the file, and never show a value, a file's contents or a
   private-key fingerprint anywhere in a bundle or a page. *canon `spec-tap-cares-secrets`
   (`req-tap-cares-secrets-scope-3`).*
+- **Never name a test constant or fixture `SECRET*`, `*_SECRET*`, `*TOKEN*`, `*PASSWORD*` or `*API_KEY*`.** Codacy's
+  secrets engine matches on the name, not the value, and Codacy is a required check on main, so one such name blocks
+  the merge. A planted value is a canary: `_LEAK_CANARY = "canary-<hex>-must-not-escape"`, as
+  `tap_health/tests/test_probe_detail_leak.py` does. Name the secret's label and file as what they are
+  (`_ENVELOPE_LABEL`, `_ENVELOPE_FILE`). *ruling George 2026-12-04 ("this comes up every time"); observed
+  PR# 1666 - tap.*
 
 ## tap_plugins — projects and plugins
 
