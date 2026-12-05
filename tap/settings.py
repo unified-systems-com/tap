@@ -258,6 +258,13 @@ TAP_WEB_WORKERS = serving.worker_count()
 # Generate one with: docker compose exec web uv run python manage.py generate_grid_id
 TAP_GRID_ID = os.environ.get("TAP_GRID_ID", "")
 
+# How `write_batch` writes (req-grid-service-batch-setbased rule 4): `auto` (the default) and
+# `per_operation` buffer a batch's batchable writes and insert them in bulk; `per_row` writes each
+# at its own operation, as the pipeline did before, and is the reference the differential test
+# compares against; `set` is the set engine, which is not built and declines every batch. An
+# unknown value is refused at the first write.
+TAP_GRID_WRITE_ENGINE = os.environ.get("TAP_GRID_WRITE_ENGINE", "auto")
+
 if "runserver" in sys.argv:
     if TAP_GRID_ID:
         print(f"\n  TAP Grid ID: {TAP_GRID_ID}\n")

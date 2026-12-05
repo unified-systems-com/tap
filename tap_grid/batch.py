@@ -273,6 +273,30 @@ def record_batch_event(
     Returns:
         The created BatchEvent, or None if no batch context.
     """
+    event = build_batch_event(
+        entity, event_type, model_name, actor, metadata, batch_id, collected_start, collected_end
+    )
+    if event is not None:
+        event.save(force_insert=True)
+    return event
+
+
+def build_batch_event(
+    entity: Entity,
+    event_type: str,
+    model_name: str = "",
+    actor: AbstractUser | None = None,
+    metadata: dict[str, Any] | None = None,
+    batch_id: str | None = None,
+    collected_start: datetime | None = None,
+    collected_end: datetime | None = None,
+) -> BatchEvent | None:
+    """The event `record_batch_event` would insert, unsaved, or None if there is no batch to record in.
+
+    The write pipeline's buffer holds these and inserts them together
+    (req-grid-service-batch-setbased rule 15). The id is assigned here, at the operation, and ids
+    are time-ordered, so buffered events keep their operation order.
+    """
     from tap_grid.models import BatchEvent
 
     # Resolve batch_id: explicit param > context > None
@@ -286,7 +310,7 @@ def record_batch_event(
 
     actor = actor or get_history_user()
 
-    return BatchEvent.objects.create(
+    return BatchEvent(
         batch=batch,
         event_type=event_type,
         entity_id=entity.id,
