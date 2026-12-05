@@ -200,6 +200,40 @@ def test_a_type_with_a_save_receiver_sees_every_earlier_event_and_writes_its_own
     assert len(_event_inserts(captured)) == 4
 
 
+def test_a_receiver_on_the_spine_row_or_the_history_row_counts_as_the_types_own() -> None:
+    """A plain type's operation also saves its spine row and its history row: a receiver on either sees every earlier event."""
+    from simple_history.signals import post_create_historical_record
+
+    seen: list[int] = []
+
+    def reads_the_batch(sender: Any, **kwargs: Any) -> None:
+        del sender, kwargs
+        seen.append(BatchEvent.objects.filter(batch__entity_id=_id(9000)).count())
+
+    assert write_buffer.own_behaviour(PgHub) is None
+    post_save.connect(reads_the_batch, sender=Entity, dispatch_uid="test.spine_reads")
+    try:
+        reason = write_buffer.own_behaviour(PgHub)
+        assert reason is not None and reason.startswith("receiver:") and reason.endswith(".reads_the_batch")
+        result = _run([_create(1, "h1", HUB), _create(2, "h2", HUB), _create(3, "h3", HUB)])
+    finally:
+        post_save.disconnect(sender=Entity, dispatch_uid="test.spine_reads")
+    assert result.success, result.errors
+    # At each spine save every earlier operation's event was already in the table, as with per_row.
+    # (The first call is the batch's own spine row, minted before any operation.)
+    assert seen == [0, 0, 1, 2]
+
+    history = PgHub.history.model
+    for signal in (post_save, post_create_historical_record):
+        signal.connect(reads_the_batch, sender=history, dispatch_uid="test.history_reads")
+        try:
+            assert write_buffer.own_behaviour(PgHub) is not None, signal
+            assert write_buffer.own_behaviour(PgNode) is None
+        finally:
+            signal.disconnect(sender=history, dispatch_uid="test.history_reads")
+    assert write_buffer.own_behaviour(PgHub) is None
+
+
 def test_a_type_that_overrides_a_hook_is_never_buffered() -> None:
     assert write_buffer.own_behaviour(Dimension) == "hook:validate"
     assert write_buffer.own_behaviour(Edge) is None
@@ -239,6 +273,35 @@ def test_an_event_that_cannot_be_written_is_reported_on_its_own_operation_before
     assert result.results[0].errors[0].code == "evidence_not_recorded"
     assert not Entity.objects.filter(pk__in=[_id(1), _id(2)]).exists()
     assert not _events()
+
+
+@pytest.mark.parametrize("later", ["a delete", "the same target", "a type with a receiver"])
+def test_a_flush_that_fails_when_a_later_operation_forces_it_is_still_the_earlier_operations_failure(
+    later: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush happens inside the later operation's pipeline; the failure is not that operation's."""
+    assert _run([_create(7, "old")], batch=1).success
+    _break_event_insert(monkeypatch, _id(1))
+
+    def nothing(sender: Any, **kwargs: Any) -> None:
+        del sender, kwargs
+
+    forcing = {
+        "a delete": _delete(7),
+        "the same target": _patch(1, kind="again"),
+        "a type with a receiver": _create(3, "n", HUB),
+    }[later]
+    if later == "a type with a receiver":
+        post_save.connect(nothing, sender=PgHub, dispatch_uid="test.nothing")
+    try:
+        result = _run([_create(1, "a"), _create(2, "b"), forcing, _create(4, "never")], batch=2)
+    finally:
+        post_save.disconnect(sender=PgHub, dispatch_uid="test.nothing")
+    assert not result.success and not result.errors
+    assert [(r.success, r.operation) for r in result.results] == [(False, "create_node")]
+    assert result.results[0].errors[0].code == "evidence_not_recorded"
+    assert not Entity.objects.filter(pk__in=[_id(1), _id(2), _id(3), _id(4)]).exists()
+    assert Entity.objects.get(pk=_id(7)).deleted_at is None
 
 
 def test_a_failure_of_the_bulk_statement_alone_writes_the_rows_singly_and_the_batch_goes_on(
@@ -424,6 +487,13 @@ def _event_failure_before_a_validation_failure(monkeypatch: pytest.MonkeyPatch) 
     return [_run([_create(1, "a"), _create(2, "b"), _create(3, "c"), bad])]
 
 
+def _event_failure_met_at_a_delete(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
+    """The failing event belongs to the first operation; a later delete is what forces the flush."""
+    first = _run([_create(7, "old")], batch=1)
+    _break_event_insert(monkeypatch, _id(1))
+    return [first, _run([_create(1, "a"), _create(2, "b"), _delete(7), _create(4, "never")], batch=2)]
+
+
 def _receiver_reads_history(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
     """A typed model's `post_save` receiver reads an earlier operation's history and its own row's."""
     del monkeypatch
@@ -468,6 +538,7 @@ SCENARIOS: dict[str, Scenario] = {
     "a delete between creates": _delete_between,
     "a validation failure in the middle": _validation_failure,
     "an event insert fails at an earlier operation than a validation failure": _event_failure_before_a_validation_failure,
+    "an event insert fails and a later delete forces the flush": _event_failure_met_at_a_delete,
     "a receiver reads an earlier operation's history and its own": _receiver_reads_history,
     "a dry run": _dry_run,
 }

@@ -66,21 +66,36 @@ def _receiver_name(receiver: Any) -> str:
     return f"{module}.{name}" if module else str(name)
 
 
-def _is_history_recorder(receiver: Any) -> bool:
-    """simple-history's own recorder, connected to every tracked model's `post_save`."""
+def _is_accounted_for(receiver: Any) -> bool:
+    """A receiver the pipeline accounts for itself, so it does not make a type's operations unbuffered.
+
+    Three, each named here and nowhere else:
+
+    - simple-history's own recorder, connected to every tracked model's `post_save`;
+    - `fill_history_row`, TAP's filler for the history row the recorder builds;
+    - `live_dimensions.invalidate_entity`, on the spine model. It reads nothing from the grid: it
+      drops an in-process cache, and only when the row is a Dimension's, a type that is never
+      buffered anyway (it overrides `validate`).
+
+    Any other receiver, core's or a plugin's, counts.
+    """
     from simple_history.models import HistoricalRecords
 
-    return isinstance(getattr(receiver, "__self__", None), HistoricalRecords)
+    from tap_grid.live_dimensions import invalidate_entity
+    from tap_grid.spine_copies import fill_history_row
+
+    if isinstance(getattr(receiver, "__self__", None), HistoricalRecords):
+        return True
+    return receiver is invalidate_entity or receiver is fill_history_row
 
 
 def connected_receivers(signal: Any, sender: Any) -> list[str]:
     """The names of the receivers a send of `signal` from `sender` would reach, sorted.
 
-    The history recorder is left out: it is the one receiver the pipeline accounts for itself
-    (rule 2, "other than the history recorder").
+    The receivers the pipeline accounts for itself are left out (`_is_accounted_for`).
     """
     sync, asynchronous = signal._live_receivers(sender)
-    return sorted(_receiver_name(receiver) for receiver in (*sync, *asynchronous) if not _is_history_recorder(receiver))
+    return sorted(_receiver_name(receiver) for receiver in (*sync, *asynchronous) if not _is_accounted_for(receiver))
 
 
 def event_receiver() -> str | None:
@@ -107,18 +122,35 @@ def _hook_base(model: type) -> type:
 def own_behaviour(model: type) -> str | None:
     """Why operations on `model` are not buffered, or None when they may be.
 
-    A hook rule 2 names that the type overrides, or a `pre_save` / `post_save` receiver connected
-    for it, runs inside the operation and may read the grid. Read from the class and from the
-    connected receivers each time it is asked, as rule 2 reads them, not from a list kept by hand.
+    A hook rule 2 names that the type overrides, or a receiver connected for one of the rows the
+    operation saves (the typed row, the spine row, the history row), runs inside the operation and
+    may read the grid. Read from the class and from the connected receivers each time it is
+    asked, as rule 2 reads them, not from a list kept by hand. The receivers the pipeline
+    accounts for itself are the three `_is_accounted_for` names.
     """
     base = _hook_base(model)
     for hook in HOOKS:
         if getattr(model, hook, None) is not getattr(base, hook, None):
             return f"hook:{hook}"
-    for signal in (pre_save, post_save):
-        names = connected_receivers(signal, model)
-        if names:
-            return f"receiver:{names[0]}"
+    # The operation saves three rows, each sending signals: the typed row, its spine row and its
+    # history row. A receiver on any of them runs inside the operation.
+    from simple_history.signals import post_create_historical_record, pre_create_historical_record
+
+    from tap_grid.models import Entity
+
+    history = getattr(getattr(model, "history", None), "model", None)
+    for sender in (model, Entity, history):
+        if sender is None:
+            continue
+        for signal in (pre_save, post_save):
+            names = connected_receivers(signal, sender)
+            if names:
+                return f"receiver:{names[0]}"
+    if history is not None:
+        for signal in (pre_create_historical_record, post_create_historical_record):
+            names = connected_receivers(signal, history)
+            if names:
+                return f"receiver:{names[0]}"
     return None
 
 

@@ -430,13 +430,20 @@ def write_batch(
                 for index, op in enumerate(operations):
                     if buffer is not None:
                         buffer.start_operation(index)
-                    result = _execute_write_pipeline(
-                        op,
-                        batch_id=effective_batch_id,
-                        user=user,
-                        result_mode=result_mode,
-                        internal_only_bypass=_internal_only_bypass,
-                    )
+                    try:
+                        result = _execute_write_pipeline(
+                            op,
+                            batch_id=effective_batch_id,
+                            user=user,
+                            result_mode=result_mode,
+                            internal_only_bypass=_internal_only_bypass,
+                        )
+                    except write_buffer.FlushFailed as failed:
+                        # This operation made the buffer flush (a delete, a repeated target, a
+                        # type with behaviour of its own) and an earlier operation's write failed
+                        # there. The failure is that operation's, as it is without a buffer.
+                        _report_flush_failure(failed, operations, results, effective_batch_id)
+                        raise _BailOut() from None
                     results.append(result)
                     if not result.success:
                         # A write still in the buffer could be the one the unbuffered pipeline
@@ -526,17 +533,27 @@ def _flush_into_results(
     try:
         buffer.flush()
     except write_buffer.FlushFailed as failed:
-        del results[failed.index :]
-        results.append(
-            WriteResult(
-                success=False,
-                batch_id=batch_id,
-                operation=operations[failed.index].verb,
-                errors=[ServiceError(code="evidence_not_recorded", message=str(failed))],
-            )
-        )
+        _report_flush_failure(failed, operations, results, batch_id)
         return True
     return False
+
+
+def _report_flush_failure(
+    failed: write_buffer.FlushFailed,
+    operations: list[WriteOperation],
+    results: list[WriteResult],
+    batch_id: str,
+) -> None:
+    """End `results` at the operation whose buffered write failed, carrying that failure."""
+    del results[failed.index :]
+    results.append(
+        WriteResult(
+            success=False,
+            batch_id=batch_id,
+            operation=operations[failed.index].verb,
+            errors=[ServiceError(code="evidence_not_recorded", message=str(failed))],
+        )
+    )
 
 
 @requires_capability(WRITE_CAPABILITY, operation="create_node")

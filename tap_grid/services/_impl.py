@@ -26,6 +26,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from tap.jsonfiles import jsonschema_validate
+from tap_grid import write_buffer
 from tap_grid.caller_context import (
     drain_deferred_hotlink_checks,
 )
@@ -630,10 +631,9 @@ def _record_provenance(
     (req-grid-history-reobservation). The record is evidence reconciliation reads, so a batch
     that cannot be found is a failure, never a skipped record (req-grid-service-batch-evidence).
 
-    TAP-IMPLEMENTS: req-grid-service-batch-evidence@02ccdac55a7a/93f0691b3e03 (enforcement) — the one
+    TAP-IMPLEMENTS: req-grid-service-batch-evidence@02ccdac55a7a/c5c04d7b36ab (enforcement) — the one
         recorder the write pipeline calls: a missing batch or a failed insert fails the operation.
     """
-    from tap_grid import write_buffer
     from tap_grid.batch import build_batch_event, record_batch_event
 
     event_map = {
@@ -761,7 +761,9 @@ def _execute_write_pipeline(
     `_cascade` is threaded by a contained cascade recursing into its children; it is
     never set by a public caller.
 
-    Returns a WriteResult. Never raises — errors are captured inside the result.
+    Returns a WriteResult. Errors are captured inside the result. The one exception that leaves
+    it is `write_buffer.FlushFailed`: a buffered write of an earlier operation failed when this
+    operation made the buffer flush, and `write_batch` reports that on the earlier operation.
 
     When `internal_only_bypass=True`, the pipeline does not reject INTERNAL_ONLY
     model types. This flag is for trusted-internal callers (registration
@@ -1055,8 +1057,6 @@ def _execute_write_pipeline(
 
         # The type and the target are known and no hook has run yet: the write buffer flushes here
         # if this operation must see, or land after, what is pending (rule 16).
-        from tap_grid import write_buffer
-
         pending = write_buffer.active()
         if pending is not None:
             pending.before_write(op.verb, model_cls, target_uuid)
@@ -1462,6 +1462,10 @@ def _execute_write_pipeline(
             ],
         )
 
+    except write_buffer.FlushFailed:
+        # A write of an earlier operation, flushed before this one could go on, failed. It is not
+        # this operation's failure: `write_batch` reports it on the operation it belongs to.
+        raise
     except ServiceVersionConflictError as exc:
         # OCC conflict — surfaces with the structured detail payload so
         # callers can implement retry-or-surface logic without parsing the
