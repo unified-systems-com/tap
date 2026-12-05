@@ -36,8 +36,14 @@
 # re-run the failed jobs of this run. Nothing is tagged until the last job, so a re-run starts from
 # a clean state, and every job is safe to run again. A version the commit itself can never pass (a
 # CVE in its images, a broken upgrade) is never tagged: the merged release PR keeps its
-# `autorelease: pending` label, which stops release-please opening the next release PR until a
-# maintainer takes the label off (spec-tap-boot-v0.md, "Releases Are Tagged Last").
+# `autorelease: pending` label, which stops release-please opening the next release PR. The fix
+# (ruled 2026-12-05, Q111b), for one release-please cycle: (1) take `autorelease: pending` off the
+# merged release PR; (2) set top-level `"bootstrap-sha": "<the failed release commit's full SHA>"`
+# in release-please-config.json, through an ordinary PR, so release-please, finding no release for
+# the manifest's version, collects only the commits after that commit for the next release instead
+# of walking back its whole search depth; (3) once that next release is tagged, remove the key
+# again. The failed version is not reused (no `release-as`); the next release is the version after
+# it (spec-tap-boot-v0.md, "Releases Are Tagged Last").
 #
 # The poll loop in `candidate` exists because the push that starts this workflow also starts
 # publish-images on the same commit, and its `:sha-<short>` manifests arrive up to ~30 min later.
