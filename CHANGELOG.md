@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.8](https://github.com/unified-systems-com/tap/compare/v0.6.7...v0.6.8) (2026-12-05)
+
+
+### Features
+
+* **auth:** request-restriction scope and bookkeeping marker in policy ([935cfd3](https://github.com/unified-systems-com/tap/commit/935cfd300c3adcf9cb8bb11dd1c3a99f7fdf54f5))
+* **cares:** ActionBase, ActionConfig and register_action (+6 more) [via action-packed] ([4ed1299](https://github.com/unified-systems-com/tap/commit/4ed129935b88dac8b8f13a911c60fbfc6214bcc7))
+* **cares:** shared tap_cares.receiver program actor, copied from collectors ([6a409c1](https://github.com/unified-systems-com/tap/commit/6a409c18e43ce181140626d4f9bbac4074bb7f7d))
+
+
+### Bug Fixes
+
+* **boot:** restore two lines the formatter reflowed in schema_parity ([dcacb18](https://github.com/unified-systems-com/tap/commit/dcacb1889ccb8ec6319a2174ce0e2196d8007aff))
+* **boot:** two upgrades match Django's post_migrate rows by what they name ([e40e965](https://github.com/unified-systems-com/tap/commit/e40e96521cb13824ea41bdf35ded1643b53b6192))
+* **boot:** upgrade parity allows the type rows a model-adding migration registers ([76af169](https://github.com/unified-systems-com/tap/commit/76af169c68c41b47f3eb93731d99449ef6bda594))
+* **grid:** an identity ambiguity names its candidates in one order [via make-it-fast] ([2731547](https://github.com/unified-systems-com/tap/commit/273154773517dd53d7d3f43dafee332b38acb4b5))
+* **test:** the per-test heal restores the type catalog after a flush ([f6341e9](https://github.com/unified-systems-com/tap/commit/f6341e9855c6cb09688369e7176fec2c4b54a88c))
+
 ## [0.6.7](https://github.com/unified-systems-com/tap/compare/v0.6.6...v0.6.7) (2026-12-05)
 
 
