@@ -41,6 +41,7 @@ class TestRoleAssignmentModel:
                 "tap_cares.action",
                 "tap_cares.collector",
                 "tap_cares.emitter",
+                "tap_cares.receiver",
                 "tap_cares.scheduler",
             }
         )
@@ -55,7 +56,14 @@ class TestRoleAssignmentModel:
         assert spec.capabilities == ("grid.read", "grid.read_history", "files.read")
 
     def test_program_only_roles_are_not_login_grantable(self):
-        for key in ("tap_bootloader", "tap_cares.collector", "tap_cares.emitter", "tap_cares.scheduler"):
+        for key in (
+            "tap_bootloader",
+            "tap_cares.action",
+            "tap_cares.collector",
+            "tap_cares.emitter",
+            "tap_cares.receiver",
+            "tap_cares.scheduler",
+        ):
             assert not roles.is_login_grantable(key)
 
     def test_unknown_role_is_not_login_grantable(self):
