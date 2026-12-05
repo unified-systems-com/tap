@@ -21,7 +21,9 @@
 #                     `tag` is `sha-<short>`.
 # A release listed in `never-published` beside this file (tagged, but its images could never be
 # published) is stepped over by both release lookups, to the newest release before it, with a
-# notice naming the skip; only a listed tag is skipped (req-boot-upgrade-parity-10).
+# notice naming each skipped tag; only a listed tag is skipped (req-boot-upgrade-parity-10). Every
+# caller of latest-release sees the skip, trivy-nightly.yml included: it then scans the newest
+# release that has images, since a listed release has none to scan.
 # For a release only a whole-string `vX.Y.Z` leaves this action, and the tag's commit is read from
 # the forge (peeled, so an annotated tag names its commit, as tap.git_pin reads one). For main-tip
 # exactly one main commit must be named by tap-web:latest's verified provenance, or nothing leaves.
@@ -114,12 +116,27 @@ runs:
           local list="${GITHUB_ACTION_PATH:-}/never-published" entry
           [ -n "${GITHUB_ACTION_PATH:-}" ] && [ -r "$list" ] \
             || { echo "::error::ci-release-images: the never-published list could not be read at '$list'"; exit 1; }
-          while read -r entry _; do
+          # `|| [ -n "$entry" ]` reads a last line that has no newline, so it is checked too.
+          while read -r entry reason extra || [ -n "$entry" ]; do
             case "$entry" in ''|'#'*) continue ;; esac
             [[ "$entry" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
               || { echo "::error::ci-release-images: never-published lists '$entry', which is not vX.Y.Z"; exit 1; }
+            # Every entry names the issue that records why, as owner/repo#n, and nothing else.
+            [[ "$reason" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9]+$ ]] && [ -z "$extra" ] \
+              || { echo "::error::ci-release-images: never-published entry '$entry' must name one issue as owner/repo#n"; exit 1; }
             skipped+=("$entry")
           done < "$list"
+        }
+        # True when $1 is a strictly older vX.Y.Z than $2.
+        older_than() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
+        # A notice per listed tag stepped over: newer than the chosen tag and not newer than $2.
+        notice_skips() {
+          local chosen="$1" ceiling="$2" s
+          for s in "${skipped[@]}"; do
+            if older_than "$chosen" "$s" && ! older_than "$ceiling" "$s"; then
+              echo "::notice::ci-release-images: stepped over ${s}, listed as never published; using ${chosen}"
+            fi
+          done
         }
         is_never_published() {
           local s
@@ -133,17 +150,21 @@ runs:
               || { echo "::error::ci-release-images: the latest release could not be read"; exit 1; }
             if is_never_published "$tag"; then
               listed="$tag"
-              # Every published, non-draft, non-prerelease release, newest first, read whole
-              # (paginated), then the first one not listed.
+              # Every published, non-draft, non-prerelease release, read whole (paginated). The
+              # choice is the newest vX.Y.Z strictly OLDER than the listed latest and not itself
+              # listed, by version, so the API's ordering cannot pick a release ahead of it.
               releases="$(gh api --paginate repos/unified-systems-com/tap/releases \
                   --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')" \
                 || { echo "::error::ci-release-images: the releases could not be listed"; exit 1; }
               tag=""
               while read -r candidate; do
-                [ -n "$candidate" ] && ! is_never_published "$candidate" && { tag="$candidate"; break; }
+                [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+                is_never_published "$candidate" && continue
+                older_than "$candidate" "$listed" || continue
+                if [ -z "$tag" ] || older_than "$tag" "$candidate"; then tag="$candidate"; fi
               done <<< "$releases"
-              [ -n "$tag" ] || { echo "::error::ci-release-images: every release is listed as never published"; exit 1; }
-              echo "::notice::ci-release-images: the latest release ${listed} is listed as never published; using ${tag}"
+              [ -n "$tag" ] || { echo "::error::ci-release-images: no unlisted release is older than ${listed}"; exit 1; }
+              notice_skips "$tag" "$listed"
             fi
             ;;
           previous-release)
@@ -157,6 +178,12 @@ runs:
             for s in "${skipped[@]}"; do excludes+=(--exclude "$s"); done
             tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${excludes[@]}" HEAD^)" \
               || { echo "::error::ci-release-images: no vX.Y.Z tag behind HEAD (is the checkout's history and tags fetched?)"; exit 1; }
+            # Name each listed tag that this history holds and that would otherwise have been chosen.
+            for s in "${skipped[@]}"; do
+              if older_than "$tag" "$s" && git merge-base --is-ancestor "$s" HEAD^ 2>/dev/null; then
+                echo "::notice::ci-release-images: stepped over ${s}, listed as never published; using ${tag}"
+              fi
+            done
             ;;
           main-tip)
             # The commit is read off tap-web:latest's verified certificate, not off main's head:
@@ -232,11 +259,23 @@ runs:
             exit 1
           fi
           index="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+          # Every attestation on the digest is read, not gh's default newest 30: an image whose
+          # bytes repeat (tap-db, when its inputs did not change) is re-attested by every
+          # later main publish, so an older release's own attestation sinks below the newest 30
+          # (tap-db:0.6.4 carried 39 on 2026-12-05). The count comes from the API, so no cap.
+          count="$(gh api --paginate "repos/unified-systems-com/tap/attestations/$index?per_page=100" \
+              --jq '.attestations | length' | awk '{ s += $1 } END { print s + 0 }')" \
+            || { echo "::error::the attestations of $image@$index ($ref) could not be counted"; exit 1; }
+          if [ "$count" -lt 1 ]; then
+            echo "::error::$image@$index ($ref) carries no attestations"
+            exit 1
+          fi
           if ! gh attestation verify "oci://$image@$index" \
               --repo unified-systems-com/tap \
               --signer-workflow unified-systems-com/tap/.github/workflows/publish-images.yml \
               --source-ref refs/heads/main \
               --source-digest "$COMMIT" \
+              --limit "$count" \
               --predicate-type https://slsa.dev/provenance/v1 \
               --deny-self-hosted-runners > "$RUNNER_TEMP/$name-release-attestation.log" 2>&1; then
             tail -n 5 "$RUNNER_TEMP/$name-release-attestation.log"

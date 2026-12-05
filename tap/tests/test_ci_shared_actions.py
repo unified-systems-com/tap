@@ -514,6 +514,8 @@ case "$*" in
 esac
 """
 _DB_GH = """#!/usr/bin/env bash
+# The attestation count the release pull reads first (one page); not logged as a call.
+[ "$1" = api ] && { echo "${STUB_ATTESTATIONS:-1}"; exit 0; }
 echo "gh $*" >> "$STUB_LOG"
 [ -n "${STUB_GH_OUT:-}" ] && printf '%s\\n' "$STUB_GH_OUT"
 exit "${STUB_GH_RC:-0}"
@@ -909,21 +911,23 @@ def test_latest_release_steps_over_listed_releases_to_the_newest_published(tmp_p
     gh = (
         "#!/bin/sh\n"
         'case "$*" in *releases/latest*) echo v0.6.6 ;; '
-        "*--paginate*) printf 'v0.6.6\\nv0.6.5\\nv0.6.4\\nv0.6.3\\n' ;; esac\n"
+        "*--paginate*) printf 'v0.7.0\\nv0.6.6\\nv0.6.5\\nv0.6.3\\nv0.6.4\\n' ;; esac\n"
     )
     git = f"#!/bin/sh\ncase \"$1\" in ls-remote) printf '{_REFS_V064}' ;; esac\n"
-    action_dir = _listing(tmp_path, "# why\nv0.6.5 x#1\nv0.6.6 x#1\n")
+    action_dir = _listing(tmp_path, "# why\nv0.6.5 x/y#1\nv0.6.6 x/y#1\n")
     done = _run(_body("ci-release-images"), tmp_path, {"gh": gh, "git": git}, _skip_env(tmp_path, "latest-release", action_dir))
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
-    assert "the latest release v0.6.6 is listed as never published; using v0.6.4" in done.stdout
+    # v0.7.0 is unlisted but NEWER than the listed latest, and the API order is not version order.
+    for skipped in ("v0.6.6", "v0.6.5"):
+        assert f"stepped over {skipped}, listed as never published; using v0.6.4" in done.stdout
 
 
 @pytest.mark.spec("req-boot-upgrade-parity-10")
 def test_an_unlisted_latest_release_is_used_without_listing_releases(tmp_path: Path) -> None:
     gh = '#!/bin/sh\ncase "$*" in *releases/latest*) echo v0.6.4 ;; *) echo CALLED >> "$HOME/gh-calls" ;; esac\n'
     git = f"#!/bin/sh\ncase \"$1\" in ls-remote) printf '{_REFS_V064}' ;; esac\n"
-    action_dir = _listing(tmp_path, "v0.6.5 x#1\n")
+    action_dir = _listing(tmp_path, "v0.6.5 x/y#1\n")
     done = _run(_body("ci-release-images"), tmp_path, {"gh": gh, "git": git}, _skip_env(tmp_path, "latest-release", action_dir))
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
@@ -934,15 +938,17 @@ def test_an_unlisted_latest_release_is_used_without_listing_releases(tmp_path: P
 def test_previous_release_excludes_every_listed_tag_from_describe(tmp_path: Path) -> None:
     git = (
         "#!/bin/sh\n"
-        'case "$1" in rev-parse) echo false ;; '
+        'case "$1" in rev-parse) echo false ;; merge-base) exit 0 ;; '
         'describe) printf \'%s\\n\' "$*" > "$HOME/describe-args"; echo v0.6.4 ;; '
         f"ls-remote) printf '{_REFS_V064}' ;; esac\n"
     )
-    action_dir = _listing(tmp_path, "v0.6.5 x#1\nv0.6.6 x#1\n")
+    action_dir = _listing(tmp_path, "v0.6.5 x/y#1\nv0.6.6 x/y#1\n")
     done = _run(_body("ci-release-images"), tmp_path, {"git": git}, _skip_env(tmp_path, "previous-release", action_dir))
     assert done.returncode == 0, done.stdout + done.stderr
     args = (tmp_path / "describe-args").read_text()
     assert "--exclude v0.6.5 --exclude v0.6.6" in args and args.rstrip().endswith("HEAD^")
+    for skipped in ("v0.6.5", "v0.6.6"):
+        assert f"stepped over {skipped}, listed as never published; using v0.6.4" in done.stdout
     assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
 
 
@@ -951,7 +957,11 @@ def test_previous_release_excludes_every_listed_tag_from_describe(tmp_path: Path
     ("listing", "says"),
     [
         (None, "the never-published list could not be read"),
-        ("v0.6 x#1\n", "never-published lists 'v0.6', which is not vX.Y.Z"),
+        ("v0.6 x/y#1\n", "never-published lists 'v0.6', which is not vX.Y.Z"),
+        ("v0.6.5\n", "never-published entry 'v0.6.5' must name one issue"),
+        ("v0.6.5 because\n", "never-published entry 'v0.6.5' must name one issue"),
+        ("v0.6.5 x/y#1 x/y#2\n", "never-published entry 'v0.6.5' must name one issue"),
+        ("v0.6.6 x/y#1\nv0.6", "never-published lists 'v0.6', which is not vX.Y.Z"),
     ],
 )
 def test_a_missing_or_malformed_list_fails_rather_than_skipping_nothing(
@@ -970,6 +980,52 @@ def test_a_missing_or_malformed_list_fails_rather_than_skipping_nothing(
 @pytest.mark.spec("req-boot-upgrade-parity-10")
 def test_every_release_listed_fails_by_name(tmp_path: Path) -> None:
     gh = "#!/bin/sh\ncase \"$*\" in *releases/latest*) echo v0.6.6 ;; *--paginate*) echo v0.6.6 ;; esac\n"
-    action_dir = _listing(tmp_path, "v0.6.6 x#1\n")
+    action_dir = _listing(tmp_path, "v0.6.6 x/y#1\n")
     done = _run(_body("ci-release-images"), tmp_path, {"gh": gh}, _skip_env(tmp_path, "latest-release", action_dir))
-    assert done.returncode == 1 and "every release is listed as never published" in done.stdout
+    assert done.returncode == 1 and "no unlisted release is older than v0.6.6" in done.stdout
+
+
+_RELEASE_GH = """#!/usr/bin/env bash
+echo "gh $*" >> "$STUB_LOG"
+case "$1" in
+  api) for n in $STUB_PAGES; do echo "$n"; done ;;
+  attestation) case " $* " in *" --limit $STUB_NEEDS_LIMIT "*) exit 0 ;; *) exit 1 ;; esac ;;
+esac
+"""
+
+
+def _release_pull(tmp_path: Path, pages: str, needs: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    for name in ("out", "summary"):
+        (tmp_path / name).write_text("")
+    env = {
+        "TAG": "v0.6.4",
+        "COMMIT": _PEELED,
+        "IMAGES": "tap-db",
+        "GH_TOKEN": "x",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "STUB_LOG": str(tmp_path / "calls"),
+        "STUB_INDEX_BYTES": _INDEX,
+        "STUB_PAGES": pages,
+        "STUB_NEEDS_LIMIT": needs,
+    }
+    done = _run(_body("ci-release-images", 1), tmp_path, {"docker": _DB_DOCKER, "gh": _RELEASE_GH}, env)
+    log = tmp_path / "calls"
+    return done, log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-7")
+def test_a_release_image_is_verified_against_every_attestation_on_its_digest(tmp_path: Path) -> None:
+    """tap-db:0.6.4 (2026-12-05): 39 attestations, and gh's default 30 dropped the release's own."""
+    done, calls = _release_pull(tmp_path, "30 9", "39")
+    assert done.returncode == 0, done.stdout + done.stderr
+    verify = next(c for c in calls if c.startswith("gh attestation verify"))
+    assert f"--source-digest {_PEELED} --limit 39 " in verify
+    assert any(c.startswith("docker pull --quiet ") for c in calls)
+
+
+def test_a_release_image_with_no_attestations_fails_and_pulls_nothing(tmp_path: Path) -> None:
+    done, calls = _release_pull(tmp_path, "0", "0")
+    assert done.returncode == 1 and "carries no attestations" in done.stdout
+    assert not any(c.startswith(("gh attestation", "docker pull")) for c in calls)
