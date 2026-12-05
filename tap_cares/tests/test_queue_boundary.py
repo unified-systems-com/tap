@@ -175,10 +175,12 @@ def test_a_clean_chain_is_dropped_too() -> None:
 def test_an_exception_the_caller_is_handling_is_not_attached() -> None:
     """Called from inside an outer `except`, the raise would attach the caller's exception as the
     copy's context; the boundary clears it, so the outer exception's value does not ride along."""
+    raised: BaseException | None = None
     try:
         raise ValueError(f"outer {_LEAK_CANARY}")
     except ValueError:
         raised = _raise_in_task(KeyboardInterrupt("stopped"))
+    assert raised is not None
     assert type(raised) is KeyboardInterrupt
     assert raised.__context__ is None and raised.__cause__ is None
     assert _LEAK_CANARY not in _printed(raised)
