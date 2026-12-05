@@ -18,7 +18,7 @@ jobs:
   capture:
     permissions:
       contents: read
-    uses: unified-systems-com/unified-ai-review/.github/workflows/capture.yml@cf76e4cfafc605a548c1dfe194b103eac07ba77f # main 2026-12-03 — repo facts bucket, seat program as seat/seat.py, replay tool (#28 #29 #30)
+    uses: unified-systems-com/unified-ai-review/.github/workflows/capture.yml@8769494620be077e12b1fa9952bfdf5f9631fc6f # main 2026-12-04 — verdict.json records the vendor's token usage (#40); replay-only changes otherwise (#32-#38, #42); review.yml and capture.yml unchanged since cf76e4c
     with:
       # 25 lines of context (tap#909, the ruled tap#908 plan) so a seat can see whether a guard,
       # fetch or definition sits just outside a hunk. Measured over the 22 replay cases
