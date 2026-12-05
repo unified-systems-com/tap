@@ -145,6 +145,9 @@ class Run:
     bulk_refusals: int = 0
     #: whether the buffer logged that a bulk write failed and its rows were written singly
     fallback_logged: bool = False
+    #: whether a refused bulk event insert named a row past its first chunk: the call's
+    #: ``batch_size`` was smaller than the position of the row the fault names
+    refused_in_a_later_chunk: bool = False
 
 
 def build(scenario: Scenario, namespace: int = 0) -> Built:
@@ -487,6 +490,13 @@ def _install_faults(stack: contextlib.ExitStack, scenario: Scenario, built: Buil
     def bulk_create(self: Any, objs: Any, *args: Any, **kwargs: Any) -> Any:
         rows = list(objs)
         if self.model is BatchEvent:
+            # The engine hands Django every pending event in one call and a ``batch_size``;
+            # Django issues one statement per chunk. Where the refused row sits says which chunk.
+            size = kwargs.get("batch_size")
+            for fault in live("event_insert"):
+                at = [i for i, row in enumerate(rows) if names(fault, row)]
+                if at and size is not None and at[0] >= size:
+                    into.refused_in_a_later_chunk = True
             refuse_bulk("event_insert", rows)
         elif self.model in history_models:
             refuse_bulk("history_insert", rows)
@@ -642,19 +652,29 @@ def _rows(built: Built) -> dict[str, Any]:
     batch_rows: dict[str, Any] = {}
     engine_records: dict[str, Any] = {}
     for row in batch_model.all_objects.filter(entity_id__in=batches).values(
-        "entity_id", "name", "description", "description_json", "status", "source", "metadata"
+        "entity_id", "name", "description", "description_json", "status", "source", "metadata", "actor_id"
     ):
         name = built.symbolic(row.pop("entity_id"))
         metadata = dict(row.pop("metadata") or {})
         # Which engine wrote the batch, and why, is recorded on the batch itself when there is a
         # reason to give (rules 3 and 16). per_row always has one, so it is judged apart.
         engine_records[name] = metadata.pop("write_engine", None)
-        # A GRIFT import stamps the time it ran into the batch's description: a write time.
-        described = copy.deepcopy(row.get("description_json") or {})
-        if isinstance(described.get("data"), dict):
-            described["data"].pop("imported_at", None)
-        row["description_json"] = described
+        row["description_json"] = _without_import_time(row.get("description_json"))
         batch_rows[name] = built.symbolic({**row, "metadata": metadata})
+    # The batch rows have history of their own. Its write times are left out, and so is the
+    # engine record, which differs between the engines by design and is judged apart.
+    batch_history: dict[str, list[dict[str, Any]]] = {}
+    for row in (
+        batch_model.history.filter(entity_id__in=batches).order_by("entity_id", "history_date", "history_id").values()
+    ):
+        for generated in (*HISTORY_GENERATED, "started_at", "closed_at"):
+            row.pop(generated, None)
+        name = built.symbolic(row.pop("entity_id"))
+        row["retirement_copy"] = row.pop("spine_deleted_at") is not None
+        row["metadata"] = {k: v for k, v in (row.get("metadata") or {}).items() if k != "write_engine"}
+        row["description_json"] = _without_import_time(row.get("description_json"))
+        batch_history.setdefault(name, []).append(built.symbolic(row))
+    history["batch"] = dict(sorted(batch_history.items()))
     return {
         "events": events,
         "events under another batch": stray,
@@ -665,6 +685,14 @@ def _rows(built: Built) -> dict[str, Any]:
         "batches": dict(sorted(batch_rows.items())),
         "engine records": dict(sorted(engine_records.items())),
     }
+
+
+def _without_import_time(description: Any) -> Any:
+    """A batch's description, less the time a GRIFT import stamps into it: a write time."""
+    described = copy.deepcopy(description or {})
+    if isinstance(described.get("data"), dict):
+        described["data"].pop("imported_at", None)
+    return described
 
 
 def _history(model_cls: Any, built: Built) -> dict[str, list[dict[str, Any]]]:
@@ -874,6 +902,12 @@ def check_candidate(scenario: Scenario, reference: Run, candidate: Run) -> list[
             failures.append(f"per_row had {reference.bulk_refusals} bulk insert(s) refused; it issues none")
         if not events_received and not candidate.bulk_refusals:
             failures.append("auto never had a bulk insert refused, so the buffered path was not exercised")
+        chunked = scenario.settings.get("chunk_rows") is not None
+        if chunked and any(f["at"] == "event_insert" and "entity" in f for f in insert_faults):
+            # A scenario about a later chunk failing: the refused row must sit past the first
+            # chunk of a chunked insert, or no second chunk was exercised.
+            if not candidate.refused_in_a_later_chunk:
+                failures.append("the refused event was in the first chunk, or the insert was not chunked")
         if any(f.get("bulk_only", False) for f in insert_faults) and not candidate.fallback_logged:
             failures.append("a bulk-only failure did not log that its rows were written singly ([7c1e])")
     return failures

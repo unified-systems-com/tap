@@ -108,7 +108,9 @@ def test_the_most_likely_situations_come_first_in_every_file() -> None:
 
 
 def test_the_matrix_document_lists_every_scenario_and_no_other() -> None:
-    rows = dict(re.findall(r"^\| ([BC]-\d\d) \|.*\| (built|pending[^|]*) \|[^|]*\|$", MATRIX.read_text("utf-8"), re.M))
+    found = re.findall(r"^\| ([BC]-\d\d) \|.*\| (built|pending[^|]*) \|[^|]*\|$", MATRIX.read_text("utf-8"), re.M)
+    assert len(found) == len({row_id for row_id, _status in found}), "a scenario has two rows in the table"
+    rows = dict(found)
     assert set(rows) == {s.id for s in SCENARIOS}
     for scenario in SCENARIOS:
         assert rows[scenario.id].strip() == f"pending: {scenario.pending}", scenario.id

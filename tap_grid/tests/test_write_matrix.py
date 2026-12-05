@@ -54,7 +54,9 @@ def test_the_ids_are_the_matrix_order_with_no_gap() -> None:
 
 def test_the_matrix_document_lists_every_scenario_and_no_other() -> None:
     """A row that names no scenario reads as coverage: the table and the corpus must be the same set."""
-    rows = dict(re.findall(r"^\| (A-\d\d) \|.*\| (built|pending[^|]*) \|[^|]*\|$", MATRIX.read_text("utf-8"), re.M))
+    found = re.findall(r"^\| (A-\d\d) \|.*\| (built|pending[^|]*) \|[^|]*\|$", MATRIX.read_text("utf-8"), re.M)
+    assert len(found) == len({row_id for row_id, _status in found}), "a scenario has two rows in the table"
+    rows = dict(found)
     assert set(rows) == {s.id for s in SCENARIOS}
     for scenario in SCENARIOS:
         status = rows[scenario.id].strip()
@@ -184,6 +186,12 @@ def test_the_loader_accepts_an_expectation_the_model_agrees_with(tmp_path: Path)
             "call = { workers = 2, documents = [] }\noutcome = {}\n",
             "area A scenario",
             id="an area B shape in an area A file",
+        ),
+        pytest.param(
+            f'pending = "req-grid-service-batch-setbased"\nsteps = [{{ batch = "b1", ops = [{CREATE_A}] }}]\n'
+            'expect = [{ success = true, ops = ["create"] }]\n',
+            "not on a requirement",
+            id="an area A scenario excused by a requirement tag",
         ),
     ],
 )

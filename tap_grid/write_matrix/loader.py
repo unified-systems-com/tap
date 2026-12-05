@@ -154,6 +154,10 @@ def _check_area_a(raw: dict[str, Any], where: str) -> tuple[model.Outcome, tuple
         raise MatrixError(f"{where}: an area A scenario needs steps or writers")
     if "expect" not in raw:
         raise MatrixError(f"{where}: an area A scenario needs its hand-authored expectation")
+    if str(raw.get("pending") or "").startswith("req-"):
+        # Area A runs today. Only a filed defect may excuse a mismatch there; a requirement tag
+        # is for a feature not built, and would turn a regression into an expected failure.
+        raise MatrixError(f"{where}: an area A scenario may be pending on a defect issue, not on a requirement")
     known: dict[str, str] = {}
     batches: list[str] = []
     calls = list(raw.get("steps") or ())
