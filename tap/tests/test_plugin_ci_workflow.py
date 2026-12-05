@@ -1444,28 +1444,20 @@ def test_output_after_the_marker_cannot_break_the_pipe(tmp_path: Path) -> None:
     assert step_out == "labels=grid_fixtures\n"
 
 
-# --- the opt-in GitHub release (req-cicd-release-artifacts-4, aws-box Q92a) -------------------------
+# --- what the release lane exposes to a publishing caller (req-cicd-release-artifacts-4, aws-box Q92a) --
 
 
 # No spec marker: req-cicd-release-artifacts is traced `process` (an org convention; the lane is
 # non-python), and an excluded requirement may carry no test evidence (req-tap-traceability-disposition).
-def test_the_github_release_is_opt_in_and_publishes_only_what_was_attested() -> None:
+def test_the_release_lane_exposes_its_gated_outputs_and_never_requests_contents_write() -> None:
+    """A publishing caller needs the gated wheel's identity; the lane itself must stay read-only, because a
+    reusable workflow's jobs may not request more than every caller grants (PR 1658 review)."""
     lane = _load(PLUGIN_RELEASE_SBOM)
     raw: dict[Any, Any] = lane
     triggers: dict[str, Any] = raw["on"] if "on" in raw else raw[True]  # PyYAML reads a bare `on:` as True
-    inputs = triggers["workflow_call"]["inputs"]
-    assert inputs["github_release"]["type"] == "boolean"
-    assert inputs["github_release"]["default"] is False, "plugins must not start publishing GitHub releases"
-    job = lane["jobs"]["publish-release"]
-    assert job["if"] == "inputs.github_release"
-    assert set(job["needs"]) == {"release-sbom", "attest"}, "publish only after the attestations exist"
-    assert _grants(job["permissions"]) == {"contents": "write"}
-    for name, other in lane["jobs"].items():
-        if name != "publish-release":
-            assert _grants(other.get("permissions", {})).get("contents", "none") != "write", name
-    uses = [step["uses"].split("@")[0] for step in _steps(job) if "uses" in step]
-    assert uses == ["actions/download-artifact"], "first-party steps only"
-    run = next(step["run"] for step in _steps(job) if "run" in step)
-    assert '[ "$actual" = "$WHEEL_SHA256" ]' in run, "the wheel is re-checked against the gated digest"
-    assert '[ "${GITHUB_REF_TYPE}" = tag ]' in run, "a release only at a tag ref"
-    assert 'gh release create "$TAG"' in run and "--verify-tag" in run
+    outputs = triggers["workflow_call"]["outputs"]
+    for name in ("version", "wheel", "wheel_sha256", "artifact"):
+        assert outputs[name]["value"] == "${{ jobs.release-sbom.outputs." + name + " }}", name
+    assert "github_release" not in triggers["workflow_call"]["inputs"]
+    for job_name, job in lane["jobs"].items():
+        assert _grants(job.get("permissions", {})).get("contents", "none") != "write", job_name
