@@ -160,7 +160,7 @@ class RunContext:
         raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
 
     def import_job_id(self) -> Any:
-        """The run's job, where the context knows it, for the count admission took (rule 20); else None."""
+        """The run's job, for the count admission took (rule 20). None names no run, which is refused."""
         return None
 
     def account_grift(self, result: Any) -> Any:
@@ -188,6 +188,7 @@ class CollectionContext(RunContext):
         collector_class: type,
         registry_key: str,
         import_workers: int | None = None,
+        import_job: Any = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
@@ -200,6 +201,11 @@ class CollectionContext(RunContext):
         # The run configuration's declared import workers, read by core at run start. It is not on
         # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
         self._import_workers = import_workers
+        # The collection job this context's run is, set by core where it builds the context. Like
+        # the count above it is core's and not on `config`. The pool-start check reads the count
+        # admission took for this job (rule 20). None names no run, and a call that would start
+        # workers is then refused; a context that is no run declares `IMPORT_OUTSIDE_A_RUN`.
+        self._import_job = import_job
         # The run's worker processes, started by its first call that needs them and ended with
         # the run (rule 7). None until then, and again after a worker death broke the pool.
         self._import_pool: ProcessPoolExecutor | None = None
@@ -351,8 +357,8 @@ class CollectionContext(RunContext):
         )
 
     def import_job_id(self) -> Any:
-        """The collection job this context's run is, by the id its configuration object carries."""
-        return getattr(self.config, "collection_job_entity_id", None)
+        """The collection job this context's run is, as core set it; or its declaration that it is none."""
+        return self._import_job
 
     def import_pool(self, workers: int) -> ProcessPoolExecutor:
         """The run's worker pool: started by the first call that needs it, reused by the rest (rule 7)."""

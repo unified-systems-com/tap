@@ -21,6 +21,7 @@ their batches landed is not known from here.
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import multiprocessing
 from collections.abc import Iterable, Iterator, Sequence
@@ -203,6 +204,18 @@ def start_import_workers(workers: int) -> ProcessPoolExecutor:
     )
 
 
+class _OutsideARun:
+    """What a context declares in place of its job when it is no admitted run."""
+
+    def __repr__(self) -> str:
+        return "IMPORT_OUTSIDE_A_RUN"
+
+
+#: Declared by a context that is no admitted run, so that the pool-start check has no run's count
+#: to read and says so on purpose (a test of the call). A missing job is not this: it is refused.
+IMPORT_OUTSIDE_A_RUN = _OutsideARun()
+
+
 def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
     """Refuse a pool the instance has no room for, where the processes are about to start (rule 20).
 
@@ -214,8 +227,10 @@ def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
       else is refused by name, never handed to the executor to fail on;
     - the instance must set a total, and the count must fit it;
     - the database must have the connections the total asks for (``tap.serving``);
-    - where the context names its run (``job_id``), the count must be the one that run pinned, and
-      it must fit beside what every other live run holds.
+    - the context must name its run (``job_id``), admission must hold workers for that run, the
+      count must be the one it holds (the run's pinned one), and it must fit beside what every
+      other live run holds. A context that names no run is refused. One that is no run, and says
+      so (``IMPORT_OUTSIDE_A_RUN``: a test of the call), gets the instance's checks only.
 
     The context's own count is a cooperative guard, not a defence: a component runs in the queue
     worker's process and could change it (plugins inside one TAP are trusted not to, regscale
@@ -243,13 +258,25 @@ def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
     short = serving.import_workers_database_shortfall()
     if short:
         raise ParallelImportRefused(f"{short} (req-tap-cares-collector-parallel rule 20)")
-    if job_id is None:
+    if job_id is IMPORT_OUTSIDE_A_RUN:
         return
+    if job_id is None:
+        raise ParallelImportRefused(
+            f"this context asks for {workers} import workers and names no run: core cannot find the count "
+            "admission took for it. A run's context is built with its job, and a context that is no run "
+            "says so (import_job=IMPORT_OUTSIDE_A_RUN) (req-tap-cares-collector-parallel rule 20)"
+        )
     from tap_cares.run_record import held_import_workers
 
     held = dict(held_import_workers())
     counted = held.pop(job_id, None)
-    if counted is not None and counted != workers:
+    if counted is None:
+        raise ParallelImportRefused(
+            f"this run's context asks for {workers} import workers and admission holds none for it: the "
+            "run is not live, or it was admitted with one worker. A run starts the workers it was admitted "
+            "with (req-tap-cares-collector-parallel rule 20)"
+        )
+    if counted != workers:
         raise ParallelImportRefused(
             f"this run's context asks for {workers} import workers and admission counted {counted} for it; "
             "a run starts the workers it was admitted with (req-tap-cares-collector-parallel rule 20)"
@@ -307,7 +334,8 @@ def _pooled(
     from tap_cares import parallel_worker
 
     pool = context.import_pool(workers)
-    descriptor = context.import_descriptor()
+    # Refuses here, before the iterable is touched, a context a worker could not import as.
+    context.import_descriptor()
     source = iter(documents)
     batch_ids: dict[int, str] = {}
     results: dict[int, Any] = {}
@@ -359,6 +387,14 @@ def _pooled(
         except ParallelImportRefused as refused:
             ended_by, ended_at, ended_reason, stop_reason = refused, index, STOP_MALFORMED, STOP_MALFORMED
             break
+        if parsed is document:
+            # The component's own object, which it may reuse for the next document or change from
+            # a thread of its own. The pool serialises what it is handed later, on another thread,
+            # after the iterable has been advanced again. So core takes its own copy now, and
+            # reads the batch id from the copy: the worker imports the document as it was when it
+            # was yielded, and the outcome names the batch that copy carries (PR# 1715 - tap,
+            # Codex). A document given as JSON text was parsed into an object nobody else holds.
+            parsed, batch_id = single_batch_id(copy.deepcopy(document), index)
         batch_ids[index] = batch_id
         # The iterable may have fetched or built for a long time. Read what finished meanwhile
         # before dispatching: a document taken after the call has a reason to stop is not sent.
@@ -367,6 +403,11 @@ def _pooled(
             not_attempted.add(index)
             break
         try:
+            # The descriptor is read for each document, where the document is dispatched, as one
+            # worker reads the run's stamp for each document it imports: an iterable that confirms
+            # the run's account or learns a value to mask while it builds documents stamps and
+            # masks the later ones the same at every worker count (rule 4).
+            descriptor = context.import_descriptor()
             in_flight[pool.submit(parallel_worker.import_document, descriptor, parsed, dangling_edge_mode)] = index
         except BrokenProcessPool as broken:
             errors[index], stop_reason = broken, STOP_WORKER_DEATH

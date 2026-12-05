@@ -127,3 +127,101 @@ def test_a_rejection_before_an_import_error_is_what_the_call_raises(finish_first
     assert (outcomes.stopped_early, outcomes.stop_reason) == (True, "rejection")
     assert [(o.index, o.disposition) for o in outcomes] == [(0, "rejected")]
     assert context.rejections == [_REJECTED]
+
+
+class _SerialisesLate:
+    """A pool that reads what it was handed only when asked, as the executor's own thread does.
+
+    ``ProcessPoolExecutor.submit`` returns before its arguments are serialised. Here the test
+    chooses when: after the call has taken every document from the iterable.
+    """
+
+    def __init__(self) -> None:
+        self.handed: list[tuple[Any, Future[Any]]] = []
+        self.described: list[Any] = []
+
+    def submit(self, _fn: Any, descriptor: Any, document: Any, _mode: str) -> Future[Any]:
+        future: Future[Any] = Future()
+        self.handed.append((document, future))
+        self.described.append(descriptor)
+        return future
+
+    def serialise_and_finish(self) -> list[str]:
+        """What each worker would have been sent, read now; every import then lands."""
+        sent = [document["batches"][0]["batch_entity"]["entity_id"] for document, _ in self.handed]
+        for _document, future in self.handed:
+            if not future.done():
+                future.set_result(
+                    SimpleNamespace(errors=[], imported_batches=[SimpleNamespace(landed=True)], skipped_batches=[])
+                )
+        return sent
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-1")
+def test_a_document_the_component_reuses_is_imported_as_it_was_yielded() -> None:
+    """One mutable mapping for two batches: each worker gets the document its outcome names (Codex)."""
+    pool = _SerialisesLate()
+    context = _Context(pool)  # type: ignore[arg-type]
+    buffer = _doc("first")
+
+    def reusing() -> Any:
+        yield buffer
+        buffer["batches"][0]["batch_entity"]["entity_id"] = "second"
+        yield buffer
+        # Both are in flight and neither has been serialised. The component moves on.
+        buffer["batches"][0]["batch_entity"]["entity_id"] = "scratch"
+        sent.extend(pool.serialise_and_finish())
+
+    sent: list[str] = []
+    # Three workers for two documents: core never waits for a free worker, so it advances the
+    # iterable a third time while both documents are still unserialised.
+    outcomes = parallel_import._pooled(context, reusing(), workers=3, on_rejection="abort", dangling_edge_mode="strict")
+
+    assert sent == ["first", "second"], "each worker is sent the document as it was when it was yielded"
+    assert [o.batch_entity_id for o in outcomes] == ["first", "second"]
+    assert all(document is not buffer for document, _ in pool.handed), "core hands the pool its own copy"
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-1")
+def test_one_worker_imports_a_reused_document_before_the_iterable_moves_on() -> None:
+    """Inline, nothing is in flight when the iterable is advanced, so there is nothing to copy."""
+    imported: list[str] = []
+
+    class _Inline:
+        def import_grift(self, document: Any, *, dangling_edge_mode: str) -> Any:
+            batch = document["batches"][0]["batch_entity"]["entity_id"]
+            imported.append(batch)
+            return SimpleNamespace(errors=[], imported_batches=[SimpleNamespace(landed=True)], skipped_batches=[])
+
+    buffer = _doc("first")
+
+    def reusing() -> Any:
+        yield buffer
+        buffer["batches"][0]["batch_entity"]["entity_id"] = "second"
+        yield buffer
+
+    outcomes = parallel_import._inline(_Inline(), reusing(), on_rejection="abort", dangling_edge_mode="strict")
+    assert imported == ["first", "second"] == [o.batch_entity_id for o in outcomes]
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-2")
+def test_each_document_crosses_with_the_run_as_it_stands_when_it_is_dispatched() -> None:
+    """An iterable that confirms the run's account between documents stamps the later ones, as one worker does."""
+    pool = _SerialisesLate()
+
+    class _Run(_Context):
+        account = ""
+
+        def import_descriptor(self) -> object:
+            return {"account": self.account}
+
+    context = _Run(pool)  # type: ignore[arg-type]
+
+    def confirming() -> Any:
+        yield _doc("before")
+        context.account = "account-7"
+        yield _doc("after")
+        pool.serialise_and_finish()
+
+    parallel_import._pooled(context, confirming(), workers=3, on_rejection="abort", dangling_edge_mode="strict")
+    assert pool.described == [{"account": ""}, {"account": "account-7"}]

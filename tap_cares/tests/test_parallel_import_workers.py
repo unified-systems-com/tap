@@ -15,6 +15,7 @@ import pytest
 
 from tap import serving
 from tap_cares.exceptions import ParallelImportRefused
+from tap_cares.parallel_import import IMPORT_OUTSIDE_A_RUN
 from tap_cares.run_context import CollectionContext
 from tap_cares.tests.fakes import fake_config
 from tap_cares.tests.test_submit_grift_batches import _batch_id, _doc, _in_grid, _panel, _Parallel
@@ -35,7 +36,12 @@ def contexts() -> Iterator[Any]:
 
     def build(workers: int | None, config: Any = None) -> CollectionContext:
         ctx = CollectionContext(
-            config or fake_config(), collector_class=_Parallel, registry_key="", import_workers=workers
+            config or fake_config(),
+            collector_class=_Parallel,
+            registry_key="",
+            import_workers=workers,
+            # These stage the call, not a queued run: there is no job for admission to have counted.
+            import_job=IMPORT_OUTSIDE_A_RUN,
         )
         made.append(ctx)
         return ctx
@@ -99,7 +105,13 @@ def test_a_workers_batch_is_written_as_the_runs_own_process_writes_it(room: None
     key = "tap_cares.tests.parallel:crossing"
 
     def context(workers: int) -> CollectionContext:
-        return CollectionContext(one_run, collector_class=_Parallel, registry_key=key, import_workers=workers)
+        return CollectionContext(
+            one_run,
+            collector_class=_Parallel,
+            registry_key=key,
+            import_workers=workers,
+            import_job=IMPORT_OUTSIDE_A_RUN,
+        )
 
     inline, pooled = context(1), context(2)
     pooled.account_identity = inline.account_identity = "account-7"
@@ -208,7 +220,13 @@ def test_the_pool_starts_from_a_thread_of_a_threaded_process(room: None) -> None
     seen: dict[str, Any] = {}
 
     def run() -> None:
-        ctx = CollectionContext(fake_config(), collector_class=_Parallel, registry_key="", import_workers=2)
+        ctx = CollectionContext(
+            fake_config(),
+            collector_class=_Parallel,
+            registry_key="",
+            import_workers=2,
+            import_job=IMPORT_OUTSIDE_A_RUN,
+        )
         try:
             seen["outcomes"] = ctx.submit_grift_batches(documents, on_rejection="abort")
             seen["method"] = _pool(ctx)._mp_context.get_start_method()

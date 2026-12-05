@@ -30,7 +30,7 @@ import pytest
 import tap_cares
 from tap import serving
 from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
-from tap_cares.parallel_import import GriftBatchOutcomes
+from tap_cares.parallel_import import IMPORT_OUTSIDE_A_RUN, GriftBatchOutcomes
 from tap_cares.run_context import CollectionContext
 from tap_cares.tests.fakes import fake_config
 from tap_cares.tests.test_submit_grift_batches import _doc, _in_grid, _panel, _Parallel, _rejected_doc
@@ -80,7 +80,12 @@ def test_the_built_scenarios_are_ones_this_runner_can_stage() -> None:
 
 def _context(workers: int | None, config: Any = None) -> CollectionContext:
     return CollectionContext(
-        config or fake_config(), collector_class=_Parallel, registry_key="", import_workers=workers
+        config or fake_config(),
+        collector_class=_Parallel,
+        registry_key="",
+        import_workers=workers,
+        # The matrix stages the call, not a queued run: there is no job for admission to have counted.
+        import_job=IMPORT_OUTSIDE_A_RUN,
     )
 
 
