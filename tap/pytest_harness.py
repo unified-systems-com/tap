@@ -177,7 +177,7 @@ def _install_test_db_seed_hook() -> None:
     runs after the call returns, so every alias, the ``search_readonly`` mirror included, already
     points at the test database. A run with no DB test never calls it, so nothing forces a database.
 
-    ``default_caller_context`` still self-heals both halves for a transactional test that flushed
+    ``default_caller_context`` still self-heals the baseline (the type catalog first, then both halves) for a transactional test that flushed
     them (``_resolve_test_actor``, ``_ensure_test_dimensions``); that is the slow path, not the norm.
     Guarded by ``tap/tests/test_pytest_harness_seed.py`` (req-tap-test-fixtures-5).
     """
@@ -292,6 +292,20 @@ def _seed_test_dimensions() -> None:
         if not result.success:
             errors = [(i.code, i.path, i.message) for i in result.errors]
             raise RuntimeError(f"test harness: test dimension seed did not import: {errors}")
+
+
+def _ensure_core_catalog() -> None:
+    """Register core's types again when a transactional test's flush emptied the catalog (one query).
+
+    Called before the actor and the dimension vocabulary are put back, as ``_seed_test_baseline``
+    orders them: the dimension seed writes a batch, and a type registered while the grid holds
+    rows of it is recorded at version 1 (req-grid-entity-model-version rule 6).
+    """
+    from tap_grid.model_version import register_core_types
+    from tap_grid.models import EntityType
+
+    if not EntityType.objects.filter(slug="batch").exists():
+        register_core_types()
 
 
 def _ensure_test_dimensions() -> None:
@@ -422,6 +436,7 @@ def default_caller_context(request: pytest.FixtureRequest) -> Iterator[CallerCon
     # Enable DB access and order this fixture after the db fixture before querying.
     request.getfixturevalue(db_fixture)
 
+    _ensure_core_catalog()
     actor = _resolve_test_actor()
     _ensure_test_dimensions()
     ctx = CallerContext(user=actor, batch_id=str(uuid.uuid7()), **label)

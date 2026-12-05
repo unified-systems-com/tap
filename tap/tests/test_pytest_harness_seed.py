@@ -70,3 +70,34 @@ def test_the_seed_rides_setup_databases_not_a_shadowable_fixture():
     import django.test.utils as test_utils
 
     assert getattr(test_utils.setup_databases, "tap_seeded", False)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-tap-test-fixtures-5")
+class TestTheTypeCatalogSurvivesAFlush:
+    """A transactional test's flush empties the type catalog with every other table.
+
+    The once-per-database seed registers core's types before any batch exists. The per-test heal
+    put back the actor and the dimension vocabulary (which writes a batch) but not the catalog, so
+    for the rest of that worker's session a type declared above version 1 had no catalog row and
+    rows of its own: the comparison a skipped start owes read ``batch`` as version 1 and refused
+    it. Under xdist a flushing test can run before a non-transactional one, so which test failed
+    depended on how the tests were shared out.
+    """
+
+    def test_a_transactional_test_runs_and_its_flush_follows(self) -> None:
+        from tap_grid.models import EntityType
+
+        assert EntityType.objects.filter(slug="batch").exists()
+
+    def test_the_next_test_finds_core_types_registered_at_their_declared_versions(self) -> None:
+        from tap_grid import model_version as mv
+        from tap_grid.models import Batch
+
+        assert mv.applied_version("batch") == mv.declared_version(Batch)
+        mv._start_incomplete = True
+        try:
+            assert [d.type_slug for d in mv.disagreements(["batch"])] == []
+        finally:
+            mv._start_incomplete = False
+            mv._pending.pop("batch", None)

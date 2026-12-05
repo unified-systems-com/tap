@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/263b28b2ed1d (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/f0db29a17724 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/263b28b2ed1d (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@677c8b80eb84/f0db29a17724 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -517,7 +517,7 @@ def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> N
 
 def _reconcile_collectors(say: Echo) -> None:
     """Materialize a grid node for every registered collector (a local grid write, no fire)."""
-    from tap_cares.registry import reconcile_collector_nodes, reconcile_emitter_nodes
+    from tap_cares.registry import reconcile_action_nodes, reconcile_collector_nodes, reconcile_emitter_nodes
 
     logger.info("[f193] boot: reconciling collector nodes")
     say("Reconciling collector grid nodes ...")
@@ -525,6 +525,9 @@ def _reconcile_collectors(say: Echo) -> None:
     # Emitter nodes too (req-tap-cares-v0-emitter-4): same dual existence, same moment.
     say("Reconciling emitter grid nodes ...")
     reconcile_emitter_nodes()
+    # Action nodes too (req-tap-cares-action-node): the third component kind, same moment.
+    say("Reconciling action grid nodes ...")
+    reconcile_action_nodes()
 
 
 def _first_half_problem(profile: BootProfile, prior: Mapping[str, Any] | None) -> str | None:
@@ -1029,6 +1032,7 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     )
     # The profile's own configurations, offline, before any grid write (req-tap-cares-runconfig-boot-1).
     entry_problems = _configuration_problems(profile)
+    entry_problems += _retained_key_problems(profile)
     sections = []
     if problems:
         sections.append(
@@ -1050,22 +1054,83 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     return plan
 
 
+def _retained_key_problems(profile: BootProfile) -> list[str]:
+    """Profile entries whose key a grid row of another kind holds (req-tap-cares-action-node-4).
+
+    The offline check reads the registries. A component node outlives its plugin, so a key can be
+    registered as one kind and still held on the grid by a retained row of another. One such row
+    is enough: the entry's own kind may have no row yet on the first boot after the key changed
+    kind, and its node, once written, would make the configuration service see two and refuse.
+    This reads the same rows that service reads and says so before any population step writes.
+    """
+    from tap_cares.models import Action, Collector, Emitter
+
+    problems: list[str] = []
+    for entry in profile.enabled_configurations:
+        held_by = [
+            kind
+            for kind, exists in (
+                ("collector", Collector.objects.filter(collector_registry=entry.component).exists()),
+                ("emitter", Emitter.objects.filter(emitter_registry=entry.component).exists()),
+                ("action", Action.objects.filter(action_registry=entry.component).exists()),
+            )
+            if exists
+        ]
+        others = [kind for kind in held_by if kind != entry.component_type]
+        if others:
+            problems.append(
+                f"{entry.label}: {entry.component!r} is named as a {entry.component_type} and is held on the "
+                f"grid as {' and '.join(others)}; a registry key names one component. That node is likely "
+                "left from a plugin that registered the key as another kind (req-tap-cares-action-node-4)"
+            )
+    return problems
+
+
 def _configuration_problems(profile: BootProfile) -> list[str]:
     """Every problem with the profile's enabled configurations, checked offline (req-tap-cares-runconfig-boot-1).
 
-    The component must be a registered, configurable collector or emitter of the type the entry
-    names; the settings must pass its CONFIG_SCHEMA; and a named secret must be loaded, of a kind
-    both the profile declares and the component accepts. Each problem names the entry and field.
+    The component must be a registered, configurable collector, emitter or action of the type the
+    entry names (req-tap-cares-runconfig-action); the settings must pass its CONFIG_SCHEMA; and a
+    named secret must be loaded, of a kind both the profile declares and the component accepts. Each
+    problem names the entry and field.
     """
     from tap_cares.exceptions import SecretError
-    from tap_cares.registry import collector_registry, emitter_registry
+    from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration, validation_errors
     from tap_cares.secrets import SecretRef, resolve_secret
 
     declared_kinds = {entry.ref: entry.kind for entry in profile.required_secrets}
     problems: list[str] = []
     for entry in profile.enabled_configurations:
-        registry = collector_registry if entry.component_type == "collector" else emitter_registry
+        registry: Any
+        if entry.component_type == "collector":
+            registry = collector_registry
+        elif entry.component_type == "emitter":
+            registry = emitter_registry
+        elif entry.component_type == "action":
+            registry = action_registry
+        else:
+            raise BootError(
+                f"{entry.label}: component type {entry.component_type!r} is not collector, emitter or action "
+                "(req-tap-cares-runconfig-boot-1)"
+            )
+        held_by = [
+            kind
+            for kind, candidate in (
+                ("collector", collector_registry),
+                ("emitter", emitter_registry),
+                ("action", action_registry),
+            )
+            if entry.component in candidate.keys()
+        ]
+        if len(held_by) > 1:
+            # The configuration service finds a component by its key alone and refuses one that
+            # more than one kind holds; say so here, offline, rather than fail at apply.
+            problems.append(
+                f"{entry.label}: {entry.component!r} is registered as more than one kind "
+                f"({', '.join(held_by)}); a registry key names one component (req-tap-cares-action-node-4)"
+            )
+            continue
         if entry.component not in registry.keys():
             problems.append(
                 f"{entry.label}: no {entry.component_type} is registered as {entry.component!r} "

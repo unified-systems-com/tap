@@ -35,7 +35,14 @@ class TestRoleAssignmentModel:
 
     def test_program_assignable_excludes_viewer_includes_actors(self):
         assert roles.PROGRAM_ASSIGNABLE_ROLES == frozenset(
-            {"tap_admin", "tap_bootloader", "tap_cares.collector", "tap_cares.emitter", "tap_cares.scheduler"}
+            {
+                "tap_admin",
+                "tap_bootloader",
+                "tap_cares.action",
+                "tap_cares.collector",
+                "tap_cares.emitter",
+                "tap_cares.scheduler",
+            }
         )
 
     def test_admin_is_assignable_to_both(self):

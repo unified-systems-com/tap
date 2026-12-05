@@ -41,7 +41,7 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-extensions | [Plugin Report Extensions](#plugin-report-extensions) | In Development | A plugin extends the report with namespaced blocks (`<plugin_slug>.<name>`), each with its own `schema_version` and a registered pinned schema; plugins invent no run status fields of their own |
 | req-tap-cares-run-report-pointers | [What The Report Points To](#what-the-report-points-to) | In Development | The completeness statement stays on the lifecycle batch, produced batches stay `PRODUCED_BATCH` edges, provenance stays on the owner job; the report points at them and copies none |
 | req-tap-cares-run-progress | [Progress In Flight](#progress-in-flight) | In Development | Scope completions and counts are published as they happen to TAP's cache, keyed by run id; advisory, never the report's source, never on the run row, and never able to fail a run |
-| req-tap-cares-run-backlog | [Deferred Run Work](#deferred-run-work) | Backlog | Cooperative stop signal, retention of failed and abandoned runs |
+| req-tap-cares-run-backlog | [Deferred Run Work](#deferred-run-work) | Backlog | Retention of failed and abandoned runs; clean-up across code versions (the cooperative stop signal moved to `spec-tap-cares-run-cancel.md`) |
 
 ## Plugin-Declared Run Nodes
 ----
