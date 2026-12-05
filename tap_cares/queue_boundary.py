@@ -8,15 +8,17 @@ the run row with masked text and then propagates as itself, so its message, its 
 would reach the queue as they were.
 
 `at_queue_boundary` runs a task body and, when anything escapes it, looks at everything reachable
-from it: its message, arguments and notes, its cause and its context (suppressed or not), and a
-group's children. When the masker or the run's redact values change none of it, the exception is
-re-raised untouched. Otherwise an exception of the same class carrying the scrubbed text is raised
-in its place, outside the handler and from None so the original is reachable from nowhere. The
+from it: its message, arguments, notes and attribute values, its cause and its context (suppressed
+or not), and a group's children. When the masker or the run's redact values change none of it, the
+exception is re-raised untouched. Otherwise an exception of the same class carrying the scrubbed
+arguments and notes, and no attribute, is raised in its place, outside the handler and from None,
+so the original is reachable from nowhere; the boundary's own frame drops the boundary first. The
 class is kept exactly where it can be built from the scrubbed arguments, and otherwise the nearest
 base class that can be, so a worker still sees an interrupt as an interrupt and a shutdown as a
-shutdown. When the scrub cannot be done (a redact source that cannot be read, a constructor that
-raises, even with an interrupt) the text is withheld instead, under the nearest built-in class. An
-interrupt that arrives during the scrub wins. Nothing is swallowed.
+shutdown. When the scrub cannot be done (a redact source that cannot be read, an ordinary error
+from every constructor) the text is withheld instead, under the nearest built-in class. An
+interrupt or a shutdown that arrives during the scrub, from a constructor included, wins as a
+text-free copy of its own class. Nothing is swallowed.
 """
 
 from __future__ import annotations
@@ -70,26 +72,66 @@ def _graph(exc: BaseException) -> Iterator[BaseException]:
             stack.extend(node.exceptions)
 
 
+class _Unrenderable(Exception):
+    """An attribute whose repr raised: the exception is then treated as holding a masked value."""
+
+
+def _rendered_value(value: Any, out: list[str], seen: set[int]) -> None:
+    """Append what `value` can print: strings as they are, containers item by item, anything else as
+    its `repr`. Each container is entered once, so a cycle ends; there is no depth limit, because
+    only containers are entered and an object's own `repr` decides how much of it shows."""
+    if isinstance(value, str):
+        out.append(value)
+        return
+    if isinstance(value, bytes):
+        out.append(repr(value))
+        return
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        if id(value) in seen:
+            return
+        seen.add(id(value))
+        items = [x for pair in value.items() for x in pair] if isinstance(value, dict) else list(value)
+        for item in items:
+            _rendered_value(item, out, seen)
+        return
+    try:
+        out.append(repr(value))
+    except Exception as failed:  # noqa: BLE001 - what cannot be rendered cannot be shown clean
+        raise _Unrenderable(type(value).__name__) from failed
+
+
 def _text(node: BaseException) -> str:
-    """What can be printed for `node` alone: its class, message, arguments and notes."""
+    """What can be printed or read off `node` alone: its class, message, arguments, notes and the
+    values of its own attributes (`exc.request = ...`)."""
     notes = getattr(node, "__notes__", None) or []
-    return "\n".join([f"{type(node).__name__}: {node}", repr(node.args), *(str(n) for n in notes)])
+    out = [f"{type(node).__name__}: {node}", repr(node.args), *(str(n) for n in notes)]
+    seen: set[int] = set()
+    for name, value in vars(node).items():
+        if name != "__notes__":
+            _rendered_value(value, out, seen)
+    return "\n".join(out)
 
 
 def _graph_clean(exc: BaseException, values: list[Any]) -> bool:
     from tap.secret_masker import scrub_text
 
     for node in _graph(exc):
-        text = _text(node)
+        try:
+            text = _text(node)
+        except _Unrenderable:
+            return False
         if scrub_text(text, values) != text:
             return False
     return True
 
 
 def _build(cls: type[BaseException], args: tuple[Any, ...]) -> BaseException | None:
+    """`cls(*args)`, or None when the class cannot be rebuilt from them. Only an `Exception` is a
+    failed rebuild: an interrupt or a shutdown raised in the constructor propagates, and the boundary
+    hands it on as a text-free copy of its class, so a stop signal is never turned into a fallback."""
     try:
         built = cls(*args)
-    except BaseException:  # noqa: BLE001 - a class that cannot be rebuilt, an interrupt in its constructor included
+    except Exception:  # noqa: BLE001 - a class that cannot be rebuilt from these arguments
         return None
     return built if isinstance(built, BaseException) else None
 
@@ -181,23 +223,31 @@ def scrubbed_for_queue(exc: BaseException, extra: Iterable[Any] = ()) -> BaseExc
 def at_queue_boundary[T](body: Callable[[QueueBoundary], T]) -> T:
     """Run `body` with a fresh boundary; what escapes it reaches the queue scrubbed, as its own class.
 
-    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@95382935c0c2/82aa59c6754c (enforcement) — the one
+    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@d5c4022af22a/0de7fd21a03a (enforcement) — the one
         boundary every CARES run task raises through, masking the text the queue records whatever
         the exception's class.
     """
     boundary = QueueBoundary()
-    clean: BaseException | None = None
     try:
         return body(boundary)
     except BaseException as exc:  # noqa: BLE001 - never swallowed: re-raised as itself or as its scrubbed twin
-        try:
-            clean = scrubbed_for_queue(exc, boundary.extra())
-        except BaseException as failed:  # noqa: BLE001 - a failed scrub must not chain the original in
-            # Its text is withheld. An interrupt or a shutdown that arrived during the scrub wins, so
-            # the worker still stops; an ordinary failure of the scrub keeps the original's class.
-            clean = _withheld(exc if isinstance(failed, Exception) else failed)
+        clean = _for_queue(exc, boundary)
+        # This frame is in the traceback the worker keeps: it must not hold the boundary (whose
+        # sources reach the run and its redact values) or the body once the exception leaves.
+        del boundary, body
         if clean is exc:
             raise
     # Raised outside the handler, so the original is neither the cause nor the context of what the
-    # queue records.
-    raise clean from None
+    # queue records; the handler's `exc` is already unbound here, so only `clean` stays in this frame.
+    raise clean.with_traceback(None) from None
+
+
+def _for_queue(exc: BaseException, boundary: QueueBoundary) -> BaseException:
+    """What the boundary hands on for `exc`: itself, its scrubbed twin, or a text-free copy."""
+    try:
+        return scrubbed_for_queue(exc, boundary.extra())
+    except BaseException as failed:  # noqa: BLE001 - a failed scrub must not chain the original in
+        # Its text is withheld. An interrupt or a shutdown that arrived during the scrub (a rebuilt
+        # class's constructor included) wins, so the worker still stops; an ordinary failure of the
+        # scrub keeps the original's class.
+        return _withheld(exc if isinstance(failed, Exception) else failed)
