@@ -135,8 +135,9 @@ class RunMixin(models.Model):
 
     # Further counts a run type keeps, each its own integer field (req-tap-cares-run-node).
     RUN_COUNTS: ClassVar[tuple[str, ...]] = ()
-    # Overlap for run types whose owner is neither a collector's nor an emitter's job
-    # (req-tap-cares-run-overlap). Every run type today is owned by one, so this is unused there.
+    # Overlap for run types whose owner is not a component's job (req-tap-cares-run-overlap). A
+    # type that declares it is refused under a component's job, and an owner job may not declare it
+    # at all (req-tap-cares-run-overlap-3, owner ruling 2026-12-04 Q53a).
     ALLOW_OVERLAP: ClassVar[bool] = True
     # Whether this type records `deadline_at` (req-tap-cares-run-mopup step 2).
     HAS_DEADLINE: ClassVar[bool] = False
@@ -305,6 +306,30 @@ class RunOpenRefused(ValueError):
 
 class RunOverlapRefused(RunOpenRefused):
     """A type with `ALLOW_OVERLAP = False` already has an executing run (req-tap-cares-run-overlap)."""
+
+
+#: The rule a component-owned run type breaks by declaring `ALLOW_OVERLAP` (owner ruling 2026-12-04, Q53a).
+COMPONENT_OVERLAP_RULE = (
+    "a run owned by a component job (a SELF_OWNING owner: a collection, emission or action job) takes its "
+    "overlap from the component's declaration, not ALLOW_OVERLAP; remove ALLOW_OVERLAP from the type "
+    "(req-tap-cares-run-overlap-3, owner ruling 2026-12-04 Q53a)"
+)
+
+
+def declares_allow_overlap(run_type: type[Any]) -> bool:
+    """Whether `run_type` or a class between it and `RunMixin` sets `ALLOW_OVERLAP` itself.
+
+    Inheriting `RunMixin`'s default is not a declaration; any class body that writes it is.
+    """
+    return any("ALLOW_OVERLAP" in vars(klass) for klass in run_type.__mro__ if klass is not RunMixin)
+
+
+def owner_job_overlap_problem(run_type: type[Any]) -> str:
+    """Why a `SELF_OWNING` type may not exist as declared, or "": an owner job is a component's job,
+    so it may not declare `ALLOW_OVERLAP` (req-tap-cares-run-overlap-3)."""
+    if is_run_type(run_type) and run_type.SELF_OWNING and declares_allow_overlap(run_type):
+        return f"{run_type.__name__} declares ALLOW_OVERLAP: {COMPONENT_OVERLAP_RULE}"
+    return ""
 
 
 class ForeignRunIdRefused(ValueError):

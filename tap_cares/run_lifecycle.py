@@ -558,9 +558,12 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     """Open one run of `run_type` and return its handle (req-tap-cares-run-helper, steps 1 to 3).
 
     1. Registers the type for mop-up.
-    2. Runs the mop-up for the type's own `running` rows; for a type with `ALLOW_OVERLAP = False`,
-       first takes the type's advisory lock, and refuses (`RunOverlapRefused`) while a run of the
-       type is still executing.
+    2. Runs the mop-up for the type's own `running` rows; for a type with `ALLOW_OVERLAP = False`
+       whose owner is not a component's job, first takes the type's advisory lock, and refuses
+       (`RunOverlapRefused`) while a run of the type is still executing. Under a component's job
+       (a `SELF_OWNING` owner) overlap is the component's: an owner job type that declares
+       `ALLOW_OVERLAP`, or a type declaring it opened under one, is refused before any write
+       (req-tap-cares-run-overlap-3, owner ruling 2026-12-04 Q53a).
     3. Validates the owner (req-tap-cares-run-node-2): `SELF` for a `SELF_OWNING` type, which then
        owns itself in the one write that creates it (-node-5); otherwise an existing owner job (a
        row of a `SELF_OWNING` type) that is still `running`. Then mints the UUIDv7 id and writes the
@@ -570,11 +573,17 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/a4192fe88798 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/3a70e91926d6 (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
-    from tap_cares.runs import SELF, RunOpenRefused, RunOverlapRefused
+    from tap_cares.runs import (
+        COMPONENT_OVERLAP_RULE,
+        SELF,
+        RunOpenRefused,
+        declares_allow_overlap,
+        owner_job_overlap_problem,
+    )
 
     if not is_run_type(run_type):
         raise RunOpenRefused(f"{run_type!r} is not a concrete run type (a model carrying RunMixin)")
@@ -586,11 +595,42 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
             f"{run_type.__name__} is {'an owner job: it opens with owner_job_id=SELF' if run_type.SELF_OWNING else 'not SELF_OWNING, so it may not own itself'} "
             "(req-tap-cares-run-node-5)"
         )
+    # Overlap under a component's job is the component's (owner ruling 2026-12-04, Q53a,
+    # req-tap-cares-run-overlap-3): an owner job type that declares ALLOW_OVERLAP is refused at its
+    # registration, and a type that declares it is refused under a component's job, both before the
+    # mop-up or any other write, and never read as one running row per type.
+    problem = owner_job_overlap_problem(run_type)
+    if problem:
+        raise RunOpenRefused(problem)
+    if owner_job_id is not SELF and declares_allow_overlap(run_type):
+        owner = owner_job(owner_job_id) if _is_uuid(owner_job_id) else None
+        if owner is not None:
+            raise RunOpenRefused(
+                f"{run_type.__name__} declares ALLOW_OVERLAP and owner job {owner.entity_id} is a "
+                f"{type(owner).__name__}: {COMPONENT_OVERLAP_RULE}"
+            )
     _REGISTERED.add(run_type)  # step 1
     if run_type.ALLOW_OVERLAP:
         mop_up(run_type)  # step 2
         with transaction.atomic():
             return _write_open(run_type, owner_job_id, fields)
+    return _open_refusing_overlap(run_type, owner_job_id, fields)
+
+
+def _is_uuid(value: Any) -> bool:
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def _open_refusing_overlap(run_type: type[Any], owner_job_id: Any, fields: dict[str, Any]) -> RunHandle:
+    """The open of a type with `ALLOW_OVERLAP = False` whose owner is not a component's job
+    (req-tap-cares-run-overlap-2): under the type's advisory lock, mop up, refuse while a run of the
+    type is still executing, and write the open in the same transaction."""
+    from tap_cares.runs import RunOverlapRefused
+
     with transaction.atomic():
         _overlap_lock(run_type)
         mop_up(run_type)

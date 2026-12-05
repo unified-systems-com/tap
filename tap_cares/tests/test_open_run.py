@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, ClassVar
 
 import pytest
@@ -400,15 +401,77 @@ def test_a_field_the_helper_writes_is_refused(types: Any) -> None:
         open_run(probe, owner_job_id=_owner(), name="probe", status="complete")
 
 
-def test_overlap_refused_under_the_lock(types: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@contextmanager
+def _declaring(run_type: Any, value: bool) -> Iterator[None]:
+    """`run_type` with `ALLOW_OVERLAP` written in its own class body, removed again afterwards.
+
+    Not `monkeypatch`: its undo writes the inherited value back onto the class, which would leave a
+    declaration behind on a real model.
+    """
+    assert "ALLOW_OVERLAP" not in vars(run_type)
+    run_type.ALLOW_OVERLAP = value
+    try:
+        yield
+    finally:
+        del run_type.ALLOW_OVERLAP
+
+
+@pytest.mark.spec("req-tap-cares-run-overlap-3")
+@pytest.mark.parametrize("value", [False, True])
+def test_a_declaration_under_a_component_job_is_refused_before_any_write(types: Any, value: bool) -> None:
     _, probe = types
-    monkeypatch.setattr(probe, "ALLOW_OVERLAP", False)
+    owner = _owner()
+    with _declaring(probe, value), _collector_actor():
+        with pytest.raises(RunOpenRefused, match="Q53a") as refused:
+            open_run(probe, owner_job_id=owner, name="probe")
+    assert "CollectionJob" in str(refused.value)
+    assert probe.objects.count() == 0
+    assert probe not in run_lifecycle._REGISTERED  # refused before registration and the mop-up
+
+
+@pytest.mark.spec("req-tap-cares-run-overlap-3")
+def test_an_owner_job_type_that_declares_it_fails_the_check_and_its_open(types: Any) -> None:
+    from tap_cares.checks import check_owner_jobs_declare_no_overlap
+    from tap_cares.runs import declares_allow_overlap
+
+    assert check_owner_jobs_declare_no_overlap(None) == []
+    assert not declares_allow_overlap(CollectionJob)  # inheriting the default is no declaration
+    before = CollectionJob.objects.count()
+    with _declaring(CollectionJob, False):
+        errors = check_owner_jobs_declare_no_overlap(None)
+        assert [e.id for e in errors] == ["tap_cares.E002"] and "CollectionJob" in errors[0].msg
+        with pytest.raises(RunOpenRefused, match="Q53a"), _collector_actor():
+            open_run(CollectionJob, owner_job_id=SELF, name="declares", description="")
+    assert CollectionJob.objects.count() == before
+    assert check_owner_jobs_declare_no_overlap(None) == []
+
+
+@pytest.mark.spec("req-tap-cares-run-overlap-1")
+def test_a_type_that_inherits_the_default_opens_twice(types: Any) -> None:
+    _, probe = types
     owner = _owner()
     with _collector_actor():
-        first = open_run(probe, owner_job_id=owner, name="first")
+        open_run(probe, owner_job_id=owner, name="first")
+        open_run(probe, owner_job_id=owner, name="second")
+    assert probe.objects.filter(status="running").count() == 2
+
+
+@pytest.mark.spec("req-tap-cares-run-overlap-2")
+def test_the_lock_refuses_a_second_executing_run(types: Any) -> None:
+    """The lock path for a type with `ALLOW_OVERLAP = False` whose owner is not a component's job.
+
+    Every owner job today is a component's (`req-tap-cares-run-node-2`), so `open_run` can reach
+    this path for no type yet; the path itself is exercised here, under a live owner row.
+    """
+    _, probe = types
+    owner = _owner()
+    with _declaring(probe, False), _collector_actor():
+        first = run_lifecycle._open_refusing_overlap(probe, owner, {"name": "first"})
         with pytest.raises(RunOverlapRefused, match=str(first.run_id)):
-            open_run(probe, owner_job_id=owner, name="second")
-    assert probe.objects.count() == 1
+            run_lifecycle._open_refusing_overlap(probe, owner, {"name": "second"})
+        first.close("complete", conclusion="complete", report={})
+        run_lifecycle._open_refusing_overlap(probe, owner, {"name": "third"})  # nothing executing now
+    assert probe.objects.count() == 2
 
 
 # ---------------------------------------------------------------------------
