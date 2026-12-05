@@ -263,6 +263,34 @@ class TestEffects:
         job = world.run(world.configure("conf"))
         assert len(raised) == 2 and (job.status, job.effects_recorded) == ("complete", 0)
 
+    @pytest.mark.spec("req-tap-cares-action-execution-5")
+    def test_a_declared_scope_is_stored_with_the_runs_envelope_values_masked(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """The declaration is on the job while the run is still running, before any seal."""
+        from tap_cares.run_report import Scope
+
+        stored: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            token, url = action.config.secret_data["token"], action.config.secret_data["base_url"]
+            scopes = [Scope("account", f"acct-{token}"), Scope(f"host {url}", "primary")]
+            ctx.report.declare_scopes(scopes)
+            stored.append(str(ActionJob.objects.get(entity_id=ctx.job_entity_id).declared_scopes))
+            for scope in scopes:
+                ctx.report.scope_done(scope, "complete")
+
+        kit.BODIES["tested"] = body
+        job = world.run(world.configure("tested", secret="main"))
+        run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        assert len(job.declared_scopes) == 2 and job.declared_scopes[1]["key"] == "primary"
+        for kept in (stored[0], str(job.declared_scopes), str(job.report)):
+            assert "acct-" in kept
+            assert kit.TOKEN not in kept, kept
+            assert "destination.invalid" not in kept, kept
+
     @pytest.mark.spec("req-tap-cares-action-context-5")
     @pytest.mark.spec("req-tap-cares-action-deadline-3")
     def test_a_run_closed_from_outside_refuses_every_context_mutation(

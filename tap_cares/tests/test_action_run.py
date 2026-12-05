@@ -538,6 +538,50 @@ class TestPhases:
         )
         assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
 
+    @pytest.mark.spec("req-tap-cares-action-deadline-3")
+    @pytest.mark.parametrize("closed", ["while_the_configuration_is_read", "after_the_revision_is_pinned"])
+    def test_a_run_with_no_self_test_abandoned_before_act_never_starts_it(
+        self,
+        world: kit.ActionWorld,
+        monkeypatch: pytest.MonkeyPatch,
+        held_enqueue: list[tuple[str, ...]],
+        closed: str,
+    ):
+        """`conf` declares `NO_SELF_TEST`: nothing between the claim and `act` is plugin code.
+
+        Closed while its configuration is read, the job gets no write from the task at all, the
+        pinned revision included. Closed after that, while the lifecycle batch is stamped, it keeps
+        the revision it pinned while running. Either way the class is not constructed.
+        """
+        from tap_cares import run_lifecycle, run_record
+
+        phase = "take_snapshot" if closed == "while_the_configuration_is_read" else "stamp_lifecycle_batch"
+        real = getattr(run_record, phase)
+        seen: dict[str, Any] = {}
+
+        def then_closed(*args: Any, **kwargs: Any) -> Any:
+            result = real(*args, **kwargs)
+            job_id = ActionJob.objects.get().entity_id
+            assert run_lifecycle.abandon(ActionJob, job_id, "deadline_exceeded", "test: past its deadline")
+            row = ActionJob.objects.get(entity_id=job_id)
+            seen.update(report=row.report, finished_at=row.finished_at, version=row.entity.version)
+            return result
+
+        monkeypatch.setattr(run_record, phase, then_closed)
+        job = world.run(world.configure("conf"))
+        run_action_job.func(*held_enqueue[0])  # the task alone, so every write after the abandon is its own
+        job.refresh_from_db()
+        job.entity.refresh_from_db()
+        assert kit.CONSTRUCTED == [] and kit.ACTED == []
+        assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
+        assert (job.report, job.finished_at, job.entity.version) == (
+            seen["report"],
+            seen["finished_at"],
+            seen["version"],
+        ), "the task wrote nothing to the job after the abandon"
+        pinned = job.run_configuration_history_id is not None
+        assert pinned is (closed == "after_the_revision_is_pinned")
+
     @pytest.mark.spec("req-tap-cares-action-execution-3")
     def test_a_self_test_only_run_calls_no_act(self, world: kit.ActionWorld):
         job = world.run(world.configure("tested", secret="main"), self_test_only=True)

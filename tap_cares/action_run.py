@@ -86,12 +86,40 @@ def _locked(job_id: str) -> ActionJob:
     return cast("ActionJob", ActionJob.objects.select_for_update().get(entity_id=job_id))
 
 
-def _persist_declaration(job_id: str) -> Callable[[list[dict[str, str]]], None]:
+def _write_if_running(job_id: str, fields: dict[str, Any], phase: str) -> bool:
+    """Under the job's row lock: write `fields` if the job is still `running`; whether it was.
+
+    A run can be closed from outside (the mop-up's abandon) at any point after its start is
+    claimed. The task body calls this between its phases, so a closed job gets no further write of
+    the body's own, and the body stops before it runs any more plugin code. With no `fields` it is
+    the check alone.
+    """
+    with transaction.atomic():
+        status = _locked(job_id).status
+        if status != RunStatus.RUNNING.value:
+            logger.warning(
+                "[38f4] action job %s was closed (%s) %s; nothing more is written to it and no plugin code is "
+                "started",
+                job_id,
+                status,
+                phase,
+            )
+            return False
+        if fields:
+            _patch(job_id, fields)
+    return True
+
+
+def _persist_declaration(job_id: str, extra: list[Any]) -> Callable[[list[dict[str, str]]], None]:
     """The hook that writes an action's scope declaration onto its job when it is made.
 
     Only the declaration is persisted at declare time (owner ruling 2026-12-01, Q112a); the report
     is still written once, at the close. Written only while the job is `running`, under its row
     lock, so the mop-up's report for an abandoned run can name the scopes it declared.
+
+    The report hands the declaration over scrubbed by the process masker. It is scrubbed here with
+    `extra` too, the envelope data the run resolved, as the report's own scopes are at the seal: a
+    scope kind or key is the action's own text and is stored before any seal.
     """
 
     def write(scopes: list[dict[str, str]]) -> None:
@@ -100,7 +128,7 @@ def _persist_declaration(job_id: str) -> Callable[[list[dict[str, str]]], None]:
             if job is None or job.status != RunStatus.RUNNING.value:
                 logger.warning("[4e29] action job %s is not running; its scope declaration is not recorded", job_id)
                 return
-            _patch(job_id, {"declared_scopes": scopes})
+            _patch(job_id, {"declared_scopes": _scrubbed(scopes, extra)})
 
     return write
 
@@ -532,9 +560,9 @@ def _self_test_passes(cls: Any, registry: str, run: RunHandle, config: ActionCon
     the hook returns is scrubbed with the same values: the process masker's and the run's envelope data.
 
     A self-test takes time, and the run can be closed from outside while it runs. The result is
-    written under the job's row lock and only while the job is still `running`; on a closed job
-    nothing is written and the answer is False, whatever the self-test reported, so the class is
-    never constructed and `act` never called for a run that is over.
+    written under the job's row lock and only while the job is still `running`
+    (`_write_if_running`); on a closed job nothing is written and the answer is False, whatever the
+    self-test reported.
     """
     from tap.secret_masker import safe_exception_text, scrub_text
     from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
@@ -565,17 +593,9 @@ def _self_test_passes(cls: Any, registry: str, run: RunHandle, config: ActionCon
     result = result.with_collector_registry(registry).with_checked_at(datetime.now(UTC))
     # The result's text is the action's; scrub it as stored, like any text a run keeps.
     extra = [config.secret_data]
-    with transaction.atomic():
-        status = _locked(job_id).status
-        if status != RunStatus.RUNNING.value:
-            logger.warning(
-                "[38f4] action job %s was closed (%s) during its self-test; its result is not recorded and act "
-                "is not called",
-                job_id,
-                status,
-            )
-            return False
-        _patch(job_id, {"self_test": _scrubbed(json.loads(json.dumps(result.to_dict(), default=str)), extra)})
+    stored = _scrubbed(json.loads(json.dumps(result.to_dict(), default=str)), extra)
+    if not _write_if_running(job_id, {"self_test": stored}, "during its self-test"):
+        return False
     if result.runnable:
         return True
     failure = scrub_text(f"self-test {result.status.value}: {result.summary}", extra)
@@ -651,14 +671,13 @@ def _run_action_job(run: RunHandle, batch_id: str, claimed: _Claimed) -> None:
         )
         return
 
-    _patch(
-        job_id,
-        {
-            "run_configuration_history_id": snapshot.history_id,
-            "run_configuration_version": snapshot.version,
-            "secret_ref": snapshot.secret_ref,
-        },
-    )
+    pinned = {
+        "run_configuration_history_id": snapshot.history_id,
+        "run_configuration_version": snapshot.version,
+        "secret_ref": snapshot.secret_ref,
+    }
+    if not _write_if_running(job_id, pinned, "while its configuration and envelope were read"):
+        return
     config = ActionConfig(
         action_entity_id=action.entity_id,
         action_job_entity_id=uuid.UUID(job_id),
@@ -687,8 +706,14 @@ def _run_action_job(run: RunHandle, batch_id: str, claimed: _Claimed) -> None:
         )
         return
 
-    # 4. The plugin's work. The action reports through its context; core seals the report and reads
-    # nothing off the instance (req-tap-cares-action-context-3).
+    # 4. The plugin's work. One last look at the job under its row lock, on every path here (a
+    # self-test or none): a run closed from outside since its start was claimed constructs nothing
+    # and calls no `act`. The lock is not held across `act`; a close that lands later is what the
+    # context's own checks refuse (req-tap-cares-action-context-5).
+    if not _write_if_running(job_id, {}, "before its action was constructed"):
+        return
+    # The action reports through its context; core seals the report and reads nothing off the
+    # instance (req-tap-cares-action-context-3).
     ctx = ActionContext(
         run,
         config,
@@ -696,7 +721,7 @@ def _run_action_job(run: RunHandle, batch_id: str, claimed: _Claimed) -> None:
         registry_key=registry,
         batch_id=batch_id,
         secret_data=secret_data,
-        on_declare=_persist_declaration(job_id),
+        on_declare=_persist_declaration(job_id, [secret_data]),
         on_progress=run_progress.publisher(job_id),
     )
     # The handle seals this report if anything escapes the block: a shutdown (a BaseException)
