@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
 from tap_cares.run_report import RunReport
 
 if TYPE_CHECKING:
+    from concurrent.futures import ProcessPoolExecutor
+
     from tap_cares.collectors.config import CollectorConfig
     from tap_cares.parallel_import import GriftBatchOutcomes
 
@@ -29,6 +32,64 @@ _SITE_EDGE_AUTHORITY = "a19a"
 _SKIPS_RECORDED = 100
 #: How many authority claims a diagnostic lists; the counts are always exact.
 _CLAIMS_RECORDED = 100
+
+
+@dataclass(frozen=True, slots=True)
+class ImportDescriptor:
+    """What a worker process needs to import one document as the run would (rule 8).
+
+    Built by core from the run's own context, and plain data, so it crosses a process boundary.
+    The worker entry point takes this and the document, and nothing else: no plugin code and no
+    live object of the run goes with it.
+
+    Each kind of context builds its own (``RunContext.import_descriptor``), and the descriptor
+    itself says how one document is imported as that kind (``import_one``). The worker knows no
+    kind: it binds the actor and calls ``import_one``. This one is a collector run's.
+    """
+
+    #: The primary key of the actor the run is bound to. The worker loads it and binds it again.
+    actor_id: Any
+    #: The component's registry key, which names the write scope. Empty names none.
+    registry_key: str
+    #: Whether the import keeps a document's derived dimension values (the derivation scope).
+    derivation_trusted: bool
+    #: The batch stamp core puts on every batch of the run.
+    stamp: dict[str, Any]
+    #: The run's redaction values, for anything the worker reports.
+    redact_values: tuple[str, ...] = ()
+
+    def import_one(self, document: Any, *, dangling_edge_mode: str) -> Any:
+        """Import one document as a collector run: its stamp, inside its write and derivation scopes."""
+        return import_under_run_scopes(
+            document, stamp=self.stamp, registry_key=self.registry_key, dangling_edge_mode=dangling_edge_mode
+        )
+
+
+def import_under_run_scopes(
+    document: Any, *, stamp: dict[str, Any], registry_key: str, dangling_edge_mode: str
+) -> Any:
+    """Stamp one document and import it inside a collector run's write and derivation scopes.
+
+    The one function that enters the scopes for an import. ``submit_grift`` calls it in the run's
+    own process and a worker process calls it for ``submit_grift_batches``, so the guards that pin
+    who may enter them keep one caller (req-tap-cares-collector-parallel rule 8). It records
+    nothing on a context: the accounting is the run's own, in its own process.
+    """
+    from tap_cares.run_record import stamp_document
+    from tap_grid.grift import collector_derivation_scope, grift_import
+    from tap_grid.write_identity import collector_write_scope
+
+    document = stamp_document(document, stamp)
+    # The batch this import opens is recorded as this collector's (req-grift-yield rule 1). The
+    # runner already holds the scope around the whole run; entering it here too covers a context
+    # used outside the runner, and a worker process, which inherits nothing. A context built with
+    # no registry key (a test's bare context) names no collector, and its import is the acting user's.
+    identity_scope = collector_write_scope(registry_key) if registry_key else contextlib.nullcontext()
+    with collector_derivation_scope(), identity_scope:
+        return grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
+            document,
+            dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+        )
 
 
 class RunContext:
@@ -88,6 +149,28 @@ class RunContext:
         """Record a rejected import on the report and raise :class:`GriftRejectedError`."""
         raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
 
+    def record_rejection(self, result: Any) -> str:
+        """Record a rejected import on the report, and return the message; raises nothing for it."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
+    def import_descriptor(self) -> ImportDescriptor:
+        """What a worker process needs to import a document as this run (rule 8)."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
+    def account_grift(self, result: Any) -> Any:
+        """Account one import's result on the context, as the run's own process does after it."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
+    def import_pool(self, workers: int) -> ProcessPoolExecutor:
+        """The run's worker pool, started on first use (rule 7)."""
+        raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
+    def discard_import_pool(self) -> None:
+        """Forget a pool a worker death broke, so the next call starts a fresh one (Q148a)."""
+
+    def close_import_pool(self) -> None:
+        """End the run's worker pool, if it started one. Core calls it when the run's code returns."""
+
 
 class CollectionContext(RunContext):
     """A collector run's context: the report, GRIFT submission, completeness surfaces and account."""
@@ -111,6 +194,9 @@ class CollectionContext(RunContext):
         # The run configuration's declared import workers, read by core at run start. It is not on
         # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
         self._import_workers = import_workers
+        # The run's worker processes, started by its first call that needs them and ended with
+        # the run (rule 7). None until then, and again after a worker death broke the pool.
+        self._import_pool: ProcessPoolExecutor | None = None
         self._collector_class = collector_class
         self._registry_key = registry_key
         # One (batch_entity_id, disposition) pair per batch this run produced (req-tap-cares-collector-grift-import-5).
@@ -217,26 +303,68 @@ class CollectionContext(RunContext):
         submitted one document at a time and a phase submitted in one call leave the same report,
         batches and stamps (req-tap-cares-collector-parallel rule 10).
         """
-        from tap_cares.run_record import batch_stamp, stamp_document
-        from tap_grid.grift import collector_derivation_scope, grift_import
-        from tap_grid.write_identity import collector_write_scope
+        return self.account_grift(
+            import_under_run_scopes(
+                document,
+                stamp=self._batch_stamp(),
+                registry_key=self._registry_key,
+                dangling_edge_mode=dangling_edge_mode,
+            )
+        )
+
+    def _batch_stamp(self) -> dict[str, Any]:
+        """The stamp every batch of this run carries, with the account the run confirmed."""
+        from tap_cares.run_record import batch_stamp
 
         stamp = batch_stamp(self.config, self._collector_class, self._registry_key)
         if self.account_identity is not None:
             stamp["run_configuration"]["account_identity"] = self.account_identity
-        document = stamp_document(document, stamp)
+        return stamp
 
-        # The batch this import opens is recorded as this collector's (req-grift-yield rule 1). The
-        # runner already holds the scope around the whole run; entering it here too covers a context
-        # used outside the runner. The context offers no method for it. A context built with no
-        # registry key (a test's bare context) names no collector, and its import is the acting user's.
-        identity_scope = collector_write_scope(self._registry_key) if self._registry_key else contextlib.nullcontext()
-        with collector_derivation_scope(), identity_scope:
-            result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
-                document,
-                dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+    def import_descriptor(self) -> ImportDescriptor:
+        """The run's actor, scopes, stamp and redaction values, as plain data for a worker (rule 8)."""
+        from tap_grid.caller_context import get_caller_context
+
+        caller = get_caller_context()
+        actor = caller.user if caller is not None else None
+        if actor is None or actor.pk is None:
+            raise ParallelImportRefused(
+                "this run is bound to no actor, so a worker process has nothing to import as "
+                "(req-tap-cares-collector-parallel rule 8)"
             )
+        return ImportDescriptor(
+            actor_id=actor.pk,
+            registry_key=self._registry_key,
+            derivation_trusted=True,
+            stamp=self._batch_stamp(),
+            redact_values=tuple(str(value) for value in self.report.redact_values),
+        )
 
+    def import_pool(self, workers: int) -> ProcessPoolExecutor:
+        """The run's worker pool: started by the first call that needs it, reused by the rest (rule 7)."""
+        if self._import_pool is None:
+            from tap_cares.parallel_import import start_import_workers
+
+            self._import_pool = start_import_workers(workers)
+        return self._import_pool
+
+    def discard_import_pool(self) -> None:
+        """Forget a pool a worker death broke; the run's next call starts a fresh one (Q148a)."""
+        pool, self._import_pool = self._import_pool, None
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    def close_import_pool(self) -> None:
+        """End the run's worker processes. A call returns only when nothing is in flight, so none is."""
+        self.discard_import_pool()
+
+    def account_grift(self, result: Any) -> Any:
+        """Account one import's result on this context: its batches and the diagnostics it earns.
+
+        Always in the run's own process, after the import, whichever process ran it. For a phase
+        on worker processes core calls it once per document in input order, so the report does
+        not depend on which import finished first (req-tap-cares-collector-parallel rule 4).
+        """
         # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an
         # entry in `imported_batches` for reporting, but nothing of it exists to link to
         # (req-tap-cares-collector-grift-import-5; tenable job 28, 2026-12-03).
@@ -308,6 +436,10 @@ class CollectionContext(RunContext):
 
     def reject_grift(self, result: Any, *, outcomes: GriftBatchOutcomes | None = None) -> None:
         """Record ``GRIFT_BATCH_REJECTED`` for a rejected import and raise :class:`GriftRejectedError`."""
+        raise GriftRejectedError(self.record_rejection(result), outcomes=outcomes)
+
+    def record_rejection(self, result: Any) -> str:
+        """Record ``GRIFT_BATCH_REJECTED`` for a rejected import, and return its message."""
         issues = "; ".join(
             f"{getattr(i, 'code', '?')}: {getattr(i, 'message', '')}"
             f" [{getattr(i, 'entity_type', None) or '?'} at {getattr(i, 'path', None) or '?'}]"
@@ -321,4 +453,4 @@ class CollectionContext(RunContext):
             message,
             message_data={"error_count": len(result.errors), "batches_imported": result.counts.batches_imported},
         )
-        raise GriftRejectedError(message, outcomes=outcomes)
+        return message

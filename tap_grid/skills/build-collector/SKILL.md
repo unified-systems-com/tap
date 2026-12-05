@@ -227,9 +227,10 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   concurrent calls per API per subscription, shared with every other integration, so qualys is
   serial on purpose. Give each worker its own client; a stalled call abandoned at a ceiling still
   holds its vendor slot until it really ends.
-- **Import in parallel only through `ctx.submit_grift_batches`, once it ships.** It is specified and
-  not yet built (Issue# 1588 - tap). Until it ships, submit each phase's documents one at a time
-  with `ctx.submit_grift`, in phase order; plan your phases now so switching is a one-line change. One call is one phase of
+- **Import in parallel only through `ctx.submit_grift_batches`.** Declare `PARALLEL_IMPORT = True`
+  on the class to use it. It is built for one worker and for worker processes; what it does when
+  a worker dies, at the run's deadline and on a cancel is not built yet (Issue# 1588 - tap), so
+  read the spec's "Built so far" before relying on those. One call is one phase of
   documents that do not depend on each other and that write no object in common; you declare
   that, and core does not check it. Ordered phases are separate calls in your order
   (shared records, then slices, then the run node or seal). Deduplicate shared records before
@@ -239,8 +240,9 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   your iterable and says so; documents it never took have no outcome. So gate a seal or a
   watermark on both things: the call did not stop early, and every outcome committed or was
   skipped. Never gate on the outcomes alone: an early stop can return only committed outcomes
-  with the rest of your iterable unread. When it ships, `import_workers` is declared on the run configuration,
-  and 1 runs inline, which is what your tests will use.
+  with the rest of your iterable unread. `import_workers` is declared on the run configuration;
+  1 runs inline, which is what your tests use, and more is admitted only on an instance that sets
+  `TAP_IMPORT_WORKERS_TOTAL`.
 - **Never** create a process pool, fork, open your own database connection, leave a thread
   running after `run()` returns (except one abandoned at a `run_with_ceiling` deadline), or hold
   a cross-run lock on your own database session while importing in parallel.

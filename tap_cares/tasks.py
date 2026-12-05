@@ -942,8 +942,13 @@ def _run_collection_job(
         # Every batch the collector's code opens from here is recorded as this collector's, whether
         # it comes from `submit_grift` or from a service call of its own (req-grift-yield rule 1).
         # The key is the one on the Collector node core started, not anything the context carries.
-        with collector_write_scope(collector.collector_registry):
-            cls(config).run(ctx)
+        try:
+            with collector_write_scope(collector.collector_registry):
+                cls(config).run(ctx)
+        finally:
+            # The run's import workers end with its code, however it ended (rule 7 of
+            # req-tap-cares-collector-parallel). A call returns only when nothing is in flight.
+            ctx.close_import_pool()
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error
         # there cannot chain the collector's exception into the queue's traceback.

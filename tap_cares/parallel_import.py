@@ -5,21 +5,31 @@ depend on one another (req-tap-cares-collector-parallel). Core takes the documen
 from the iterable, imports each exactly as ``ctx.submit_grift`` would, in its own transaction,
 and returns one outcome per document it took, in input order.
 
-This module holds the outcome types and the inline engine: with ``import_workers = 1`` the call
+This module holds the outcome types and the two engines. With ``import_workers = 1`` the call
 runs in the run's own process and thread, through the same import a serial ``submit_grift`` uses
-(rule 10). Worker processes are not built yet (Issue# 1588 - tap), so a configuration that
-declares more than one worker is refused, loudly, instead of being run on one.
+(rule 10). With more, each document is imported by a core-owned worker process
+(``tap_cares.parallel_worker``), at most one document per worker in flight, and the outcomes are
+folded onto the run's context in input order, never completion order (rules 2, 4 and 7).
+
+Not built yet (Issue# 1588 - tap): what the spec's rules 3 and 9 do when a worker dies, when
+the run reaches its deadline and when it is cancelled. Until then a worker death ends the call
+with the executor's own ``BrokenProcessPool``, carrying the outcomes of the documents whose
+results reached the run; the documents that lost their worker get no outcome, because whether
+their batches landed is not known from here.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import multiprocessing
 from collections.abc import Iterable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from typing import Any, overload
 
-from tap_cares.exceptions import ParallelImportRefused
+from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
 
 #: What became of one document core took from the iterable (rule 3).
 COMMITTED = "committed"
@@ -100,8 +110,11 @@ class GriftBatchOutcomes(Sequence[GriftBatchOutcome]):
         return iter(self._outcomes)
 
     def __repr__(self) -> str:
+        # Each document by position, disposition and batch id: this is what an error's note
+        # carries when the outcomes cannot ride on it as an attribute, so it must name the batches.
         stop = f", stopped early: {self.stop_reason}" if self.stopped_early else ""
-        return f"<GriftBatchOutcomes {[o.disposition for o in self._outcomes]}{stop}>"
+        listed = ", ".join(f"{o.index}: {o.disposition} {o.batch_entity_id}" for o in self._outcomes)
+        return f"<GriftBatchOutcomes [{listed}]{stop}>"
 
     @property
     def all_landed(self) -> bool:
@@ -162,9 +175,55 @@ def _attach(raised: BaseException, outcomes: GriftBatchOutcomes) -> None:
     """
     try:
         raised.submit_grift_batches_outcomes = outcomes  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001 - whatever the type does on assignment, the original error must escape
-        with contextlib.suppress(Exception):
+    except BaseException:  # noqa: BLE001 - whatever the type does on assignment, the original error must escape
+        # BaseException, not Exception: a hook that raises a KeyboardInterrupt or a SystemExit of
+        # its own would otherwise leave in place of the error being annotated (PR# 1694 - tap, Codex).
+        with contextlib.suppress(BaseException):
             raised.add_note(f"submit_grift_batches had these outcomes when this was raised: {outcomes!r}")
+
+
+def start_import_workers(workers: int) -> ProcessPoolExecutor:
+    """Start a run's worker processes (rule 7): a ``ProcessPoolExecutor``, by forkserver or spawn.
+
+    Never ``fork``: the queue worker that runs the run is multithreaded, and a forked child would
+    inherit its parent's database socket. Never ``multiprocessing.Pool``, which hangs when a
+    worker dies. Each worker connects to the database this process is connected to.
+    """
+    from django.db import connections
+
+    from tap_cares import parallel_worker
+
+    method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
+    databases = {alias: str(connections.settings[alias]["NAME"]) for alias in connections}
+    return ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=multiprocessing.get_context(method),
+        initializer=parallel_worker.start_worker,
+        initargs=(databases,),
+    )
+
+
+def refuse_unadmitted_workers(workers: int) -> None:
+    """Refuse a pool the instance has set no room for (rule 20).
+
+    Admission judged the run against the instance's total when it started. This is the same
+    setting read again where the processes are about to be started, so a context that never went
+    through admission cannot start workers the instance did not provide for.
+    """
+    from tap import serving
+
+    total = serving.import_workers_total()
+    if total is None:
+        raise ParallelImportRefused(
+            f"this configuration declares import_workers = {workers}, and this instance sets no "
+            f"{serving.IMPORT_WORKERS_TOTAL_ENV}; it has no default, so nothing above one worker is admitted "
+            "(req-tap-cares-collector-parallel rule 20)"
+        )
+    if workers > total:
+        raise ParallelImportRefused(
+            f"this configuration declares import_workers = {workers}, more than this instance's "
+            f"{serving.IMPORT_WORKERS_TOTAL_ENV} = {total} (req-tap-cares-collector-parallel rule 20)"
+        )
 
 
 def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, dangling_edge_mode: str) -> GriftBatchOutcomes:
@@ -174,12 +233,137 @@ def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, danglin
             f"on_rejection is {on_rejection!r}; it is 'return' or 'abort', and nothing defaults it"
         )
     workers = context.declared_import_workers()
-    if workers != 1:
-        raise ParallelImportRefused(
-            f"this configuration declares import_workers = {workers}, and worker processes are not built yet "
-            "(Issue# 1588 - tap); import_workers = 1 imports the phase in the run's own process"
-        )
-    return _inline(context, documents, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode)
+    if workers == 1:
+        return _inline(context, documents, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode)
+    refuse_unadmitted_workers(workers)
+    return _pooled(
+        context, documents, workers=workers, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode
+    )
+
+
+def _outcome(index: int, batch_id: str, result: Any, outcomes: list[GriftBatchOutcome], stop_reason: str) -> GriftBatchOutcome:
+    """The outcome an import's own result gives its document.
+
+    A result that names neither an error, an imported batch nor a skipped one is a defect in the
+    importer. Its error carries the outcomes of the documents before it, like any other error of
+    an import (PR# 1694 - tap, Grok).
+    """
+    try:
+        disposition = disposition_of(result)
+    except RuntimeError as raised:
+        _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=stop_reason or STOP_IMPORT))
+        raise
+    return GriftBatchOutcome(
+        index=index, disposition=disposition, batch_entity_id=batch_id, result=result, errors=tuple(result.errors)
+    )
+
+
+def _pooled(
+    context: Any, documents: Iterable[Any], *, workers: int, on_rejection: str, dangling_edge_mode: str
+) -> GriftBatchOutcomes:
+    """More than one worker: each document on a worker process, the outcomes folded in input order.
+
+    Core takes the next document only when a worker is free, so at most one document per worker
+    is in flight and the iterable is never read ahead (rule 2). Once the call has a reason to
+    stop it takes no more, waits for what is in flight, and only then folds and returns or raises
+    (rule 3). Nothing is accounted on the context until then, and then in input order (rule 4).
+    """
+    from tap_cares import parallel_worker
+
+    pool = context.import_pool(workers)
+    descriptor = context.import_descriptor()
+    source = iter(documents)
+    batch_ids: dict[int, str] = {}
+    results: dict[int, Any] = {}
+    #: Documents whose import raised, or whose worker died: no outcome, their fate is not known here.
+    errors: dict[int, BaseException] = {}
+    not_attempted: set[int] = set()
+    in_flight: dict[Future[Any], int] = {}
+    stop_reason = ""
+    #: The error of the iterable or of a malformed document, which ends the call as itself.
+    ended_by: BaseException | None = None
+
+    def settle(done: Iterable[Future[Any]]) -> None:
+        nonlocal stop_reason
+        for future in done:
+            index = in_flight.pop(future)
+            try:
+                result = future.result()
+            except BrokenProcessPool as broken:
+                errors[index] = broken
+                stop_reason = stop_reason or STOP_WORKER_DEATH
+            except BaseException as raised:  # noqa: BLE001 - an import's own error, kept to be raised unchanged
+                errors[index] = raised
+                stop_reason = stop_reason or STOP_IMPORT
+            else:
+                results[index] = result
+                if result.errors and on_rejection == "abort":
+                    stop_reason = stop_reason or STOP_REJECTION
+
+    index = -1
+    while not stop_reason:
+        if len(in_flight) >= workers:
+            settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
+            continue
+        try:
+            document = next(source)
+        except StopIteration:
+            break
+        except BaseException as raised:  # noqa: BLE001 - the component's own error, raised unchanged below
+            ended_by, stop_reason = raised, STOP_ITERABLE
+            break
+        index += 1
+        try:
+            parsed, batch_id = single_batch_id(document, index)
+        except ParallelImportRefused as refused:
+            ended_by, stop_reason = refused, STOP_MALFORMED
+            break
+        batch_ids[index] = batch_id
+        # The iterable may have fetched or built for a long time. Read what finished meanwhile
+        # before dispatching: a document taken after the call has a reason to stop is not sent.
+        settle(wait(in_flight, timeout=0).done)
+        if stop_reason:
+            not_attempted.add(index)
+            break
+        try:
+            in_flight[pool.submit(parallel_worker.import_document, descriptor, parsed, dangling_edge_mode)] = index
+        except BrokenProcessPool as broken:
+            errors[index], stop_reason = broken, STOP_WORKER_DEATH
+    while in_flight:
+        settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
+    if stop_reason == STOP_WORKER_DEATH or any(isinstance(e, BrokenProcessPool) for e in errors.values()):
+        # A pool one worker death broke is not reused: the run's next call starts a fresh one (Q148a).
+        context.discard_import_pool()
+
+    # The fold: one document at a time, in input order, whichever import finished first.
+    outcomes: list[GriftBatchOutcome] = []
+    rejected: list[Any] = []
+    for position in sorted(batch_ids):
+        if position in results:
+            result = context.account_grift(results[position])
+            outcome = _outcome(position, batch_ids[position], result, outcomes, stop_reason)
+            outcomes.append(outcome)
+            if outcome.disposition == REJECTED:
+                rejected.append(result)
+        elif position in not_attempted:
+            outcomes.append(
+                GriftBatchOutcome(index=position, disposition=NOT_ATTEMPTED, batch_entity_id=batch_ids[position])
+            )
+    if not stop_reason:
+        return GriftBatchOutcomes(outcomes)
+    stopped = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=stop_reason)
+    if stop_reason == STOP_REJECTION:
+        # Every rejected document's diagnostic is recorded, in input order; the error is the first's.
+        messages = [context.record_rejection(result) for result in rejected]
+        raise GriftRejectedError(messages[0], outcomes=stopped)
+    if stop_reason == STOP_MALFORMED:
+        assert isinstance(ended_by, ParallelImportRefused)  # noqa: S101 - narrows the type; set with the reason
+        ended_by.outcomes = stopped
+        raise ended_by
+    # The iterable's own error, else the first document's whose import raised or lost its worker.
+    error = ended_by if ended_by is not None else errors[min(errors)]
+    _attach(error, stopped)
+    raise error
 
 
 def _inline(
@@ -219,17 +403,8 @@ def _inline(
             # whether its batch landed cannot be told from an exception, and core does not guess.
             _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_IMPORT))
             raise
-        disposition = disposition_of(result)
-        outcomes.append(
-            GriftBatchOutcome(
-                index=index,
-                disposition=disposition,
-                batch_entity_id=batch_id,
-                result=result,
-                errors=tuple(result.errors),
-            )
-        )
-        if disposition == REJECTED and on_rejection == "abort":
+        outcomes.append(_outcome(index, batch_id, result, outcomes, STOP_IMPORT))
+        if outcomes[-1].disposition == REJECTED and on_rejection == "abort":
             context.reject_grift(
                 result, outcomes=GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_REJECTION)
             )

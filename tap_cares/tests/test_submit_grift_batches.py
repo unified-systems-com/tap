@@ -196,11 +196,14 @@ def test_the_iterable_is_read_one_document_at_a_time() -> None:
         pytest.param(_Serial, 1, "does not declare PARALLEL_IMPORT = True", id="the component does not declare it"),
         pytest.param(_Parallel, None, "declares no import_workers", id="the configuration declares no workers"),
         pytest.param(
-            _Parallel, 4, "worker processes are not built yet", id="more than one worker, before the pool exists"
+            _Parallel, 4, "sets no TAP_IMPORT_WORKERS_TOTAL", id="more than one worker, and the instance sets no total"
         ),
     ],
 )
-def test_the_call_refuses_without_its_declarations(cls: type, workers: int | None, complaint: str) -> None:
+def test_the_call_refuses_without_its_declarations(
+    cls: type, workers: int | None, complaint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TAP_IMPORT_WORKERS_TOTAL", raising=False)
     document = _doc(_panel("refused"))
     with pytest.raises(ParallelImportRefused, match=complaint):
         _context(cls, workers=workers).submit_grift_batches([document], on_rejection="abort")
@@ -310,19 +313,75 @@ def test_an_error_that_refuses_a_new_attribute_still_escapes_as_itself() -> None
         _context().submit_grift_batches(documents(), on_rejection="abort")
 
 
-def test_an_error_with_slots_carries_the_outcomes_in_a_note() -> None:
-    class Slotted(RuntimeError):
-        __slots__ = ()
+def test_an_error_that_takes_no_attribute_carries_the_outcomes_in_a_note() -> None:
+    class NotesOnly(RuntimeError):
+        """Refuses every new attribute except the notes ``add_note`` keeps."""
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name != "__notes__":
+                raise AttributeError(f"{type(self).__name__} takes no attribute {name!r}")
+            super().__setattr__(name, value)
+
+    before = _doc(_panel("before-the-error"))
 
     def documents() -> Iterator[dict[str, Any]]:
-        yield _doc(_panel("before-the-slotted-error"))
-        raise Slotted("the fetch failed")
+        yield before
+        raise NotesOnly("the fetch failed")
 
-    with pytest.raises(Slotted) as raised:
+    with pytest.raises(NotesOnly) as raised:
         _context().submit_grift_batches(documents(), on_rejection="abort")
-    carried = getattr(raised.value, "submit_grift_batches_outcomes", None)
-    notes = getattr(raised.value, "__notes__", [])
-    assert carried is not None or any("committed" in note for note in notes)
+    assert not hasattr(raised.value, "submit_grift_batches_outcomes")
+    [note] = raised.value.__notes__
+    # The note is all a caller has, so it names each document's batch and what became of it.
+    assert "committed" in note and _batch_id(before) in note and "iterable_error" in note
+
+
+def test_an_annotation_that_raises_outside_exception_does_not_replace_the_error() -> None:
+    """PR# 1694 - tap, Codex: a hook raising a BaseException must not leave in place of the original."""
+
+    class Interrupts(RuntimeError):
+        def __setattr__(self, name: str, value: Any) -> None:
+            raise KeyboardInterrupt("raised by the exception's own hook")
+
+    def documents() -> Iterator[dict[str, Any]]:
+        yield _doc(_panel("before-the-interrupting-error"))
+        raise Interrupts("the fetch failed")
+
+    with pytest.raises(Interrupts, match="the fetch failed"):
+        _context().submit_grift_batches(documents(), on_rejection="abort")
+
+
+def test_the_outcomes_print_each_documents_batch() -> None:
+    documents = [_doc(_panel("shown-a")), _rejected_doc()]
+    outcomes = _context().submit_grift_batches(documents, on_rejection="return")
+    shown = repr(outcomes)
+    assert f"0: committed {_batch_id(documents[0])}" in shown and f"1: rejected {_batch_id(documents[1])}" in shown
+    stopped = parallel_import.GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason="rejection")
+    assert repr(stopped).endswith("stopped early: rejection>")
+
+
+def test_a_result_that_says_nothing_carries_the_outcomes_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR# 1694 - tap, Grok: the importer defect's error carries what landed, like any import error."""
+    first, second = _doc(_panel("landed-first")), _doc(_panel("says-nothing"))
+    ctx = _context()
+    real = ctx.import_grift
+
+    class Nothing:
+        errors: tuple[Any, ...] = ()
+        imported_batches: tuple[Any, ...] = ()
+        skipped_batches: tuple[Any, ...] = ()
+
+    def import_grift(document: Any, *, dangling_edge_mode: str) -> Any:
+        if document["batches"][0]["batch_entity"]["entity_id"] == _batch_id(second):
+            return Nothing()
+        return real(document, dangling_edge_mode=dangling_edge_mode)
+
+    monkeypatch.setattr(ctx, "import_grift", import_grift)
+    with pytest.raises(RuntimeError, match="no error, no imported batch and no skipped batch") as raised:
+        ctx.submit_grift_batches([first, second], on_rejection="return")
+    outcomes = raised.value.submit_grift_batches_outcomes  # type: ignore[attr-defined]
+    assert [o.disposition for o in outcomes] == ["committed"]
+    assert outcomes.stopped_early and outcomes.stop_reason == "import_error"
 
 
 def test_a_context_that_imports_no_grift_refuses_the_call() -> None:

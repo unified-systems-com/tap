@@ -558,7 +558,15 @@ unit of derivation is a **connection-holding thread**, not a process:
 max_connections >= (sum of concurrent request/task threads across every process) x (DB aliases)
                    + management-command and administrative sessions
                    + restart-overlap headroom
+                   + the instance's total of in-run import workers
 ```
+
+The last term is `TAP_IMPORT_WORKERS_TOTAL`, a required setting with no default
+(`req-tap-cares-collector-parallel` rule 20). Each import worker a run starts is a process holding
+one connection, and admission keeps the workers of all live runs at or under that number. So it is
+added once: it is a count admission enforces from the grid, across a restart as at any other time,
+and is not doubled for the overlap. An instance that does not set it admits no such worker, and
+the term is nothing.
 
 There are two aliases today: `default` and `search_readonly` (`tap/settings.py:376`), the
 least-privilege role the Gryphon read path authenticates as.
@@ -587,7 +595,8 @@ Bounded gunicorn workers fix the **web** side of this. They do not establish the
 `tap.serving.connection_budget()` (tap#463). Every term is a named constant multiplied by the
 others — the running gunicorn worker count (the same `worker_count()` the gunicorn master reads),
 steady_queue's processes/dispatchers/threads, the alias count from `tap.db_aliases.ALL_ALIASES`, a
-restart-overlap factor of 2, and a named admin-session allowance. `tap/settings.py` builds
+restart-overlap factor of 2, a named admin-session allowance, and the instance's total of in-run
+import workers (`import_workers_total()`, nothing when the instance sets none). `tap/settings.py` builds
 `STEADY_QUEUE` FROM those thread constants rather than typing them a second time, so raising a
 queue's threads raises the derived ceiling with it.
 
