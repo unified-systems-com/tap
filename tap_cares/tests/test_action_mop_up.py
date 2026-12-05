@@ -472,6 +472,53 @@ class TestCleanup:
         assert [called["config"].secret_data["token"] for called in CLEANUPS] == ["tok-rotated-after-abandon"]
         assert CLEANUPS[0]["config"].secret_ref == job.secret_ref == f"{kit.SCOPE}:main"
 
+    @pytest.mark.spec("req-tap-cares-action-deadline-6")
+    @pytest.mark.parametrize("change", ["settings", "secret_ref"])
+    def test_an_edit_that_lands_after_the_binding_check_cannot_reach_the_hook(
+        self, aborting: kit.ActionWorld, queue: Queue, monkeypatch: pytest.MonkeyPatch, change: str
+    ):
+        """The configuration is edited between the clean-up's binding check and its construction.
+
+        The check saw the revision the run pinned and let the clean-up start. The hook is then built
+        from that pinned revision and the envelope the job recorded, not from the configuration as
+        it now stands, so it runs under the run's own settings and envelope.
+        """
+        from tap_grid.caller_context import set_caller_context
+
+        config = aborting.configure("aborting", secret="main")
+        job = _overruns(aborting, queue, monkeypatch, config, effects=1)
+        real_refusal = run_lifecycle._refusal
+        operator = get_caller_context()  # whoever the test itself acts as: the one who may configure
+        edits: list[str] = []
+
+        def checked_then_edited(run: Any, cls: Any) -> str:
+            refusal = real_refusal(run, cls)
+            ambient = get_caller_context()
+            set_caller_context(operator)  # the operator's edit, not the clean-up task's actor
+            try:
+                if change == "settings":
+                    aborting.edit(config, settings={"greeting": "changed after the check"})
+                else:
+                    aborting.edit(config, secret_ref=f"{kit.SCOPE}:other")
+            finally:
+                set_caller_context(ambient)
+            edits.append(refusal)
+            return refusal
+
+        monkeypatch.setattr(run_lifecycle, "_refusal", checked_then_edited)
+        Worker("cleaner").run_next(queue, "cleanup")
+        assert edits == [""], "the check passed before the edit landed"
+        assert fresh(job).cleanup_status == "succeeded" and len(CLEANUPS) == 1
+        given = CLEANUPS[0]["config"]
+        assert (given.settings, given.secret_ref) == ({"greeting": "hello"}, f"{kit.SCOPE}:main")
+        assert given.secret_data["token"] == kit.TOKEN
+        assert given.run_configuration_history_id == job.run_configuration_history_id
+        # The edit is real: the configuration as it stands is no longer the run's.
+        from tap_cares.models import RunConfiguration
+
+        current = RunConfiguration.objects.get(entity_id=config.entity_id)
+        assert (current.settings, current.secret_ref) != ({"greeting": "hello"}, f"{kit.SCOPE}:main")
+
     @pytest.mark.spec("req-tap-cares-run-abort-cleanup-8")
     def test_changed_code_refuses_the_clean_up(
         self, aborting: kit.ActionWorld, queue: Queue, monkeypatch: pytest.MonkeyPatch
