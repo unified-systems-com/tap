@@ -366,7 +366,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@1408ac0683ea/fb66b071be56 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@4de6b38a912e/fb66b071be56 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
