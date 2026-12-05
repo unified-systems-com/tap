@@ -1459,5 +1459,6 @@ def test_the_release_lane_exposes_its_gated_outputs_and_never_requests_contents_
     for name in ("version", "wheel", "wheel_sha256", "artifact"):
         assert outputs[name]["value"] == "${{ jobs.release-sbom.outputs." + name + " }}", name
     assert "github_release" not in triggers["workflow_call"]["inputs"]
+    assert _grants(lane["permissions"]) == {}, "the lane's workflow-level grant stays empty"
     for job_name, job in lane["jobs"].items():
         assert _grants(job.get("permissions", {})).get("contents", "none") != "write", job_name
