@@ -23,6 +23,7 @@ from tap_auth.boot import (
 )
 from tap_auth.models import IdpGroupGrant
 from tap_auth.providers import ProviderConfig, SelfTestStatus, get_provider
+from tap_auth.providers.base import ProviderError
 from tap_auth.providers.openid_connect import OpenIdConnectProvider
 
 PROVIDER_ID = "acme-okta"
@@ -35,6 +36,7 @@ def _provider(**over: Any) -> dict[str, Any]:
         "display_name": "Acme (Okta)",
         "description": "test Okta provider",
         "server_url": "https://acme.okta.com",
+        "scopes": ["openid", "email", "profile", "groups"],
         "domain_source": "email",
         "allowed_domains": ["acme.com"],
         "groups_claim": "groups",
@@ -397,3 +399,67 @@ class TestDeclaration:
     @pytest.mark.spec("req-tap-auth-google-oidc-10")
     def test_an_authorization_server_issuer_with_a_path_validates(self) -> None:
         validate_auth_section(_section(_provider(server_url="https://acme.okta.com/oauth2/default")))
+
+
+# --------------------------------------------------------------------------- #
+# Scopes declared (req-tap-auth-google-oidc-13): Okta releases its reserved groups
+# claim only when `groups` is requested, so the request is declared, never defaulted.
+# --------------------------------------------------------------------------- #
+
+_SECRETS = {"client_id": "0oa-test", "client_secret": "x"}
+
+
+def _without(key: str) -> dict[str, Any]:
+    raw = _provider()
+    del raw[key]
+    return raw
+
+
+class TestScopesDeclared:
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_the_allauth_app_requests_exactly_the_declared_scopes(self) -> None:
+        cfg = ProviderConfig.from_dict(_provider())
+        entry = OpenIdConnectProvider().build_allauth_settings(cfg, _SECRETS)
+        assert entry["settings"]["scope"] == ["openid", "email", "profile", "groups"]
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param(_without("scopes"), id="absent"),
+            pytest.param(_provider(scopes=[]), id="empty"),
+            pytest.param(_provider(scopes=["email", "profile"]), id="no-openid"),
+            pytest.param(_provider(scopes=["openid", "openid"]), id="duplicate"),
+            pytest.param(_provider(scopes=["openid", "email profile"]), id="space"),
+        ],
+    )
+    def test_a_missing_or_malformed_scope_list_is_refused_everywhere(self, raw: dict[str, Any]) -> None:
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(raw))
+        cfg = ProviderConfig.from_dict(raw)
+        with pytest.raises(ProviderError, match="scopes"):
+            OpenIdConnectProvider().build_allauth_settings(cfg, _SECRETS)
+        failed = [
+            r.check
+            for r in OpenIdConnectProvider().self_test(cfg, _SECRETS, live=False)
+            if r.status is SelfTestStatus.FAIL
+        ]
+        assert "scopes" in failed
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_github_oauth_refuses_the_field(self) -> None:
+        raw = {
+            "id": "gh",
+            "type": "github_oauth",
+            "display_name": "GitHub",
+            "description": "test",
+            "owner_only": True,
+            "scopes": ["read:user"],
+        }
+        with pytest.raises(AuthBootError):
+            validate_auth_section(_section(raw))
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_a_custom_claim_name_needs_no_groups_scope(self) -> None:
+        """The sandbox's Okta app emits `tap-groups` (Okta reserves `groups` for its own claim)."""
+        validate_auth_section(_section(_provider(groups_claim="tap-groups", scopes=["openid", "email", "profile"])))

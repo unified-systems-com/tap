@@ -255,6 +255,7 @@ _OKTA = {
     "display_name": "Acme",
     "description": "test",
     "server_url": "https://acme.okta.com",
+    "scopes": ["openid", "email", "profile"],
     "domain_source": "email",
     "allowed_domains": ["acme.com"],
 }

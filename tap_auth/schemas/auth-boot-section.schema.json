@@ -92,6 +92,14 @@
               "items": {"enum": ["tap_admin", "tap_viewer"]}
             }
           },
+          "scopes": {
+            "description": "openid_connect: the scopes the authorization request asks for, in order, and REQUIRED: there is no default list, so what the IdP is asked to release is declared (req-tap-auth-google-oidc-13). Must include openid. Google: [\"openid\", \"email\", \"profile\"]. Okta releases its reserved groups claim only when \"groups\" is requested; a custom token claim (e.g. tap-groups) is not tied to a scope. NOT available for github_oauth.",
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"type": "string", "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"},
+            "contains": {"const": "openid"}
+          },
           "server_url": {
             "description": "openid_connect: the OIDC issuer base URL, required — there is no default IdP (Google: https://accounts.google.com; Okta: https://<org>.okta.com or https://<org>.okta.com/oauth2/<server>). The issuer is the tenant boundary. NOT available for github_oauth — allauth's GitHub adapter reads its GITHUB_URL at class-definition time, so a GitHub Enterprise Server base URL is process-global and cannot be expressed per provider entry.",
             "type": "string",
@@ -122,7 +130,7 @@
             "description": "openid_connect reads the declared issuer and the domain/email policy; the GitHub allowlist fields are not its vocabulary and must not be accepted-then-ignored (a config that exists and does nothing is worse than one that is rejected).",
             "if": {"properties": {"type": {"const": "openid_connect"}}, "required": ["type"]},
             "then": {
-              "required": ["allowed_domains", "server_url", "domain_source"],
+              "required": ["allowed_domains", "server_url", "domain_source", "scopes"],
               "dependentRequired": {"required_groups": ["groups_claim"], "group_roles": ["groups_claim"]},
               "properties": {
                 "allowed_domains": {"minItems": 1},
@@ -146,7 +154,8 @@
                 "groups_claim": false,
                 "required_groups": false,
                 "group_roles": false,
-                "server_url": false
+                "server_url": false,
+                "scopes": false
               }
             }
           }

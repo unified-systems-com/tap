@@ -15,6 +15,11 @@ Config fields (under the provider entry's type-specific ``config``):
                                      ``https://accounts.google.com``,
                                      ``https://<org>.okta.com``). No default: the
                                      issuer is the tenant boundary, so it is declared.
+    scopes                list[str]  REQUIRED — the scopes the authorization request
+                                     asks for, including ``openid`` (Google:
+                                     ``openid email profile``; Okta with its reserved
+                                     groups claim: add ``groups``). No default: what
+                                     the IdP is asked to release is declared.
     allowed_domains       list[str]  REQUIRED — domains permitted to log in. No
                                      "any account" escape hatch.
     domain_source         str        REQUIRED — which assertion the domain is read
@@ -79,7 +84,7 @@ def _truthy(value: Any) -> bool:
 class OpenIdConnectProvider:
     """openid_connect provider implementation (see module docstring).
 
-    TAP-IMPLEMENTS: req-tap-auth-google-oidc@e0947064ba52/18b393a242a4 (enforcement) — the declared issuer,
+    TAP-IMPLEMENTS: req-tap-auth-google-oidc@214ea61780d5/889eb03027ea (enforcement) — the declared issuer,
         declared domain source and PKCE on allauth's stock openid_connect app.
     """
 
@@ -96,6 +101,19 @@ class OpenIdConnectProvider:
         if not url.startswith("https://"):
             raise ProviderError(f"provider {config.id}: server_url must be an https:// issuer, got {url!r}")
         return url
+
+    def _scopes(self, config: ProviderConfig) -> list[str]:
+        """The declared scopes, in order. Raises ProviderError when absent, malformed or
+        missing ``openid`` — there is no default scope list (req-tap-auth-google-oidc-13)."""
+        raw = config.config.get("scopes")
+        if not isinstance(raw, list) or not raw:
+            raise ProviderError(f"provider {config.id}: scopes (the scopes to request, with openid) is required")
+        scopes = [s for s in raw if isinstance(s, str) and s.strip() == s and s and " " not in s]
+        if len(scopes) != len(raw) or len(set(scopes)) != len(scopes):
+            raise ProviderError(f"provider {config.id}: scopes must be distinct, non-blank names without spaces, got {raw!r}")
+        if "openid" not in scopes:
+            raise ProviderError(f"provider {config.id}: scopes must include openid, got {raw!r}")
+        return scopes
 
     def _domain_source(self, config: ProviderConfig) -> str | None:
         value = str(config.config.get("domain_source") or "").strip()
@@ -205,6 +223,13 @@ class OpenIdConnectProvider:
             )
         else:
             results.append(_result("server_url", SelfTestStatus.PASS, off, f"issuer {server_url}"))
+
+        try:
+            scopes = self._scopes(config)
+        except ProviderError as exc:
+            results.append(_result("scopes", SelfTestStatus.FAIL, off, str(exc)))
+        else:
+            results.append(_result("scopes", SelfTestStatus.PASS, off, "requests " + " ".join(scopes)))
 
         source = self._domain_source(config)
         if source is None:
@@ -455,5 +480,11 @@ class OpenIdConnectProvider:
             "secret": secrets["client_secret"],
             # oauth_pkce_enabled is allauth's own per-app switch (OAuth2Provider.get_pkce_params);
             # off by default for OAuth2 apps, always on here.
-            "settings": {"server_url": self._server_url(config), "oauth_pkce_enabled": True},
+            # scope is the declared list, so allauth's default (openid profile email) never
+            # stands in for what the boot record asked for (req-tap-auth-google-oidc-13).
+            "settings": {
+                "server_url": self._server_url(config),
+                "oauth_pkce_enabled": True,
+                "scope": self._scopes(config),
+            },
         }

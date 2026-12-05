@@ -47,7 +47,8 @@ http://localhost:8010/auth/oidc/example-google/login/callback/
 - For a deployed instance, add `https://<host>/auth/oidc/example-google/login/callback/`.
 - The profile's provider entry declares the issuer and where the domain comes
   from — neither has a default: `"type": "openid_connect"`,
-  `"server_url": "https://accounts.google.com"`, `"domain_source": "hd"`.
+  `"server_url": "https://accounts.google.com"`, `"domain_source": "hd"`,
+  `"scopes": ["openid", "email", "profile"]` (required: TAP requests exactly these).
   The same type serves Okta, Entra ID or Keycloak with that IdP's issuer and
   `"domain_source": "email"`.
 
