@@ -177,15 +177,13 @@ class TapCaresConfig(AppConfig):
         # here, so this is ready()-safe. See tap_cares/checks.py.
         # Only an owner job names itself as its owner (req-tap-cares-run-node-5,
         # req-tap-cares-run-collection-job-1): checked before every run row is written.
-        from django.db.models.signals import pre_save
-
         from tap_cares import checks  # noqa: F401
-        from tap_cares.runs import refuse_bad_conclusion, refuse_foreign_self_owner
+        from tap_cares.runs import connect_run_checks
 
-        pre_save.connect(refuse_foreign_self_owner, dispatch_uid="tap_cares.runs.refuse_foreign_self_owner")
         # The conclusion and the report are written in the close, in the allowed combinations only
-        # (req-tap-cares-run-conclusion-1, req-tap-cares-run-report-1).
-        pre_save.connect(refuse_bad_conclusion, dispatch_uid="tap_cares.runs.refuse_bad_conclusion")
+        # (req-tap-cares-run-conclusion-1, req-tap-cares-run-report-1). Both checks are connected
+        # to the run types and to no other model (req-grid-service-batch-setbased-21).
+        connect_run_checks()
         from tap_cares.health import probe_secrets
 
         # Register the secrets health probe from tap_cares's own boundary so the

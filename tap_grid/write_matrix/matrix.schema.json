@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/unified-systems-com/tap/tap_grid/write_matrix/matrix.schema.json",
+  "title": "Write matrix scenario file",
+  "description": "One family of write-path scenarios (tap_grid/write_matrix, Issue# 1600 - tap), read from a `<family>.matrix.toml` file. Area A scenarios are run twice from the same starting grid, once under TAP_GRID_WRITE_ENGINE=per_row and once under auto, and must leave the same results and the same rows. Area B and C scenarios describe features that are not built yet: they carry `pending`, a `call` and an `outcome`, and no steps.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["family", "area", "description", "scenarios"],
+  "properties": {
+    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "The family this file covers; one family per file, and the file is named `<family>.matrix.toml`."},
+    "area": {"enum": ["A", "B", "C"], "description": "A: the buffered per-operation write engine. B: parallel import (ctx.submit_grift_batches). C: cancel and deadline during a run."},
+    "description": {"type": "string", "minLength": 1, "description": "What this family exercises and why, for a reader who opens only this file."},
+    "scenarios": {"type": "array", "minItems": 1, "description": "The scenarios, the situations most likely in real use first.", "items": {"$ref": "#/$defs/scenario"}}
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_{}-]*$", "description": "A scenario-local name for a node, an edge or a batch. Names never leave the scenario: the kit maps each to a fixed entity id, the same id under both engines. `{i}` is replaced by the index when the operation carries `repeat`."},
+    "type": {"enum": ["grid_fixtures__node", "grid_fixtures__hub"], "description": "A fixture node type. Both are plain: neither overrides a persistence hook nor has a save receiver, until a scenario's `behaviours` gives one of them one."},
+    "rid": {"type": "string", "pattern": "^req-[a-z0-9-]+$"},
+    "token": {"type": "string", "pattern": "^(create|update|observe|link|delete|unlink|noop|fail(:[a-z_]+)?)$", "description": "What one operation's result says: `create`, `link`, `delete`, `unlink` for a successful create_node, create_edge, delete_node, delete_edge; `update` for a patch or replace that changed the object and `observe` for one that left it unchanged; `noop` for a delete of an object already retired; `fail:<code>` for a failed operation with that first error code, or bare `fail` when the code is not asserted."},
+    "window": {
+      "type": "object", "additionalProperties": false, "required": ["start", "end"],
+      "description": "A collection window (req-grid-entity-collection-time), stated beside the operation.",
+      "properties": {
+        "start": {"type": "string", "minLength": 1, "description": "ISO 8601 text, sent verbatim."},
+        "end": {"type": "string", "minLength": 1, "description": "ISO 8601 text, sent verbatim."}
+      }
+    },
+    "op": {
+      "type": "object", "additionalProperties": false, "required": ["verb", "id"],
+      "description": "One operation. In a write_batch step it becomes one WriteOperation. In a grift_import step a create or replace becomes an upsert envelope and a delete becomes a removal target.",
+      "properties": {
+        "verb": {"enum": ["create_node", "patch_node", "replace_node", "delete_node", "create_edge", "delete_edge"]},
+        "id": {"$ref": "#/$defs/name", "description": "The object: the fixed entity id a create lands under, or the target of a patch, replace or delete."},
+        "type": {"$ref": "#/$defs/type", "description": "The node type; required on create_node, and on every node operation of a grift_import step."},
+        "props": {"type": "object", "description": "The payload, sent verbatim."},
+        "from": {"$ref": "#/$defs/name", "description": "create_edge: the source node."},
+        "to": {"$ref": "#/$defs/name", "description": "create_edge: the destination node."},
+        "edge": {"enum": ["PG_LINKS__grid_fixtures", "PG_NESTS__grid_fixtures"], "description": "create_edge: the edge type (default PG_LINKS__grid_fixtures). PG_NESTS__grid_fixtures is the containment edge when `settings.containment` is true."},
+        "collected": {"$ref": "#/$defs/window"},
+        "expected_version": {"type": "integer", "minimum": 1, "description": "entity_expected_version: the Entity.version the writer expects."},
+        "cascade": {"enum": ["none", "contained"], "description": "delete_node: retire everything the target contains (default none)."},
+        "absent": {"enum": ["reset", "keep"], "description": "replace_node: what happens to a field the payload omits (default reset)."},
+        "repeat": {"type": "integer", "minimum": 1, "description": "Expand this operation into that many, replacing `{i}` in `id`, `from`, `to` and every string in `props` with 0..repeat-1."}
+      }
+    },
+    "step": {
+      "type": "object", "additionalProperties": false, "required": ["batch", "ops"],
+      "description": "One call: write_batch with these operations under one batch id, or grift_import of one single-batch document.",
+      "properties": {
+        "batch": {"$ref": "#/$defs/name", "description": "The batch's name; a fixed batch id. A grift_import step that reuses a committed batch's name is the same document sent again."},
+        "dry_run": {"type": "boolean", "description": "write_batch only: run the full pipeline and roll back (default false)."},
+        "ops": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/op"}}
+      }
+    },
+    "expectation": {
+      "type": "object", "additionalProperties": false, "required": ["success"],
+      "description": "The hand-authored outcome of one call, held against the reference run (per_row) and against the reference model at load.",
+      "properties": {
+        "success": {"type": "boolean", "description": "BatchWriteResult.success, or GriftImportResult.success."},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/token"}, "description": "write_batch only: one token per reported result, in order. The results of a failed batch end at the failing operation, except a consistency-phase failure, which reports every operation."},
+        "batch": {"enum": ["committed", "skipped", "failed"], "description": "grift_import only: what became of the document's one batch."}
+      }
+    },
+    "behaviour": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "on"],
+      "description": "Behaviour of its own that the kit gives a type for the length of the run (req-grid-service-batch-setbased rule 16). Each records what it could read of the grid at the moment it ran: the run's events in order, the number of history rows of each object, and each object's stored collection window. The two engines must record the same readings.",
+      "properties": {
+        "kind": {"enum": ["receiver", "hook"], "description": "`receiver`: a signal receiver connected for the sender. `hook`: an override of a persistence hook on the type's class."},
+        "on": {"type": "string", "pattern": "^(grid_fixtures__node|grid_fixtures__hub|batch_event|spine|history:grid_fixtures__node|history:grid_fixtures__hub)$", "description": "The sender: a fixture type, `batch_event` (the BatchEvent model), `spine` (the Entity model, which every type's operation saves), or `history:<type>` (the type's history model). A hook is on a fixture type only."},
+        "signal": {"enum": ["pre_save", "post_save"], "description": "receiver only (default post_save)."},
+        "hook": {"enum": ["clean"], "description": "hook only (default clean)."}
+      }
+    },
+    "fault": {
+      "type": "object", "additionalProperties": false, "required": ["at"],
+      "description": "An injected failure, applied identically under both engines.",
+      "properties": {
+        "at": {"enum": ["event_insert", "history_insert", "consistency"], "description": "`event_insert`: the insert of the batch event on `entity` raises, per row and in bulk. `history_insert`: the insert of a history row of `entity` raises, per row and in bulk. `consistency`: a registered pre-commit check reports `entity` as broken."},
+        "entity": {"$ref": "#/$defs/name", "description": "The object whose write fails. Omitted on an insert fault with `bulk_only`: every bulk statement fails."},
+        "bulk_only": {"type": "boolean", "description": "Insert faults only: fail the bulk statement and let every single-row insert through (default false)."},
+        "from_call": {"type": "integer", "minimum": 0, "description": "The fault is live from this call on, counting the steps from 0 (default 0: live for the whole scenario)."}
+      }
+    },
+    "writers": {
+      "type": "object", "additionalProperties": false, "required": ["lock_on", "must_block", "holder", "contender"],
+      "description": "Two writers on two connections, ordered by a lock, never by a sleep: the holder takes the row lock of `lock_on` in an open transaction; the contender starts and is observed blocked on that lock by backend pid; the holder then runs its step and commits, and the contender proceeds. With `must_block` false the contender is expected to finish without touching the holder's row, and the holder runs after it.",
+      "properties": {
+        "lock_on": {"$ref": "#/$defs/name", "description": "A node the `steps` created: the row the holder locks."},
+        "must_block": {"type": "boolean"},
+        "holder": {"$ref": "#/$defs/step"},
+        "contender": {"$ref": "#/$defs/step"}
+      }
+    },
+    "document": {
+      "type": "object", "additionalProperties": false, "required": ["batch", "fate"],
+      "description": "Area B and C: one single-batch document of a submit_grift_batches call, by what happens to it.",
+      "properties": {
+        "batch": {"$ref": "#/$defs/name"},
+        "fate": {"enum": ["commits", "rejected", "already_present", "worker_dies_before_commit", "worker_dies_after_commit", "worker_dies_other_job_committed", "in_flight_at_interrupt", "never_dispatched", "never_taken"], "description": "`commits`: imports cleanly. `rejected`: preflight or execution refuses it. `already_present`: its batch id is in the grid before dispatch. `worker_dies_before_commit` / `worker_dies_after_commit`: its worker exits abruptly on that side of the commit. `worker_dies_other_job_committed`: its worker dies and the batch is then present under another job's stamp. `in_flight_at_interrupt`: held by a worker when a cancel, a deadline or a pool break arrives. `never_dispatched`: taken from the iterable and not handed to a worker. `never_taken`: still in the iterable when the call stops."},
+        "writes": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "The objects the document writes, when the scenario is about two documents meeting on one."},
+        "note": {"type": "string", "minLength": 1, "description": "Where the document stands in the schedule, when its fate alone does not say: e.g. in flight when another document's rejection is observed."}
+      }
+    },
+    "call": {
+      "type": "object", "additionalProperties": false, "required": ["documents"],
+      "description": "Area B and C: one ctx.submit_grift_batches call, or (with `component`) one run.",
+      "properties": {
+        "workers": {"type": "integer", "minimum": 1, "description": "RunConfiguration.import_workers. Omitted when the configuration leaves it out, which is itself a scenario."},
+        "on_rejection": {"enum": ["abort", "return"]},
+        "iterable": {"enum": ["list", "generator", "synchronised_generator"], "description": "How the documents reach core (default list). A synchronised generator lets the test hold the next advance until core has observed an event."},
+        "documents": {"type": "array", "items": {"$ref": "#/$defs/document"}},
+        "interrupt": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "when"],
+          "properties": {
+            "kind": {"enum": ["cancel", "deadline", "worker_shutdown"]},
+            "when": {"type": "string", "minLength": 1, "description": "The point of the schedule, in words the runner maps to a barrier: e.g. `d2 and d3 in flight`, `while the rejection of d1 is draining`."}
+          }
+        },
+        "component": {"type": "string", "minLength": 1, "description": "What the component's own code does around the call, when that is the subject: e.g. a fetch thread reading ctx.cancel_event."},
+        "compare_with": {"type": "string", "minLength": 1, "description": "A second run the report is compared with: e.g. `workers 2 and 4`, `submit_grift on each document in turn`."}
+      }
+    },
+    "outcome": {
+      "type": "object", "additionalProperties": false,
+      "description": "Area B and C: what the spec says the call must give.",
+      "properties": {
+        "outcomes": {"type": "array", "items": {"enum": ["committed", "committed_unreported", "skipped", "rejected", "crashed", "not_attempted"]}, "description": "One per document core took, in input order."},
+        "raises": {"enum": ["GriftRejectedError", "RunCancelled", "RunClosed", "refused"], "description": "What the caller receives instead of a return; omitted when the call returns."},
+        "stopped_early": {"type": "boolean"},
+        "stop_reason": {"enum": ["rejection", "worker_death", "cancelled", "deadline_exceeded"]},
+        "generator_advanced": {"type": "integer", "minimum": 0, "description": "How many documents core took from the iterable."},
+        "run_status": {"enum": ["complete", "failed", "abandoned", "cancelled", "running"]},
+        "also": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Further things the spec requires, each one sentence a test can assert."}
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "likelihood", "why", "must_hold", "covers"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[ABC]-[0-9]{2}$", "description": "The matrix row (MATRIX.md); unique within the corpus, and the pytest id."},
+        "name": {"type": "string", "minLength": 1, "description": "The situation in plain words."},
+        "likelihood": {"enum": ["common", "occasional", "rare"], "description": "How often the situation is met in real use."},
+        "why": {"type": "string", "minLength": 1, "description": "Why it is likely or rare."},
+        "must_hold": {"type": "string", "minLength": 1, "description": "What must hold, in a sentence a reader can check against the spec."},
+        "covers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rid"}, "description": "The requirement and acceptance-criterion ids the scenario serves. Not a traceability citation: the acceptance criteria are only partly built, so no test carries a spec marker for them yet."},
+        "pending": {"type": "string", "pattern": "^(req-[a-z0-9-]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)$", "description": "What the scenario waits on: the requirement id of a feature that is not built, or a known defect as `owner/repo#n`. An unbuilt-feature scenario is reported as an expected failure while the feature's surface is absent and fails as a stale tag once it exists. A known-defect scenario is run like any other: a mismatch is an expected failure naming the issue, and a scenario that holds fails as a stale tag."},
+        "caller": {"enum": ["write_batch", "grift_import"], "description": "Area A: the public surface every step goes through (default write_batch)."},
+        "settings": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "chunk_rows": {"type": "integer", "minimum": 2, "description": "Set the bind-parameter bound so one bulk insert of batch events holds this many rows (tap_grid.set_lookup.MAX_BIND_PARAMETERS = chunk_rows x the number of BatchEvent columns), for both engines."},
+            "containment": {"type": "boolean", "description": "Declare PG_NESTS__grid_fixtures as the containment edge of grid_fixtures__node for the run, as the cascade corpus does."}
+          }
+        },
+        "behaviours": {"type": "array", "items": {"$ref": "#/$defs/behaviour"}},
+        "faults": {"type": "array", "items": {"$ref": "#/$defs/fault"}},
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}, "description": "Area A: the calls, in order, from an empty grid. Every step runs under the engine being compared, so a first load and a re-load are both held to the reference."},
+        "writers": {"$ref": "#/$defs/writers"},
+        "expect": {"type": "array", "items": {"$ref": "#/$defs/expectation"}, "description": "Area A: one entry per step, in order; then, when the scenario has `writers`, one for the holder and one for the contender."},
+        "call": {"$ref": "#/$defs/call"},
+        "outcome": {"$ref": "#/$defs/outcome"}
+      }
+    }
+  }
+}

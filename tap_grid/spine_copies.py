@@ -134,9 +134,13 @@ def fill_history_row(sender: Any, *, instance: Any, history_instance: Any, **kwa
     and the batch from the caller's context. Never from the typed row object's own copies. The event
     time is set only on a history model that has its columns (``req-grid-history-event-time``).
 
-    TAP-IMPLEMENTS: req-grid-history-event-time@f17c6fdefa3d/f5159ae40bbf (derivation) — rules 2 to 4: the one
+    TAP-IMPLEMENTS: req-grid-history-event-time@f17c6fdefa3d/269f5f077ce6 (derivation) — rules 2 to 4: the one
         place a history row's event time is set, from the write's stash or from the entity row.
     """
+    # The recorder sends this signal for the row it is about to insert, and nothing else does:
+    # the mark is how the write buffer knows a history save is the recorder's own
+    # (`req-grid-service-batch-setbased` rule 15).
+    history_instance._tap_recorder_insert = True
     if not hasattr(history_instance, "spine_dimensions"):
         return  # a history model that is not a typed row's (none in core today)
     stashed = getattr(instance, "_spine_history", None)
@@ -584,7 +588,9 @@ class DriftReport:
     @property
     def clean(self) -> bool:
         # A table that was not checked cannot count as clean: a gate must not pass on work it did not do.
-        return self.push_trigger and not self.drifted and not self.untriggered and not self.unmapped and not self.skipped
+        return (
+            self.push_trigger and not self.drifted and not self.untriggered and not self.unmapped and not self.skipped
+        )
 
     def summary(self) -> str:
         if self.clean:

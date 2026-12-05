@@ -1,7 +1,18 @@
+---
+name: design-page
+description: Design how a TAP page reads — a working board someone scans, filters and returns to, or one object's profile in full — after add-page and add-panel have decided what it is. Names the page's job in one sentence, applies the load-bearing layout and type rules, and ends with a cognitive-load checklist run on a real screenshot. Use before the first template of a new page is written and again on its screenshot. NOT for creating the page or its panels (that is add-page / add-panel) and NOT for driving the browser (that is drive-browser).
+allowed-tools: Read Grep Glob
+argument-hint: <plugin_slug> <page_slug>
+metadata:
+  tap-audience: development
+---
+
 # Design a Page: Working Boards, Not Walls of Text
 
 > **Skill source-of-truth.** Canonical location: `tap_web/skills/design-page/SKILL.md`; `.claude/skills/design-page`
-> is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical.
+> is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_web/specs/spec-web-page.md`
+> and `tap_web/specs/spec-web-panels-standard.md`; where this skill and a spec disagree, the spec wins and this skill
+> is the bug. It pre-approves nothing beyond reading; the screenshot comes from `drive-browser`.
 
 This skill is about how a TAP page **reads**, after `add-page` / `add-panel` have decided what it *is*. It was
 extracted on 2026-09-11 from the git-serious secret pages (the ones that landed well) and from the first cut of

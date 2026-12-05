@@ -1,11 +1,15 @@
 ---
 name: add-model
 description: Add a new TAP-managed BaseModel to an existing plugin or app. Use when extending an existing plugin or app with a new entity type (e.g. adding Evidence to fedramp_20x_ksi).
-allowed-tools: Read Write Edit Bash(scripts/dc *) Bash(scripts/uuid7 *) Bash(grep *) Bash(find *) Bash(ls *) Bash(mkdir *) Glob Grep
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *)
 argument-hint: <plugin_or_app_slug> <model_class_name>
+metadata:
+  tap-audience: development
 ---
 
 # Add a New BaseModel
+
+> **Skill source-of-truth.** Canonical location: `tap_grid/skills/add-model/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_grid/specs/spec-grid-entity.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 You are adding a new TAP-managed entity type to an existing plugin or app. The model becomes a typed BaseModel subclass, gets an Entity-spine row per instance, and is reachable through the service layer, GRIFT, and the edge system.
 
@@ -186,8 +190,8 @@ For first-party apps (e.g. `tap_grid`, `tap_viz`), models are typically auto-reg
 ## Step 5: Make and Apply Migrations
 
 ```bash
-scripts/dc exec web uv run python manage.py makemigrations <plugin_or_app>
-scripts/dc exec web uv run python manage.py migrate
+scripts/dc exec -T web uv run --no-sync python manage.py makemigrations <plugin_or_app>
+scripts/dc exec -T web uv run --no-sync python manage.py migrate
 ```
 
 Review the generated migration before applying. Confirm:
@@ -298,14 +302,14 @@ Place tests in `<plugin>/tests/test_<model_slug>.py`. Use the service layer for 
 
 ```bash
 # Run the new model's tests.
-scripts/dc exec web uv run pytest <plugin>/tests/test_<model_slug>.py -v
+scripts/dc exec -T web uv run --no-sync pytest <plugin>/tests/test_<model_slug>.py -v
 
 # Run the plugin's full test suite.
-scripts/dc exec web uv run pytest <plugin>/tests/ -v
+scripts/dc exec -T web uv run --no-sync pytest <plugin>/tests/ -v
 
 # Type-check and lint.
-scripts/dc exec web uv run mypy <plugin>/
-scripts/dc exec web uv run ruff check <plugin>/
+scripts/dc exec -T web uv run --no-sync mypy <plugin>/
+scripts/dc exec -T web uv run --no-sync ruff check <plugin>/
 ```
 
 Once green:

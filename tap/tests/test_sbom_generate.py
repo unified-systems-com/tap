@@ -22,12 +22,14 @@ _spec.loader.exec_module(gen)
 
 WEB_SUPPLEMENTAL = _REPO_ROOT / "docker" / "sbom-supplemental.json"
 DB_SUPPLEMENTAL = _REPO_ROOT / "docker" / "postgres" / "sbom-supplemental.json"
+NGINX_SUPPLEMENTAL = _REPO_ROOT / "docker" / "nginx" / "sbom-supplemental.json"
 
 #: The Dockerfile that builds each image — the authoring site for every copied-image
 #: component's version and digest since tap#225.
 DOCKERFILES = {
     WEB_SUPPLEMENTAL: _REPO_ROOT / "Dockerfile",
     DB_SUPPLEMENTAL: _REPO_ROOT / "docker" / "postgres" / "Dockerfile",
+    NGINX_SUPPLEMENTAL: _REPO_ROOT / "docker" / "nginx" / "Dockerfile",
 }
 
 
@@ -91,7 +93,7 @@ FAKE_HASHES = {"openssl-fips-provider": "a" * 64, "uv": "b" * 64, "uvx": "c" * 6
 # --- supplemental manifests -------------------------------------------------
 
 
-@pytest.mark.parametrize("path", [WEB_SUPPLEMENTAL, DB_SUPPLEMENTAL], ids=["web", "db"])
+@pytest.mark.parametrize("path", [WEB_SUPPLEMENTAL, DB_SUPPLEMENTAL, NGINX_SUPPLEMENTAL], ids=["web", "db", "nginx"])
 @pytest.mark.spec("req-cicd-sbom-3-1")
 def test_committed_supplemental_manifests_validate(path: Path) -> None:
     manifest = gen.load_supplemental(path)
@@ -315,6 +317,25 @@ def test_the_openssl_canary_names_the_package_the_image_installs() -> None:
     assert len(installed) == 1, f"expected one pinned OpenSSL line in the Dockerfile, found {sorted(installed)}"
     required = {n for n in gen.CANARIES["tap-web"]["required"] if n.startswith("openssl")}
     assert required == installed
+
+
+@pytest.mark.spec("req-cicd-sbom-7-1")
+def test_the_nginx_canaries_name_the_packages_the_edge_image_installs() -> None:
+    """tap-nginx's canaries are nginx and its one OpenSSL line, both read from docker/nginx/Dockerfile.
+
+    The same trap as the web canary above: a canary naming a package the image no longer installs
+    reds every publish, and one naming nothing the image ships proves nothing."""
+    import re as _re
+
+    text = DOCKERFILES[NGINX_SUPPLEMENTAL].read_text(encoding="utf-8")
+    pinned = set(_re.findall(r"^\s+([a-z0-9.-]+)=\S+ \\$", text, _re.M))
+    openssl_lines = {n for n in pinned if _re.fullmatch(r"openssl-[0-9]+\.[0-9]+", n)}
+    assert (
+        len(openssl_lines) == 1
+    ), f"expected one pinned OpenSSL line in docker/nginx/Dockerfile, found {openssl_lines}"
+    required = set(gen.CANARIES["tap-nginx"]["required"])
+    assert required == {"nginx-mainline"} | openssl_lines
+    assert required <= pinned
 
 
 @pytest.mark.spec("req-cicd-sbom-7-1")

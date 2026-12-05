@@ -1,11 +1,15 @@
 ---
 name: add-panel
 description: Add a new panel type (or panel instance) to a TAP plugin or app. Use for any new dashboard widget, profile page, table panel, KPI/Finding strip, info window, or graph panel mounted on a Page.
-allowed-tools: Read Write Edit Bash(scripts/dc *) Bash(scripts/uuid7 *) Bash(grep *) Bash(find *) Bash(ls *) Bash(mkdir *) Glob Grep
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/dc restart *) Bash(scripts/uuid7 *)
 argument-hint: <plugin_or_app_slug> <panel_slug>
+metadata:
+  tap-audience: development
 ---
 
 # Add a New Panel
+
+> **Skill source-of-truth.** Canonical location: `tap_web/skills/add-panel/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_web/specs/spec-web-panels-standard.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 You are adding a panel to a TAP page. There are two distinct artifacts and you need to know up-front which you're creating:
 
@@ -454,7 +458,7 @@ scripts/dc restart web
 Re-import GRIFT:
 
 ```bash
-scripts/dc exec web uv run python manage.py import_plugin_grift <consuming-plugin>
+scripts/dc exec -T web uv run --no-sync python manage.py import_plugin_grift <consuming-plugin>
 ```
 
 Visit the page in a browser and confirm:

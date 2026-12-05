@@ -8,7 +8,7 @@ from django.apps import AppConfig
 class TapAiConfig(AppConfig):
     """The core app that owns the agent tool registry, its tools and its adapters.
 
-    TAP-IMPLEMENTS: req-tap-ai-app@652d43836bfb/e3bbde33b4d1 (surface) —
+    TAP-IMPLEMENTS: req-tap-ai-app@652d43836bfb/8d63fd55ba9c (surface) —
         the installed core app; its ready() is where the registry and the phase 1 tools come up.
     """
 
@@ -17,11 +17,14 @@ class TapAiConfig(AppConfig):
     verbose_name = "TAP AI"
 
     def ready(self) -> None:
-        """Register the phase 1 tools.
+        """Mark the registry ready, applying what other apps queued, then register tap_ai's own tools.
 
         Registration validates every declaration (described schemas, a known capability, the
-        read class), so a malformed tool fails the process at start, not at its first call.
+        read class), so a malformed tool fails the process at start, not at its first call. An
+        app ordered before tap_ai registered into a queue; ``mark_ready`` applies it here
+        (req-tap-ai-plugin-tools, owner ruling 2026-12-04, Q44b).
         """
-        from tap_ai import tools
+        from tap_ai import registry, tools
 
-        tools.register_all()
+        registry.mark_ready()
+        tools.register_all(self)

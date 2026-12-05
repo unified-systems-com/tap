@@ -1,11 +1,15 @@
 ---
 name: bump-openssl-fips
 description: Check whether TAP's pinned OpenSSL FIPS provider is still current, and move it if it is not. Use for "is our OpenSSL still good", "check the OpenSSL pins", "OpenSSL CVE", "bump the FIPS provider", a drift-check failure, or any advisory naming the version in docker/build-openssl-fips.sh. Covers the decision gate (when a bump is warranted at all), the transcription, and every file that must move together.
-allowed-tools: Read Edit Bash(scripts/verify-openssl-release *) Bash(git status *) Bash(git diff *) Bash(git log *) Bash(git add *) Bash(git commit *) Bash(curl *) Bash(gpg *) Bash(scripts/dc *) Grep Glob
-argument-hint: [<target-version> | "check"]
+allowed-tools: Read Edit Grep Glob Bash(scripts/verify-openssl-release *) Bash(scripts/dc exec -T web uv run --no-sync *)
+argument-hint: '[<target-version> | "check"]'
+metadata:
+  tap-audience: development
 ---
 
 # Bump the OpenSSL FIPS provider
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/bump-openssl-fips/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-fips.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. `curl` and `gpg` are not pre-approved (owner ruling 2026-12-04, Q57b): every fetch and key import prompts, so a human sees each one.
 
 **Read this before editing any pin.** The provider is the single most compliance-significant binary
 in the image, and a half-applied bump is worse than no bump: it ships a *false* declaration, which
@@ -65,7 +69,7 @@ The triage is mechanical — ask the binary, not the description:
 
 ```bash
 # in a container carrying the provider
-strings /usr/lib/ossl-modules/fips.so > /tmp/s.txt
+strings /usr/lib/ossl-modules/fips.so > /tmp/s.txt     # prompts
 grep -ci "<symbol-or-subsystem-from-the-advisory>" /tmp/s.txt
 ```
 
@@ -134,18 +138,18 @@ A bump that lands in some files and not others is the failure this skill exists 
 | `docker/build-openssl-fips.sh` | `OSSL_VERSION`, `OSSL_SHA256`, `OSSL_SIGNING_PRIMARY` if the signer changed, and `OSSL_CMVP_VALIDATED` if the target is certified |
 | `docker/openssl-release-keys.asc` | replace **only if** the signer changed — and update its provenance header (retrieval command, date, keyserver) |
 | `docker/sbom-supplemental.json` | `version`, `source`, `purl` (twice — coordinate **and** the encoded `download_url`), `cpe` |
-| `docker/postgres/sbom-supplemental.json` | the same fields — **both images build the same provider** |
+| `docker/postgres/sbom-supplemental.json`, `docker/nginx/sbom-supplemental.json` | the same fields — **all three images build the same provider** |
 | `README.md` | the derived status clause (`tap.fips_pins.Pins.status_clause()`, verbatim — the guard checks it) |
-| `specs/spec-fips.md`, `specs/spec-cicd-hardening.md`, `Dockerfile`, `docker/postgres/Dockerfile` | any prose naming the version or a certificate (the guard covers the Dockerfiles, README and supplementals) |
+| `specs/spec-fips.md`, `specs/spec-cicd-hardening.md`, `Dockerfile`, `docker/postgres/Dockerfile`, `docker/nginx/Dockerfile` | any prose naming the version or a certificate (the guard covers the Dockerfiles, README and supplementals) |
 | `docs/misc/doc-fips-assessment-record.md` | the decision entry naming the CVE triage and the decider (D17 pattern) |
 
-`grep -rn "<old-version>" docker/ specs/ README.md` before committing, then `scripts/dc exec web uv run pytest tap/tests/test_fips_pins.py tap/tests/test_guards.py -k fips` — the guard is the list of what is still stale. Prose mentions are commentary; the pins and
+`grep -rn "<old-version>" docker/ specs/ README.md` before committing, then `scripts/dc exec -T web uv run --no-sync pytest tap/tests/test_fips_pins.py tap/tests/test_guards.py -k fips` — the guard is the list of what is still stale. Prose mentions are commentary; the pins and
 the SBOM fields are not.
 
 ## 6. Verify by building, and by watching it refuse
 
 ```bash
-docker build --progress=plain --no-cache --target ossl-builder -t ossl-check .
+docker build --progress=plain --no-cache --target ossl-builder -t ossl-check .     # prompts
 scripts/verify-openssl-release            # must now report 4 holds against the NEW pin
 ```
 

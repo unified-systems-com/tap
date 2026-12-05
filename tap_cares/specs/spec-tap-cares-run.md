@@ -29,11 +29,11 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-lifecycle | [Lifecycle And States](#lifecycle-and-states) | Proposed | Open (UUIDv7) → any number of GRIFT batches → close; `running`, `complete`, `failed`, `abandoned`; terminal is sticky |
 | req-tap-cares-run-id | [The `run_id` Stamp](#the-run_id-stamp) | Proposed | Nodes a run creates carry `run_id` in their `NATURAL_KEY`; plain indexed UUID, not a foreign key, dimension or edge; re-observed persistent nodes never carry it |
 | req-tap-cares-run-partial | [Partial Runs Are Visible](#partial-runs-are-visible) | Proposed | No write-ahead log, staging or core completeness gate; reader policy is the plugin's; `latest_complete_runs` offered, not mandated |
-| req-tap-cares-run-helper | [The `open_run` Helper](#the-open_run-helper) | Proposed | Context manager that mints, opens, stamps, counts, classifies and conditionally closes, and registers the type for mop-up |
+| req-tap-cares-run-helper | [The `open_run` Helper](#the-open_run-helper) | Implemented | The one opener of every run, owner jobs included; its handle mints, opens, stamps, counts, classifies and conditionally closes, and registers the type for mop-up |
 | req-tap-cares-run-graceful-close | [Close In `finally`, Best-Effort](#close-in-finally-best-effort) | Proposed | The run closes itself on the way out when it can; the steady_queue limitation is named; the reaper is the guarantee |
 | req-tap-cares-run-mopup | [Mop-Up By The Reaper](#mop-up-by-the-reaper) | Proposed | Extends `req-tap-cares-collector-job-reaper`: a `running` run whose owner job is terminal or dead is closed `abandoned`, at the scheduler tick and at the next open of its type; no new numbers |
 | req-tap-cares-run-abort-cleanup | [Abort Clean-Up Hook](#abort-clean-up-hook) | Proposed | Optional `on_abort(run)` on collectors, emitters and actions, only after a recorded effect and refused if the code changed; dispatched through a pending-row outbox at the tick and at open; a lost dispatch is recovered, a hook that ran is never retried |
-| req-tap-cares-run-overlap | [Overlap Per Run Type](#overlap-per-run-type) | Proposed | A run of a collector, emitter or action takes its overlap from the component's declaration; any other run type: allowed by default, may refuse with a transaction-scoped advisory lock at open |
+| req-tap-cares-run-overlap | [Overlap Per Run Type](#overlap-per-run-type) | Proposed | A run of a collector, emitter or action takes its overlap from the component's declaration; any other run type: allowed by default, may refuse under a transaction-scoped row lock at open |
 | req-tap-cares-run-collection-job | [`CollectionJob` Adopts The Convention](#collectionjob-adopts-the-convention) | In Development | `CollectionJob` carries `RunMixin` like `EmissionJob`; one run model for collectors and emitters; READY folds into `running`; a clean cutover, not a dual-read |
 | req-tap-cares-run-report | [The Run Report](#the-run-report) | In Development | One versioned JSON document on every run node, built by the component on a core-owned context and sealed and written by core at close; core reads nothing off the component instance |
 | req-tap-cares-run-conclusion | [Conclusion And Scopes](#conclusion-and-scopes) | In Development | Typed `conclusion` (`complete`, `partial`, `failed`) beside the lifecycle `status`, with a required reason code; every declared scope ends with its own terminal status, and an unreported scope is a failed scope |
@@ -56,7 +56,7 @@ A plugin declares each of its run node types as an ordinary `BaseModel` (via `ad
 | `status` | short text | `running`, `complete`, `failed` or `abandoned` (`req-tap-cares-run-lifecycle`) |
 | `started_at` | datetime | Written at open |
 | `finished_at` | datetime, nullable | Written by the close, whoever makes it |
-| `owner_job_id` | UUID, indexed | The entity id of the tap_cares job executing this run: a `CollectionJob`, an `EmissionJob` or an `ActionJob`. A plain id like core's batch pointers, not a foreign key and not an edge |
+| `owner_job_id` | UUID, indexed | The entity id of the tap_cares job executing this run: a `CollectionJob`, an `EmissionJob`, an `ActionJob` or a `ReceptionJob`. A plain id like core's batch pointers, not a foreign key and not an edge |
 | `closed_by` | short text, nullable | `run` when the run's own code closed it, `mop_up` when the reaper did; `cancel` and `terminate` are added by `spec-tap-cares-run-cancel.md` |
 | `failure_kind` | short text, nullable | An open list. Core uses `error`, `invalid_output`, `abandoned`, `cancelled` and `deadline_exceeded` (`cancelled` here means an interpreter interrupt and is renamed `interrupted` when `req-tap-cares-cancel-vocabulary-2` in `spec-tap-cares-run-cancel.md` is built); a plugin may add its own values and documents them in its spec |
 | `failure` | text, nullable | What went wrong, passed through the secrets redaction (`req-tap-cares-secrets-redaction`) before it is stored. No length cap |
@@ -74,18 +74,19 @@ A plugin declares further counts as its own integer fields and names them in the
 
 **What the run node does not copy.** Who or what started the run (the schedule fire, the manual operator, the actor) and which code ran (plugin slug, release, commit, source hash, the capability's authored version) are already on the owner job: a `CollectionJob` carries `req-tap-cares-collector-version`'s fields, and an `EmissionJob` carries the same set (`req-tap-cares-v0-emitter`). A run node reaches them through `owner_job_id` and never holds a second copy that could disagree.
 
-**Owner job.** Every run is executed by exactly one tap_cares job, and the open refuses an `owner_job_id` that does not resolve to an existing `CollectionJob`, `EmissionJob` or `ActionJob` that is not terminal. **The self-owning bootstrap.** An `EmissionJob` is itself a run under this convention as well as a job (`req-tap-cares-v0-emitter`); its `owner_job_id` is its own entity id. That is the one exception to the rule above, and it is atomic: the `EmissionJob` is created in one write together with its own owner identity, so the owner-must-exist check is satisfied by that same creation rather than by an earlier row. `ActionJob` is granted the same bootstrap (`req-tap-cares-action-job` in `spec-tap-cares-action.md`, `-node-6` below). No other run type may own itself.
+**Owner job.** Every run is executed by exactly one tap_cares job, and the open refuses an `owner_job_id` that does not resolve to an existing `CollectionJob`, `EmissionJob`, `ActionJob` or `ReceptionJob` that is not terminal. **The self-owning bootstrap.** An `EmissionJob` is itself a run under this convention as well as a job (`req-tap-cares-v0-emitter`); its `owner_job_id` is its own entity id. That is the one exception to the rule above, and it is atomic: the `EmissionJob` is created in one write together with its own owner identity, so the owner-must-exist check is satisfied by that same creation rather than by an earlier row. `ActionJob` is granted the same bootstrap (`req-tap-cares-action-job` in `spec-tap-cares-action.md`, `-node-6` below), and so is `ReceptionJob`, the run a receiver opens for a request that writes to the grid (`req-tap-cares-receiver-record` in `spec-tap-cares-receiver.md`, `-node-7` below). No other run type may own itself.
 
 ### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-run-node-1 | Plugin Types On One Mixin | In Development | A plugin run node type is a `BaseModel` that inherits `RunMixin`, is `KEYLESS` with a stated reason, and carries every field in the table; the mixin lives in `tap_cares`, not under `tap_plugin`. | No generic core run model exists. |
-| req-tap-cares-run-node-2 | Owner Job Required And Live | Proposed | Opening a run with an `owner_job_id` that resolves to no `CollectionJob`, `EmissionJob` or `ActionJob`, or to a terminal one, is refused before any write. | |
+| req-tap-cares-run-node-2 | Owner Job Required And Live | Proposed | Opening a run with an `owner_job_id` that resolves to no `CollectionJob`, `EmissionJob`, `ActionJob` or `ReceptionJob`, or to a terminal one, is refused before any write. | `ReceptionJob` added by `req-tap-cares-receiver-amendments` (owner ruling 2026-12-04, Q29a). |
 | req-tap-cares-run-node-3 | No Copied Provenance | In Development | The mixin declares no trigger, actor, plugin release, commit, source hash or capability version field; a test reaches each through `owner_job_id`. | One place for each fact. |
 | req-tap-cares-run-node-4 | Failure Text Redacted, Uncapped | In Development | `failure` and `cleanup_failure` pass through the secrets redaction before storage and are stored whole; a test stores a failure longer than any existing summary bound and reads it back unchanged. | |
-| req-tap-cares-run-node-5 | Self-Owning Bootstrap | In Development | An `EmissionJob` or a `CollectionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check; any other run type naming itself as owner is refused. | The one exception to `-node-2`; extended to `CollectionJob` by `-collection-job-1`. The refusal is a `pre_save` check (`tap_cares.runs.refuse_foreign_self_owner`). |
-| req-tap-cares-run-node-6 | ActionJob Owns Itself | Proposed | An `ActionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check, as `-node-5` and `req-tap-cares-run-collection-job-1` grant `EmissionJob` and `CollectionJob`; it is the third and last type excepted from their refusal. | `req-tap-cares-action-job-1` in `spec-tap-cares-action.md`. Stated as its own criterion so the built criteria above keep their text until the action build lands. |
+| req-tap-cares-run-node-5 | Self-Owning Bootstrap | In Development | An `EmissionJob` or a `CollectionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check; any run type that is not `SELF_OWNING` naming itself as owner is refused. | The one exception to `-node-2`; extended to `CollectionJob` by `-collection-job-1`. The boundary is the `RunMixin.SELF_OWNING` flag (reworded 2026-12-04, PR #1671 review). The refusal is a `pre_save` check (`tap_cares.runs.refuse_foreign_self_owner`). |
+| req-tap-cares-run-node-6 | ActionJob Owns Itself | Proposed | An `ActionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check, as `-node-5` and `req-tap-cares-run-collection-job-1` grant `EmissionJob` and `CollectionJob`; it is the third type excepted from their refusal. | `req-tap-cares-action-job-1` in `spec-tap-cares-action.md`. Stated as its own criterion so the built criteria above keep their text until the action build lands. Changed 2026-12-04: "third and last" became "third" when `-node-7` added receptions. |
+| req-tap-cares-run-node-7 | ReceptionJob Owns Itself | Proposed | A `ReceptionJob` is created in one write with `owner_job_id` equal to its own entity id, and that creation satisfies the owner check, as `-node-5`, `-node-6` and `req-tap-cares-run-collection-job-1` grant the other owner jobs; it is the fourth and last type excepted from their refusal, and it always records a `deadline_at`, so the mop-up sweeps it like an `ActionJob`. | `req-tap-cares-receiver-record` and `req-tap-cares-receiver-limits-3` in `spec-tap-cares-receiver.md` (owner ruling 2026-12-04, Q23d, Q29a). |
 
 ## Lifecycle And States
 ----
@@ -164,7 +165,7 @@ What a reader treats as "current" is each plugin's decision, stated in that plug
 ----
 RID: `req-tap-cares-run-helper`
 
-Status: `Proposed`
+Status: `Implemented`
 
 ```python
 with open_run(RunType, owner_job_id=job_id, **fields) as run:
@@ -173,7 +174,11 @@ with open_run(RunType, owner_job_id=job_id, **fields) as run:
     run.fail("invalid_output", "…") # optional explicit failure before leaving the block
 ```
 
-`open_run` is a context manager in `tap_cares.runs`. It:
+`open_run` is exported from `tap_cares.runs` and is the one opener of every run. Like `open()`, it opens when it is called and returns the run's handle, which is a context manager: the block closes the run on the way out. `**fields` are the run type's own fields; a field the helper writes itself (`status`, `started_at`, `owner_job_id`, the close's fields, `results_written`) is refused. The handle also carries the run's `report` (`req-tap-cares-run-report-8`), sealed at the close.
+
+**Owner jobs open through it too.** A `SELF_OWNING` type (`RunMixin.SELF_OWNING`: `CollectionJob`, `EmissionJob`, and the `ActionJob` and `ReceptionJob` to come) opens with `owner_job_id=SELF`, and the helper writes its own minted id as `owner_job_id` in the one write that creates it (`-node-5`); any other type naming `SELF` is refused, and a `SELF_OWNING` type naming another owner is refused. An owner job's open and its close are in different processes: `run_collection` and `run_emission` call `open_run` in the admission transaction, without `with`, and the task re-creates the handle with `attach_run(RunType, run_id)` (which writes nothing) and closes the run inside its block. A start refused at its concurrency limit never opens: it is one closed record written by the kickoff (`req-tap-cares-runconfig-concurrency-7`). The handle's `close(...)` and `close_sealed(sealed)` are the conditional close itself, for a body that seals its own report (a collector's or an emitter's); once one is called, the block's exit closes nothing further.
+
+It:
 
 1. registers `RunType` for mop-up (idempotent; the mop-up also enumerates every installed model carrying `RunMixin`, so a type is swept after a restart even before its next open);
 2. runs the mop-up for `RunType`'s own `running` rows (`req-tap-cares-run-mopup`) and, for a type that refuses overlap, takes its lock (`req-tap-cares-run-overlap`);
@@ -183,15 +188,17 @@ with open_run(RunType, owner_job_id=job_id, **fields) as run:
 
 The helper never swallows the run's exception and never retries. A run that should be retried is a new run.
 
-### Acceptance Criteria
+`run.add(name, n)` is a committed, checked write: in its own transaction it locks the run row, refuses (`RunNotRunning`, changing nothing) unless the run is still `running`, and persists the count at once, so a count announced before an operation survives a run killed mid-operation; the guarantee holds when `add` is called outside a caller's own transaction.
+
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-helper-1 | Open, Stamp, Count, Close | Proposed | A run that submits two batches through the handle ends `complete` with `results_written` equal to the nodes created, each carrying the run's id. | |
-| req-tap-cares-run-helper-2 | Exception Classified And Re-Raised | Proposed | An exception in the block closes the run `failed` with the exception's `failure_kind` (or `error`) and redacted text, and propagates unchanged. | |
-| req-tap-cares-run-helper-3 | Foreign run_id Refused | Proposed | A node of a run-minted type submitted with another run's `run_id` is refused and nothing in that batch is written. | |
-| req-tap-cares-run-helper-4 | Registered For Mop-Up | Proposed | After a process restart, a `running` row of a type with no new open since is still found by the tick's mop-up. | |
-| req-tap-cares-run-helper-5 | Abandon Races A Result Batch | Proposed | With a run's result batch and the mop-up's abandon started concurrently, exactly one order is observed: the batch commits with `results_written` raised and the abandon then sees that effect (and sets clean-up pending), or the abandon commits and the batch is refused with nothing written. A batch never commits onto a run already closed. | Codex review scenario: abandonment racing a GRIFT commit. |
+| req-tap-cares-run-helper-1 | Open, Stamp, Count, Close | Implemented | A run that submits two batches through the handle ends `complete` with `results_written` equal to the nodes created, each carrying the run's id. | |
+| req-tap-cares-run-helper-2 | Exception Classified And Re-Raised | Implemented | An exception in the block closes the run `failed` with the exception's `failure_kind` (or `error`) and redacted text, and propagates unchanged. | |
+| req-tap-cares-run-helper-3 | Foreign run_id Refused | Implemented | A node of a run-minted type submitted with another run's `run_id` is refused and nothing in that batch is written. | |
+| req-tap-cares-run-helper-4 | Registered For Mop-Up | Implemented | After a process restart, a `running` row of a type with no new open since is still found by the tick's mop-up. | |
+| req-tap-cares-run-helper-5 | Abandon Races A Result Batch | Implemented | With a run's result batch and the mop-up's abandon started concurrently, exactly one order is observed: the batch commits with `results_written` raised and the abandon then sees that effect (and sets clean-up pending), or the abandon commits and the batch is refused with nothing written. A batch never commits onto a run already closed. | Codex review scenario: abandonment racing a GRIFT commit. |
 
 ## Close In `finally`, Best-Effort
 ----
@@ -238,7 +245,7 @@ This requirement extends `req-tap-cares-collector-job-reaper` (in `spec-tap-care
 4. Its owner job does not resolve at all → the reaper's existing flat-age fallback, measured from the run's `started_at`; past it, `abandoned`.
 5. Otherwise the run is left alone.
 
-An `EmissionJob`, being its own owner, goes straight to the reaper's derive steps for its own task (step 3 applied to itself), and its deadline (step 2). An `ActionJob` is swept the same way, and always records a deadline (`req-tap-cares-action-deadline` in `spec-tap-cares-action.md`).
+An `EmissionJob`, being its own owner, goes straight to the reaper's derive steps for its own task (step 3 applied to itself), and its deadline (step 2). An `ActionJob` is swept the same way, and always records a deadline (`req-tap-cares-action-deadline` in `spec-tap-cares-action.md`). A `ReceptionJob` is swept the same way, by its `deadline_at`, which it always records (the request's deadline, `req-tap-cares-receiver-record` in `spec-tap-cares-receiver.md`); it has no task, so step 2 is what closes one a dead web process left `running`, and its abandon is written by the receiver's own actor on the bookkeeping path (`req-tap-cares-receiver-actor`).
 
 **The write.** The abandon is the conditional close of `req-tap-cares-run-lifecycle` with `closed_by = mop_up`, `finished_at = now`, and a `failure` beginning `Abandoned:` naming which step fired. It is written under the program actor of the capability that owns the job, on a batch of its own labelled `Run mop-up`.
 
@@ -257,6 +264,7 @@ An `EmissionJob`, being its own owner, goes straight to the reaper's derive step
 | req-tap-cares-run-mopup-5 | Existing Numbers Only | In Development | The mop-up reads the reaper's existing flat-age constant and steady_queue's `process_alive_threshold`; it declares no constant, setting or recurring task of its own. | `req-tap-cares-collector-job-reaper-1` still forbids a second recurring task. |
 | req-tap-cares-run-mopup-6 | Locked, Fail-Soft | In Development | Each abandon holds a row lock through re-check and write; an exception on one row is logged with its run id and the sweep continues. | Mirrors `req-tap-cares-collector-job-reaper-6` and `-7`. |
 | req-tap-cares-run-mopup-7 | No Resume | In Development | Nothing reopens an `abandoned` or `failed` run; a retry opens a new run with a new id. | |
+| req-tap-cares-run-mopup-8 | ReceptionJob Swept By Deadline | Proposed | A `ReceptionJob` left `running` past its `deadline_at` (its handler overran or its web process died mid-request) is closed `abandoned` / `deadline_exceeded` by the next tick, written by its receiver's own actor on the bookkeeping path; a `ReceptionJob` already closed because its handler returned is never abandoned while its response is still being delivered. | `spec-tap-cares-receiver.md`, added 2026-12-04 (PR #1619); delivery case round 7. |
 
 ## Abort Clean-Up Hook
 ----
@@ -312,13 +320,15 @@ Status: `Proposed`
 
 **Runs of a collector or emitter take their overlap from the component's declaration.** A run type whose owner job belongs to a collector, an emitter or an action does not default to overlap: its overlap is the component's `OVERLAP_WITHIN_CONFIGURATION` / `OVERLAP_ACROSS_CONFIGURATIONS` (and any `max_concurrent_runs` on the configuration), decided once when the owner job is admitted (`req-tap-cares-runconfig-concurrency`, owner ruling 2026-11-25), and `ALLOW_OVERLAP` does not apply to it. Under `req-tap-cares-run-node-2` every run's owner job is a `CollectionJob`, an `EmissionJob` or an `ActionJob`, so today that is every run type.
 
+**A declaration there is refused, never honoured or ignored** (owner ruling 2026-12-04, Q53a). A component's job is a `SELF_OWNING` owner job. An owner job type that declares `ALLOW_OVERLAP` in its own class body (or a class between it and `RunMixin`) fails the system check `tap_cares.E002` and is refused when `open_run` registers it; a run type that declares it is refused by `open_run` with `RunOpenRefused`, naming this rule, when its `owner_job_id` resolves to a component's job, before the mop-up or any other write. Inheriting `RunMixin`'s default is not a declaration. `ALLOW_OVERLAP` is never read as one running row per type for a run under a component's job.
+
 **Other run types are left as they were.** For a run type whose owner job belongs to neither, overlap is declared with `ALLOW_OVERLAP`, default `True`: two runs of the same type may execute at once. A type that sets it to `False` refuses overlap at open, as below.
 
 **What counts is what is still executing, not only what is `running`.** A run is executing while its status is `running`, and also while it was closed from outside (`closed_by = mop_up`) but its owner job's task has not finished: the reaper's derive steps still find that task claimed by a live process. A deadline-abandoned run whose thread is still working is the case this covers. This is the same rule the scheduler uses to hold a slot for a deadline-abandoned emission (`req-tap-cares-run-mopup-4`), so `ALLOW_OVERLAP = False` and the scheduler's overlap count agree.
 
-The open takes a transaction-scoped PostgreSQL advisory lock keyed on the run type, runs the mop-up for that type, and refuses the open (`RunOverlapRefused`) if an executing run of the type remains; otherwise it writes the open in the same transaction. The lock is released when that transaction ends and is never held for the run's duration.
+The open takes a transaction-scoped row lock keyed on the run type, runs the mop-up for that type, and refuses the open (`RunOverlapRefused`) if an executing run of the type remains; otherwise it writes the open in the same transaction. The lock is released when that transaction ends and is never held for the run's duration. The lock is a claim through the identity-lock helper (`claim_identity_keys`, `req-grid-entity-identity-lock`) on one namespaced key per run type: a row lock on `tap_identity_lock`, held to the end of the claiming transaction. (Changed 2026-12-04: this said a PostgreSQL advisory lock. Runtime code takes no transaction-scoped advisory lock; the identity lock's row claim replaced them, Issue# 1348 - tap, and `req-grid-entity-identity-lock-1`'s test refuses one.)
 
-The advisory lock is PostgreSQL-specific. A future SQLite shape needs its own serialization here (`tap_grid/specs/spec-grid-sqlite-portability-BACKLOG.md`).
+The row claim is PostgreSQL-specific (its function and `FOR UPDATE` semantics). A future SQLite shape needs its own serialization here (`tap_grid/specs/spec-grid-sqlite-portability-BACKLOG.md`).
 
 ### Acceptance Criteria
 
@@ -326,6 +336,7 @@ The advisory lock is PostgreSQL-specific. A future SQLite shape needs its own se
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-run-overlap-1 | Allowed By Default | Proposed | Two concurrent opens of a type that does not set `ALLOW_OVERLAP = False` both succeed. | Applies only to a run type whose owner job is not a collector's, an emitter's or an action's; those follow `req-tap-cares-runconfig-concurrency`. |
 | req-tap-cares-run-overlap-2 | Refused Under The Lock | Proposed | For a type with `ALLOW_OVERLAP = False`, of two concurrent opens exactly one succeeds and the other raises `RunOverlapRefused`; a stale `running` row of a dead job is mopped up first and does not block the open; a deadline-abandoned run whose owner task is still claimed by a live process does block it. | Matches the scheduler's slot hold. |
+| req-tap-cares-run-overlap-3 | Declaration Refused Under A Component | Implemented | An owner job type (`SELF_OWNING`) that declares `ALLOW_OVERLAP` fails system check `tap_cares.E002` and its `open_run` is refused; a run type that declares `ALLOW_OVERLAP` and is opened with an `owner_job_id` of a component's job is refused with `RunOpenRefused` naming the rule, and nothing is written; a type that only inherits the default opens. | Owner ruling 2026-12-04, Q53a. |
 
 ## `CollectionJob` Adopts The Convention
 ----
@@ -349,7 +360,7 @@ Status: `In Development`
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-collection-job-1 | One Mixin For Both Jobs | Implemented | `CollectionJob` inherits `RunMixin`, carries every field in the run node table, and is created in one write with `owner_job_id` equal to its own entity id; a run type other than `CollectionJob` or `EmissionJob` naming itself as owner is refused. | Extends `req-tap-cares-run-node-5`. |
+| req-tap-cares-run-collection-job-1 | One Mixin For Both Jobs | Implemented | `CollectionJob` inherits `RunMixin`, carries every field in the run node table, and is created in one write with `owner_job_id` equal to its own entity id; a run type that is not `SELF_OWNING` naming itself as owner is refused. | Extends `req-tap-cares-run-node-5`. The boundary is the `RunMixin.SELF_OWNING` flag, not a list of class names: `ActionJob` and `ReceptionJob` set it too (`-node-6`, `-node-7`); reworded 2026-12-04 (PR #1671 review). |
 | req-tap-cares-run-collection-job-2 | Old States Gone | Implemented | `CollectionJob.status` accepts exactly `running`, `complete`, `failed`, `abandoned`; a write of `READY`, `RUNNING`, `SUCCESSFUL` or `FAILED` is refused, and no code path or template compares against the old values. | Clean cutover. |
 | req-tap-cares-run-collection-job-3 | One Sweep | Implemented | A `CollectionJob` whose task died is closed `abandoned` by the run mop-up with `closed_by = mop_up`, through the same derive steps the reaper uses today, and the reaper keeps no separate job-status write. | |
 | req-tap-cares-run-collection-job-4 | Readers Moved Together | Implemented | The build change that lands `-2` amends every spec named above and passes their tests against the new states in the same pull request. | |

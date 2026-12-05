@@ -144,13 +144,14 @@ class TestFailurePath:
         scope, key = col.collector_registry.split(":", 1)
         import tap_cares.tasks as tasks
 
-        body = tasks._run_collection_job
+        # The class is resolved at the task's start, which `_start_collection_job` does.
+        start = tasks._start_collection_job
 
-        def stale_worker(*args: Any, **kwargs: Any) -> None:
+        def stale_worker(*args: Any, **kwargs: Any) -> Any:
             del collector_registry._data[scope][key]  # the worker never loaded this plugin
-            return body(*args, **kwargs)
+            return start(*args, **kwargs)
 
-        monkeypatch.setattr(tasks, "_run_collection_job", stale_worker)
+        monkeypatch.setattr(tasks, "_start_collection_job", stale_worker)
         job = run_collection(col)
         job.refresh_from_db()
         assert job.status == RunStatus.FAILED

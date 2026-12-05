@@ -40,6 +40,7 @@ from tap_auth.enforcement import (
     gates_per_operation,
     requires_capability,
 )
+from tap_grid import write_buffer
 from tap_grid.batch import batch_row_held
 from tap_grid.batch_consistency import batch_operations_scope
 from tap_grid.caller_context import (
@@ -77,6 +78,7 @@ from tap_grid.service_types import (
     WriteOperation,
     WriteResult,
 )
+from tap_grid.services import _impl
 from tap_grid.services._impl import (
     _assert_debug_for_purge,
     _assert_test_or_debug,
@@ -337,6 +339,35 @@ def write_batch(
         effective_batch_id = str(uuid.uuid7())
 
     # Thread CallerContext so BaseModel.save() stamps batch_id on all writes.
+    # The engine, chosen once per batch before any write (req-grid-service-batch-setbased rules 3,
+    # 4 and 16). `per_row` writes everything at its own operation. Otherwise the batchable writes
+    # are buffered, unless a receiver is connected that a bulk insert would not reach.
+    configured_engine = write_buffer.write_engine()
+    if configured_engine == write_buffer.ENGINE_SET:
+        # The set engine takes no batch yet: steps 2 to 4 are not built. Forced, it declines.
+        return BatchWriteResult(
+            success=False,
+            batch_id=effective_batch_id,
+            dry_run=dry_run,
+            results=[],
+            errors=[
+                ServiceError(
+                    code="set_engine_declined",
+                    message=f"{write_buffer.ENGINE_SETTING}=set, and the set engine is not built; nothing written",
+                )
+            ],
+            engine="set",
+            engine_reason="unbuilt",
+        )
+    engine_reason = "" if configured_engine == write_buffer.ENGINE_AUTO else "forced"
+    buffer: write_buffer.WriteBuffer | None = None
+    if configured_engine != write_buffer.ENGINE_PER_ROW:
+        missed = write_buffer.event_receiver()
+        if missed is None:
+            buffer = write_buffer.WriteBuffer(stamp_writer=_stamp_writer)
+        else:
+            engine_reason = f"receiver:{missed}"
+
     prior_ctx = get_caller_context()
     set_caller_context(CallerContext(user=user, batch_id=effective_batch_id))
 
@@ -392,18 +423,41 @@ def write_batch(
             if batch_name is not None or batch_description is not None:
                 _refuse_renaming_an_existing_batch(effective_batch_id, batch_name, batch_description)
 
-            with batch_operations_scope(operations), batch_row_held(effective_batch_id):
-                for op in operations:
-                    result = _execute_write_pipeline(
-                        op,
-                        batch_id=effective_batch_id,
-                        user=user,
-                        result_mode=result_mode,
-                        internal_only_bypass=_internal_only_bypass,
-                    )
+            with (
+                batch_operations_scope(operations),
+                batch_row_held(effective_batch_id),
+                write_buffer.buffering(buffer),
+            ):
+                for index, op in enumerate(operations):
+                    if buffer is not None:
+                        buffer.start_operation(index)
+                    try:
+                        result = _execute_write_pipeline(
+                            op,
+                            batch_id=effective_batch_id,
+                            user=user,
+                            result_mode=result_mode,
+                            internal_only_bypass=_internal_only_bypass,
+                        )
+                    except write_buffer.FlushFailed as failed:
+                        # This operation made the buffer flush (a delete, a repeated target, a
+                        # type with behaviour of its own) and an earlier operation's write failed
+                        # there. The failure is that operation's, as it is without a buffer.
+                        _report_flush_failure(failed, operations, results, effective_batch_id)
+                        raise _BailOut() from None
                     results.append(result)
                     if not result.success:
+                        # A write still in the buffer could be the one the unbuffered pipeline
+                        # would have failed on first, at an earlier operation: flush before this
+                        # failure is reported, so the earlier one is (rule 16).
+                        _flush_into_results(buffer, operations, results, effective_batch_id)
                         raise _BailOut()
+                # Before the consistency phase, and before a dry run rolls back, so both meet
+                # every row the unbuffered pipeline would have written (rule 16).
+                if _flush_into_results(buffer, operations, results, effective_batch_id):
+                    raise _BailOut()
+                if engine_reason:
+                    _impl._record_write_engine(effective_batch_id, "per_operation", engine_reason)
 
             # Pre-commit consistency phase (req-grid-service-batch-precommit-
             # consistency). Drain the deferred hotlink queue; any failure flips
@@ -459,6 +513,58 @@ def write_batch(
         dry_run=dry_run,
         results=results,
         errors=batch_errors,
+        engine="per_operation",
+        engine_reason=engine_reason,
+    )
+
+
+def _stamp_writer(entity_ids: list[Any], observed_by: Any, when: Any, start: Any, end: Any) -> None:
+    """The pipeline's stamp UPDATE, looked up at each call so the buffer and the pipeline share one."""
+    _impl._write_observe_stamp(entity_ids, observed_by, when, start, end)
+
+
+def _flush_into_results(
+    buffer: write_buffer.WriteBuffer | None,
+    operations: list[WriteOperation],
+    results: list[WriteResult],
+    batch_id: str,
+) -> bool:
+    """Write the buffer; True when a pending write failed and `results` now ends at its operation.
+
+    The operation whose buffered write fails carries the error, with the code the unbuffered
+    pipeline gives a record that could not be written, and the results end there: the operations
+    after it are not reported, as they would never have run (req-grid-service-batch-setbased
+    rule 16).
+    """
+    if buffer is None:
+        return False
+    try:
+        buffer.flush()
+    except write_buffer.FlushFailed as failed:
+        _report_flush_failure(failed, operations, results, batch_id)
+        return True
+    return False
+
+
+def _report_flush_failure(
+    failed: write_buffer.FlushFailed,
+    operations: list[WriteOperation],
+    results: list[WriteResult],
+    batch_id: str,
+) -> None:
+    """End `results` at the operation whose buffered write failed, carrying that failure.
+
+    With the code the unbuffered pipeline gives the same failure at that operation: a batch event
+    that cannot be recorded is `evidence_not_recorded`; a stamp or a history row that cannot be
+    written is the pipeline's general `internal_error`, with the cause's own message.
+    """
+    if failed.kind == "event":
+        error = ServiceError(code="evidence_not_recorded", message=str(failed))
+    else:
+        error = ServiceError(code="internal_error", message=str(failed.cause))
+    del results[failed.index :]
+    results.append(
+        WriteResult(success=False, batch_id=batch_id, operation=operations[failed.index].verb, errors=[error])
     )
 
 

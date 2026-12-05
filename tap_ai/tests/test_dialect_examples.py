@@ -21,6 +21,7 @@ database tests are transactional, like the Gryphon executor tests.
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -209,4 +210,7 @@ def test_the_tool_is_a_discover_read_tool() -> None:
 
     assert HELP.capability == DISCOVER_CAPABILITY
     assert HELP.tool_class is registry.ToolClass.READ
-    assert registry.get_tool("grid.query.help") is HELP
+    # The registry holds the declaration stamped with the app that registered it (req-tap-ai-plugin-tools-6).
+    registered = registry.get_tool("grid.query.help")
+    assert registered.fn is HELP.fn and registered.app == "tap_ai"
+    assert dataclasses.replace(registered, app=None) == HELP

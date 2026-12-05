@@ -1,11 +1,15 @@
 ---
 name: add-page
 description: Add a new TAP web page (or update the layout of an existing one). Use when creating a routable page that hosts panels — landing pages, profile pages, dashboards — or when changing the panel-slot layout of an existing page.
-allowed-tools: Read Write Edit Bash(scripts/dc *) Bash(scripts/uuid7 *) Bash(grep *) Bash(find *) Bash(ls *) Bash(mkdir *) Glob Grep
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/uuid7 *)
 argument-hint: <plugin_slug> <page_slug>
+metadata:
+  tap-audience: development
 ---
 
 # Add a New Page
+
+> **Skill source-of-truth.** Canonical location: `tap_web/skills/add-page/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_web/specs/spec-web-page.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 You are adding a TAP web page. A page is a routable URL that hosts one or more panels in a grid layout. Pages own URL slugs, layout JSON (which slots exist and how they're sized), and the `USES_PANEL` edges that wire panel instances into those slots.
 
@@ -107,7 +111,7 @@ Get user agreement on the spec before writing GRIFT. Update statuses to `Impleme
 A page is a hollow shell without panel instances. Before authoring the page GRIFT, confirm every slot has a panel instance to mount:
 
 ```bash
-scripts/dc exec web uv run python manage.py shell -c "
+scripts/dc exec -T web uv run --no-sync python manage.py shell -c "
 from tap_web.models import Panel
 for slot, instance_id in [('kpi', '<uuid>'), ('main', '<uuid>'), ('alerts', '<uuid>')]:
     p = Panel.objects.filter(entity_id=instance_id).first()
@@ -330,7 +334,7 @@ If the skill itself fails, recovery procedure is in [`docs/misc/doc-dev-tailwind
 Re-import GRIFT:
 
 ```bash
-scripts/dc exec web uv run python manage.py import_plugin_grift <plugin>
+scripts/dc exec -T web uv run --no-sync python manage.py import_plugin_grift <plugin>
 ```
 
 Common failure modes and what they mean:
@@ -347,7 +351,7 @@ Visit the page in a browser:
 
 ```bash
 # WEB_PORT comes from .env.local
-open http://localhost:$WEB_PORT/<page-slug>
+open http://localhost:$WEB_PORT/<page-slug>     # prompts; /launch-ui resolves the port for you
 ```
 
 Confirm:

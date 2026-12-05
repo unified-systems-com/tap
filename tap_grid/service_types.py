@@ -157,6 +157,9 @@ class ServiceError:
         "absent_not_allowed",
         # The batch's record of the operation could not be written (req-grid-service-batch-evidence).
         "evidence_not_recorded",
+        # TAP_GRID_WRITE_ENGINE=set and the set engine cannot take the batch
+        # (req-grid-service-batch-setbased rule 4).
+        "set_engine_declined",
         # The type's rows are behind its code; migrations are not applied yet
         # (req-grid-entity-model-version rule 4).
         "model_version_pending",
@@ -360,3 +363,8 @@ class BatchWriteResult:
     dry_run: bool
     results: list[WriteResult] = field(default_factory=list)
     errors: list[ServiceError] = field(default_factory=list)
+    # The engine that ran the batch and, when its batchable writes were not buffered, why
+    # (req-grid-service-batch-setbased rules 3 and 16): "forced" for a configured engine,
+    # "receiver:<name>" for a receiver a bulk insert would have missed, "" when buffered.
+    engine: str = "per_operation"
+    engine_reason: str = ""

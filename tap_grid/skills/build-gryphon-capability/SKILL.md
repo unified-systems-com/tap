@@ -1,11 +1,15 @@
 ---
 name: build-gryphon-capability
 description: Add a new capability (clause, predicate, operator) to the Gryphon graph query language. Use when extending Gryphon's grammar/AST/executor — e.g. a new WHERE operator, a new clause like SKIP, a new aggregate.
-allowed-tools: Read Write Edit Bash(scripts/dc *) Bash(grep *) Bash(find *) Bash(ls *) Bash(git *) Glob Grep
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/gryphon-coverage-ratchet *) Bash(scripts/gryphon-findings *) Bash(scripts/gryphon-fuzz-campaign *)
 argument-hint: <feature-name>
+metadata:
+  tap-audience: development
 ---
 
 # Build a New Gryphon Capability
+
+> **Skill source-of-truth.** Canonical location: `tap_grid/skills/build-gryphon-capability/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_grid/specs/spec-grid-traversal-language.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 > **Consult the commandments first.** [`docs/doc-gryphon-commandments.md`](../../../docs/doc-gryphon-commandments.md) is the standing doctrine for Gryphon work — read the relevant MUST/SHOULD commandments (esp. §I Execution, §II Semantics, §IV Testing) before you extend the grammar/executor, and check the Forthcoming section in case your feature is a trigger that promotes a forthcoming commandment. GRY-PROC-6 ("a capability ships as one full cycle") *is* this skill. This skill cites commandment IDs at the steps they govern; it does not restate them — the commandments are the law, this is the procedure.
 >
@@ -434,7 +438,7 @@ The **oracle discipline** is the point of Gridkin — do it exactly:
    oracle, not a capture.
 2. Run the runner in **assert mode** and read *every* failure:
    ```bash
-   scripts/dc exec web uv run pytest --pyargs tap_plugin.gryphon_playground.tests.test_gridkin -k <feature>
+   scripts/dc exec -T web uv run --no-sync pytest --pyargs tap_plugin.gryphon_playground.tests.test_gridkin -k <feature>
    ```
    (`--pyargs` collects the corpus through the INSTALLED package — the editable checkout
    when you spawned with `--dev-plugins`, otherwise the pinned wheel, where your new
@@ -445,7 +449,7 @@ The **oracle discipline** is the point of Gridkin — do it exactly:
    until every failure is missing-SQL only.
 3. Only then regenerate the SQL snapshots:
    ```bash
-   scripts/dc exec -e GRIDKIN_UPDATE_SNAPSHOTS=1 web uv run pytest \
+   scripts/dc exec -T web uv run --no-sync env GRIDKIN_UPDATE_SNAPSHOTS=1 pytest \
      --pyargs tap_plugin.gryphon_playground.tests.test_gridkin -k <feature>
    ```
    Update mode rewrites the envelope files into canonical (indent-2) form and
@@ -510,16 +514,16 @@ a type scan queries the typed model.
 ## Step 10: Lint, Test, Commit
 
 ```bash
-scripts/dc exec web uv run black tap_grid/gryphon/ tap_grid/tests/test_gryphon.py
-scripts/dc exec web uv run ruff check --fix tap_grid/gryphon/ tap_grid/tests/test_gryphon.py
+scripts/dc exec -T web uv run --no-sync black tap_grid/gryphon/ tap_grid/tests/test_gryphon.py
+scripts/dc exec -T web uv run --no-sync ruff check --fix tap_grid/gryphon/ tap_grid/tests/test_gryphon.py
 ```
 
 Run the two suites **separately** — running them together hits a pre-existing
 test-isolation quirk (transaction-mode DB reuse) that errors out unrelated tests:
 
 ```bash
-scripts/dc exec web uv run pytest tap_grid/tests/test_gryphon.py -q
-scripts/dc exec web uv run pytest --pyargs tap_plugin.gryphon_playground -q
+scripts/dc exec -T web uv run --no-sync pytest tap_grid/tests/test_gryphon.py -q
+scripts/dc exec -T web uv run --no-sync pytest --pyargs tap_plugin.gryphon_playground -q
 ```
 
 **Hardening tools — run when the feature warrants (merge-gate rows 7 & 10):**

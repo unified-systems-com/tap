@@ -63,6 +63,22 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         ),
     ),
     DeclaredSurface(
+        surface="Write-path scenario matrix (the write matrix)",
+        rid="req-grid-service-batch-matrix",
+        cadence="Per-commit (`pytest`; in the fast lane)",
+        status="CI-guarded",
+        enforced_by=(
+            "`tap_grid/write_matrix/` scenarios run by `tap_grid/tests/test_write_matrix.py` through the public "
+            "`write_batch` and `grift_import` surfaces, each once under `TAP_GRID_WRITE_ENGINE=per_row` and once "
+            "under `auto` from the same starting grid — three things compared: what every call reported, what every "
+            "hook and receiver could read, and the rows left in every table, generated ids and write-time timestamps "
+            "excepted; the reference run held to a hand-authored expectation and to a reference model that must agree "
+            "with it at load; two-writer schedules ordered by a row lock (`test_write_matrix_concurrency.py`); the "
+            "parallel-import and cancel scenarios held as data, each an expected failure until its requirement's "
+            "surface exists (`tap_cares/tests/test_write_matrix_pending.py`)"
+        ),
+    ),
+    DeclaredSurface(
         surface="Spawn-env health",
         rid="req-dev-multisession-smoketest-runtime",
         cadence="Per-spawn",

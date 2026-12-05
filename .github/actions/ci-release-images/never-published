@@ -1,0 +1,8 @@
+# Releases that were tagged but whose images were never published, and never can be.
+# One per line: the vX.Y.Z tag, then the issue that records why. The latest-release and
+# previous-release lookups step over a listed tag to the newest release before it; nothing else
+# is ever skipped, so an unlisted release with missing images still fails the pull, by name
+# (req-boot-upgrade-parity-10). Add a line only for a release that cannot be published: a rebuild
+# at its tagged commit fails the release gate, so the images will not appear later.
+v0.6.5 unified-systems-com/tap#1636
+v0.6.6 unified-systems-com/tap#1636

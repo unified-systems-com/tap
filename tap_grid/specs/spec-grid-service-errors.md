@@ -44,6 +44,7 @@ The taxonomy distinguishes:
 - `unsupported_operation` — `ServiceUnsupportedOperationError`: requested operation not supported
 - `internal_error` — unhandled exception (outer try/except in pipeline)
 - `hotlink_validation_failed` — pre-commit consistency phase detected a hotlink mismatch (`req-grid-hotlink-deferred`)
+- `set_engine_declined` — batch-level: `TAP_GRID_WRITE_ENGINE=set` and the set engine cannot take the batch; nothing is written (`req-grid-service-batch-setbased` rule 4)
 - `entity_version_conflict` — `ServiceVersionConflictError`: a write operation declared `entity_expected_version` but the local `Entity.version` did not match (`req-grid-service-batch-occ`)
 - `entity_expected_version_not_allowed_on_create` — `ServiceValidationError` subtype: caller passed `entity_expected_version` to a create verb, where no prior version exists (`req-grid-service-write-occ`)
 

@@ -73,6 +73,11 @@
       "risk": "low"
     },
     {
+      "name": "health.read",
+      "description": "Run the instance's health probes and read the full report: per-probe status, criticality, owning group, stable code, detail, reasoning and context, with secret values withheld (secret names, file-system paths and free space are shown). Reads no graph data. A run is not side-effect free: it writes and deletes a cache key, writes and removes a probe file in each plugin data directory, and makes loopback HTTP GETs to this instance's web tier. Held by tap_admin only (via '*'): the report is operator detail. Required by the health.report agent tool (spec-tap-health-v0 req-tap-health-agent-tool; owner ruling 2026-12-04, Q42b/Q46).",
+      "risk": "medium"
+    },
+    {
       "name": "plugins.manage",
       "description": "Install, enable, disable, or configure plugins.",
       "risk": "high"

@@ -26,6 +26,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from tap.jsonfiles import jsonschema_validate
+from tap_grid import write_buffer
 from tap_grid.caller_context import (
     drain_deferred_hotlink_checks,
 )
@@ -630,10 +631,10 @@ def _record_provenance(
     (req-grid-history-reobservation). The record is evidence reconciliation reads, so a batch
     that cannot be found is a failure, never a skipped record (req-grid-service-batch-evidence).
 
-    TAP-IMPLEMENTS: req-grid-service-batch-evidence@02ccdac55a7a/318a9e86fed5 (enforcement) — the one
+    TAP-IMPLEMENTS: req-grid-service-batch-evidence@02ccdac55a7a/c5c04d7b36ab (enforcement) — the one
         recorder the write pipeline calls: a missing batch or a failed insert fails the operation.
     """
-    from tap_grid.batch import record_batch_event
+    from tap_grid.batch import build_batch_event, record_batch_event
 
     event_map = {
         "create_node": "create",
@@ -646,8 +647,13 @@ def _record_provenance(
         "delete_edge": "unlink",
     }
     event_type = "observe" if observed_unchanged else event_map.get(verb, "update")
+    # With a buffer accepting this operation, the event is built now and inserted at the next
+    # flush with the others (req-grid-service-batch-setbased rule 15). A missing batch is still
+    # refused here, at the operation; a failed insert is reported on this operation by the flush.
+    buffer = write_buffer.active()
+    record = build_batch_event if buffer is not None and buffer.accepting else record_batch_event
     try:
-        recorded = record_batch_event(
+        recorded = record(
             entity=entity,
             event_type=event_type,
             model_name=type(entity).__name__ if verb not in ("delete_node", "delete_edge") else "",
@@ -663,6 +669,8 @@ def _record_provenance(
         ) from exc
     if recorded is None:
         raise ServiceEvidenceError(f"no batch {batch_id} to record {verb} on {entity.pk} in; nothing applied")
+    if record is build_batch_event and buffer is not None:
+        buffer.add_event(verb, recorded)
 
 
 def _pointer_uuid(batch_id: str | uuid.UUID) -> uuid.UUID:
@@ -674,6 +682,20 @@ def _pointer_uuid(batch_id: str | uuid.UUID) -> uuid.UUID:
     if not batch_id:
         raise ServiceEvidenceError("the operation has no batch in context; a change names the batch that made it")
     return batch_id if isinstance(batch_id, uuid.UUID) else uuid.UUID(str(batch_id))
+
+
+def _write_observe_stamp(entity_ids: list[Any], observed_by: uuid.UUID, when: Any, start: Any, end: Any) -> None:
+    """The observe stamp, for one spine row or for many that share a batch and a collection window.
+
+    One definition for both ways it is issued: at its own operation, and by the write buffer's
+    flush for every buffered stamp of the same window at once.
+    """
+    Entity.objects.filter(pk__in=entity_ids).update(
+        last_observed_batch_id=observed_by,
+        last_observed_at=when,
+        collected_start=start,
+        collected_end=end,
+    )
 
 
 def _stamp_observed(entity: Entity, batch_id: str, collected: Settled) -> None:
@@ -691,17 +713,41 @@ def _stamp_observed(entity: Entity, batch_id: str, collected: Settled) -> None:
     is always the one of the batch ``last_observed_batch_id`` names (rule 5).
     """
     observed_by = _pointer_uuid(batch_id)
-    now = timezone.now()
-    Entity.objects.filter(pk=entity.pk).update(
-        last_observed_batch_id=observed_by,
-        last_observed_at=now,
-        collected_start=collected.start,
-        collected_end=collected.end,
-    )
+    buffer = write_buffer.active()
+    if buffer is not None and buffer.accepting:
+        # Held and written with the batch's other stamps of the same collection window, by one
+        # UPDATE at the next flush (req-grid-service-batch-setbased rule 15).
+        now = buffer.add_stamp(entity.pk, observed_by, collected.start, collected.end)
+    else:
+        now = timezone.now()
+        _write_observe_stamp([entity.pk], observed_by, now, collected.start, collected.end)
     entity.last_observed_batch_id = observed_by
     entity.last_observed_at = now
     entity.collected_start = collected.start
     entity.collected_end = collected.end
+
+
+def _record_write_engine(batch_id: str, engine: str, reason: str) -> None:
+    """Record on the batch's own row which engine wrote it and why (rules 3 and 16; ruling Q164).
+
+    Under `write_engine` in the batch's `metadata`, merged into what is there, in one UPDATE.
+    Called only when there is a reason to give (a forced engine, a receiver a bulk insert would
+    have missed), so a batch that ran buffered costs nothing here. A marking the house keeps about
+    its own work, like the observe stamp: no version, no history row.
+    """
+    from django.db.models import Func, JSONField, Value
+    from django.db.models.functions import Coalesce, JSONObject
+
+    from tap_grid.models import Batch
+
+    merged = Func(
+        Coalesce(F("metadata"), Value({}, output_field=JSONField())),
+        JSONObject(write_engine=JSONObject(engine=Value(engine), reason=Value(reason))),
+        template="(%(expressions)s)",
+        arg_joiner=" || ",
+        output_field=JSONField(),
+    )
+    Batch.all_objects.filter(entity_id=batch_id).update(metadata=merged)  # type: ignore[misc]  # the BaseModel manager's stub
 
 
 def _ensure_batch(batch_id: str, user: Any, *, name: str, description: str) -> None:
@@ -753,7 +799,9 @@ def _execute_write_pipeline(
     `_cascade` is threaded by a contained cascade recursing into its children; it is
     never set by a public caller.
 
-    Returns a WriteResult. Never raises — errors are captured inside the result.
+    Returns a WriteResult. Errors are captured inside the result. The one exception that leaves
+    it is `write_buffer.FlushFailed`: a buffered write of an earlier operation failed when this
+    operation made the buffer flush, and `write_batch` reports that on the earlier operation.
 
     When `internal_only_bypass=True`, the pipeline does not reject INTERNAL_ONLY
     model types. This flag is for trusted-internal callers (registration
@@ -821,6 +869,12 @@ def _execute_write_pipeline(
         from_entity: Entity | None = None
         to_entity: Entity | None = None
         target_uuid = _coerce_uuid(op.target)
+        # An operation on an object that already has a write waiting in the buffer must load what
+        # the unbuffered pipeline would have stored by now (the collection window an earlier
+        # observation stamped, for one), so the buffer is written before the load (rule 16).
+        pending = write_buffer.active()
+        if pending is not None:
+            pending.before_load(target_uuid)
 
         if op.verb == "create_node":
             if not op.type_slug:
@@ -848,6 +902,8 @@ def _execute_write_pipeline(
             # incident-edge pass) or has already committed and is seen here as a tombstone.
             # Locked and loaded in one statement: the locked rows are the endpoints, so they are
             # not read again here or by `Edge.save` (Issue# 1590 - tap).
+            if pending is not None:
+                pending.before_endpoints(Edge)
             from_entity, to_entity = _lock_and_load_endpoints(from_uuid, to_uuid)
             for role, endpoint in (("from_entity", from_entity), ("to_entity", to_entity)):
                 if endpoint.deleted_at is not None:
@@ -1044,6 +1100,11 @@ def _execute_write_pipeline(
                 _apply_replace_keep(instance, payload, reset_to_default)
             else:
                 _apply_replace(instance, payload, model_cls)
+
+        # The type and the target are known and no hook has run yet: the write buffer flushes here
+        # if this operation must see, or land after, what is pending (rule 16).
+        if pending is not None:
+            pending.before_write(op.verb, model_cls)
 
         # Step 6: Model validation (full_validate + Django full_clean), on the values in the form
         # they are stored in. The model's write hook and every check a save would run happen here,
@@ -1388,7 +1449,9 @@ def _execute_write_pipeline(
         else:
             unchanged = classification is not None and not classification.changed
             # The write and the batch's record of it commit together or not at all
-            # (req-grid-service-batch-evidence): one savepoint holds both.
+            # (req-grid-service-batch-evidence): one savepoint holds both. When the record waits
+            # in the write buffer, the batch's own transaction holds both instead: the record is
+            # inserted at the next flush, and one that cannot be inserted fails the whole batch.
             with transaction.atomic():
                 if not unchanged:
                     instance.save(
@@ -1444,6 +1507,10 @@ def _execute_write_pipeline(
             ],
         )
 
+    except write_buffer.FlushFailed:
+        # A write of an earlier operation, flushed before this one could go on, failed. It is not
+        # this operation's failure: `write_batch` reports it on the operation it belongs to.
+        raise
     except ServiceVersionConflictError as exc:
         # OCC conflict — surfaces with the structured detail payload so
         # callers can implement retry-or-surface logic without parsing the

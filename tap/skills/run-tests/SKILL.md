@@ -1,11 +1,15 @@
 ---
 name: run-tests
 description: Decide which tests to run locally, how, and when to leave the rest to CI — a decision table by what changed, the CPU rules for a machine that several sessions share, and the known flakes that mimic code reds. Use before running any pytest, scripts/test, guard suite or coverage ratchet in tap or a plugin repo, and before opening a PR.
-allowed-tools: Read Grep Glob
+allowed-tools: Read Grep Glob Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/test *) Bash(scripts/pytest-serial *)
 argument-hint: <what-you-changed>
+metadata:
+  tap-audience: development
 ---
 
 # Run tests
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/run-tests/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-tap-testing.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 Local tests are **fast feedback on what you touched**. The server's required `gate` check
 (`core_ci` lane + cold-boot + lean-boot + api-fuzz) is the **authority** on whether a PR lands
@@ -24,10 +28,18 @@ rules were in memory notes and nowhere a session reads before running a suite (t
 - **`TAP_TEST_JOBS`**: caps the workers of `scripts/test` only; `TAP_TEST_JOBS=0` means no workers at all (`-n 0`, serial in one process), the right setting for a small plugin lane because each worker builds its own test DB. It is read host-side by that script and does nothing for a hand-run `scripts/dc exec ... pytest`, which takes `-n0` or `-n 3` directly.
 - **the guard trio**: three fast guard checks, listed in section 1.
 
-## What requests nothing
+## What this skill pre-approves
 
-`Read`, `Grep`, `Glob` only, like its siblings. Everything that runs is the operator's, in the
-container (`scripts/dc exec -T web uv run ...`), never host Python.
+`Read`, `Grep`, `Glob`, and three ways of running tests against this session's own stack: the pinned
+in-container form `scripts/dc exec -T web uv run --no-sync …`, `scripts/test` and `scripts/pytest-serial`
+(owner ruling 2026-12-04, Q57c). Never host Python. Everything else, including any other `scripts/dc` form,
+prompts; `allowed-tools` pre-approves and never restricts.
+
+Say plainly what the first of those is: pinning `web` and `uv run --no-sync` fixes the container and the
+runner, not the program, so it pre-approves **any** command inside this stack's web container, a test or
+not. The owner accepted that reach for development skills knowingly (Q57c): editing code and running its
+tests already has it. This skill used to grant only reading, so this is a widening, made so a routine test
+run does not stop for a prompt. It is never an operator grant (Q57d).
 
 ## 1. What changed → what to run
 
@@ -57,10 +69,12 @@ suite not run: clone busy; run on main after merge") so the gap is visible inste
 **The guard trio** — the three checks that have actually reddened PRs, and what `.githooks/pre-push`
 runs (~20 s together):
 
-    scripts/dc exec -T web uv run pytest -q -n0 -p no:cacheprovider \
-      "tap/tests/test_guards.py::test_guard_holds[mypy-static-typing]" \
-      tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync \
-      tap/tests/test_guards.py::test_spec_map_in_sync
+```bash
+scripts/dc exec -T web uv run --no-sync pytest -q -n0 -p no:cacheprovider \
+  "tap/tests/test_guards.py::test_guard_holds[mypy-static-typing]" \
+  tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync \
+  tap/tests/test_guards.py::test_spec_map_in_sync
+```
 
 ## 2. Run these locally only when the PR needs them
 

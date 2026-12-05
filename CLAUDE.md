@@ -7,7 +7,7 @@ read AGENTS.md and none of them can use what is below.
 
 ## Skills
 
-TAP ships 35 repo skills. Each is a packaged procedure for work this repo does often, and invoking
+TAP ships 38 repo skills. Each is a packaged procedure for work this repo does often, and invoking
 one is cheaper and more correct than re-deriving the steps. Canonical location is `<app>/skills/`;
 `wire-skills` symlinks them into `.claude/skills/` at spawn (only `get-started` is committed there,
 so the rest are per-clone).
@@ -15,6 +15,8 @@ so the rest are per-clone).
 | When you are… | Skill |
 | --- | --- |
 | Adding a model, edge, page, panel, or collector | `add-model`, `add-edge`, `add-page`, `add-panel`, `build-collector` |
+| Designing how a page reads — a working board or a profile, checked on its screenshot | `design-page` |
+| Starting a new initiative — one anchor plugin plus existing plugins, to a login-able instance | `new-project` |
 | Arranging a graph panel — a projection, a layout module, arrangements, nesting | `create-layout` — configure the tap_viz runtime before writing any geometry |
 | Entering a domain TAP has not modelled | `build-domain-vocabulary` |
 | Creating or specifying a plugin | `new-plugin`, `create-plugin-spec`, `unified-systems-plugin-conventions` |
@@ -26,15 +28,18 @@ so the rest are per-clone).
 | Handling secrets or credentials | `manage-secret`, `provision-secrets` |
 | Reporting a bug found in a running install | `submit-a-bug` — the reporter describes it; you investigate read-only with everything local, conclude, invent a scenario, and send a parseable report that names only the buggy component's version, once, on a typed yes; a possible vulnerability goes to private reporting instead |
 | Fixing one of our own bug reports | `submit-a-fix` — reads the issue only if a maintainer session account wrote it, reproduces before fixing, and never pushes, opens a PR or signs off |
+| Deciding which tests to run locally, how, and what to leave to CI | `run-tests` — one heavy pytest per stack; never host Python |
 | Opening a PR | `open-a-pr` — never a hand-run `gh pr create` here (a PreToolUse hook refuses it); the lane it names is the one CI runs |
 | Finishing a PR | `close-out-pr` — at most three fix-and-push rounds against the AI review, then halt and ask |
-| Reading what a live grid holds — a query, a stored Search, the schema, a run, the plugins, a node's history | `read-the-grid` — `manage.py agent_tools` as a named user, never `manage.py shell` scripts or raw SQL |
+| Reading what a live grid holds — a query, a stored Search, the schema, a run, the plugins, a node's history, the instance's health | `read-the-grid` — `manage.py agent_tools` as a named user, never `manage.py shell` scripts or raw SQL |
+| Creating an AI affordance — an agent tool, "let agents see X", an MCP tool | `create-ai-affordance` — user questions first; the owning app declares and registers the tool; stops at an owner proposal before building |
 | Starting work on a view, table, bundle, spec or plugin — the guard rails per module, and the review step that proposes additions | `tap-best-practices` |
 | Auditing main for anything weird that has been built — hidden ID maps, bespoke builds, hardcoded values | `tap-conformance-audit` — read-only; ends by proposing updates to itself |
 | Touching OpenSSL / FIPS pins | `bump-openssl-fips` |
 | Asked how big TAP is — running code excluding tests per module, figures for a talk, size change between commits | `code-profile` — reads git at a commit, so one commit always gives the same numbers |
 | Rebuilding Tailwind after a template class change | `tailwind-rebuild` |
 | Verifying rendered behavior in a real browser | `drive-browser` |
+| Adding a skill, or changing a skill's frontmatter | `create-skill`, then `verify-skill` — a `tap-audience` marker on every skill; `allowed-tools` pre-approves and never restricts, so nothing outward or arbitrary is ever on it (the `skill-conformance` guard holds the rest) |
 
 A skill is the procedure; the spec it cites is the canon. When they disagree, the spec wins and the
 skill is the bug.

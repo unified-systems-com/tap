@@ -18,11 +18,12 @@ A single task — `run_collector` — runs a `CollectionJob` as two phases:
 
 The task body is the sole writer to CollectionJob after row creation, apart
 from the run mop-up's abandon (req-tap-cares-run-collection-job-3). Writes per run:
-  - run_collection writes the row `running`, its own owner, with started_at (kickoff)
+  - run_collection opens the run (`open_run`, req-tap-cares-run-helper): the row `running`, its
+    own owner, with started_at (kickoff)
   - this task body writes task_started_at (task start), only while the row is
     still `running`
-  - this task body closes the run with the conditional close from `running`
-    (req-tap-cares-run-lifecycle-3): `status`, `conclusion`, `conclusion_reason`, the sealed
+  - this task body closes the run through its handle (`attach_run`), the one conditional close
+    from `running` (req-tap-cares-run-lifecycle-3): `status`, `conclusion`, `conclusion_reason`, the sealed
     `report` and `self_test` in one row update (req-tap-cares-run-report-1), and, just before it,
     one `CollectionJob --PRODUCED_BATCH--> Batch` edge per produced batch
     (req-tap-cares-collector-grift-import-6).
@@ -42,6 +43,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -49,6 +51,7 @@ from django.tasks import task
 
 from tap.secret_masker import mask, safe_exception_text
 from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
+from tap_cares import run_progress
 from tap_cares.collectors.config import CollectorConfig
 from tap_cares.exceptions import CollectorNotReadyError
 from tap_cares.models import (
@@ -56,9 +59,10 @@ from tap_cares.models import (
     CollectionJobRunMode,
     Collector,
 )
+from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.registry import get_collector
-from tap_cares import run_progress
 from tap_cares.run_context import CollectionContext
+from tap_cares.run_lifecycle import RunHandle
 from tap_cares.run_report import (
     RunReport,
     Sealed,
@@ -67,7 +71,7 @@ from tap_cares.run_report import (
     seal,
     self_test_report,
 )
-from tap_cares.runs import FAILURE_ERROR, ClosedBy, RunStatus
+from tap_cares.runs import FAILURE_ERROR, RunStatus, attach_run
 from tap_grid.services import _patch_node_internal
 from tap_grid.write_identity import collector_write_scope
 
@@ -127,48 +131,6 @@ def _persist_declaration(job_entity_id: str) -> Callable[[list[dict[str, str]]],
 
 class _AlreadyClosed(Exception):
     """The run was closed by someone else (the mop-up) before this close; nothing was written."""
-
-
-def _close_job(
-    job_entity_id: str,
-    status: str,
-    fields: dict[str, Any],
-    *,
-    failure_kind: str = "",
-    failure: str = "",
-) -> bool:
-    """The conditional close from `running` (req-tap-cares-run-lifecycle-3, -collection-job).
-
-    Writes only while the row is `running`, under its row lock, so the task body and the run
-    mop-up cannot both close it: whichever takes the lock first wins, and the other changes nothing
-    and is logged. Returns whether it wrote.
-    """
-    from django.db import transaction
-
-    with transaction.atomic():
-        job = cast("CollectionJob", CollectionJob.objects.select_for_update().get(entity_id=job_entity_id))
-        if job.status != RunStatus.RUNNING.value:
-            logger.warning(
-                "[5e0a] collection job %s is already %s (closed by %s); the run's %s close changes nothing",
-                job_entity_id,
-                job.status,
-                job.closed_by,
-                status,
-            )
-            return False
-        _patch_job(
-            job_entity_id,
-            {
-                "status": status,
-                "finished_at": datetime.now(UTC).isoformat(),
-                "closed_by": ClosedBy.RUN.value,
-                "failure_kind": failure_kind,
-                "failure": failure,
-                **fields,
-            },
-        )
-    run_progress.clear(job_entity_id)
-    return True
 
 
 def _collapse_claims(produced_batches: list[tuple[str, str]]) -> dict[str, str]:
@@ -381,7 +343,20 @@ def run_collector(
     worker. We capture `task_result.id` on the enqueue side instead
     (see `tap_cares.services.run_collection`). Restore `takes_context=True`
     once upstream gains support.
+
+    Whatever escapes reaches the queue scrubbed with the run's redact values, as its own class
+    (`tap_cares.queue_boundary`).
     """
+    at_queue_boundary(
+        lambda boundary: _run_collector(
+            boundary, collector_entity_id, collection_job_entity_id, lifecycle_batch_entity_id
+        )
+    )
+
+
+def _run_collector(
+    boundary: QueueBoundary, collector_entity_id: str, collection_job_entity_id: str, lifecycle_batch_entity_id: str
+) -> None:
     # Verify the payload's batch id BEFORE it scopes a single write. The seal
     # checks the same binding on the way out, but a check only at the end would
     # refuse to close a foreign batch after this body had already written the
@@ -412,7 +387,14 @@ def run_collector(
         ),
     ):
         try:
-            _run_collection_job(collector_entity_id, collection_job_entity_id, scoped_batch_id=scoped_batch_id)
+            started = _start_collection_job(collector_entity_id, collection_job_entity_id)
+            if started is not None:
+                # The run kickoff opened (`open_run`, req-tap-cares-run-helper), closed here.
+                with started.run:
+                    boundary.watch(started.run)
+                    _run_collection_job(
+                        collector_entity_id, collection_job_entity_id, started, scoped_batch_id=scoped_batch_id
+                    )
         finally:
             # Seal in `finally` so a raised failure — the standard collector
             # failure mode re-raises after its terminal patch — closes the batch
@@ -661,7 +643,7 @@ class _MISCONFIGURED(Exception):
 
 
 def _core_close(
-    job_entity_id: str,
+    run: RunHandle,
     status: str,
     *,
     reason: str,
@@ -669,18 +651,27 @@ def _core_close(
     failure: str = "",
     extra: dict[str, Any] | None = None,
 ) -> bool:
-    """Close a run with a report core wrote alone (req-tap-cares-run-report, "Endings core writes alone")."""
+    """Close a run with a report core wrote alone (req-tap-cares-run-report, "Endings core writes alone").
+
+    Through the run's handle, the one conditional close from `running` (req-tap-cares-run-lifecycle-3):
+    the task body and the run mop-up cannot both close it; whichever takes the row lock first wins,
+    and the other changes nothing and is logged.
+    """
     conclusion = "complete" if status == RunStatus.COMPLETE.value and not reason else "failed"
-    return _close_job(
-        job_entity_id,
-        status,
-        {"conclusion": conclusion, "conclusion_reason": reason, "report": report, **(extra or {})},
-        failure_kind=reason if status != RunStatus.COMPLETE.value else "",
-        failure=failure,
+    return bool(
+        run.close(
+            status,
+            conclusion=conclusion,
+            conclusion_reason=reason,
+            report=report,
+            failure_kind=reason if status != RunStatus.COMPLETE.value else "",
+            failure=failure,
+            fields=extra,
+        )
     )
 
 
-def _fail_misconfigured(job_entity_id: str, collector_registry: str, exc: Exception) -> None:
+def _fail_misconfigured(run: RunHandle, collector_registry: str, exc: Exception) -> None:
     """Close a run misconfigured: a phase-1 failure carrying RUN_CONFIGURATION_INVALID (-self-test-2)."""
     from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
 
@@ -698,7 +689,7 @@ def _fail_misconfigured(job_entity_id: str, collector_registry: str, exc: Except
         collector_registry=collector_registry,
     ).with_checked_at(datetime.now(UTC))
     _core_close(
-        job_entity_id,
+        run,
         RunStatus.FAILED.value,
         reason=FAILURE_MISCONFIGURED,
         report=misconfigured_report(
@@ -713,19 +704,23 @@ def _fail_misconfigured(job_entity_id: str, collector_registry: str, exc: Except
     raise _MISCONFIGURED(summary) from None  # the summary is scrubbed; the original stays out of the chain
 
 
-def _run_collection_job(
-    collector_entity_id: str,
-    collection_job_entity_id: str,
-    *,
-    scoped_batch_id: str | None = None,
-) -> None:
-    """Run the two collector phases under the caller-bound program actor.
+@dataclass(frozen=True, slots=True)
+class _Started:
+    """What the task's start resolved and claimed, for the run's body."""
 
-    Split out from `run_collector` so the actor-binding boundary stays a single
-    visible line. This body assumes the `tap_cares.collector` context is already
-    bound (see `run_collector`); its CollectionJob writes funnel through
-    `_patch_job` and its GRIFT import through the collector's `submit_grift`, both
-    of which inherit that actor from the contextvar.
+    run: RunHandle
+    job: CollectionJob
+    collector: Collector
+    cls: type | None
+    snapshot: Any
+
+
+def _start_collection_job(collector_entity_id: str, collection_job_entity_id: str) -> _Started | None:
+    """Resolve what this run is and claim the task's start; None when there is nothing to run.
+
+    The run was opened at kickoff (`open_run` in `run_collection`); its handle here is attached, and
+    every ending before the claim (a run that fails to start, a refused configuration) goes through
+    that handle's conditional close.
     """
     # Task start. Before the task-start write, resolve what this run is: the Collector node, its loaded
     # class, and the configuration revision it reads now (req-tap-cares-runconfig-delivery,
@@ -744,7 +739,8 @@ def _run_collection_job(
             collection_job_entity_id,
             job.status,
         )
-        return
+        return None
+    run = attach_run(CollectionJob, collection_job_entity_id)
     snapshot = None
     identity: dict[str, Any] = {}
     start_failure: str | None = None
@@ -767,7 +763,7 @@ def _run_collection_job(
             except Exception as refused:
                 # Core checks the configuration before any component code: a refusal ends the run
                 # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
-                _fail_misconfigured(collection_job_entity_id, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
+                _fail_misconfigured(run, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
             identity = code_identity(cls, collector.collector_registry)
     except _MISCONFIGURED:
         raise  # TAP-SECRET-FLOW: core's own refusal, its text already scrubbed and raised from None
@@ -777,7 +773,7 @@ def _run_collection_job(
         # A missing Collector node fails the job before phase 1; self_test never ran, so it is not written.
         # Written outside the handler, so an error in the write cannot chain the original exception in.
         _core_close(
-            collection_job_entity_id,
+            run,
             RunStatus.FAILED.value,
             reason=FAILURE_ERROR,
             report=core_report(
@@ -800,7 +796,7 @@ def _run_collection_job(
         locked = cast("CollectionJob", CollectionJob.objects.select_for_update().get(entity_id=collection_job_entity_id))
         if locked.status != RunStatus.RUNNING.value:
             logger.warning("[0c4e] collection job %s was closed as its task started; not running it", job.entity_id)
-            return
+            return None
         _patch_job(
             collection_job_entity_id,
             {
@@ -817,6 +813,27 @@ def _run_collection_job(
             },
         )
     job.refresh_from_db()
+    return _Started(run=run, job=job, collector=collector, cls=cls, snapshot=snapshot)
+
+
+def _run_collection_job(
+    collector_entity_id: str,
+    collection_job_entity_id: str,
+    started: _Started,
+    *,
+    scoped_batch_id: str | None = None,
+) -> None:
+    """Run the two collector phases under the caller-bound program actor, inside the run's handle.
+
+    Split out from `run_collector` so the actor-binding boundary stays a single
+    visible line. This body assumes the `tap_cares.collector` context is already
+    bound (see `run_collector`); its CollectionJob writes funnel through
+    `_patch_job` and the run's handle, and its GRIFT import through the collector's
+    `submit_grift`, all of which inherit that actor from the contextvar. Every ending
+    goes through the handle's conditional close; anything that escapes, a shutdown
+    included, is closed on the way out (req-tap-cares-run-helper, step 5).
+    """
+    run, job, collector, cls, snapshot = started.run, started.job, started.collector, started.cls, started.snapshot
     # The one config this run's code receives: the self-test hook and the run both get it
     # (req-tap-cares-runconfig-delivery-1, -self-test-1). None only when the class is not loaded.
     config = (
@@ -873,7 +890,7 @@ def _run_collection_job(
             reason = FAILURE_NOT_READY
             report = self_test_report(passed=False, summary=summary)
         _core_close(
-            collection_job_entity_id,
+            run,
             RunStatus.FAILED.value,
             reason=reason,
             report=report,
@@ -891,7 +908,7 @@ def _run_collection_job(
         # self_test_only: phase 1 passed; a core-only ending `complete` / `complete`, with no
         # collection performed (req-tap-cares-collector-self-test-16, req-tap-cares-run-report-10).
         _core_close(
-            collection_job_entity_id,
+            run,
             RunStatus.COMPLETE.value,
             reason="",
             report=self_test_report(passed=True, summary="Self-test passed; no collection performed."),
@@ -914,6 +931,9 @@ def _run_collection_job(
         on_declare=_persist_declaration(collection_job_entity_id),
         on_progress=run_progress.publisher(collection_job_entity_id),
     )
+    # The run's report is the context's: if anything escapes the block (a shutdown, a core error
+    # below), the handle seals what the collector recorded and closes the run on the way out.
+    run.report = ctx.report
     run_failure: str | None = None
     raised_kind = ""
     try:
@@ -946,7 +966,7 @@ def _run_collection_job(
         # (req-tap-cares-collector-grift-import-6). Best-effort per batch.
         _record_unlinked_claims(ctx.report, _link_produced_batches(job, ctx.produced_batches))
         sealed = seal(ctx.report, raised=True, raised_kind=raised_kind, failure=run_failure, pointers=pointers)
-        _close_sealed(collection_job_entity_id, sealed, self_test_payload)
+        _close_sealed(run, sealed, self_test_payload)
         # Raise so Django Tasks' own failure machinery sees the failure
         # (req-tap-cares-collector-failure-mode-5), scrubbed and with no chained original.
         raise CollectionFailed(run_failure) from None
@@ -956,7 +976,7 @@ def _run_collection_job(
     # (req-tap-cares-run-report-9). A run the mop-up closed first is not completed: the close writes
     # nothing, and the transaction rolls back.
     try:
-        sealed = _close_with_reconcile(scoped_batch_id, ctx, job, collection_job_entity_id, self_test_payload, pointers)
+        sealed = _close_with_reconcile(scoped_batch_id, ctx, job, run, self_test_payload, pointers)
     except _AlreadyClosed:
         logger.warning(
             "[6f2b] collection job %s was closed before its run finished; its reconcile was rolled back",
@@ -968,20 +988,9 @@ def _run_collection_job(
         raise CollectionFailed(sealed.failure or sealed.conclusion_reason) from None
 
 
-def _close_sealed(job_entity_id: str, sealed: Sealed, self_test_payload: dict[str, Any]) -> bool:
+def _close_sealed(run: RunHandle, sealed: Sealed, self_test_payload: dict[str, Any]) -> bool:
     """Write a sealed report in the run's conditional close (req-tap-cares-run-report-1)."""
-    return _close_job(
-        job_entity_id,
-        sealed.status,
-        {
-            "conclusion": sealed.conclusion,
-            "conclusion_reason": sealed.conclusion_reason,
-            "report": sealed.report,
-            "self_test": self_test_payload,
-        },
-        failure_kind=sealed.failure_kind,
-        failure=sealed.failure,
-    )
+    return bool(run.close_sealed(sealed, fields={"self_test": self_test_payload}))
 
 
 class _ConclusionMoved(Exception):
@@ -996,7 +1005,7 @@ def _close_with_reconcile(
     scoped_batch_id: str | None,
     ctx: CollectionContext,
     job: CollectionJob,
-    collection_job_entity_id: str,
+    run: RunHandle,
     self_test_payload: dict[str, Any],
     pointers: dict[str, Any],
 ) -> Sealed:
@@ -1009,6 +1018,7 @@ def _close_with_reconcile(
     """
     from django.db import transaction
 
+    collection_job_entity_id = str(run.run_id)
     try:
         with transaction.atomic():
             # Link each produced batch to the job (req-tap-cares-collector-grift-import-6) in the
@@ -1021,7 +1031,7 @@ def _close_with_reconcile(
                 sealed = seal(ctx.report, pointers=pointers)
                 if (sealed.status, sealed.conclusion) != (decided.status, decided.conclusion):
                     raise _ConclusionMoved(sealed)
-            if not _close_sealed(collection_job_entity_id, sealed, self_test_payload):
+            if not _close_sealed(run, sealed, self_test_payload):
                 raise _AlreadyClosed(collection_job_entity_id)
             return sealed
     except _ConclusionMoved as moved:
@@ -1035,6 +1045,6 @@ def _close_with_reconcile(
             # The links rolled back with the reconcile; write them again. Any claim that did not link
             # is already a diagnostic of the second seal.
             _link_produced_batches(job, ctx.produced_batches)
-            if not _close_sealed(collection_job_entity_id, moved.sealed, self_test_payload):
+            if not _close_sealed(run, moved.sealed, self_test_payload):
                 raise _AlreadyClosed(collection_job_entity_id) from None
         return moved.sealed

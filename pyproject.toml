@@ -5,7 +5,7 @@
 
 [project]
 name = "tap"
-version = "0.6.5"
+version = "0.6.6"
 description = "The Analogy Platform - a graph-based systems mastery platform"
 readme = "README.md"
 # SPDX identifier (PEP 639). The authoritative text is the LICENSE file at the repo
@@ -66,7 +66,7 @@ dependencies = [
     "jsonschema>=4.26.0,<5",
     "lark>=1.3.1,<2",
     "croniter>=7,<8",
-    "steady-queue>=0.2.0,<0.3",
+    "steady-queue>=0.3,<0.4",
     # NOTE: plugin-owned third-party deps are NOT listed here — they live in the
     # owning plugin's pyproject.toml and resolve via the workspace `members`
     # entries below (the github_core PyYAML pattern). `boto3` → aws_core,
@@ -143,7 +143,7 @@ dev = [
     "black>=24.0,<27",
     # Linting
     # Ruff is a fast Python linter written in Rust, replaces flake8/isort/etc
-    "ruff>=0.16,<0.17",
+    "ruff>=0.17,<0.18",
     # Type Checking
     # Mypy catches type errors before runtime
     # django-stubs provides type hints for Django's internals
@@ -153,7 +153,7 @@ dev = [
     # own Renovate range-bump PR with a deliberate fix-vs-baseline triage —
     # never inside a routine lockfile refresh. (Same treatment as ruff, whose
     # 0.x bound achieves this naturally.)
-    "mypy>=2.3,<2.4",
+    "mypy>=2.4,<2.5",
     "django-stubs>=6,<7",
     # Testing
     # pytest is the modern Python test framework

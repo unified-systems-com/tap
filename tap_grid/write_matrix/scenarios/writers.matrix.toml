@@ -1,0 +1,187 @@
+family = "writers"
+area = "A"
+description = "Two writers on two connections. The buffered engine holds writes back inside one transaction, so what matters is that a writer waiting on another's row lock, with events in its buffer, ends in the same place the unbuffered writer does. Each schedule is fixed by a lock: the holder takes one row's lock, the contender is observed blocked on it (or finishes without touching it), then the holder writes and commits. Both engines run the same schedule, on separate objects, and must leave the same results and rows. The expectation lists the steps, then the holder, then the contender."
+
+[[scenarios]]
+id = "A-48"
+name = "two writers on different objects"
+likelihood = "common"
+why = "Two collectors, or two batches of one run, writing disjoint parts of the grid at the same time is the normal concurrent case."
+must_hold = "Neither waits for the other; both commit; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "setup", ops = [
+    { verb = "create_node", id = "x", type = "grid_fixtures__node", props = { name = "x" } },
+    { verb = "create_node", id = "y", type = "grid_fixtures__node", props = { name = "y" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create"] },
+  { success = true, ops = ["update", "create"] },
+  { success = true, ops = ["update", "create", "create", "link"] },
+]
+
+[scenarios.writers]
+lock_on = "x"
+must_block = false
+holder = { batch = "hb", ops = [
+  { verb = "patch_node", id = "x", props = { kind = "held" } },
+  { verb = "create_node", id = "p", type = "grid_fixtures__node", props = { name = "p" } },
+] }
+contender = { batch = "cb", ops = [
+  { verb = "patch_node", id = "y", props = { kind = "free" } },
+  { verb = "create_node", id = "q", type = "grid_fixtures__node", props = { name = "q" } },
+  { verb = "create_node", id = "r", type = "grid_fixtures__hub", props = { name = "r" } },
+  { verb = "create_edge", id = "e", from = "q", to = "r" },
+] }
+
+[[scenarios]]
+id = "A-49"
+name = "two writers re-observe the same object, and the first changed it to what the second carries"
+likelihood = "common"
+why = "Two collectors that both see a shared object (a package, an account) write it in overlapping batches, usually with the same values."
+must_hold = "The second writer waits, then finds the object already as it would write it and records an observation; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "setup", ops = [
+    { verb = "create_node", id = "x", type = "grid_fixtures__node", props = { name = "x", kind = "up" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create"] },
+  { success = true, ops = ["update"] },
+  { success = true, ops = ["create", "observe", "create"] },
+]
+
+[scenarios.writers]
+lock_on = "x"
+must_block = true
+holder = { batch = "hb", ops = [
+  { verb = "patch_node", id = "x", props = { kind = "down" } },
+] }
+contender = { batch = "cb", ops = [
+  { verb = "create_node", id = "p", type = "grid_fixtures__node", props = { name = "p" } },
+  { verb = "patch_node", id = "x", props = { kind = "down" } },
+  { verb = "create_node", id = "q", type = "grid_fixtures__node", props = { name = "q" } },
+] }
+
+[[scenarios]]
+id = "A-50"
+name = "two writers each link their own node to a shared hub"
+likelihood = "common"
+why = "Independent batches share edge endpoints all the time: every host of two scans links to the same network or account."
+must_hold = "Both edges exist afterwards, whichever writer went first; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "setup", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create"] },
+  { success = true, ops = ["create", "link"] },
+  { success = true, ops = ["create", "link"] },
+]
+
+[scenarios.writers]
+lock_on = "h"
+must_block = false
+holder = { batch = "hb", ops = [
+  { verb = "create_node", id = "m", type = "grid_fixtures__node", props = { name = "m" } },
+  { verb = "create_edge", id = "em", from = "m", to = "h" },
+] }
+contender = { batch = "cb", ops = [
+  { verb = "create_node", id = "n", type = "grid_fixtures__node", props = { name = "n" } },
+  { verb = "create_edge", id = "en", from = "n", to = "h" },
+] }
+
+[[scenarios]]
+id = "A-51"
+name = "the second writer carries the value the first writer just replaced"
+likelihood = "occasional"
+why = "Two collectors disagree about a shared object, or one read the source before the other's change; the later commit wins."
+must_hold = "The second writer's value is a change against what the first committed, not an observation of what it read before waiting; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "setup", ops = [
+    { verb = "create_node", id = "x", type = "grid_fixtures__node", props = { name = "x", kind = "up" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create"] },
+  { success = true, ops = ["update"] },
+  { success = true, ops = ["create", "create", "update", "create"] },
+]
+
+[scenarios.writers]
+lock_on = "x"
+must_block = true
+holder = { batch = "hb", ops = [
+  { verb = "patch_node", id = "x", props = { kind = "down" } },
+] }
+contender = { batch = "cb", ops = [
+  { verb = "create_node", id = "p", type = "grid_fixtures__node", props = { name = "p" } },
+  { verb = "create_node", id = "q", type = "grid_fixtures__hub", props = { name = "q" } },
+  { verb = "patch_node", id = "x", props = { kind = "up" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+  { verb = "create_node", id = "r", type = "grid_fixtures__node", props = { name = "r" } },
+] }
+
+[[scenarios]]
+id = "A-52"
+name = "the second writer holds a stale version of the object the first writer changed"
+likelihood = "occasional"
+why = "Optimistic concurrency exists for exactly this: two writers that both read version 1 and both write."
+must_hold = "The second writer gets the version conflict after waiting, and nothing of its batch stays; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "setup", ops = [
+    { verb = "create_node", id = "x", type = "grid_fixtures__node", props = { name = "x", kind = "up" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create"] },
+  { success = true, ops = ["update"] },
+  { success = false, ops = ["create", "fail:entity_version_conflict"] },
+]
+
+[scenarios.writers]
+lock_on = "x"
+must_block = true
+holder = { batch = "hb", ops = [
+  { verb = "patch_node", id = "x", props = { kind = "down" }, expected_version = 1 },
+] }
+contender = { batch = "cb", ops = [
+  { verb = "create_node", id = "p", type = "grid_fixtures__node", props = { name = "p" } },
+  { verb = "patch_node", id = "x", props = { kind = "sideways" }, expected_version = 1 },
+] }
+
+[[scenarios]]
+id = "A-53"
+name = "the first writer retires the object the second writer is waiting to patch"
+likelihood = "rare"
+why = "A reconcile or an operator retires an object while a collector batch that still names it is in flight."
+must_hold = "The second writer's batch fails whole, its buffered creates included, and the retired object is not rewritten; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "setup", ops = [
+    { verb = "create_node", id = "x", type = "grid_fixtures__node", props = { name = "x", kind = "up" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create"] },
+  { success = true, ops = ["delete"] },
+  { success = false, ops = ["create", "create", "fail"] },
+]
+
+[scenarios.writers]
+lock_on = "x"
+must_block = true
+holder = { batch = "hb", ops = [
+  { verb = "delete_node", id = "x" },
+] }
+contender = { batch = "cb", ops = [
+  { verb = "create_node", id = "p", type = "grid_fixtures__node", props = { name = "p" } },
+  { verb = "create_node", id = "q", type = "grid_fixtures__node", props = { name = "q" } },
+  { verb = "patch_node", id = "x", props = { kind = "late" } },
+  { verb = "create_node", id = "r", type = "grid_fixtures__node", props = { name = "r" } },
+] }
