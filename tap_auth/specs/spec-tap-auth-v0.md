@@ -297,6 +297,7 @@ imports at module scope, reads them on call rather than at import, so it restate
   - `auth.manage_users`
   - `auth.manage_providers`
   - `config.manage`
+  - `health.read` — run the health probes and read the full report through an authorized surface (the `health.report` agent tool, `req-tap-health-agent-tool`), secret values withheld; reads no graph data, but a run writes and deletes a cache key, writes a probe file in each plugin data directory and makes loopback HTTP GETs. Risk `medium`; held by `tap_admin` only, via `*` (owner ruling 2026-12-04, Q42b/Q46).
   - `plugins.manage`
   - `cares.run_collectors`
   - `cares.arm_reconcile` — the operator's switch for a collector's reconcile authority and budget (Issue# 655 - tap; `req-tap-cares-collector-model-12`): distinct from `grid.reconcile` (running the verb) and `cares.run_collectors` (triggering a run); human-assignable, no program actor holds it; the write is audited on its own batch.

@@ -50,4 +50,14 @@ class TapHealthConfig(AppConfig):
         # Register the boot-time provisioning system check. Importing only
         # registers the check function; the DB access happens later when the
         # check runs under `migrate` / `check --database`. See tap_health/checks.py.
+        #
+        # The health.report agent tool, declared in this app and registered by it
+        # (req-tap-health-agent-tool; app-declared tools, owner ruling 2026-12-04, Q44).
+        # tap_health is ordered before tap_ai, so this registration is queued until tap_ai's
+        # registry is ready; either order lands the same tool. No DB access.
+        from tap_ai import registry as agent_tool_registry
         from tap_health import checks  # noqa: F401
+        from tap_health.agent_tools import TOOLS
+
+        for tool in TOOLS:
+            agent_tool_registry.register(tool, app=self)
