@@ -68,6 +68,14 @@ local_curl() {
   curl -q --noproxy '*' --proto =http,https --max-redirs 0 -sf "$@"
 }
 
+# The minted session goes to curl as a config line on stdin, never on its argv, where `ps` would show
+# it to every local user. `printf` is a shell builtin, so the key is in no process's arguments. `-q`
+# skips only the default ~/.curlrc; an explicit `--config -` is still read. Callers must not need
+# curl's stdin for anything else.
+cookie_curl() {
+  printf 'cookie = "%s=%s"\n' "$SNAME" "$SKEY" | local_curl --config - "$@"
+}
+
 require_venv() {
   [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
 }
@@ -88,6 +96,8 @@ mint() {
   SKEY="$(printf '%s\n' "$out" | sed -n 's/^SESSIONKEY=//p')"
   SNAME="$(printf '%s\n' "$out" | sed -n 's/^SESSIONCOOKIE=//p')"
   [[ -n "$SKEY" && -n "$SNAME" ]] || die "the mint printed no session (is the stack up and DEBUG on?)"
+  # Both go inside a quoted curl config value: refuse anything that could close the quote.
+  [[ "$SKEY" =~ ^[A-Za-z0-9]+$ && "$SNAME" =~ ^[A-Za-z0-9_.-]+$ ]] || die "the mint printed an unexpected session shape"
   echo "drive-browser: session minted for $DRIVE_USER (cookie $SNAME)" >&2
 }
 
@@ -126,10 +136,12 @@ case "$cmd" in
     done
     if [[ $public -eq 0 ]]; then
       mint
-      flags+=(--session "$SKEY" --cookie-name "$SNAME")
+      # The key reaches drive.py on stdin, like curl's cookie: never on an argv `ps` can read.
+      flags+=(--session-stdin --cookie-name "$SNAME")
     fi
     # ${a[@]+…}: an empty array under `set -u` is an error on macOS's bash 3.2.
-    "$VENV/bin/python" "$SKILL_DIR/drive.py" --url "http://localhost:$port$path" ${flags[@]+"${flags[@]}"}
+    printf '%s\n' "${SKEY:-}" \
+      | "$VENV/bin/python" "$SKILL_DIR/drive.py" --url "http://localhost:$port$path" ${flags[@]+"${flags[@]}"}
     ;;
   fetch)
     [[ $# -eq 2 ]] || die "usage: scripts/drive-browser fetch <path> <file-name>"
@@ -137,7 +149,7 @@ case "$cmd" in
     port="$(web_port)"
     dest="$(out_file "$2")"
     mint
-    local_curl -b "$SNAME=$SKEY" -o "$dest" "http://localhost:$port$1" || die "GET $1 failed"
+    cookie_curl -o "$dest" "http://localhost:$port$1" || die "GET $1 failed"
     echo "drive-browser: wrote $dest"
     ;;
   graph-nodes)
@@ -145,11 +157,11 @@ case "$cmd" in
     check_path "$1"
     port="$(web_port)"
     mint
-    page="$(local_curl -b "$SNAME=$SKEY" "http://localhost:$port$1")" || die "GET $1 failed"
+    page="$(cookie_curl "http://localhost:$port$1")" || die "GET $1 failed"
     panel="$(printf '%s' "$page" | grep -o 'hx-get="/panel/[^"]*"' | head -1 | sed 's/^hx-get="//;s/"$//' || true)"
     [[ -n "$panel" ]] || die "no /panel/ fragment on $1"
     check_path "$panel"
-    local_curl -b "$SNAME=$SKEY" "http://localhost:$port$panel" | scripts/py -c '
+    cookie_curl "http://localhost:$port$panel" | scripts/py -c '
 import html, json, re, sys
 m = re.search(r"<script id=\"tap-graph-nodes-[^\"]*\"[^>]*>(.*?)</script>", sys.stdin.read(), re.S)
 print("nodes", len(json.loads(html.unescape(m.group(1)))) if m else "NO DATA SCRIPT")

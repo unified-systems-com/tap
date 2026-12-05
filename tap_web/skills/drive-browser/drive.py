@@ -7,8 +7,9 @@ local-time localization, Tabulator formatters, HTMX swaps.
 
 Two things make it useful for TAP specifically:
 
-* ``--session`` injects a Django ``sessionid`` cookie so auth-walled pages load
-  without driving the Google OIDC flow. Mint one with ``mint_session.py``.
+* ``--session-stdin`` injects a Django ``sessionid`` cookie, read from stdin so the key is on no
+  command line, so auth-walled pages load without driving the Google OIDC flow. Mint one with
+  ``mint_session.py``.
 * ``--tz`` sets the browser's IANA zone, so viewer-local time rendering
   (spec-web-time-display) is deterministic and provable (render as
   ``America/New_York`` vs ``America/Los_Angeles`` and watch the display shift
@@ -100,7 +101,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--url", required=True, help="Full URL to load, e.g. http://localhost:8030/administrivia/batches")
     ap.add_argument(
-        "--session", default="", help="Django sessionid cookie value (from mint_session.py); omit for public pages"
+        "--session-stdin",
+        action="store_true",
+        help="Read the minted session key from the first line of stdin (never argv, which `ps` shows); "
+        "omit for public pages",
     )
     ap.add_argument(
         "--cookie-name",
@@ -120,6 +124,7 @@ def main() -> None:
     )
     args = ap.parse_args()
     origin = check_start(args.url)
+    session = sys.stdin.readline().strip() if args.session_stdin else ""
 
     # Imported here so the origin policy above can be tested without a browser installed.
     from playwright.sync_api import sync_playwright
@@ -161,8 +166,8 @@ def main() -> None:
         ctx.route("**/*", guard)
         ctx.route_web_socket(re.compile(".*"), guard_socket)
         ctx.on("request", watch)
-        if args.session:
-            ctx.add_cookies([session_cookie(args.cookie_name, args.session, origin)])
+        if session:
+            ctx.add_cookies([session_cookie(args.cookie_name, session, origin)])
         page = ctx.new_page()
         errors: list[str] = []
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)

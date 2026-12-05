@@ -207,3 +207,68 @@ def test_every_curl_goes_through_the_one_hardened_call() -> None:
     lines = [ln.strip() for ln in WRAPPER.read_text(encoding="utf-8").splitlines() if not ln.strip().startswith("#")]
     raw = [ln for ln in lines if re.search(r"(^|[\s($])curl\s", ln)]
     assert raw == ["curl -q --noproxy '*' --proto =http,https --max-redirs 0 -sf \"$@\""], raw
+
+
+# A planted session key: alphanumeric, the shape the mint prints, and found nowhere it must not be.
+_LEAK_CANARY = "canary7f3a9e1b0c2dmustnotescape"
+
+
+def _fake_stack(checkout: Path, tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """A fake `scripts/dc` that prints a minted session, and a fake curl and venv python that record
+    their argv and stdin. Returns the environment and the record directory."""
+    (checkout / "scripts" / "dc").write_text(
+        f"#!/bin/sh\ncat >/dev/null\necho SESSIONKEY={_LEAK_CANARY}\necho SESSIONCOOKIE=sessionid_lab\n",
+        encoding="utf-8",
+    )
+    (checkout / "scripts" / "dc").chmod(0o755)
+    mint = checkout / "tap_web" / "skills" / "drive-browser" / "mint_session.py"
+    mint.parent.mkdir(parents=True)
+    mint.write_text("# the fake dc above stands in for the mint\n", encoding="utf-8")
+    records = tmp_path / "records"
+    records.mkdir()
+    recorder = f'#!/bin/sh\nn=$(basename "$0")\nprintf "%s\\n" "$@" > {records}/$n.argv\ncat > {records}/$n.stdin\n'
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for path in (fake / "curl", checkout / "no-venv" / "bin" / "python"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(recorder, encoding="utf-8")
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{fake}:{os.environ['PATH']}",
+        "HOME": str(checkout),
+        "TAP_PLAYWRIGHT_VENV": str(checkout / "no-venv"),
+    }
+    return env, records
+
+
+def _wrapper(checkout: Path, env: dict[str, str], *args: str) -> None:
+    subprocess.run(  # nosec B603 - the wrapper under test, fixed path
+        ["bash", str(checkout / "scripts" / "drive-browser"), *args], cwd=checkout, env=env, check=False
+    )
+
+
+@pytest.mark.parametrize("args", [("fetch", "/page", "page.html"), ("graph-nodes", "/page")])
+def test_the_session_key_reaches_curl_on_stdin_never_on_argv(
+    checkout: Path, tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    env, records = _fake_stack(checkout, tmp_path)
+    _wrapper(checkout, env, *args)
+    argv = (records / "curl.argv").read_text(encoding="utf-8").splitlines()
+    assert _LEAK_CANARY not in "\n".join(argv), "the key is on curl's argv, where ps shows it"
+    assert argv[0] == "-q" and argv[argv.index("--config") + 1] == "-"
+    assert (records / "curl.stdin").read_text(encoding="utf-8") == f'cookie = "sessionid_lab={_LEAK_CANARY}"\n'
+
+
+def test_the_session_key_reaches_drive_py_on_stdin_never_on_argv(checkout: Path, tmp_path: Path) -> None:
+    env, records = _fake_stack(checkout, tmp_path)
+    _wrapper(checkout, env, "drive", "/page")
+    argv = (records / "python.argv").read_text(encoding="utf-8").splitlines()
+    assert _LEAK_CANARY not in "\n".join(argv)
+    assert "--session-stdin" in argv and argv[argv.index("--cookie-name") + 1] == "sessionid_lab"
+    assert (records / "python.stdin").read_text(encoding="utf-8") == f"{_LEAK_CANARY}\n"
+
+
+def test_drive_py_reads_the_key_from_stdin_only() -> None:
+    text = DRIVE.read_text(encoding="utf-8")
+    assert '"--session-stdin"' in text and '"--session",' not in text
