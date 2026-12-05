@@ -294,7 +294,7 @@ def _history_tables_in(sql: str) -> list[str]:
 def enforce_search_history_read(sql: str) -> None:
     """Refuse a history-table read on the search connection unless the caller holds ``grid.read_history``.
 
-    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@3d32e0ee4bfc/1c025d1a2665 (enforcement) — the check that binds
+    TAP-IMPLEMENTS: req-grid-history-read-capability.sec@fd94e2113946/1c025d1a2665 (enforcement) — the check that binds
         the capability where Searches run, with no bypass and no context-less exemption.
 
     Called by the statement wrapper for every statement on ``search_readonly``. The bypass

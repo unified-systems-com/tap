@@ -124,7 +124,9 @@ class TestEveryCoreTypeHasDeclared:
         # can name its collector through GRIFT's natural-key endpoint. Authored, but addressed by key.
         # emitter: keyed on emitter_registry for the same reason (req-tap-cares-v0-emitter-4, owner
         # ruling 2026-11-25); its id is assigned, not derived.
-        assert keyed == {"page", "panel", "collector", "emitter"}, (
+        # action: keyed on action_registry, the emitter's rule for the third component kind
+        # (req-tap-cares-action-node-3); its id is assigned, not derived.
+        assert keyed == {"page", "panel", "collector", "emitter", "action"}, (
             f"Expected only page and panel to be keyed in core; got {sorted(keyed)}. "
             "If a new core type is genuinely observed rather than authored, update "
             "this test deliberately and say why in the commit."

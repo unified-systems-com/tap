@@ -20,6 +20,27 @@
         },
         "fingerprint": "ec35b234eb0e59b8f1963c185cbb616683bc551cec558ffff5c493901457a4a3",
         "version": 1
+      },
+      {
+        "definition": {
+          "endpoint_rules": {
+            "sources": [
+              "run_configuration"
+            ],
+            "targets": [
+              "action",
+              "collector",
+              "emitter"
+            ]
+          },
+          "event_time": null,
+          "identity": {
+            "discriminators": []
+          },
+          "property_rules": null
+        },
+        "fingerprint": "72501149ebe2763999603ac81707846fac6ed3ea9cb4568d6d4a638cc7c47421",
+        "version": 2
       }
     ],
     "EMITTED_PAYLOAD": [
@@ -40,6 +61,29 @@
           "property_rules": null
         },
         "fingerprint": "acbbbca920c19e569227789ca31307b675e29881fc8c9feb1735ec588c1bc7b8",
+        "version": 1
+      }
+    ],
+    "HAS_ACTION_JOB": [
+      {
+        "definition": {
+          "endpoint_rules": {
+            "sources": [
+              "action"
+            ],
+            "targets": [
+              "action_job"
+            ]
+          },
+          "event_time": null,
+          "identity": {
+            "keyless": {
+              "reason": "One edge per action run, written by run_action beside the job it creates; it records an act of this grid, not an observed relationship."
+            }
+          },
+          "property_rules": null
+        },
+        "fingerprint": "a795129e7f2d8b40e6059eb9a20e2bc668569851cea37f43c0af74435c8ed1a6",
         "version": 1
       }
     ],
@@ -152,6 +196,29 @@
         "version": 2
       }
     ],
+    "TRIGGERED_ACTION": [
+      {
+        "definition": {
+          "endpoint_rules": {
+            "sources": [
+              "schedule_fire"
+            ],
+            "targets": [
+              "action_job"
+            ]
+          },
+          "event_time": null,
+          "identity": {
+            "keyless": {
+              "reason": "One edge per fire that starts an action run, written when the job is created; it records an act of this grid, not an observed relationship."
+            }
+          },
+          "property_rules": null
+        },
+        "fingerprint": "28439b7abcbe46e7e751ba7e8c3c73a1fa5edb16f5d6cb716d4eed88d5e2b734",
+        "version": 1
+      }
+    ],
     "TRIGGERED_EMISSION": [
       {
         "definition": {
@@ -201,6 +268,734 @@
   },
   "format": 1,
   "nodes": {
+    "action": [
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "CONFIGURES"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "run_configuration"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_ACTION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "action_job"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "action_registry": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField",
+              "unique": true
+            },
+            "action_version": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "deadline_seconds": {
+              "null": false,
+              "type": "FloatField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "secret_kinds": {
+              "null": false,
+              "type": "JSONField"
+            }
+          },
+          "key": [
+            "action_registry"
+          ],
+          "service_schema": {
+            "create_required": [
+              "action_registry",
+              "action_version",
+              "deadline_seconds",
+              "name",
+              "secret_kinds"
+            ],
+            "fields": {
+              "action_registry": {
+                "minLength": 3,
+                "type": "string"
+              },
+              "action_version": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "deadline_seconds": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "secret_kinds": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "validation": {
+              "action_registry": {
+                "schema": {
+                  "minLength": 3,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "action_version": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "validation": "jsonschema"
+              },
+              "deadline_seconds": {
+                "schema": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "validation": "jsonschema"
+              },
+              "description": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "secret_kinds": {
+                "schema": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "07cf1344b78daa0b4554e52b105d4920b26573cd563a5675728ed356ec82d48e",
+        "version": 1
+      }
+    ],
+    "action_job": [
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "condition": {
+                  "children": [
+                    [
+                      "idempotency_key",
+                      ""
+                    ]
+                  ],
+                  "negated": true,
+                  "q": "AND"
+                },
+                "fields": [
+                  "run_configuration_id",
+                  "idempotency_key"
+                ],
+                "name": "action_job_idempotency_per_configuration"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_ACTION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "action"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_ACTION"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule_fire"
+                  }
+                ]
+              }
+            ],
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "action_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "blocked_by_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "cleanup_failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "cleanup_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "cleanup_status": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "cleanup_task_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "closed_by": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "conclusion": {
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "conclusion_reason": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "deadline_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "declared_scopes": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "effects_recorded": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "enqueued_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "failure": {
+              "null": false,
+              "type": "TextField"
+            },
+            "failure_kind": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "finished_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "idempotency_key": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "manual_run": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "manual_run_source": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "owner_job_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "plugin_commit": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_release": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "plugin_slug": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "refusal_reason": {
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "report": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "requested_by": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "results_written": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "run_configuration_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "run_configuration_id": {
+              "max_length": 32,
+              "null": true,
+              "type": "UUIDField"
+            },
+            "run_configuration_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "run_mode": {
+              "choices": [
+                "full",
+                "self_test_only"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "self_test": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "source_hash": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "abandoned",
+                "complete",
+                "failed",
+                "running"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_result_id": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "task_started_at": {
+              "null": true,
+              "type": "DateTimeField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "name"
+            ],
+            "fields": {
+              "action_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "blocked_by_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_failure": {
+                "type": "string"
+              },
+              "cleanup_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cleanup_status": {
+                "enum": [
+                  "",
+                  "pending",
+                  "enqueued",
+                  "succeeded",
+                  "failed",
+                  "refused"
+                ],
+                "type": "string"
+              },
+              "cleanup_task_id": {
+                "type": "string"
+              },
+              "closed_by": {
+                "enum": [
+                  "",
+                  "run",
+                  "mop_up"
+                ],
+                "type": "string"
+              },
+              "conclusion": {
+                "enum": [
+                  "",
+                  "complete",
+                  "partial",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "conclusion_reason": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "deadline_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "declared_scopes": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "key"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "effects_recorded": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "enqueued_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failure": {
+                "type": "string"
+              },
+              "failure_kind": {
+                "type": "string"
+              },
+              "finished_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "idempotency_key": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "manual_run": {
+                "type": "boolean"
+              },
+              "manual_run_source": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner_job_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plugin_commit": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_release": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "plugin_slug": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "refusal_reason": {
+                "enum": [
+                  "",
+                  "overlap_refused"
+                ],
+                "type": "string"
+              },
+              "report": {
+                "type": "object"
+              },
+              "requested_by": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "results_written": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "run_configuration_history_id": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_configuration_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_configuration_version": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run_mode": {
+                "enum": [
+                  "full",
+                  "self_test_only"
+                ],
+                "type": "string"
+              },
+              "secret_ref": {
+                "type": "string"
+              },
+              "self_test": {
+                "type": "object"
+              },
+              "source_hash": {
+                "maxLength": 64,
+                "type": "string"
+              },
+              "started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "complete",
+                  "failed",
+                  "abandoned"
+                ],
+                "type": "string"
+              },
+              "task_result_id": {
+                "maxLength": 128,
+                "type": "string"
+              },
+              "task_started_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "validation": {
+              "cleanup_status": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "pending",
+                    "enqueued",
+                    "succeeded",
+                    "failed",
+                    "refused"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "closed_by": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "run",
+                    "mop_up"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "conclusion": {
+                "schema": {
+                  "enum": [
+                    "",
+                    "complete",
+                    "partial",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "run_mode": {
+                "schema": {
+                  "enum": [
+                    "full",
+                    "self_test_only"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "running",
+                    "complete",
+                    "failed",
+                    "abandoned"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "f8eb9dddbe7fa22011b24545164c7d85c957cfa28a2c5ea25958154e0eda99a7",
+        "version": 1
+      }
+    ],
     "collection_job": [
       {
         "definition": {
@@ -4005,6 +4800,247 @@
         },
         "fingerprint": "1400aea9c2fa128e866f94cae7b9bece8e3265f54197096741fd25c809c93442",
         "version": 1
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "SCHEDULED_TARGET"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "CONFIGURES"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collector"
+                  },
+                  {
+                    "type": "emitter"
+                  },
+                  {
+                    "type": "action"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "armed_emitter_version": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "armed_secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_source_hash": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "configurability": {
+              "choices": [
+                "configurable",
+                "not_configurable"
+              ],
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "max_concurrent_runs": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "schema_id": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "schema_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "seeded_by": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "send_authority": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "settings": {
+              "null": false,
+              "type": "JSONField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "configurability",
+              "name"
+            ],
+            "fields": {
+              "armed_emitter_version": {
+                "type": "string"
+              },
+              "armed_history_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "armed_secret_ref": {
+                "type": "string"
+              },
+              "armed_source_hash": {
+                "type": "string"
+              },
+              "armed_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "configurability": {
+                "enum": [
+                  "configurable",
+                  "not_configurable"
+                ],
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "max_concurrent_runs": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "secret_ref": {
+                "type": "string"
+              },
+              "seeded_by": {
+                "type": "string"
+              },
+              "send_authority": {
+                "type": "boolean"
+              },
+              "settings": {
+                "type": "object"
+              }
+            },
+            "validation": {
+              "configurability": {
+                "schema": {
+                  "enum": [
+                    "configurable",
+                    "not_configurable"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "description": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "max_concurrent_runs": {
+                "schema": {
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "secret_ref": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "seeded_by": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "settings": {
+                "schema": {
+                  "type": "object"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "dfd6818761f49511b522770f7c8a871d04c59e1f7e5578c048a03475d03ca475",
+        "version": 2
       }
     ],
     "schedule": [
@@ -4851,6 +5887,182 @@
         },
         "fingerprint": "ba3ec64000e59700321f04c755dc699007122516d28ac6f595d9cb54d67eaabd",
         "version": 3
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_FIRED"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_ACTION"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "action_job"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_EMISSION"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "emission_job"
+                  }
+                ]
+              },
+              {
+                "edges": [
+                  {
+                    "type": "TRIGGERED_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collection_job"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "fired_at": {
+              "null": false,
+              "type": "DateTimeField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "missed_count": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "scheduled_for": {
+              "null": false,
+              "type": "DateTimeField"
+            },
+            "status": {
+              "choices": [
+                "FAILED",
+                "PENDING",
+                "SKIPPED",
+                "TRIGGERED"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "summary": {
+              "max_length": 2048,
+              "null": false,
+              "type": "CharField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "fired_at",
+              "name",
+              "scheduled_for"
+            ],
+            "fields": {
+              "description": {
+                "type": "string"
+              },
+              "fired_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "missed_count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "scheduled_for": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING",
+                  "TRIGGERED",
+                  "SKIPPED",
+                  "FAILED"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "validation": {
+              "missed_count": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "validation": "jsonschema"
+              },
+              "status": {
+                "schema": {
+                  "enum": [
+                    "PENDING",
+                    "TRIGGERED",
+                    "SKIPPED",
+                    "FAILED"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "summary": {
+                "schema": {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "300b53001a5c37847cb9e27e45e0a03c9a5918ea83a52e3d3a905dee1121b7a8",
+        "version": 4
       }
     ]
   }

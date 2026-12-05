@@ -42,7 +42,7 @@ def _group_codenames(name: str) -> set[str]:
 
 
 @pytest.mark.django_db
-@pytest.mark.spec("req-tap-cares-receiver-actor-1")
+@pytest.mark.spec("req-tap-cares-receiver-actor-11")
 class TestSharedActorAfterSync:
     def test_role_holds_exactly_the_bundle(self):
         assert set(roles.role_capabilities("tap_cares.receiver")) == _RECEIVER_BUNDLE
@@ -81,7 +81,7 @@ class TestSharedActorAfterSync:
 
 
 @pytest.mark.django_db
-@pytest.mark.spec("req-tap-cares-receiver-actor-2")
+@pytest.mark.spec("req-tap-cares-receiver-actor-12")
 class TestProgramOnly:
     def test_program_kind_without_usable_password(self):
         sync.sync_auth()
@@ -139,7 +139,7 @@ def _grift_document(batch_id: str, name: str) -> dict[str, Any]:
 
 
 @pytest.mark.django_db
-@pytest.mark.spec("req-tap-cares-receiver-actor-3")
+@pytest.mark.spec("req-tap-cares-receiver-actor-13")
 class TestReadsAndWritesUnderActingAs:
     """Bound like a collector run binds its actor, with no ambient actor beneath it."""
 

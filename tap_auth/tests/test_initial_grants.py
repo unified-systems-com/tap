@@ -38,6 +38,7 @@ class TestRoleAssignmentModel:
             {
                 "tap_admin",
                 "tap_bootloader",
+                "tap_cares.action",
                 "tap_cares.collector",
                 "tap_cares.emitter",
                 "tap_cares.receiver",
@@ -57,6 +58,7 @@ class TestRoleAssignmentModel:
     def test_program_only_roles_are_not_login_grantable(self):
         for key in (
             "tap_bootloader",
+            "tap_cares.action",
             "tap_cares.collector",
             "tap_cares.emitter",
             "tap_cares.receiver",

@@ -95,7 +95,80 @@ def test_lost_and_added_rows_fail_outside_post_migrate_tables() -> None:
     assert "tap_seeded: a new table with 1 row(s) a migration wrote (a model build cannot carry them)" in problems
     assert any(note.startswith("django_content_type: 1 row(s) added") for note in notes)
     strict, _ = schema_parity.compare_meaning(before, after, strict=True)
-    assert "django_content_type: 1 row(s) added, e.g. key id=9" in strict
+    # Strict sets nothing aside: the added row fails, named by what it names (NAMED_BY), not its id.
+    assert 'django_content_type: 1 row(s) added, e.g. key app_label=, model="probe"' in strict
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2")
+@pytest.mark.parametrize("table", ["tap_entity_type", "tap_natural_key_recipe", "tap_spine_type_table"])
+def test_the_type_rows_post_migrate_registers_for_an_added_model_are_noted_not_failed(table: str) -> None:
+    """A migration that adds a model adds its type rows; changing or losing one still fails."""
+    held = {"id=1": {"id": "1", "entity_type": '"collector"'}}
+    before = _meaning({table: dict(held)})
+    after = _meaning({table: {**held, "id=2": {"id": "2", "entity_type": '"action"'}}})
+    problems, notes = schema_parity.compare_meaning(before, after)
+    assert problems == []
+    assert any(note.startswith(f"{table}: 1 row(s) added (post_migrate records") for note in notes)
+    changed = _meaning({table: {"id=1": {"id": "1", "entity_type": '"emitter"'}}})
+    assert schema_parity.compare_meaning(before, changed)[0] == [
+        f'{table}.entity_type: changed in 1 row(s), e.g. key id=1: "collector" -> "emitter"'
+    ]
+    assert schema_parity.compare_meaning(after, before)[0] == [f"{table}: 1 row(s) lost, e.g. key id=2"]
+
+
+def _django_rows(order: tuple[str, str]) -> dict[str, dict[str, dict[str, str]]]:
+    """Content types and permissions for two added models, ids assigned in ``order``."""
+    types = {
+        f"id={10 + i}": {"id": str(10 + i), "app_label": '"tap_cares"', "model": f'"{m}"'} for i, m in enumerate(order)
+    }
+    permissions = {
+        f"id={50 + i}": {
+            "id": str(50 + i),
+            "content_type_id": str(10 + i),
+            "codename": f'"add_{m}"',
+            "name": f'"Can add {m}"',
+        }
+        for i, m in enumerate(order)
+    }
+    return {"django_content_type": types, "auth_permission": permissions}
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-5")
+def test_two_upgrades_match_django_rows_by_what_they_name_not_by_id() -> None:
+    """Two reloads create two added models' rows in a different order; the ids are not meaning."""
+    stock = _meaning(_django_rows(("action", "actionjob")))
+    shallow = _meaning(_django_rows(("actionjob", "action")))
+    assert schema_parity.compare_meaning(stock, shallow, strict=True)[0] == []
+    renamed = _django_rows(("actionjob", "action"))
+    renamed["auth_permission"]["id=50"]["name"] = '"Can append action job"'
+    assert schema_parity.compare_meaning(stock, _meaning(renamed), strict=True)[0] == [
+        'auth_permission.name: changed in 1 row(s), e.g. key content_type_id="tap_cares"."actionjob", '
+        'codename="add_actionjob": "Can add actionjob" -> "Can append action job"'
+    ]
+    missing = _django_rows(("actionjob", "action"))
+    del missing["auth_permission"]["id=51"]
+    [problem] = schema_parity.compare_meaning(stock, _meaning(missing), strict=True)[0]
+    assert problem.startswith('auth_permission: 1 row(s) lost, e.g. key content_type_id="tap_cares".')
+    # The source-to-upgraded comparison still keys on the id: an upgrade must not renumber a held row.
+    assert schema_parity.compare_meaning(stock, shallow)[0] != []
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-5")
+def test_two_upgrades_may_differ_only_in_when_a_sync_wrote_a_row() -> None:
+    """The upgrade-against-upgrade comparison sets a write time aside and nothing else."""
+    row = {"id": "1", "entity_type": '"action"', "fingerprint": '"abc"', "synced_at": '"2026-01-01 00:00:01"'}
+    stock = _meaning({"tap_natural_key_recipe": {"id=1": dict(row)}})
+    later = _meaning({"tap_natural_key_recipe": {"id=1": {**row, "synced_at": '"2026-01-01 00:00:04"'}}})
+    assert schema_parity.compare_meaning(stock, later, strict=True)[0] == []
+    # The source-to-upgraded comparison still reads it: an upgrade must not touch a held row's.
+    assert schema_parity.compare_meaning(stock, later)[0] == [
+        'tap_natural_key_recipe.synced_at: changed in 1 row(s), e.g. key id=1: "2026-01-01 00:00:01" -> '
+        '"2026-01-01 00:00:04"'
+    ]
+    other = _meaning({"tap_natural_key_recipe": {"id=1": {**row, "fingerprint": '"xyz"'}}})
+    assert schema_parity.compare_meaning(stock, other, strict=True)[0] == [
+        'tap_natural_key_recipe.fingerprint: changed in 1 row(s), e.g. key id=1: "abc" -> "xyz"'
+    ]
 
 
 @pytest.mark.spec("req-boot-upgrade-parity-2")

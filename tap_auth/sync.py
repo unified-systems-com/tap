@@ -45,12 +45,14 @@ GROUP_BOOTLOADER = "tap_bootloader"
 GROUP_SCHEDULER = "tap_cares.scheduler"
 GROUP_COLLECTOR = "tap_cares.collector"
 GROUP_EMITTER = "tap_cares.emitter"
+GROUP_ACTION = "tap_cares.action"
 GROUP_RECEIVER = "tap_cares.receiver"
 
 ACTOR_BOOTLOADER = "tap_bootloader"
 ACTOR_SCHEDULER = "tap_cares.scheduler"
 ACTOR_COLLECTOR = "tap_cares.collector"
 ACTOR_EMITTER = "tap_cares.emitter"
+ACTOR_ACTION = "tap_cares.action"
 ACTOR_RECEIVER = "tap_cares.receiver"
 ACTOR_TEST = "tap_test"
 
@@ -79,6 +81,11 @@ _ACTOR_DESCRIPTIONS: dict[str, str] = {
         "send records and lifecycle batch) is written as it, regardless of which actor triggered the "
         "run (req-tap-cares-v0-emitter)."
     ),
+    ACTOR_ACTION: (
+        "The shared action execution actor: every action run executes as it, and its reads, writes "
+        "and stored files are attributed to it, regardless of which actor triggered the run "
+        "(req-tap-cares-action-capabilities)."
+    ),
     ACTOR_RECEIVER: (
         "The shared receiver execution actor: after a receiver's authenticator succeeds, the gate "
         "binds it and every receiver's grid reads, batches and reception records run as it, checked "
@@ -104,6 +111,7 @@ _GROUP_BUNDLES: dict[str, tuple[str, ...]] = {
         GROUP_SCHEDULER,
         GROUP_COLLECTOR,
         GROUP_EMITTER,
+        GROUP_ACTION,
         GROUP_RECEIVER,
     )
 }
@@ -318,6 +326,7 @@ def sync_builtin_actors() -> None:
         _ensure_program_actor(ACTOR_SCHEDULER, GROUP_SCHEDULER)
         _ensure_program_actor(ACTOR_COLLECTOR, GROUP_COLLECTOR)
         _ensure_program_actor(ACTOR_EMITTER, GROUP_EMITTER)
+        _ensure_program_actor(ACTOR_ACTION, GROUP_ACTION)
         _ensure_program_actor(ACTOR_RECEIVER, GROUP_RECEIVER)
 
         if getattr(settings, "TAP_TEST_MODE", False):

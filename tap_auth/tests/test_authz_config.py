@@ -60,6 +60,7 @@ def test_expected_roles_present():
         "tap_viewer",
         "tap_bootloader",
         "tap_cares.collector",
+        "tap_cares.action",
         "tap_cares.emitter",
         "tap_cares.receiver",
         "tap_cares.scheduler",
@@ -109,6 +110,7 @@ def test_bootloader_bundle_is_exactly_the_least_privilege_set():
         "cares.run_collectors",
         "cares.reconcile_collectors",
         "cares.reconcile_emitters",
+        "cares.reconcile_actions",
         # A profile's own configurations section is applied through the configuration service
         # (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a).
         "cares.configure",
@@ -133,6 +135,7 @@ def test_cares_bundles_are_least_privilege():
         "grid.write",
         "cares.run_collectors",
         "cares.run_emitters",
+        "cares.run_actions",
         "cares.run_scheduler",
     }
     # The emitter actor writes its runs' bookkeeping and reads what it sends; it cannot arm,
@@ -148,6 +151,28 @@ def test_cares_bundles_are_least_privilege():
         "grid.import_grift",
         "cares.record_receptions",
     }
+
+
+@pytest.mark.spec("req-tap-cares-action-capabilities-3")
+def test_action_role_holds_exactly_its_listed_capabilities():
+    held = set(roles.role_capabilities("tap_cares.action"))
+    assert held == {
+        "grid.read",
+        "grid.read_history",
+        "grid.write",
+        "grid.import_grift",
+        "grid.delete",
+        "files.create",
+        "files.update",
+        "files.read",
+    }
+    # No reconcile, and nothing that starts, arms, configures or schedules a run.
+    assert not {c for c in held if c.startswith("cares.")}
+    assert "grid.reconcile" not in held
+    data = json.loads((_TAP_AUTH / "tap_auth.roles.json").read_text())
+    role = data["roles"]["tap_cares.action"]
+    assert role["assignable_to"] == ["program"]
+    assert "global and interim" in role["description"]
 
 
 # --- descriptions flow into the tables (not just the files) --------------------
