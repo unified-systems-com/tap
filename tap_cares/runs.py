@@ -9,9 +9,12 @@ Spec: tap_cares/specs/spec-tap-cares-run.md
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard
 
 from django.db import models
+
+if TYPE_CHECKING:
+    from tap_cares.run_lifecycle import RunHandle
 
 
 class RunStatus(models.TextChoices):
@@ -132,8 +135,9 @@ class RunMixin(models.Model):
 
     # Further counts a run type keeps, each its own integer field (req-tap-cares-run-node).
     RUN_COUNTS: ClassVar[tuple[str, ...]] = ()
-    # Overlap for run types whose owner is neither a collector's nor an emitter's job
-    # (req-tap-cares-run-overlap). Every run type today is owned by one, so this is unused there.
+    # Overlap for run types whose owner is not a component's job (req-tap-cares-run-overlap). A
+    # type that declares it is refused under a component's job, and an owner job may not declare it
+    # at all (req-tap-cares-run-overlap-3, owner ruling 2026-12-04 Q53a).
     ALLOW_OVERLAP: ClassVar[bool] = True
     # Whether this type records `deadline_at` (req-tap-cares-run-mopup step 2).
     HAS_DEADLINE: ClassVar[bool] = False
@@ -268,3 +272,90 @@ def connect_run_checks() -> None:
         if is_run_type(model):
             _connect_run_checks_to(model)
     class_prepared.connect(_connect_a_later_run_type, dispatch_uid="tap_cares.runs.connect_a_later_run_type")
+
+
+# ---------------------------------------------------------------------------
+# The `open_run` helper (req-tap-cares-run-helper). Its body lives beside the mop-up it shares the
+# row lock and the conditional close with, in `tap_cares.run_lifecycle`; this module is the one
+# plugins import, and it stays free of database imports because `tap_cares.models` imports it.
+# ---------------------------------------------------------------------------
+
+
+class _SelfOwner:
+    """The `owner_job_id` an owner job opens itself with: its own id, minted by the open."""
+
+    _instance: ClassVar[_SelfOwner | None] = None
+
+    def __new__(cls) -> _SelfOwner:
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "SELF"
+
+
+#: Pass as `owner_job_id` to open a `SELF_OWNING` type as its own owner, in the one write that
+#: creates it (req-tap-cares-run-node-5). Any other type naming itself is refused.
+SELF = _SelfOwner()
+
+
+class RunOpenRefused(ValueError):
+    """`open_run` refused before any write: a bad owner, a self-owner it may not be, or a reserved field."""
+
+
+class RunOverlapRefused(RunOpenRefused):
+    """A type with `ALLOW_OVERLAP = False` already has an executing run (req-tap-cares-run-overlap)."""
+
+
+#: The rule a component-owned run type breaks by declaring `ALLOW_OVERLAP` (owner ruling 2026-12-04, Q53a).
+COMPONENT_OVERLAP_RULE = (
+    "a run owned by a component job (a SELF_OWNING owner: a collection, emission or action job) takes its "
+    "overlap from the component's declaration, not ALLOW_OVERLAP; remove ALLOW_OVERLAP from the type "
+    "(req-tap-cares-run-overlap-3, owner ruling 2026-12-04 Q53a)"
+)
+
+
+def declares_allow_overlap(run_type: type[Any]) -> bool:
+    """Whether `run_type` or a class between it and `RunMixin` sets `ALLOW_OVERLAP` itself.
+
+    Inheriting `RunMixin`'s default is not a declaration; any class body that writes it is.
+    """
+    return any("ALLOW_OVERLAP" in vars(klass) for klass in run_type.__mro__ if klass is not RunMixin)
+
+
+def owner_job_overlap_problem(run_type: type[Any]) -> str:
+    """Why a `SELF_OWNING` type may not exist as declared, or "": an owner job is a component's job,
+    so it may not declare `ALLOW_OVERLAP` (req-tap-cares-run-overlap-3)."""
+    if is_run_type(run_type) and run_type.SELF_OWNING and declares_allow_overlap(run_type):
+        return f"{run_type.__name__} declares ALLOW_OVERLAP: {COMPONENT_OVERLAP_RULE}"
+    return ""
+
+
+class ForeignRunIdRefused(ValueError):
+    """A node of a run-minted type names another run's `run_id`; the whole submission was refused."""
+
+
+class RunNotRunning(RuntimeError):
+    """The run is no longer `running` (the mop-up closed it); its result batch was refused whole."""
+
+
+def open_run(run_type: type[RunMixin], *, owner_job_id: Any, **fields: Any) -> RunHandle:
+    """Open a run of `run_type` and return its handle; use it as a context manager to close it.
+
+    `with open_run(RunType, owner_job_id=job_id, **fields) as run:` opens, yields the handle, and
+    closes on the way out (req-tap-cares-run-helper). The open happens when this is called, so a
+    run whose close belongs to another process (an owner job opened at kickoff, closed by its task)
+    calls it without `with`, and that process closes it through `attach_run`. See
+    `tap_cares.run_lifecycle.RunHandle` for the handle.
+    """
+    from tap_cares.run_lifecycle import open_run as _open_run
+
+    return _open_run(run_type, owner_job_id=owner_job_id, **fields)
+
+
+def attach_run(run_type: type[RunMixin], run_id: Any) -> RunHandle:
+    """The handle of a run already opened, in the process that will close it; it writes nothing."""
+    from tap_cares.run_lifecycle import attach_run as _attach_run
+
+    return _attach_run(run_type, run_id)

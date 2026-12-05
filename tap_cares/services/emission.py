@@ -1,9 +1,9 @@
 """`run_emission`: the sole entry point of an emitter run (req-tap-cares-v0-emitter-11).
 
 Same contract shape as `run_collection`: one transaction opens the run's lifecycle batch
-(`source = "tap_cares.emitter"`), judges admission at the declared overlap limits, creates the
-`EmissionJob` through the trusted-internal create (its own owner job, in that same write,
-req-tap-cares-run-node-5), writes `Emitter --HAS_EMISSION_JOB--> EmissionJob`, and enqueues
+(`source = "tap_cares.emitter"`), judges admission at the declared overlap limits, opens the
+`EmissionJob` through `open_run` (its own owner job, in that same write, req-tap-cares-run-node-5,
+req-tap-cares-run-helper; a start refused at its limit is one closed record), writes `Emitter --HAS_EMISSION_JOB--> EmissionJob`, and enqueues
 `run_emitter` with JSON-safe ids. The job and its task commit together or not at all.
 
 Two authorization decisions, never collapsed: the trigger (`cares.run_emitters`, the caller), and
@@ -75,6 +75,7 @@ def run_emission(
     """
     from tap_auth.actors import EMITTER, acting_as, get_builtin_actor
     from tap_cares.run_record import OVERLAP_REFUSED, check_admission, select_configuration
+    from tap_cares.runs import SELF, open_run
 
     del caller_context  # the trigger was authorized above; the run executes as the emitter actor
     if self_test_only:
@@ -88,7 +89,9 @@ def run_emission(
     actor = get_builtin_actor(EMITTER)
     # Every read and write from here is the emitter actor's, whoever triggered the run: the trigger
     # needs cares.run_emitters only (req-tap-cares-runconfig-capabilities-2).
-    # A stale run of a dead task must not hold the slot this run wants (req-tap-cares-run-mopup-2).
+    # A stale run of a dead task must not hold the slot this run wants (req-tap-cares-run-mopup-2):
+    # swept here, before admission is judged. `open_run` sweeps the type again at the open itself,
+    # inside the admission transaction, as it does for every run type.
     from tap_cares.run_lifecycle import mop_up
 
     mop_up(EmissionJob)
@@ -124,13 +127,9 @@ def run_emission(
             ctx = replace(ctx, batch_id=batch_id)
             # A self-test takes no slot and is never refused (-concurrency-13, aws-box Q77a).
             refusal = None if self_test_only else check_admission(emitter, configuration)
-            job_id = uuid.uuid7()
             payload: dict[str, Any] = {
                 "name": f"{label} {now.isoformat()}",
                 "description": description,
-                "status": RunStatus.RUNNING.value,
-                "started_at": now.isoformat(),
-                "owner_job_id": str(job_id),  # its own owner, in the same write (req-tap-cares-run-node-5)
                 "enqueued_at": now.isoformat(),
                 "dry_run": dry_run,
                 "dry_run_reason": "self_test_only" if self_test_only else ("requested" if dry_run else ""),
@@ -140,9 +139,19 @@ def run_emission(
                 "run_configuration_id": str(configuration.entity_id),
                 "idempotency_key": idempotency_key,
             }
-            if refusal is not None:
+            if refusal is None:
+                # The run opens through the one opener (req-tap-cares-run-helper): `running` from
+                # kickoff to close, its own owner in the same write (req-tap-cares-run-node-5). Its
+                # close is the task's.
+                with acting_as(actor, batch_id=batch_id):
+                    job_id = open_run(EmissionJob, owner_job_id=SELF, **payload).run_id
+            else:
+                # Refused at the limit: one closed record that never opened (-concurrency-7).
+                job_id = uuid.uuid7()
                 payload.update(
                     {
+                        "started_at": now.isoformat(),
+                        "owner_job_id": str(job_id),  # its own owner, in the same write (req-tap-cares-run-node-5)
                         "status": RunStatus.FAILED.value,
                         "finished_at": now.isoformat(),
                         "closed_by": ClosedBy.RUN.value,
@@ -167,11 +176,11 @@ def run_emission(
                         "blocked_by_job_id": str(refusal.blocking_job_id),
                     }
                 )
-            created = _create_node_internal("emission_job", payload, caller_context=ctx, entity_id=job_id)
-            if not created.success:
-                raise RuntimeError(
-                    f"run_emission: EmissionJob create failed: {[(e.code, e.message) for e in created.errors]}"
-                )
+                created = _create_node_internal("emission_job", payload, caller_context=ctx, entity_id=job_id)
+                if not created.success:
+                    raise RuntimeError(
+                        f"run_emission: EmissionJob create failed: {[(e.code, e.message) for e in created.errors]}"
+                    )
             job = cast("EmissionJob", EmissionJob.objects.get(entity_id=job_id))
             _create_edge_internal(
                 from_entity=emitter.entity, to_entity=job.entity, edge_type="HAS_EMISSION_JOB", caller_context=ctx
