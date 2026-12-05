@@ -271,6 +271,60 @@ def test_an_error_from_the_iterable_propagates_and_carries_what_already_landed()
     assert not outcomes.all_landed
 
 
+@pytest.mark.spec("req-tap-cares-collector-parallel-1")
+def test_an_exception_from_an_import_carries_the_outcomes_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rejection comes back in the result; an import that raises must not hide what landed before it."""
+    first, second = _doc(_panel("landed-before-the-crash")), _doc(_panel("its-import-raised"))
+    ctx = _context()
+    real = ctx.import_grift
+
+    class ImporterBroke(RuntimeError):
+        pass
+
+    def import_grift(document: Any, *, dangling_edge_mode: str) -> Any:
+        if document["batches"][0]["batch_entity"]["entity_id"] == _batch_id(second):
+            raise ImporterBroke("the importer raised")
+        return real(document, dangling_edge_mode=dangling_edge_mode)
+
+    monkeypatch.setattr(ctx, "import_grift", import_grift)
+    with pytest.raises(ImporterBroke) as raised:
+        ctx.submit_grift_batches([first, second], on_rejection="return")
+    assert _in_grid(first)
+    outcomes = raised.value.submit_grift_batches_outcomes  # type: ignore[attr-defined]
+    assert [o.disposition for o in outcomes] == ["committed"], "the document that raised gets no outcome"
+    assert outcomes.stopped_early and outcomes.stop_reason == "import_error"
+
+
+def test_an_error_that_refuses_a_new_attribute_still_escapes_as_itself() -> None:
+    class Sealed(RuntimeError):
+        def __setattr__(self, name: str, value: Any) -> None:
+            raise TypeError("this exception takes no new attributes")
+
+    def documents() -> Iterator[dict[str, Any]]:
+        yield _doc(_panel("before-the-sealed-error"))
+        raise Sealed("the fetch failed")
+
+    # Such a type takes neither the attribute nor a note, so the outcomes cannot ride on it. What
+    # must hold is that the component's own error is the one that escapes, not a TypeError from core.
+    with pytest.raises(Sealed, match="the fetch failed"):
+        _context().submit_grift_batches(documents(), on_rejection="abort")
+
+
+def test_an_error_with_slots_carries_the_outcomes_in_a_note() -> None:
+    class Slotted(RuntimeError):
+        __slots__ = ()
+
+    def documents() -> Iterator[dict[str, Any]]:
+        yield _doc(_panel("before-the-slotted-error"))
+        raise Slotted("the fetch failed")
+
+    with pytest.raises(Slotted) as raised:
+        _context().submit_grift_batches(documents(), on_rejection="abort")
+    carried = getattr(raised.value, "submit_grift_batches_outcomes", None)
+    notes = getattr(raised.value, "__notes__", [])
+    assert carried is not None or any("committed" in note for note in notes)
+
+
 def test_a_context_that_imports_no_grift_refuses_the_call() -> None:
     with pytest.raises(ParallelImportRefused, match="imports no GRIFT"):
         RunContext().submit_grift_batches([], on_rejection="abort")

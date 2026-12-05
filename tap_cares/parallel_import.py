@@ -13,6 +13,7 @@ declares more than one worker is refused, loudly, instead of being run on one.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -46,6 +47,9 @@ STOP_CANCELLED = "cancelled"
 STOP_MALFORMED = "malformed_document"
 #: The iterable itself raised while core asked it for the next document.
 STOP_ITERABLE = "iterable_error"
+#: The import of a document raised, which a rejection never does. Whether that document's
+#: batch landed is not known from here, so it gets no outcome.
+STOP_IMPORT = "import_error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,13 +156,15 @@ def disposition_of(result: Any) -> str:
 def _attach(raised: BaseException, outcomes: GriftBatchOutcomes) -> None:
     """Put the outcomes so far on an error that is not core's own, as ``submit_grift_batches_outcomes``.
 
-    An exception type that takes no new attribute keeps the outcomes in a note instead, so they
-    are never dropped in silence.
+    An exception type that refuses a new attribute, in whatever way, keeps the outcomes in a note
+    instead; one that refuses even that loses them. Nothing here may raise: the error being
+    annotated is the one that must escape.
     """
     try:
         raised.submit_grift_batches_outcomes = outcomes  # type: ignore[attr-defined]
-    except AttributeError:
-        raised.add_note(f"submit_grift_batches had these outcomes when the iterable raised: {outcomes!r}")
+    except Exception:  # noqa: BLE001 - whatever the type does on assignment, the original error must escape
+        with contextlib.suppress(Exception):
+            raised.add_note(f"submit_grift_batches had these outcomes when this was raised: {outcomes!r}")
 
 
 def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, dangling_edge_mode: str) -> GriftBatchOutcomes:
@@ -205,7 +211,14 @@ def _inline(
         except ParallelImportRefused as refused:
             refused.outcomes = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_MALFORMED)
             raise
-        result = context.import_grift(parsed, dangling_edge_mode=dangling_edge_mode)
+        try:
+            result = context.import_grift(parsed, dangling_edge_mode=dangling_edge_mode)
+        except BaseException as raised:
+            # Not a rejection, which comes back in the result. The error propagates unchanged and
+            # carries the outcomes of the documents before this one. This document gets none:
+            # whether its batch landed cannot be told from an exception, and core does not guess.
+            _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_IMPORT))
+            raise
         disposition = disposition_of(result)
         outcomes.append(
             GriftBatchOutcome(

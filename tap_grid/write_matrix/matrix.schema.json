@@ -127,7 +127,7 @@
         "outcomes": {"type": "array", "items": {"enum": ["committed", "committed_unreported", "skipped", "rejected", "crashed", "not_attempted"]}, "description": "One per document core took, in input order."},
         "raises": {"enum": ["GriftRejectedError", "RunCancelled", "RunClosed", "refused"], "description": "What the caller receives instead of a return; omitted when the call returns."},
         "stopped_early": {"type": "boolean"},
-        "stop_reason": {"enum": ["rejection", "worker_death", "cancelled", "deadline_exceeded", "malformed_document", "iterable_error"]},
+        "stop_reason": {"enum": ["rejection", "worker_death", "cancelled", "deadline_exceeded", "malformed_document", "iterable_error", "import_error"]},
         "generator_advanced": {"type": "integer", "minimum": 0, "description": "How many documents core took from the iterable."},
         "run_status": {"enum": ["complete", "failed", "abandoned", "cancelled", "running"]},
         "also": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Further things the spec requires, each one sentence a test can assert."}
