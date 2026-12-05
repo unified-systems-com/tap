@@ -3,7 +3,7 @@
 # artifact; ECR Public remains the base-image mirror).
 #
 # Consumers:
-#   * scripts/spawn-session.sh + scripts/stand-up.sh pull these instead of
+#   * scripts/spawn-session.sh pulls these instead of
 #     building (docker-compose.yml image: fields) — anonymous, no credential.
 #   * CI lanes borrow the :buildcache-<arch> refs via cache-from so a GHA-cache
 #     miss falls back to registry layers instead of a full rebuild.

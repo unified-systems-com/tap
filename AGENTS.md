@@ -229,9 +229,9 @@ When advancing `origin/main` from a session branch, follow `req-dev-multisession
 
 Do **not** use `git fetch origin main:main` from a session worktree — Git refuses to fast-forward a branch checked out in another worktree (`fatal: refusing to fetch into branch 'refs/heads/main' checked out at ...`). The `git -C <path> pull --ff-only` form does the equivalent work *inside* the main worktree, which is the path Git permits.
 
-The canonical implementation of the four-step pattern is `scripts/promote-to-main.sh`, invoked from inside the session worktree. For "consolidate every session at once", `scripts/promote-all-sessions.sh` iterates `$HOME/tap-sessions/.registry` and runs the per-session script in each worktree sequentially. Both support `--dry-run`. When the user expresses intent to advance `origin/main` from session branches (phrases like "consolidate sessions", "ship the sessions", "sync to main"), prefer the script over retyping the four git commands — the script is the contract.
+The canonical implementation of the four-step pattern is `scripts/promote-to-main.sh`, invoked from inside the session worktree; it opens a PR per session. It supports `--dry-run`. When the user expresses intent to advance `origin/main` from session branches (phrases like "consolidate sessions", "ship the sessions", "sync to main"), prefer the script over retyping the four git commands — the script is the contract.
 
-See the spec section for the full rationale and acceptance criteria (`req-dev-multisession-promote-script`, `req-dev-multisession-promote-all-script`).
+See the spec section for the full rationale and acceptance criteria (`req-dev-multisession-promote-script`).
 
 Advancing `origin/main` is gated on validation, not just a clean merge. Per `req-dev-multisession-promote-gate` (in `spec-dev-multisession.md`) and its reciprocal `req-dev-validation-promote-hook` (in [`specs/spec-dev-validation.md`](specs/spec-dev-validation.md)), the development validation gate runs *after* the pre-push merge and *before* the atomic push; a red gate aborts the promote and `origin/main` is not advanced. This is the mechanical form of the "no messy state to main" discipline above. `spec-dev-validation.md` is the **center of gravity for validation tracking**: its Validation Map is the authoritative inventory of every validation surface (spawn-env smoke, teardown, the log-site scanner, the task-backend async tiers, the cold-boot gate, the canary tier) with each surface's honest guard status. Adding any validation surface anywhere REQUIRES adding its Map row in the same change. The gate is LIVE server-side since 2026-08-10: cold-boot + lean-boot run as REQUIRED CI jobs under the `gate` check (`product-lines.yml`); the promote's local boot-gate runs are optional fast feedback (`TAP_PROMOTE_LOCAL_BOOT_GATES=1`, automatic when the server gate is inactive).
 
@@ -277,7 +277,7 @@ project and you are operating someone else's stack.
 
 - `scripts/spawn-session.sh` — create a worktree + stack. `scripts/despawn-session.sh` — tear it down
   (destroys its database; say so before running it).
-- `scripts/promote-to-main.sh` — promote via PR; `scripts/promote-all-sessions.sh` across the registry.
+- `scripts/promote-to-main.sh` — promote via PR, one per session.
 - `scripts/prune-images` — reclaim superseded images; never volumes.
 - **Never delete a worktree another session is operating in.** A same-named session in `ListAgents`, or
   a scratchpad path carrying the worktree's name, means stop and ask.

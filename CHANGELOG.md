@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.6.7](https://github.com/unified-systems-com/tap/compare/v0.6.6...v0.6.7) (2026-12-05)
+
+
+### Features
+
+* **cares:** the open_run helper; collector and emitter runs open through it (+2 more) [via hard-things-runs] ([51fdd53](https://github.com/unified-systems-com/tap/commit/51fdd532dd10a321bbdcfcbf71cb0aa8726d1497))
+* **skills:** audience markers, owner-ruled grants and the skill-conformance guard ([fc11e2f](https://github.com/unified-systems-com/tap/commit/fc11e2f767fc03443aad8f06d3fcc579afe8e312))
+* **skills:** audience markers, owner-ruled grants and the skill-conformance guard [via hard-things-skills] ([1123dec](https://github.com/unified-systems-com/tap/commit/1123dec2d4c8b393afdc4e9666d1a28d8ba5b211))
+
+
+### Bug Fixes
+
+* **cares:** mask failure text the task queue records for interrupted runs ([ae660f0](https://github.com/unified-systems-com/tap/commit/ae660f06f34048863f003dfbf40d33d10d04c545))
+* **cares:** mask failure text the task queue records for interrupted runs [via hard-things] ([c372a23](https://github.com/unified-systems-com/tap/commit/c372a236f0bc7ce7dcb0e530e8dc4ed04aabaf72))
+* **cares:** open_run review round 1 — owner lock, no-write refusals, masked close log ([8689a7c](https://github.com/unified-systems-com/tap/commit/8689a7cb7fbd7de2f7ab6ebbf1184fa8f53b8bea))
+* **cares:** queue boundary always hands on a fresh copy, never the original ([1588420](https://github.com/unified-systems-com/tap/commit/158842061fdf6c5b44beeb24acceed0b513e3ebb))
+* **cares:** queue boundary checks the whole exception graph and is interrupt-safe ([9ebc8e7](https://github.com/unified-systems-com/tap/commit/9ebc8e7e99cb2eb0df454a7f2edf70eee215bfac))
+* **cares:** queue boundary frame holds nothing, attributes count, interrupts win ([40995da](https://github.com/unified-systems-com/tap/commit/40995dac28a06c79da779e46f168a847f410f3a6))
+* **cares:** the queue boundary fails closed when a redact source can't be read ([763d310](https://github.com/unified-systems-com/tap/commit/763d310edaa55ae524cb8a2036022fa24dbe0850))
+* **ci:** choose the fallback release by version, confirm listed releases are absent, recount on a moving attestation set ([515303d](https://github.com/unified-systems-com/tap/commit/515303d7585970fd5b3cfac1512f53e7550857e6))
+* **ci:** probe only the listed tags a lookup met, match the registry's exact not-found, cover tap-nginx, recount only on growth ([52ee7bf](https://github.com/unified-systems-com/tap/commit/52ee7bf6502244e6a6fc925a81457501cf5fcbbd))
+* **ci:** step over releases tagged but never published in the upgrade lookups ([b115c79](https://github.com/unified-systems-com/tap/commit/b115c79df2e900c59b38b9518446178d1b14582b))
+* **ci:** step over releases tagged but never published in the upgrade lookups (+2 more) [via aws-box] ([7a492a3](https://github.com/unified-systems-com/tap/commit/7a492a3dd94d51f5d4a25a71035cce1d1498ca48))
+* **ci:** verify release provenance against every attestation; anchor and name the never-published skips ([1158616](https://github.com/unified-systems-com/tap/commit/1158616be4660a9a58b8d71370cd0d14725107ea))
+* **drive-browser:** the minted session key never sits on an argv ([12669a4](https://github.com/unified-systems-com/tap/commit/12669a4a3de287ba3c4b3b2a00941b15ad4e7af7))
+* **grid:** buffered history rows are inserted on the database they were admitted for ([e50f464](https://github.com/unified-systems-com/tap/commit/e50f46422ab4f0af33575408f7701c9a5a03324d))
+* **grid:** only the recorder's own history row for the operation's type waits in the buffer ([d280712](https://github.com/unified-systems-com/tap/commit/d28071252517823a289302349b0146bdcfae0c06))
+* **grid:** only the recorder's plain history insert waits; nothing is taken after a flush ([b3b771e](https://github.com/unified-systems-com/tap/commit/b3b771ec98a29e84683b4f2232cf3ded15ae09f4))
+* **skills:** canonical script paths, port-exact browser origin, gated wrapper verbs (PR [#1675](https://github.com/unified-systems-com/tap/issues/1675) round 2) ([f2ff2d4](https://github.com/unified-systems-com/tap/commit/f2ff2d422b591fbcbc52e1a63c0b083ad01bf964))
+* **skills:** get-started no longer pre-approves starting containers (Q63a) ([f35db10](https://github.com/unified-systems-com/tap/commit/f35db100ecbf97047fd53f16d3f8a2d3b3682161))
+* **skills:** positive allow-lists, any-spelling never list, confined drive-browser (PR [#1675](https://github.com/unified-systems-com/tap/issues/1675) round 1) ([26bbf83](https://github.com/unified-systems-com/tap/commit/26bbf83609795dbdd1569e9eb46759a9fddd31f8))
+* **skills:** reviewed script registry, descriptor-safe drive-browser output (PR [#1675](https://github.com/unified-systems-com/tap/issues/1675) round 3) ([4646b54](https://github.com/unified-systems-com/tap/commit/4646b54f1d4299e1c7b321285336f05d459b1d3a))
+
+
+### Performance Improvements
+
+* **grid:** write_batch buffers its history rows, one bulk insert per history model ([9818e28](https://github.com/unified-systems-com/tap/commit/9818e283215f9a500b265acde10820870d8a8b2d))
+* **grid:** write_batch buffers its history rows, one bulk insert per history model [via make-it-fast] ([1af29f8](https://github.com/unified-systems-com/tap/commit/1af29f8bde82173b2a249a267bafbbc0b05b1d86))
+
+
+### Documentation
+
+* **grid:** a receiver on Entity unbuffers every operation; rule 2 and ACID 3 say what they scope ([f51c1db](https://github.com/unified-systems-com/tap/commit/f51c1dbf30b9758ea1d8c6fcfa1afc0d66d5229d))
+* **grid:** rule 3 uses ACID 3's condition for write_engine; rule 16 leaves the set engine's decline to rule 2 ([e0ef307](https://github.com/unified-systems-com/tap/commit/e0ef307f7d6630f7144f6ad2d91805a9e1f336d6))
+* **grid:** the buffered pass's rule 16 and its ACIDs say the same thing [via make-it-fast] ([8182020](https://github.com/unified-systems-com/tap/commit/818202085e574bd8fd20c6fe73a869206b6ea19b))
+* **spec:** qualify who writes the applied declaration and when an edited copy runs ([a9fac6c](https://github.com/unified-systems-com/tap/commit/a9fac6c8d3058a5e88e09fdb8272e76c894e3814))
+* **spec:** staging's declaration copy is drift-detected, not protected; a late local commit is kept as left [via aws-box] ([38296a1](https://github.com/unified-systems-com/tap/commit/38296a14cee6b03c001f59baa792e1715e5f6a81))
+* **spec:** the declaration invariant says the same as staging-5 (detected, not prevented, on staging) ([b21330d](https://github.com/unified-systems-com/tap/commit/b21330df07959450c5f977983fa98115bd8f1d1b))
+* **spec:** the declaration invariant says the same as staging-5 (detected, not prevented, on staging) [via aws-box] ([373ec8a](https://github.com/unified-systems-com/tap/commit/373ec8a7c04cc6d791ebc605da541faf16d88f1b))
+
 ## [0.6.6](https://github.com/unified-systems-com/tap/compare/v0.6.5...v0.6.6) (2026-12-05)
 
 

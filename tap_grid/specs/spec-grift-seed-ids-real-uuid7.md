@@ -38,7 +38,7 @@ Two synthetic IDs colliding inside a single plugin proves the convention's failu
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
 | req-grift-seed-ids-real | [Real UUIDv7 for All Seed IDs](#real-uuidv7-for-all-seed-ids) | Proposed | All hand-authored seed `entity_id` values use organic `uuid.uuid7()` |
-| req-grift-seed-ids-rewrite | [One-Shot Rewrite + Reseed](#one-shot-rewrite--reseed) | Proposed | All in-tree synthetic IDs are rewritten to organic UUIDv7s in a single pass; dev databases are dropped and reimported |
+| req-grift-seed-ids-rewrite | [One-Shot Rewrite + Reseed](#one-shot-rewrite--reseed) | Retired | Retired 2026-12-04 (owner ruling 2026-12-04, Q55a): the one-shot script and its sidecar map are deleted |
 | req-grift-seed-ids-deprecate-synthetic | [Remove Synthetic Convention](#remove-synthetic-convention) | Proposed | `req-grift-seed-ids` in `spec-grift-v0.md` becomes `Deprecated`; the authoring convention is removed from prose |
 
 ## Real UUIDv7 for All Seed IDs
@@ -78,7 +78,13 @@ $ python -c "import uuid; [print(uuid.uuid7()) for _ in range(10)]"
 ----
 RID: `req-grift-seed-ids-rewrite`
 
-Status: `Proposed`
+Status: `Retired`
+
+> **Retired 2026-12-04 (owner ruling 2026-12-04, Q55a).** The one-shot rewrite script
+> (`scripts/rewrite_synthetic_uuids.py`) and its sidecar map (`scripts/uuid-rewrite-map.json`)
+> are deleted, as this section always said they would be: neither was ever permanent tooling.
+> The text below is kept as the record of what the migration was; nothing in it is to be built.
+> The standing rule for new seed IDs is `req-grift-seed-ids-real`.
 
 Every synthetic `entity_id` currently in tree is rewritten to a freshly minted organic UUIDv7 in a single pass. The rewrite is a one-time migration; after it lands there is no remaining hand-curated UUID anywhere in the repository.
 
@@ -101,10 +107,10 @@ The rewrite script is one-shot and is itself removed once the migration is compl
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grift-seed-ids-rewrite-1 | Global Map | Proposed | All synthetic IDs across all grift files are rewritten using a single global `old → new` map so cross-file edge references survive. | |
-| req-grift-seed-ids-rewrite-2 | Non-Grift Audit | Proposed | Non-grift code paths (Python, JS, templates, tests) that reference synthetic IDs are rewritten or removed in the same PR. | |
-| req-grift-seed-ids-rewrite-3 | Reseed Verified | Proposed | Dev DB is dropped + reimported and the genericom badges, EC2 internal, and LOTR saga pages render without panel errors. | |
-| req-grift-seed-ids-rewrite-4 | No Synthetic Residue | Proposed | After the rewrite, `rg` finds zero UUIDs matching the synthetic pattern in tree. | |
+| req-grift-seed-ids-rewrite-1 | Global Map | Retired | All synthetic IDs across all grift files are rewritten using a single global `old → new` map so cross-file edge references survive. | |
+| req-grift-seed-ids-rewrite-2 | Non-Grift Audit | Retired | Non-grift code paths (Python, JS, templates, tests) that reference synthetic IDs are rewritten or removed in the same PR. | |
+| req-grift-seed-ids-rewrite-3 | Reseed Verified | Retired | Dev DB is dropped + reimported and the genericom badges, EC2 internal, and LOTR saga pages render without panel errors. | |
+| req-grift-seed-ids-rewrite-4 | No Synthetic Residue | Retired | After the rewrite, `rg` finds zero UUIDs matching the synthetic pattern in tree. | |
 
 ## Remove Synthetic Convention
 ----

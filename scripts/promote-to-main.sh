@@ -19,9 +19,6 @@
 #   4. Sync the primary worktree (git -C ~/tap-sessions/main pull --ff-only)
 #      so the local main ref the next spawn branches from is current.
 #
-# Companion: scripts/promote-all-sessions.sh iterates the registry and calls
-# this script in each worktree in turn.
-#
 # Usage:
 #   scripts/promote-to-main.sh           # promote this session
 #   scripts/promote-to-main.sh --dry-run # report what would happen; no writes

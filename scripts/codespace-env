@@ -285,11 +285,63 @@ fi
 # Codespace's own durable storage, because a key regenerated on every container
 # start invalidates every session cookie — the visitor would be logged out by a
 # restart with no explanation. 0600, and gitignored.
+#
+# The key is 64 random bytes (512 bits) in URL-safe base64, the same strength and
+# alphabet as secrets.token_urlsafe(64). It calls no other repository script: this
+# is the one script the tap-web image ships (`.dockerignore`,
+# req-cicd-image-context-reason-2), so it may not depend on anything excluded.
+# openssl is in the image, on the Codespace devbox and on dev hosts. Where it is
+# not: the image's venv interpreter, then a checkout's scripts/py (host tools never
+# call a bare python3; test_host_syntax_floor).
+#
+# Every generator's output is CHECKED, not trusted: a key is at least 86 characters
+# of the URL-safe alphabet (64 bytes, unpadded), or it is not a key. A generator that
+# fails or prints anything else falls through to the next one; when none yields a
+# valid key the script fails loudly and persists nothing. A stored key file is held
+# to the same test, so one left empty or truncated by an older version is reminted.
+_valid_key() {
+  [[ ${#1} -ge 86 && "$1" =~ ^[A-Za-z0-9_-]+$ ]]
+}
+_mint_key() {
+  local key="" py
+  if command -v openssl >/dev/null 2>&1; then
+    # base64 -> URL-safe: '/' becomes '_' and '+' becomes '-'. The sets are ordered so
+    # that neither argument starts with '-', which some tr builds would read as an option.
+    key="$(openssl rand -base64 64 | tr -d '\n=' | tr '/+' '_-')" || key=""
+    if _valid_key "$key"; then
+      printf '%s\n' "$key"
+      return 0
+    fi
+    echo "codespace-env: openssl did not produce a valid key; trying a Python interpreter" >&2
+  fi
+  for py in /app/.venv/bin/python scripts/py; do
+    [[ -x "$py" ]] || continue
+    key="$("$py" -c 'import secrets; print(secrets.token_urlsafe(64))')" || key=""
+    if _valid_key "$key"; then
+      printf '%s\n' "$key"
+      return 0
+    fi
+    echo "codespace-env: $py did not produce a valid key" >&2
+  done
+  echo "codespace-env: no generator (openssl, /app/.venv/bin/python, scripts/py) produced a valid signing key" >&2
+  return 1
+}
 secret_line=""
 if [[ "$secret" == true ]]; then
   key_file=".codespace-secret-key"
-  if [[ ! -s "$key_file" ]]; then
-    ( umask 077; scripts/py -c 'import secrets; print(secrets.token_urlsafe(64))' > "$key_file" )
+  stored=""
+  [[ -f "$key_file" ]] && stored="$(cat "$key_file")"
+  if ! _valid_key "$stored"; then
+    # Minted to a temp file and renamed only once its content is a valid key: a
+    # failed or interrupted mint never leaves a file the check above would trust.
+    key_tmp="$(umask 077; mktemp "${key_file}.XXXXXX")"
+    if ( umask 077; _mint_key > "$key_tmp" ) && _valid_key "$(cat "$key_tmp")"; then
+      mv -f "$key_tmp" "$key_file"
+    else
+      rm -f "$key_tmp"
+      echo "codespace-env: minting the signing key failed; nothing was written" >&2
+      exit 1
+    fi
   fi
   secret_line="SECRET_KEY=$(cat "$key_file")"
 fi

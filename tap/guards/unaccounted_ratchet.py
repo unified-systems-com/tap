@@ -1,6 +1,6 @@
 """Unaccounted-requirements ratchet — `req-tap-traceability-accounting`.
 
-TAP-IMPLEMENTS: req-tap-traceability-accounting@b78032196490/3d1698b8fa4d (enforcement) —
+TAP-IMPLEMENTS: req-tap-traceability-accounting@56f6e61848a7/3d1698b8fa4d (enforcement) —
     the ratchet that lets the Unaccounted set only shrink.
 
 The Definition of Done made mechanical: every requirement in the corpus lands in exactly

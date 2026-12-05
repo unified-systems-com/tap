@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
+import string
 import subprocess
 import threading
 import time
@@ -21,8 +23,8 @@ def _derive(
     # A copy of the script, so the signing key it generates lands in the throwaway tree, not the repository.
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True, exist_ok=True)
-    for name in ("codespace-env", "py"):
-        shutil.copy2(REPO / "scripts" / name, tree / "scripts" / name)
+    # codespace-env alone: it is the one script the image ships, so it may not lean on another.
+    shutil.copy2(REPO / "scripts" / "codespace-env", tree / "scripts" / "codespace-env")
     base = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
@@ -198,6 +200,115 @@ def test_without_the_flag_the_workspace_key_is_kept(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     key = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
     assert f"SECRET_KEY={key}" in (tmp_path / "out.env").read_text().splitlines()
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+def test_the_key_is_minted_alone_at_token_urlsafe_64_strength(tmp_path: Path) -> None:
+    """The tree holds codespace-env and nothing else of scripts/, as the image does (req-cicd-image-context-reason-2)."""
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-three"))
+    proc = _derive(tmp_path, str(ident))
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(p.name for p in (tmp_path / "tree" / "scripts").iterdir()) == ["codespace-env"]
+    key_file = tmp_path / "tree" / ".codespace-secret-key"
+    key = key_file.read_text().strip()
+    # 64 random bytes in unpadded URL-safe base64 is 86 characters: token_urlsafe(64)'s shape.
+    assert len(key) >= 86 and set(key) <= set(string.ascii_letters + string.digits + "-_"), key
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+
+
+_URLSAFE = set(string.ascii_letters + string.digits + "-_")
+
+
+def _stub_openssl(tmp_path: Path, body: str) -> str:
+    """A PATH with an `openssl` that runs `body` first, so the mint's failure handling is what is tested."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "openssl").write_text(f"#!/bin/sh\n{body}\n")
+    (stub / "openssl").chmod(0o755)
+    return f"{stub}:{os.environ['PATH']}"
+
+
+def _assert_valid_key_or_nothing(tmp_path: Path, proc: subprocess.CompletedProcess[str]) -> None:
+    """Either a fallback minted a valid key, or the run failed; never an empty or junk key, never a temp file."""
+    tree = tmp_path / "tree"
+    leftovers = sorted(p.name for p in tree.iterdir() if p.name.startswith(".codespace-secret-key."))
+    assert leftovers == [], leftovers
+    key_file = tree / ".codespace-secret-key"
+    if proc.returncode == 0:
+        key = key_file.read_text().strip()
+        assert len(key) >= 86 and set(key) <= _URLSAFE, key
+        assert f"SECRET_KEY={key}" in (tmp_path / "out.env").read_text().splitlines()
+    else:
+        assert not key_file.exists()
+        assert "minting the signing key failed" in proc.stderr
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.parametrize(
+    "body",
+    ["exit 1", "echo 'not!a*key' ; exit 0", "printf '%0100d' 0 | tr 0 '!' ; exit 0"],
+    ids=["fails-silent", "prints-garbage", "prints-long-garbage"],
+)
+def test_a_broken_openssl_never_stores_a_bad_key(tmp_path: Path, body: str) -> None:
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-four"))
+    proc = _derive(tmp_path, str(ident), PATH=_stub_openssl(tmp_path, body))
+    _assert_valid_key_or_nothing(tmp_path, proc)
+    if os.access("/app/.venv/bin/python", os.X_OK):
+        # In the container the venv interpreter is the fallback, so the mint must succeed through it.
+        assert proc.returncode == 0, proc.stderr
+        assert "openssl did not produce a valid key" in proc.stderr
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+def test_an_empty_stored_key_is_reminted_not_trusted(tmp_path: Path) -> None:
+    """A key file an older version left empty (just a newline) is replaced, not served as SECRET_KEY=."""
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / ".codespace-secret-key").write_text("\n")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-five"))
+    proc = _derive(tmp_path, str(ident))
+    assert proc.returncode == 0, proc.stderr
+    _assert_valid_key_or_nothing(tmp_path, proc)
+
+
+# The system directories alone: no venv bin on PATH, and the throwaway tree carries no scripts/py,
+# so the only generator the script can reach without a failure message is openssl itself.
+_SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_openssl_alone_mints_the_key(tmp_path: Path) -> None:
+    """The openssl branch succeeds on its own, so no tr build can quietly hand the key to a fallback."""
+    real = shutil.which("openssl")
+    mark = tmp_path / "openssl-ran"
+    path = _stub_openssl(tmp_path, f'touch "{mark}"\nexec "{real}" "$@"')
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-six"))
+    proc = _derive(tmp_path, str(ident), PATH=path.replace(os.environ["PATH"], _SYSTEM_PATH))
+    assert proc.returncode == 0, proc.stderr
+    assert mark.exists()
+    # A fallback announces itself; none may have run.
+    assert "did not produce a valid key" not in proc.stderr, proc.stderr
+    assert not (tmp_path / "tree" / "scripts" / "py").exists()
+    key = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
+    assert len(key) == 86 and set(key) <= _URLSAFE, key
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+def test_openssl_output_is_mapped_to_the_url_safe_alphabet(tmp_path: Path) -> None:
+    """Fixed base64 in, exact key out: '+' becomes '-', '/' becomes '_', padding and newlines go."""
+    b64 = ("ab+/" * 22)[:86] + "==\n"
+    path = _stub_openssl(tmp_path, f"printf '%s' '{b64}'")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-seven"))
+    proc = _derive(tmp_path, str(ident), PATH=path.replace(os.environ["PATH"], _SYSTEM_PATH))
+    assert proc.returncode == 0, proc.stderr
+    assert "did not produce a valid key" not in proc.stderr, proc.stderr
+    expected = b64.strip().rstrip("=").replace("+", "-").replace("/", "_")
+    assert (tmp_path / "tree" / ".codespace-secret-key").read_text().strip() == expected
 
 
 def _line(tmp_path: Path, key: str) -> str | None:
