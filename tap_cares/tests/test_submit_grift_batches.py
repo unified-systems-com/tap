@@ -230,6 +230,7 @@ def test_a_document_that_is_not_one_batch_is_refused_whole_and_says_what_already
     outcomes = raised.value.outcomes
     assert isinstance(outcomes, parallel_import.GriftBatchOutcomes)
     assert [o.disposition for o in outcomes] == ["committed"] and outcomes.stopped_early
+    assert outcomes.stop_reason == "malformed_document", "a malformed call is not an import rejection"
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-1")
@@ -245,6 +246,29 @@ def test_a_batch_with_no_entity_id_ends_the_call_even_under_return() -> None:
     outcomes = raised.value.outcomes
     assert isinstance(outcomes, parallel_import.GriftBatchOutcomes)
     assert [o.disposition for o in outcomes] == ["committed"] and outcomes.stopped_early
+    assert outcomes.stop_reason == "malformed_document", "a malformed call is not an import rejection"
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-1")
+def test_an_error_from_the_iterable_propagates_and_carries_what_already_landed() -> None:
+    """A generator that fetches as it goes can fail between documents; the caller must still learn what landed."""
+    first = _doc(_panel("before-the-fetch-failed"))
+
+    class FetchFailed(RuntimeError):
+        pass
+
+    def documents() -> Iterator[dict[str, Any]]:
+        yield first
+        raise FetchFailed("the vendor's next page timed out")
+
+    with pytest.raises(FetchFailed) as raised:
+        _context().submit_grift_batches(documents(), on_rejection="abort")
+    assert _in_grid(first)
+    outcomes = raised.value.submit_grift_batches_outcomes  # type: ignore[attr-defined]
+    assert isinstance(outcomes, parallel_import.GriftBatchOutcomes)
+    assert [o.disposition for o in outcomes] == ["committed"]
+    assert outcomes.stopped_early and outcomes.stop_reason == "iterable_error"
+    assert not outcomes.all_landed
 
 
 def test_a_context_that_imports_no_grift_refuses_the_call() -> None:

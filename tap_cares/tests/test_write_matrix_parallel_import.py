@@ -12,9 +12,12 @@ call. A document marked ``never_taken`` must never be drawn from the iterable.
 
 from __future__ import annotations
 
+import os
+import threading
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -24,6 +27,7 @@ from tap_cares.parallel_import import GriftBatchOutcomes
 from tap_cares.run_context import CollectionContext
 from tap_cares.tests.fakes import fake_config
 from tap_cares.tests.test_submit_grift_batches import _doc, _in_grid, _panel, _Parallel, _rejected_doc
+from tap_grid.models import Batch
 from tap_grid.write_matrix.loader import Scenario, load_corpus
 
 CORPUS = load_corpus(Path(tap_cares.__file__).resolve().parent / "write_matrix")
@@ -53,6 +57,13 @@ def _context(workers: int | None, config: Any = None) -> CollectionContext:
     )
 
 
+def _stamps(documents: Any) -> list[Any]:
+    """The metadata core stamped on each document's batch, in the order given."""
+    ids = [str(d["batches"][0]["batch_entity"]["entity_id"]) for d in documents]
+    stored = dict(cast("Any", Batch).all_objects.filter(entity_id__in=ids).values_list("entity_id", "metadata"))
+    return [stored[uuid.UUID(i)] for i in ids]
+
+
 def _stage(scenario: Scenario) -> list[tuple[str, dict[str, Any]]]:
     """Each document of the call with its fate, built so the importer will give it that fate."""
     staged: list[tuple[str, dict[str, Any]]] = []
@@ -79,6 +90,15 @@ def test_scenario(scenario: Scenario) -> None:
 
     one_run = fake_config()
     ctx = _context(call.get("workers"), one_run)
+    # Inline mode is the run's own process and thread (rule 10): record where each import runs.
+    ran_in: list[tuple[int, int]] = []
+    real_import = ctx.import_grift
+
+    def recording_import(document: Any, *, dangling_edge_mode: str) -> Any:
+        ran_in.append((os.getpid(), threading.get_ident()))
+        return real_import(document, dangling_edge_mode=dangling_edge_mode)
+
+    ctx.import_grift = recording_import  # type: ignore[method-assign]
     outcomes: GriftBatchOutcomes | None = None
     raised: BaseException | None = None
     try:
@@ -101,13 +121,16 @@ def test_scenario(scenario: Scenario) -> None:
             assert not _in_grid(document), f"{report}\n  a {fate} document left a batch in the grid"
         else:
             assert _in_grid(document), f"{report}\n  a document that {fate} left no batch in the grid"
+    if call.get("workers") == 1:
+        assert set(ran_in) <= {(os.getpid(), threading.get_ident())}, f"{report}\n  an import ran off the run's thread"
     if call.get("compare_with", "").startswith("submit_grift on each document"):
-        # Rule 10: the same phase, one document at a time, leaves the same batches and report.
+        # Rule 10: the same phase, one document at a time, leaves the same batches, stamps and report.
         serial = _context(1, one_run)
         again = [_doc(_panel(f"{scenario.id}-serial-{i}")) for i in range(len(staged))]
         for document in again:
             serial.submit_grift(document)
         assert [d for _b, d in serial.produced_batches] == [d for _b, d in ctx.produced_batches], report
+        assert _stamps(d for _f, d in staged) == _stamps(again), f"{report}\n  the batch stamps differ"
         assert [len(serial.report.entries(level)) for level in ("error", "warn", "info")] == [
             len(ctx.report.entries(level)) for level in ("error", "warn", "info")
         ], report

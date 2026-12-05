@@ -56,7 +56,7 @@ id = "B-04"
 name = "one document is rejected and the caller asked for the outcomes back"
 likelihood = "common"
 why = "One bad slice among many is the usual failure, and a collector that reports partial scopes passes on_rejection=return."
-must_hold = "Every document has its real outcome and its diagnostic, folded in input order; the report is the same at one, two and four workers."
+must_hold = "Every document has its real outcome, in input order, and the caller reads the rejected one's errors from it; under return core records no GRIFT_BATCH_REJECTED diagnostic, as submit_grift records none. The report is the same at one, two and four workers."
 covers = ["req-tap-cares-collector-parallel-1", "req-tap-cares-collector-parallel-2"]
 pending = "req-tap-cares-collector-parallel"
 needs = ["start_import_workers"]
@@ -66,13 +66,13 @@ call = { workers = 4, on_rejection = "return", compare_with = "workers 1 and 2",
   { batch = "d3", fate = "commits" },
   { batch = "d4", fate = "commits" },
 ] }
-outcome = { outcomes = ["committed", "rejected", "committed", "committed"], stopped_early = false, also = ["one GRIFT_BATCH_REJECTED diagnostic, for d2"] }
+outcome = { outcomes = ["committed", "rejected", "committed", "committed"], stopped_early = false, also = ["no GRIFT_BATCH_REJECTED diagnostic: under return the caller owns d2's errors"] }
 
 [[scenarios]]
 id = "B-05"
 name = "a rejection under abort with one worker and a generator"
 likelihood = "common"
-why = "abort is the default a collector inherits, and inline mode with a generator is how plugin suites exercise it."
+why = "abort is what a collector with no partial-scope reporting passes, and inline mode with a generator is how plugin suites exercise it."
 must_hold = "The call raises GriftRejectedError carrying the outcomes of the documents it took, and the generator is not advanced again."
 covers = ["req-tap-cares-collector-parallel-4"]
 call = { workers = 1, on_rejection = "abort", iterable = "generator", documents = [

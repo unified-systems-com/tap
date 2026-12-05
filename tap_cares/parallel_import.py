@@ -42,6 +42,10 @@ STOP_REJECTION = "rejection"
 STOP_WORKER_DEATH = "worker_death"
 STOP_DEADLINE = "deadline_exceeded"
 STOP_CANCELLED = "cancelled"
+#: A document was not one batch with an entity id: a malformed call, not a rejected import.
+STOP_MALFORMED = "malformed_document"
+#: The iterable itself raised while core asked it for the next document.
+STOP_ITERABLE = "iterable_error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +149,18 @@ def disposition_of(result: Any) -> str:
     raise RuntimeError("a GRIFT import reported no error, no imported batch and no skipped batch")
 
 
+def _attach(raised: BaseException, outcomes: GriftBatchOutcomes) -> None:
+    """Put the outcomes so far on an error that is not core's own, as ``submit_grift_batches_outcomes``.
+
+    An exception type that takes no new attribute keeps the outcomes in a note instead, so they
+    are never dropped in silence.
+    """
+    try:
+        raised.submit_grift_batches_outcomes = outcomes  # type: ignore[attr-defined]
+    except AttributeError:
+        raised.add_note(f"submit_grift_batches had these outcomes when the iterable raised: {outcomes!r}")
+
+
 def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, dangling_edge_mode: str) -> GriftBatchOutcomes:
     """Import a phase of independent single-batch documents; one outcome each, in input order."""
     if on_rejection not in ON_REJECTION:
@@ -170,11 +186,24 @@ def _inline(
     returns or raises (rule 3).
     """
     outcomes: list[GriftBatchOutcome] = []
-    for index, document in enumerate(documents):
+    source = iter(documents)
+    index = -1
+    while True:
+        try:
+            document = next(source)
+        except StopIteration:
+            break
+        except BaseException as raised:
+            # The iterable is the component's own code and may fetch or build as it goes. Its
+            # error is the component's and propagates unchanged; it carries the outcomes of the
+            # documents already imported, so a caller does not lose track of what landed.
+            _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_ITERABLE))
+            raise
+        index += 1
         try:
             parsed, batch_id = single_batch_id(document, index)
         except ParallelImportRefused as refused:
-            refused.outcomes = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_REJECTION)
+            refused.outcomes = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_MALFORMED)
             raise
         result = context.import_grift(parsed, dangling_edge_mode=dangling_edge_mode)
         disposition = disposition_of(result)
