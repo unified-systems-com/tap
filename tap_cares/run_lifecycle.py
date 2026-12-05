@@ -527,16 +527,17 @@ def _write_run(run_id: uuid.UUID, fields: dict[str, Any]) -> None:
 
 
 def _overlap_lock(run_type: type[Any]) -> None:
-    """The transaction-scoped advisory lock keyed on the run type (req-tap-cares-run-overlap)."""
-    import hashlib
+    """The run type's transaction-scoped lock (req-tap-cares-run-overlap): a row claim on one key.
 
-    from django.db import connection
+    Taken through the identity-lock helper (req-grid-entity-identity-lock), whose claim is a row lock
+    held to the end of the caller's transaction, re-entrant, and refused outside one. The house bans
+    transaction-scoped advisory locks in runtime code (the identity lock replaced them, Issue# 1348 -
+    tap), so the open serialises on that row instead. The key is namespaced, so it cannot name a
+    grid identity.
+    """
+    from tap_grid.identity_lock import claim_identity_keys
 
-    key = int.from_bytes(
-        hashlib.sha256(f"tap_cares.open_run:{_label(run_type)}".encode()).digest()[:8], "big", signed=True
-    )
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
+    claim_identity_keys([f"tap_cares.open_run.overlap:{_label(run_type)}"])
 
 
 def _executing(run_type: type[Any]) -> Any:
@@ -559,7 +560,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
 
     1. Registers the type for mop-up.
     2. Runs the mop-up for the type's own `running` rows; for a type with `ALLOW_OVERLAP = False`
-       whose owner is not a component's job, first takes the type's advisory lock, and refuses
+       whose owner is not a component's job, first takes the type's row lock, and refuses
        (`RunOverlapRefused`) while a run of the type is still executing. Under a component's job
        (a `SELF_OWNING` owner) overlap is the component's: an owner job type that declares
        `ALLOW_OVERLAP`, or a type declaring it opened under one, is refused before any write
@@ -627,7 +628,7 @@ def _is_uuid(value: Any) -> bool:
 
 def _open_refusing_overlap(run_type: type[Any], owner_job_id: Any, fields: dict[str, Any]) -> RunHandle:
     """The open of a type with `ALLOW_OVERLAP = False` whose owner is not a component's job
-    (req-tap-cares-run-overlap-2): under the type's advisory lock, mop up, refuse while a run of the
+    (req-tap-cares-run-overlap-2): under the type's row lock, mop up, refuse while a run of the
     type is still executing, and write the open in the same transaction."""
     from tap_cares.runs import RunOverlapRefused
 

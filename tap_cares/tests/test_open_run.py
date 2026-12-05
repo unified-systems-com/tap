@@ -474,6 +474,37 @@ def test_the_lock_refuses_a_second_executing_run(types: Any) -> None:
     assert probe.objects.count() == 2
 
 
+@pytest.mark.spec("req-tap-cares-run-overlap-2")
+def test_of_two_concurrent_opens_exactly_one_succeeds(types: Any) -> None:
+    """Two connections open at once; the first to claim the type's row lock holds it across its
+    mop-up (stretched here, so a check without the lock would let both through), and the other
+    waits, then finds a run executing and is refused."""
+    _, probe = types
+    owner = _owner()
+    start = threading.Barrier(2)
+    real_mop_up = run_lifecycle.mop_up
+
+    def slow_mop_up(only: Any = None) -> list[str]:
+        time.sleep(0.4)
+        return real_mop_up(only)
+
+    def opening() -> Any:
+        start.wait(timeout=5)
+        return run_lifecycle._open_refusing_overlap(probe, owner, {"name": "raced"})
+
+    outcome: dict[str, Any] = {}
+    with _declaring(probe, False), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run_lifecycle, "mop_up", slow_mop_up)
+        threads = [_in_thread(opening, outcome, "a"), _in_thread(opening, outcome, "b")]
+        for thread in threads:
+            thread.join(timeout=20)
+            assert not thread.is_alive()
+    refused = [k for k, v in outcome.items() if isinstance(v, RunOverlapRefused)]
+    opened = [k for k, v in outcome.items() if isinstance(v, run_lifecycle.RunHandle)]
+    assert len(refused) == 1 and len(opened) == 1, outcome
+    assert probe.objects.count() == 1
+
+
 # ---------------------------------------------------------------------------
 # -helper-5: the mop-up's abandon races a result batch
 # ---------------------------------------------------------------------------
