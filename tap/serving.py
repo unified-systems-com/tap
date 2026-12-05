@@ -622,6 +622,50 @@ def connection_budget(
     return serving_demand + test_demand + import_demand + ADMIN_SESSION_HEADROOM
 
 
+def database_max_connections() -> int | None:
+    """The connection ceiling the running database states (`SHOW max_connections`), or None.
+
+    None where the database is not PostgreSQL: there is no ceiling of this kind to read, and
+    nothing is assumed for it. Read from the database itself, on the default alias, because the
+    ceiling is the database's fact and no file this process can see states it.
+    """
+    from django.db import connection
+
+    if connection.vendor != "postgresql":
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW max_connections")
+        return int(cursor.fetchone()[0])
+
+
+def import_workers_database_shortfall() -> str:
+    """Why this instance's database cannot carry its `TAP_IMPORT_WORKERS_TOTAL`, or "" when it can.
+
+    The budget grows by the total (above), and a budget is only arithmetic: an operator who sets
+    the total and leaves the database's ceiling where it was has a budget the database does not
+    honour, and would learn it when connections ran out. So the ceiling is read from the database
+    where the workers are admitted and where they start, and a database below the budget is said
+    so, by name, before any worker exists (maintainer ruling, make-it-fast Q185a, 2026-12-05).
+
+    The budget compared is the serving one, with no test lane: the workers are the product's.
+    An instance that sets no total, or 0, asks the database for nothing here.
+    """
+    total = import_workers_total()
+    if not total:
+        return ""
+    ceiling = database_max_connections()
+    if ceiling is None:
+        return ""
+    budget = connection_budget()
+    if ceiling >= budget:
+        return ""
+    return (
+        f"this instance's {IMPORT_WORKERS_TOTAL_ENV} = {total} takes its connection budget to {budget}, and its "
+        f"database allows max_connections = {ceiling}. Raise the database's max_connections to at least "
+        f"{budget}, or lower {IMPORT_WORKERS_TOTAL_ENV}"
+    )
+
+
 def development_connection_budget() -> int:
     """The ceiling the DEVELOPMENT / CI cluster declares, including the test lane.
 
@@ -630,7 +674,10 @@ def development_connection_budget() -> int:
     against this function and fails when they drift — the same declare-and-verify shape
     the gunicorn heartbeat mount and the container stop allowance already use.
     """
-    return connection_budget(test_lane_workers=TEST_LANE_WORKERS)
+    # No import workers: the literal is the cluster's own, and does not move when a developer
+    # sets `TAP_IMPORT_WORKERS_TOTAL` for a session. The test lane's allowance is what a
+    # session's workers fit inside, and `import_workers_database_shortfall` says when they do not.
+    return connection_budget(test_lane_workers=TEST_LANE_WORKERS, import_workers=0)
 
 
 # ---------------------------------------------------------------------------

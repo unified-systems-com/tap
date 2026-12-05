@@ -203,15 +203,31 @@ def start_import_workers(workers: int) -> ProcessPoolExecutor:
     )
 
 
-def refuse_unadmitted_workers(workers: int) -> None:
-    """Refuse a pool the instance has set no room for (rule 20).
+def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
+    """Refuse a pool the instance has no room for, where the processes are about to start (rule 20).
 
-    Admission judged the run against the instance's total when it started. This is the same
-    setting read again where the processes are about to be started, so a context that never went
-    through admission cannot start workers the instance did not provide for.
+    Admission judged the run when it started. This is the same judgement read again at the one
+    place a worker is started, so a context that never went through admission, or one whose count
+    is not the one admission counted, cannot start workers the instance did not provide for:
+
+    - ``workers`` must be a count of two or more here (one is inline and starts no pool). Anything
+      else is refused by name, never handed to the executor to fail on;
+    - the instance must set a total, and the count must fit it;
+    - the database must have the connections the total asks for (``tap.serving``);
+    - where the context names its run (``job_id``), the count must be the one that run pinned, and
+      it must fit beside what every other live run holds.
+
+    The context's own count is a cooperative guard, not a defence: a component runs in the queue
+    worker's process and could change it (plugins inside one TAP are trusted not to, regscale
+    Q150). What this refuses is the honest mistake.
     """
     from tap import serving
 
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 2:
+        raise ParallelImportRefused(
+            f"import_workers is {workers!r}, which is not a count of workers: it is 1 for the run's own "
+            "process or a whole number above 1 (req-tap-cares-collector-parallel rule 11)"
+        )
     total = serving.import_workers_total()
     if total is None:
         raise ParallelImportRefused(
@@ -224,6 +240,26 @@ def refuse_unadmitted_workers(workers: int) -> None:
             f"this configuration declares import_workers = {workers}, more than this instance's "
             f"{serving.IMPORT_WORKERS_TOTAL_ENV} = {total} (req-tap-cares-collector-parallel rule 20)"
         )
+    short = serving.import_workers_database_shortfall()
+    if short:
+        raise ParallelImportRefused(f"{short} (req-tap-cares-collector-parallel rule 20)")
+    if job_id is None:
+        return
+    from tap_cares.run_record import held_import_workers
+
+    held = dict(held_import_workers())
+    counted = held.pop(job_id, None)
+    if counted is not None and counted != workers:
+        raise ParallelImportRefused(
+            f"this run's context asks for {workers} import workers and admission counted {counted} for it; "
+            "a run starts the workers it was admitted with (req-tap-cares-collector-parallel rule 20)"
+        )
+    others = sum(held.values())
+    if others + workers > total:
+        raise ParallelImportRefused(
+            f"this run declares import_workers = {workers}, other live runs hold {others}, and this instance's "
+            f"{serving.IMPORT_WORKERS_TOTAL_ENV} is {total} (req-tap-cares-collector-parallel rule 20)"
+        )
 
 
 def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, dangling_edge_mode: str) -> GriftBatchOutcomes:
@@ -235,7 +271,7 @@ def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, danglin
     workers = context.declared_import_workers()
     if workers == 1:
         return _inline(context, documents, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode)
-    refuse_unadmitted_workers(workers)
+    refuse_unadmitted_workers(workers, job_id=context.import_job_id())
     return _pooled(
         context, documents, workers=workers, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode
     )
@@ -279,9 +315,14 @@ def _pooled(
     errors: dict[int, BaseException] = {}
     not_attempted: set[int] = set()
     in_flight: dict[Future[Any], int] = {}
+    #: Set by the first reason to stop that core observes, which depends on which import finished
+    #: first. It only stops the taking of documents: what the call reports is decided after the
+    #: drain, by input order (below).
     stop_reason = ""
-    #: The error of the iterable or of a malformed document, which ends the call as itself.
+    #: The error of the iterable or of a malformed document, which ends the call as itself, and
+    #: the position it struck: the document's own, or the one the iterable was asked for.
     ended_by: BaseException | None = None
+    ended_at, ended_reason = -1, ""
 
     def settle(done: Iterable[Future[Any]]) -> None:
         nonlocal stop_reason
@@ -310,13 +351,13 @@ def _pooled(
         except StopIteration:
             break
         except BaseException as raised:  # noqa: BLE001 - the component's own error, raised unchanged below
-            ended_by, stop_reason = raised, STOP_ITERABLE
+            ended_by, ended_at, ended_reason, stop_reason = raised, index + 1, STOP_ITERABLE, STOP_ITERABLE
             break
         index += 1
         try:
             parsed, batch_id = single_batch_id(document, index)
         except ParallelImportRefused as refused:
-            ended_by, stop_reason = refused, STOP_MALFORMED
+            ended_by, ended_at, ended_reason, stop_reason = refused, index, STOP_MALFORMED, STOP_MALFORMED
             break
         batch_ids[index] = batch_id
         # The iterable may have fetched or built for a long time. Read what finished meanwhile
@@ -331,9 +372,22 @@ def _pooled(
             errors[index], stop_reason = broken, STOP_WORKER_DEATH
     while in_flight:
         settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
-    if stop_reason == STOP_WORKER_DEATH or any(isinstance(e, BrokenProcessPool) for e in errors.values()):
+    if any(isinstance(e, BrokenProcessPool) for e in errors.values()):
         # A pool one worker death broke is not reused: the run's next call starts a fresh one (Q148a).
         context.discard_import_pool()
+
+    # Why the call stopped, decided by input order and never by which import finished first: the
+    # reason of the earliest document that gives one, which is what one worker would have met
+    # first (rule 4). A worker death comes last: it reports only where nothing else stopped the
+    # call (rule 2, Q157a).
+    stop_at = -1
+    if stop_reason:
+        reasons = [(position, STOP_IMPORT) for position, e in errors.items() if not isinstance(e, BrokenProcessPool)]
+        if on_rejection == "abort":
+            reasons.extend((position, STOP_REJECTION) for position, result in results.items() if result.errors)
+        if ended_by is not None:
+            reasons.append((ended_at, ended_reason))
+        stop_at, stop_reason = min(reasons) if reasons else (min(errors), STOP_WORKER_DEATH)
 
     # The fold: one document at a time, in input order, whichever import finished first.
     outcomes: list[GriftBatchOutcome] = []
@@ -352,16 +406,18 @@ def _pooled(
     if not stop_reason:
         return GriftBatchOutcomes(outcomes)
     stopped = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=stop_reason)
+    # Under `abort` every rejected document's diagnostic is recorded, in input order, whatever the
+    # call then raises: a document that was in flight reports its real outcome (rule 3).
+    messages = [context.record_rejection(result) for result in rejected] if on_rejection == "abort" else []
     if stop_reason == STOP_REJECTION:
-        # Every rejected document's diagnostic is recorded, in input order; the error is the first's.
-        messages = [context.record_rejection(result) for result in rejected]
         raise GriftRejectedError(messages[0], outcomes=stopped)
     if stop_reason == STOP_MALFORMED:
-        assert isinstance(ended_by, ParallelImportRefused)  # noqa: S101 - narrows the type; set with the reason
+        if not isinstance(ended_by, ParallelImportRefused):
+            raise RuntimeError("a malformed document ended the call with no refusal to raise")
         ended_by.outcomes = stopped
         raise ended_by
-    # The iterable's own error, else the first document's whose import raised or lost its worker.
-    error = ended_by if ended_by is not None else errors[min(errors)]
+    # The iterable's own error, else the error of the document that stopped the call.
+    error = ended_by if stop_reason == STOP_ITERABLE and ended_by is not None else errors[stop_at]
     _attach(error, stopped)
     raise error
 

@@ -4,8 +4,19 @@ A worker is a process core starts, never a plugin's. It runs ``django.setup()`` 
 database connection, and imports one document at a time. Everything it needs to import as the
 run arrives in the descriptor the run's context built (``RunContext.import_descriptor``): the
 actor, the scopes, the batch stamp and the run's redaction values, and how a document is imported
-as that kind of run. It takes nothing else, no plugin code runs here, and nothing here is
-particular to a collector.
+as that kind of run. It takes nothing else, and nothing here is particular to a collector.
+
+What runs here, exactly. ``django.setup()`` imports every installed app, and a plugin is an
+installed app: its package, its models and its ``AppConfig.ready()`` are imported and run in a
+worker as they are in every TAP process, because the import needs the plugin's types to write
+them. What never runs in a worker is a component: no collector, emitter or action class is
+constructed, and none of its methods is called. The worker calls core's import and nothing else.
+
+The masker. A worker is a new process, so the process masker starts with none of the values the
+run's process masks. The descriptor carries them, and the worker masks each before it imports
+(``tap.secret_masker.mask_value``), so a line the import logs in a worker is scrubbed as it would
+be in the run's own process. What a worker returns or raises crosses back to the run's process
+and is scrubbed there, where the report is sealed.
 
 Nothing in this module is imported at module level from Django or the grid: the parent names
 these functions to a ``ProcessPoolExecutor``, and the worker imports the rest after its own
@@ -59,12 +70,25 @@ def import_document(descriptor: Any, document: Any, dangling_edge_mode: str) -> 
     return contextvars.Context().run(_import_in_fresh_context, descriptor, document, dangling_edge_mode)
 
 
+def mask_run_values(descriptor: Any) -> None:
+    """Mask, in this process, every value the run's own process masks (rule 8).
+
+    Before anything of the document is touched, so nothing the import logs here can carry one in
+    the clear. A value stays masked for the life of the worker, which ends with its run.
+    """
+    from tap.secret_masker import mask_value
+
+    for value in descriptor.redact_values:
+        mask_value(value)
+
+
 def _import_in_fresh_context(descriptor: Any, document: Any, dangling_edge_mode: str) -> Any:
     from django.contrib.auth import get_user_model
     from django.db import close_old_connections
 
     from tap_auth.actors import acting_as
 
+    mask_run_values(descriptor)
     close_old_connections()
     try:
         actor = get_user_model().objects.get(pk=descriptor.actor_id)

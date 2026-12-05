@@ -180,6 +180,16 @@ def _run(scenario: Scenario, workers: int, config: Any, tag: str = "") -> Any:
     real_futures: list[Future[Any]] = []
     released: list[threading.Event] = []
 
+    class _Shown(Future):  # type: ignore[type-arg]
+        """A future that says when core reads its result: the moment core has observed it."""
+
+        on_read: Any = None
+
+        def result(self, timeout: float | None = None) -> Any:
+            if self.on_read is not None:
+                self.on_read()
+            return super().result(timeout)
+
     class _Pool:
         def __init__(self, pool: Any) -> None:
             self._pool = pool
@@ -189,7 +199,7 @@ def _run(scenario: Scenario, workers: int, config: Any, tag: str = "") -> Any:
             if kind != "synchronised_generator":
                 futures.append(real)
                 return real
-            shown: Future[Any] = Future()
+            shown: Future[Any] = _Shown()
             gate = threading.Event()
 
             def hand_over() -> None:
@@ -228,8 +238,9 @@ def _run(scenario: Scenario, workers: int, config: Any, tag: str = "") -> Any:
                 released[rejected].set()
                 wait([futures[rejected]])
                 # Every other document is still in flight as far as core can tell. Their results
-                # are handed over shortly after, so the drain that follows can finish.
-                threading.Timer(0.5, release_all).start()
+                # are handed over when core reads the rejection, which it does before it would
+                # dispatch this document: no clock decides it, and the drain that follows can finish.
+                cast("Any", futures[rejected]).on_read = release_all
             advanced += 1
             yield document
 

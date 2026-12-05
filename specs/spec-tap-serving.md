@@ -570,6 +570,23 @@ the term is nothing. `0` is a valid value and means the same on purpose: no para
 this instance. Anything that is not a non-negative integer is an error at the point it is read,
 never a fallback.
 
+**The database is asked whether it has the term.** A budget is arithmetic on this process's
+configuration, and the database's ceiling is set somewhere else: a Compose literal, a managed
+database's parameter. An operator who sets the total and leaves the ceiling where it was has a
+budget the database does not honour, and would learn it when connections ran out. So where the
+workers are admitted and where they are started, core reads the database's own ceiling
+(`SHOW max_connections`) and compares it with the serving budget, the total included. A database
+below it admits no run that declares more than one import worker; the refusal names the total,
+the budget and the ceiling (maintainer ruling, make-it-fast Q185a, 2026-12-05). It is read from
+the database and not from a file because no file this process can see states it. An instance
+that sets no total, or `0`, asks for nothing and is not checked.
+
+The development cluster's literal does not move with the total. `development_connection_budget()`
+is the cluster's own figure, with the test lane's allowance and no import workers, so a developer
+who sets `TAP_IMPORT_WORKERS_TOTAL` in a session's `.env.local` (the Compose file passes it
+through) does not have to edit the literal: the workers fit inside the test lane's allowance,
+and the check above says when a total no longer does.
+
 There are two aliases today: `default` and `search_readonly` (`tap/settings.py:376`), the
 least-privilege role the Gryphon read path authenticates as.
 

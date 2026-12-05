@@ -39,7 +39,7 @@ class ImportDescriptor:
     """What a worker process needs to import one document as the run would (rule 8).
 
     Built by core from the run's own context, and plain data, so it crosses a process boundary.
-    The worker entry point takes this and the document, and nothing else: no plugin code and no
+    The worker entry point takes this and the document, and nothing else: no component and no
     live object of the run goes with it.
 
     Each kind of context builds its own (``RunContext.import_descriptor``), and the descriptor
@@ -55,7 +55,9 @@ class ImportDescriptor:
     derivation_trusted: bool
     #: The batch stamp core puts on every batch of the run.
     stamp: dict[str, Any]
-    #: The run's redaction values, for anything the worker reports.
+    #: Every value the run's own process masks: the secrets it has loaded and the run's own
+    #: redaction values. A worker is a new process whose masker holds none of them, so it masks
+    #: each before it imports, and its log lines are scrubbed as the run's are.
     redact_values: tuple[str, ...] = ()
 
     def import_one(self, document: Any, *, dangling_edge_mode: str) -> Any:
@@ -156,6 +158,10 @@ class RunContext:
     def import_descriptor(self) -> ImportDescriptor:
         """What a worker process needs to import a document as this run (rule 8)."""
         raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
+
+    def import_job_id(self) -> Any:
+        """The run's job, where the context knows it, for the count admission took (rule 20); else None."""
+        return None
 
     def account_grift(self, result: Any) -> Any:
         """Account one import's result on the context, as the run's own process does after it."""
@@ -332,13 +338,21 @@ class CollectionContext(RunContext):
                 "this run is bound to no actor, so a worker process has nothing to import as "
                 "(req-tap-cares-collector-parallel rule 8)"
             )
+        from tap.secret_masker import masked_values
+
+        # What this process masks, so the worker masks the same: its masker starts empty.
+        redact = masked_values() | {value for value in self.report.redact_values if isinstance(value, str) and value}
         return ImportDescriptor(
             actor_id=actor.pk,
             registry_key=self._registry_key,
             derivation_trusted=True,
             stamp=self._batch_stamp(),
-            redact_values=tuple(str(value) for value in self.report.redact_values),
+            redact_values=tuple(sorted(redact)),
         )
+
+    def import_job_id(self) -> Any:
+        """The collection job this context's run is, by the id its configuration object carries."""
+        return getattr(self.config, "collection_job_entity_id", None)
 
     def import_pool(self, workers: int) -> ProcessPoolExecutor:
         """The run's worker pool: started by the first call that needs it, reused by the rest (rule 7)."""

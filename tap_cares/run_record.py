@@ -545,6 +545,12 @@ def _judge_import_workers(wanted: int, *, besides: uuid.UUID | None = None) -> A
             f"this configuration declares import_workers = {wanted} and this instance sets no "
             f"{serving.IMPORT_WORKERS_TOTAL_ENV}, which has no default",
         )
+    # The database must have the connections the total asks for; a budget it does not honour
+    # admits nothing (Q185a). Read here as well as where a pool starts, so a run is not queued
+    # only to be refused when it submits its first phase.
+    short = serving.import_workers_database_shortfall()
+    if short:
+        return AdmissionRefusal(None, IMPORT_WORKERS_RULE, short)
     held = held_import_workers(besides=besides)
     in_use = sum(workers for _job, workers in held)
     if in_use + wanted > total:

@@ -237,3 +237,127 @@ def test_a_self_test_is_not_judged(collector: Collector, monkeypatch: pytest.Mon
     _configuration("four", 4)
     job = run_collection(collector, run_mode="self_test_only")
     assert job.refusal_reason == "", report_summary(job)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_the_pin_is_published_under_the_judgement(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An edit right after the start's judgement cannot hide the workers the run is about to start.
+
+    PR# 1715 - tap (Codex and Grok): the judgement used to release its claim before the run's
+    pinned revision was written. In that window every other start counted this run at its
+    configuration as it stood, so a configuration edited down then let another run in beside
+    workers this one was about to start. The edit is made here at the first thing the start does
+    after the judgement, and the run must already be counted at what it pinned.
+    """
+    from tap_cares import run_record
+    from tap_cares.services import update_run_configuration
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    counted: list[Any] = []
+    real = run_record.code_identity
+
+    from tap_auth.actors import acting_as
+    from tap_grid.caller_context import get_caller_context
+
+    operator = cast("Any", get_caller_context()).user
+
+    def edited_then_counted(*args: Any, **kwargs: Any) -> Any:
+        # The start runs as the collector's program actor; the edit is an operator's.
+        with acting_as(operator):
+            update_run_configuration(config.entity_id, import_workers=2)
+        counted.append(run_record.held_import_workers())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run_record, "code_identity", edited_then_counted)
+    job = run_collection(collector, run_configuration=config)
+    assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
+    assert counted, "the start reached the step after the judgement"
+    assert all(held == [(job.entity_id, 4)] for held in counted), (
+        f"counted at the four it pinned, not the two its configuration now says: {counted}"
+    )
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_database_below_the_budget_admits_no_worker(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The total raises the connection budget; a database that was not given it is said so (Q185a)."""
+    from tap_cares import parallel_import
+    from tap_cares.exceptions import ParallelImportRefused
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    budget = serving.connection_budget()
+    monkeypatch.setattr(serving, "database_max_connections", lambda: budget - 1)
+    two, one = _configuration("two", 2), _configuration("one", 1)
+
+    refused = run_collection(collector, run_configuration=two)
+    assert (refused.status, refused.refusal_reason) == ("failed", "import_workers_refused")
+    assert f"max_connections = {budget - 1}" in report_summary(refused) and str(budget) in report_summary(refused)
+    with pytest.raises(ParallelImportRefused, match="max_connections"):
+        parallel_import.refuse_unadmitted_workers(2)
+    inline = run_collection(collector, run_configuration=one)
+    assert (inline.status, inline.refusal_reason) == ("complete", ""), "one worker asks the database for nothing"
+
+    monkeypatch.setattr(serving, "database_max_connections", lambda: budget)
+    assert serving.import_workers_database_shortfall() == ""
+    fits = run_collection(collector, run_configuration=two)
+    assert (fits.status, fits.refusal_reason) == ("complete", ""), report_summary(fits)
+
+
+def test_the_database_states_its_own_ceiling() -> None:
+    """Read from the database, not from a file: the test cluster's is the development literal."""
+    assert serving.database_max_connections() == serving.development_connection_budget()
+
+
+def test_the_development_ceiling_does_not_move_with_the_total(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    unset = serving.development_connection_budget()
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    assert serving.development_connection_budget() == unset
+    assert serving.connection_budget() == serving.connection_budget(import_workers=0) + 4
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_run_refused_for_import_workers_is_not_the_configurations_last_run(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Like a run refused for an overlap it never ran: no last run, no failure streak (PR# 1715 - tap, Grok)."""
+    from tap_cares.run_configuration_status import run_status_of
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("two", 2)
+    ran = run_collection(collector, run_configuration=config)
+    assert (ran.status, ran.refusal_reason) == ("complete", ""), report_summary(ran)
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "0")
+    refused = run_collection(collector, run_configuration=config)
+    assert (refused.status, refused.refusal_reason) == ("failed", "import_workers_refused")
+
+    status = run_status_of([config])[config.entity_id]
+    assert status.last_run_job_id == ran.entity_id, "the refused run is not the last run"
+    assert status.failure_streak == 0
+
+
+@pytest.mark.parametrize("workers", [0, -1, 1, True, "2", 2.0, None])
+def test_a_count_that_is_not_a_count_of_workers_is_refused_by_name(workers: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never handed to the executor, which would raise a ValueError of its own mid-run (PR# 1715 - tap, Grok)."""
+    from tap_cares import parallel_import
+    from tap_cares.exceptions import ParallelImportRefused
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    with pytest.raises(ParallelImportRefused, match="not a count of workers"):
+        parallel_import.refuse_unadmitted_workers(workers)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_pool_starts_with_the_count_admission_took(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where the context names its run, its count is the run's pinned one and fits beside the others."""
+    from tap_cares import parallel_import
+    from tap_cares.exceptions import ParallelImportRefused
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    mine = _live_run(_configuration("two", 2).entity_id)
+    parallel_import.refuse_unadmitted_workers(2, job_id=mine)
+    with pytest.raises(ParallelImportRefused, match="admission counted 2"):
+        parallel_import.refuse_unadmitted_workers(4, job_id=mine)
+    _live_run(_configuration("three", 3).entity_id)
+    with pytest.raises(ParallelImportRefused, match="other live runs hold 3"):
+        parallel_import.refuse_unadmitted_workers(2, job_id=mine)

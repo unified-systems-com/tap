@@ -712,12 +712,29 @@ def _readmit_import_workers(run: RunHandle, job: CollectionJob, snapshot: Any) -
     """
     from django.db import transaction
 
-    from tap_cares.run_record import readmit_import_workers
+    from tap_cares.run_record import pool_workers, readmit_import_workers
 
     if job.run_mode == CollectionJobRunMode.SELF_TEST_ONLY:
         return
     with transaction.atomic():
         refusal = readmit_import_workers(job.entity_id, snapshot.import_workers)
+        if refusal is None and pool_workers(snapshot.import_workers):
+            # The run's pinned revision is published under the same claim that judged it. Until it
+            # is, every other start counts this run at its configuration as it stands, so an edit
+            # between the judgement and the pin would let another run be admitted beside workers
+            # this one is about to start (PR# 1715 - tap, Codex and Grok). The task-start write
+            # below states the same pin again with the start time.
+            locked = cast(
+                "CollectionJob", CollectionJob.objects.select_for_update().get(entity_id=job.entity_id)
+            )
+            if locked.status == RunStatus.RUNNING.value:
+                _patch_job(
+                    str(job.entity_id),
+                    {
+                        "run_configuration_history_id": snapshot.history_id,
+                        "run_configuration_version": snapshot.version,
+                    },
+                )
     if refusal is None:
         return
     summary = refusal.summary()[:_SUMMARY_CAP]

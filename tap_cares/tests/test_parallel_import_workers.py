@@ -230,3 +230,38 @@ def test_the_pool_starts_from_a_thread_of_a_threaded_process(room: None) -> None
     assert [o.disposition for o in seen["outcomes"]] == ["committed"] * 3
     assert all(_in_grid(d) for d in documents)
     assert not any(process.is_alive() for process in seen["workers"])
+
+
+#: A value the run's process masks. Named a canary, not a secret: it guards nothing.
+_LEAK_CANARY = "canary-7f3a9c2e-leaves-no-worker-unmasked"
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-5")
+def test_a_worker_masks_what_the_runs_process_masks(room: None, contexts: Any) -> None:
+    """A worker is a new process whose masker starts empty; the descriptor brings the run's values.
+
+    PR# 1715 - tap (Codex): the values crossed and nothing applied them. One worker per pool, so
+    the worker asked afterwards is the one that imported.
+    """
+    from tap import secret_masker
+    from tap_cares import parallel_import, parallel_worker
+
+    secret_masker.mask_value(_LEAK_CANARY)
+    line = f"the vendor said {_LEAK_CANARY} was wrong"
+    descriptor = contexts(2).import_descriptor()
+    assert _LEAK_CANARY in descriptor.redact_values
+
+    fresh = parallel_import.start_import_workers(1)
+    try:
+        assert _LEAK_CANARY in fresh.submit(secret_masker.mask, line).result(), "a new worker masks nothing yet"
+    finally:
+        fresh.shutdown(wait=True)
+
+    pool = parallel_import.start_import_workers(1)
+    try:
+        document = _doc(_panel("imported-by-a-masking-worker"))
+        result = pool.submit(parallel_worker.import_document, descriptor, document, "strict").result()
+        assert not result.errors and _in_grid(document)
+        assert _LEAK_CANARY not in pool.submit(secret_masker.mask, line).result()
+    finally:
+        pool.shutdown(wait=True)
