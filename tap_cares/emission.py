@@ -40,9 +40,10 @@ from typing import Any, cast
 from django.db import transaction
 from django.tasks import task
 
-from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunConfiguration
 from tap_cares import run_progress
+from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunConfiguration
 from tap_cares.run_context import RunContext
+from tap_cares.run_lifecycle import RunHandle
 from tap_cares.run_report import (
     REASON_NOT_READY,
     Sealed,
@@ -53,11 +54,10 @@ from tap_cares.run_report import (
     validate_stored,
 )
 from tap_cares.runs import (
-    FAILURE_CANCELLED,
     FAILURE_ERROR,
-    ClosedBy,
     RunConclusion,
     RunStatus,
+    attach_run,
 )
 
 logger = logging.getLogger(__name__)
@@ -295,6 +295,18 @@ def _locked(job_id: str) -> EmissionJob:
     return cast("EmissionJob", EmissionJob.objects.select_for_update().get(entity_id=job_id))
 
 
+def _outcome_at_close(job: Any) -> dict[str, Any]:
+    """What every close of an emission adds, read from the locked row: its delivery outcome."""
+    return {"outcome": derive_outcome(job.sends or [], job.delivery_conclusion or {})}
+
+
+def emission_run(job_id: str) -> RunHandle:
+    """The handle of an open emission, for the code that closes it (req-tap-cares-run-helper)."""
+    run = attach_run(EmissionJob, job_id)
+    run.close_fields = _outcome_at_close
+    return run
+
+
 def close_run(
     job_id: str,
     status: str,
@@ -302,47 +314,29 @@ def close_run(
     conclusion: str,
     conclusion_reason: str,
     report: dict[str, Any],
-    closed_by: str = ClosedBy.RUN.value,
     failure_kind: str = "",
     failure: str = "",
-    extra: dict[str, Any] | None = None,
+    run: RunHandle | None = None,
 ) -> bool:
-    """The conditional close (req-tap-cares-run-lifecycle-3): writes only from `running`.
+    """The conditional close (req-tap-cares-run-lifecycle-3) through the run's handle; whether it wrote.
 
-    `status`, `conclusion`, `conclusion_reason` and the sealed `report` go in the same row update
-    (req-tap-cares-run-report-1). Returns whether it wrote. A row already terminal is left as it
-    is, and the attempt is logged.
+    `status`, `conclusion`, `conclusion_reason`, the sealed `report` and the delivery `outcome` go
+    in the same row update (req-tap-cares-run-report-1). A row already terminal is left as it is,
+    and the attempt is logged.
     """
-    with transaction.atomic():
-        job = _locked(job_id)
-        if job.status != RunStatus.RUNNING.value:
-            logger.warning(
-                "[e3b1] emission %s is already %s (closed by %s); a %s close by %s changes nothing",
-                job_id,
-                job.status,
-                job.closed_by,
-                status,
-                closed_by,
-            )
-            return False
-        fields: dict[str, Any] = {
-            "status": status,
-            "finished_at": datetime.now(UTC).isoformat(),
-            "closed_by": closed_by,
-            "failure_kind": failure_kind,
-            "failure": failure,
-            "conclusion": conclusion,
-            "conclusion_reason": conclusion_reason,
-            "report": report,
-            "outcome": derive_outcome(job.sends or [], job.delivery_conclusion or {}),
-            **(extra or {}),
-        }
-        _patch(job_id, fields)
-    run_progress.clear(job_id)
-    return True
+    return (run or emission_run(job_id)).close(
+        status,
+        conclusion=conclusion,
+        conclusion_reason=conclusion_reason,
+        report=report,
+        failure_kind=failure_kind,
+        failure=failure,
+    )
 
 
-def close_core(job_id: str, status: str, *, reason: str, report: dict[str, Any], failure: str = "") -> bool:
+def close_core(
+    job_id: str, status: str, *, reason: str, report: dict[str, Any], failure: str = "", run: RunHandle | None = None
+) -> bool:
     """Close with a report core wrote alone (req-tap-cares-run-report, "Endings core writes alone")."""
     complete = status == RunStatus.COMPLETE.value and not reason
     return close_run(
@@ -353,20 +347,13 @@ def close_core(job_id: str, status: str, *, reason: str, report: dict[str, Any],
         report=report,
         failure_kind="" if complete else reason,
         failure=failure,
+        run=run,
     )
 
 
-def close_sealed(job_id: str, sealed: Sealed) -> bool:
+def close_sealed(job_id: str, sealed: Sealed, *, run: RunHandle | None = None) -> bool:
     """Write a sealed report in the conditional close."""
-    return close_run(
-        job_id,
-        sealed.status,
-        conclusion=sealed.conclusion,
-        conclusion_reason=sealed.conclusion_reason,
-        report=sealed.report,
-        failure_kind=sealed.failure_kind,
-        failure=sealed.failure,
-    )
+    return (run or emission_run(job_id)).close_sealed(sealed)
 
 
 def _late_amendment(job: EmissionJob, outcome: str) -> dict[str, Any]:
@@ -705,12 +692,16 @@ def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_b
         )
     with _emitter_scope(emission_job_entity_id, scoped):
         try:
-            _run_emission_job(emitter_entity_id, emission_job_entity_id)
+            claimed = _claim_start(emission_job_entity_id)
+            if claimed is not None:
+                # The run kickoff opened (`open_run`, req-tap-cares-run-helper), closed here.
+                with emission_run(emission_job_entity_id) as run:
+                    _run_emission_job(emitter_entity_id, emission_job_entity_id, run, *claimed)
         finally:
             seal_emission_batch(scoped or "", emission_job_entity_id)
 
 
-def _self_test_passes(cls: Any, emitter: Any, job_id: str, config: Any, secret_data: Mapping[str, Any]) -> bool:
+def _self_test_passes(cls: Any, emitter: Any, run: RunHandle, config: Any, secret_data: Mapping[str, Any]) -> bool:
     """Run phase 1 and record it; False when the run was closed because the check is not runnable.
 
     An emitter that declares NO_SELF_TEST has no phase 1, and its run goes on. An exception from
@@ -722,6 +713,7 @@ def _self_test_passes(cls: Any, emitter: Any, job_id: str, config: Any, secret_d
 
     if not has_self_test(cls):
         return True
+    job_id = str(run.run_id)
     registry = emitter.emitter_registry
     problem: str | None = None
     try:
@@ -755,11 +747,40 @@ def _self_test_passes(cls: Any, emitter: Any, job_id: str, config: Any, secret_d
         reason=REASON_NOT_READY,
         report=self_test_report(passed=False, summary=failure),
         failure=failure,
+        run=run,
     )
     return False
 
 
-def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
+def _claim_start(job_id: str) -> tuple[EmissionJob, datetime] | None:
+    """Claim the task's start under the job's row lock; None when there is nothing to run.
+
+    The queue can hand one task to a second worker (a graceful shutdown releases its claims back to
+    the queue); that execution must not run the emitter again, since every send it made would be a
+    second request. The first claim wins; the mop-up closes the run once the first execution's task
+    has finished.
+    """
+    started = datetime.now(UTC)
+    with transaction.atomic():
+        job = _locked(job_id)
+        if job.status != RunStatus.RUNNING.value:
+            logger.warning("[a7c0] emission %s is %s before its task started; nothing to run", job_id, job.status)
+            return None
+        if job.task_started_at is not None:
+            logger.warning(
+                "[c3e1] emission %s already started at %s in another execution; not run again",
+                job_id,
+                job.task_started_at.isoformat(),
+            )
+            return None
+        _patch(job_id, {"task_started_at": started.isoformat()})
+    return job, started
+
+
+def _run_emission_job(emitter_entity_id: str, job_id: str, run: RunHandle, job: EmissionJob, started: datetime) -> None:
+    """The claimed run, inside its handle's block: every ending goes through `run`'s conditional
+    close, and anything that escapes, a shutdown included, is closed on the way out
+    (req-tap-cares-run-helper, step 5)."""
     from tap.secret_masker import safe_exception_text
     from tap_cares.emitters.base import EmitterConfig
     from tap_cares.models import Emitter
@@ -768,24 +789,6 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     from tap_cares.secrets.models import SecretRef
     from tap_cares.secrets.registry import resolve_secret
 
-    started = datetime.now(UTC)
-    # Claim the start under the job's row lock. The queue can hand one task to a second worker
-    # (a graceful shutdown releases its claims back to the queue); that execution must not run
-    # the emitter again, since every send it made would be a second request. The first claim
-    # wins; the mop-up closes the run once the first execution's task has finished.
-    with transaction.atomic():
-        job = _locked(job_id)
-        if job.status != RunStatus.RUNNING.value:
-            logger.warning("[a7c0] emission %s is %s before its task started; nothing to run", job_id, job.status)
-            return
-        if job.task_started_at is not None:
-            logger.warning(
-                "[c3e1] emission %s already started at %s in another execution; not run again",
-                job_id,
-                job.task_started_at.isoformat(),
-            )
-            return
-        _patch(job_id, {"task_started_at": started.isoformat()})
     emitter = Emitter.objects.get(entity_id=emitter_entity_id)
 
     # 1. Before any plugin code: the start, the deadline, the code identity.
@@ -807,6 +810,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
                 site="91be",
             ),
             failure=unloaded,
+            run=run,
         )
         return
     identity = code_identity(cls, emitter.emitter_registry, version_attr="EMITTER_VERSION")
@@ -837,6 +841,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
                 site="0be7",
             ),
             failure=refused,
+            run=run,
         )
         return
 
@@ -861,7 +866,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
 
     # 3. Phase 1, the self-test (req-tap-cares-v0-emitter-27): the credential is checked before
     # arming is read or anything is sent; a self_test_only run stops here.
-    if not _self_test_passes(cls, emitter, job_id, emitter_config, secret_data):
+    if not _self_test_passes(cls, emitter, run, emitter_config, secret_data):
         return
     if job.run_mode == EmissionRunMode.SELF_TEST_ONLY.value:
         close_core(
@@ -869,6 +874,7 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
             RunStatus.COMPLETE.value,
             reason="",
             report=self_test_report(passed=True, summary="Self-test passed; no delivery performed."),
+            run=run,
         )
         return
 
@@ -890,6 +896,10 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
         owner_slug=emitter.emitter_registry.split(":", 1)[0],
         secret_data=secret_data,
     )
+    # The handle seals this report if anything escapes the block: a shutdown or cancellation (a
+    # BaseException) closes the run failed / cancelled, masked with the envelope data the context
+    # carries, and propagates as itself, so the worker stops as it was told to.
+    run.report = ctx.report
     failure: str | None = None
     failure_kind = FAILURE_ERROR
     try:
@@ -897,24 +907,12 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     except Exception as exc:
         failure = safe_exception_text(exc, [secret_data])
         failure_kind = str(getattr(exc, "failure_kind", "") or FAILURE_ERROR)
-    except BaseException as exc:
-        # A shutdown or cancellation propagates as itself, so the worker stops as it was told to.
-        close_sealed(
-            job_id,
-            seal(
-                ctx.report,
-                raised=True,
-                raised_kind=FAILURE_CANCELLED,
-                failure=safe_exception_text(exc, [secret_data]),
-                extra_values=[secret_data],
-            ),
-        )
-        raise  # TAP-SECRET-FLOW: a BaseException (SystemExit, KeyboardInterrupt, cancel) must stay itself
     if failure is not None:
         # Closed outside the handler, so an error in the close cannot chain the emitter's exception in.
         close_sealed(
             job_id,
             seal(ctx.report, raised=True, raised_kind=failure_kind, failure=failure, extra_values=[secret_data]),
+            run=run,
         )
         # Raised so the queue records the task failed, but scrubbed and without the original as its
         # cause: the queue logs a traceback and stores the text, and the emitter's own message may
@@ -925,4 +923,4 @@ def _run_emission_job(emitter_entity_id: str, job_id: str) -> None:
     fresh = EmissionJob.objects.get(entity_id=job_id)
     outcome = derive_outcome(fresh.sends or [], fresh.delivery_conclusion or {})
     sealed = seal(ctx.report, outcome=outcome, dry_run=dry_run, extra_values=[secret_data])
-    close_sealed(job_id, sealed)
+    close_sealed(job_id, sealed, run=run)

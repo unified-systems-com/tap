@@ -528,6 +528,7 @@ class TestSingleFaults:
         worker.run_next(queue)
         job = emissions_of(config)[0]
         assert (job.status, job.failure_kind, job.outcome, job.closed_by) == (status, failure_kind, outcome, "run")
+        assert kit.TOKEN not in job.failure and kit.TOKEN not in str(job.report)  # I11, on the run row itself
         assert job.cleanup_status == ""
         tick(1)
         assert _fire_status(sched)[-1] == "TRIGGERED"  # the ending never wedges the schedule
