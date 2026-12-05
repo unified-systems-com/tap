@@ -299,6 +299,7 @@ def test_create_makes_the_root_in_the_named_checkout(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 _PEELED = "c" * 40
+_ACTION_DIR = Path(__file__).resolve().parents[2] / ".github" / "actions" / "ci-release-images"
 
 
 def _release(tmp_path: Path, frm: str, tag: str, refs: str) -> subprocess.CompletedProcess[str]:
@@ -315,6 +316,7 @@ def _release(tmp_path: Path, frm: str, tag: str, refs: str) -> subprocess.Comple
         "GH_TOKEN": "x",
         "GITHUB_OUTPUT": str(tmp_path / "out"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_ACTION_PATH": str(_ACTION_DIR),
     }
     return _run(_body("ci-release-images"), tmp_path, stubs, env)
 
@@ -350,7 +352,13 @@ def test_a_tag_naming_no_commit_is_refused(tmp_path: Path) -> None:
 def test_previous_release_refuses_a_shallow_checkout_by_name(tmp_path: Path) -> None:
     stubs = {"git": '#!/bin/sh\ncase "$1" in rev-parse) echo true ;; describe) echo v0.6.2 ;; esac\n'}
     (tmp_path / "out").write_text("")
-    env = {"FROM": "previous-release", "COMMIT_IN": "", "IMAGES": "tap-web tap-db", "GH_TOKEN": "x"}
+    env = {
+        "FROM": "previous-release",
+        "COMMIT_IN": "",
+        "IMAGES": "tap-web tap-db",
+        "GH_TOKEN": "x",
+        "GITHUB_ACTION_PATH": str(_ACTION_DIR),
+    }
     done = _run(_body("ci-release-images"), tmp_path, stubs, {**env, "GITHUB_OUTPUT": str(tmp_path / "out")})
     assert done.returncode == 1 and "this checkout is shallow" in done.stdout
     assert (tmp_path / "out").read_text() == ""
@@ -856,3 +864,112 @@ def test_every_image_scan_reads_the_digest_the_action_verified() -> None:
             steps = _load(WORKFLOWS / workflow)["jobs"][job_id]["steps"]
             resolve = next(s for s in steps if s.get("id") == "images")
             assert resolve["with"]["commit"] == commits[workflow]
+
+
+# --------------------------------------------------------------------------- #
+# ci-release-images: releases tagged but never published (req-boot-upgrade-parity-10)
+# --------------------------------------------------------------------------- #
+
+_REFS_V064 = f"{'a' * 40}\\trefs/tags/v0.6.4\\n{_PEELED}\\trefs/tags/v0.6.4^{{}}\\n"
+
+
+def _skip_env(tmp_path: Path, frm: str, action_dir: Path) -> dict[str, str]:
+    for name in ("out", "summary"):
+        (tmp_path / name).write_text("")
+    return {
+        "FROM": frm,
+        "COMMIT_IN": "",
+        "IMAGES": "tap-web tap-db",
+        "GH_TOKEN": "x",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_ACTION_PATH": str(action_dir),
+    }
+
+
+def _listing(tmp_path: Path, text: str) -> Path:
+    action_dir = tmp_path / "action"
+    action_dir.mkdir()
+    (action_dir / "never-published").write_text(text)
+    return action_dir
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_the_committed_list_names_the_unpublishable_releases_with_their_issue() -> None:
+    entries = [
+        line.split()
+        for line in (_ACTION_DIR / "never-published").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert entries == [["v0.6.5", "unified-systems-com/tap#1636"], ["v0.6.6", "unified-systems-com/tap#1636"]]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_latest_release_steps_over_listed_releases_to_the_newest_published(tmp_path: Path) -> None:
+    gh = (
+        "#!/bin/sh\n"
+        'case "$*" in *releases/latest*) echo v0.6.6 ;; '
+        "*--paginate*) printf 'v0.6.6\\nv0.6.5\\nv0.6.4\\nv0.6.3\\n' ;; esac\n"
+    )
+    git = f"#!/bin/sh\ncase \"$1\" in ls-remote) printf '{_REFS_V064}' ;; esac\n"
+    action_dir = _listing(tmp_path, "# why\nv0.6.5 x#1\nv0.6.6 x#1\n")
+    done = _run(_body("ci-release-images"), tmp_path, {"gh": gh, "git": git}, _skip_env(tmp_path, "latest-release", action_dir))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
+    assert "the latest release v0.6.6 is listed as never published; using v0.6.4" in done.stdout
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_an_unlisted_latest_release_is_used_without_listing_releases(tmp_path: Path) -> None:
+    gh = '#!/bin/sh\ncase "$*" in *releases/latest*) echo v0.6.4 ;; *) echo CALLED >> "$HOME/gh-calls" ;; esac\n'
+    git = f"#!/bin/sh\ncase \"$1\" in ls-remote) printf '{_REFS_V064}' ;; esac\n"
+    action_dir = _listing(tmp_path, "v0.6.5 x#1\n")
+    done = _run(_body("ci-release-images"), tmp_path, {"gh": gh, "git": git}, _skip_env(tmp_path, "latest-release", action_dir))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
+    assert not (tmp_path / "gh-calls").exists()
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_previous_release_excludes_every_listed_tag_from_describe(tmp_path: Path) -> None:
+    git = (
+        "#!/bin/sh\n"
+        'case "$1" in rev-parse) echo false ;; '
+        'describe) printf \'%s\\n\' "$*" > "$HOME/describe-args"; echo v0.6.4 ;; '
+        f"ls-remote) printf '{_REFS_V064}' ;; esac\n"
+    )
+    action_dir = _listing(tmp_path, "v0.6.5 x#1\nv0.6.6 x#1\n")
+    done = _run(_body("ci-release-images"), tmp_path, {"git": git}, _skip_env(tmp_path, "previous-release", action_dir))
+    assert done.returncode == 0, done.stdout + done.stderr
+    args = (tmp_path / "describe-args").read_text()
+    assert "--exclude v0.6.5 --exclude v0.6.6" in args and args.rstrip().endswith("HEAD^")
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+@pytest.mark.parametrize(
+    ("listing", "says"),
+    [
+        (None, "the never-published list could not be read"),
+        ("v0.6 x#1\n", "never-published lists 'v0.6', which is not vX.Y.Z"),
+    ],
+)
+def test_a_missing_or_malformed_list_fails_rather_than_skipping_nothing(
+    tmp_path: Path, listing: str | None, says: str
+) -> None:
+    action_dir = tmp_path / "action"
+    action_dir.mkdir()
+    if listing is not None:
+        (action_dir / "never-published").write_text(listing)
+    gh = "#!/bin/sh\necho v0.6.4\n"
+    done = _run(_body("ci-release-images"), tmp_path, {"gh": gh}, _skip_env(tmp_path, "latest-release", action_dir))
+    assert done.returncode == 1 and says in done.stdout
+    assert (tmp_path / "out").read_text() == ""
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_every_release_listed_fails_by_name(tmp_path: Path) -> None:
+    gh = "#!/bin/sh\ncase \"$*\" in *releases/latest*) echo v0.6.6 ;; *--paginate*) echo v0.6.6 ;; esac\n"
+    action_dir = _listing(tmp_path, "v0.6.6 x#1\n")
+    done = _run(_body("ci-release-images"), tmp_path, {"gh": gh}, _skip_env(tmp_path, "latest-release", action_dir))
+    assert done.returncode == 1 and "every release is listed as never published" in done.stdout

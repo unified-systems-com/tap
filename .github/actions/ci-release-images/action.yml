@@ -19,6 +19,9 @@
 #   commit            not a release: the `:sha-<short>` pair publish-images minted for the commit
 #                     the caller names in `commit` (the publish-time scan, the release CVE gate).
 #                     `tag` is `sha-<short>`.
+# A release listed in `never-published` beside this file (tagged, but its images could never be
+# published) is stepped over by both release lookups, to the newest release before it, with a
+# notice naming the skip; only a listed tag is skipped (req-boot-upgrade-parity-10).
 # For a release only a whole-string `vX.Y.Z` leaves this action, and the tag's commit is read from
 # the forge (peeled, so an annotated tag names its commit, as tap.git_pin reads one). For main-tip
 # exactly one main commit must be named by tap-web:latest's verified provenance, or nothing leaves.
@@ -104,10 +107,44 @@ runs:
           echo "::error::ci-release-images: commit is read only with from: commit, not with from: $FROM"
           exit 1
         fi
+        # The releases to step over (req-boot-upgrade-parity-10). Read for the two release
+        # lookups only, and a missing or malformed list fails rather than skipping nothing.
+        skipped=()
+        load_never_published() {
+          local list="${GITHUB_ACTION_PATH:-}/never-published" entry
+          [ -n "${GITHUB_ACTION_PATH:-}" ] && [ -r "$list" ] \
+            || { echo "::error::ci-release-images: the never-published list could not be read at '$list'"; exit 1; }
+          while read -r entry _; do
+            case "$entry" in ''|'#'*) continue ;; esac
+            [[ "$entry" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+              || { echo "::error::ci-release-images: never-published lists '$entry', which is not vX.Y.Z"; exit 1; }
+            skipped+=("$entry")
+          done < "$list"
+        }
+        is_never_published() {
+          local s
+          for s in "${skipped[@]}"; do [ "$s" = "$1" ] && return 0; done
+          return 1
+        }
         case "$FROM" in
           latest-release)
+            load_never_published
             tag="$(gh api repos/unified-systems-com/tap/releases/latest --jq .tag_name)" \
               || { echo "::error::ci-release-images: the latest release could not be read"; exit 1; }
+            if is_never_published "$tag"; then
+              listed="$tag"
+              # Every published, non-draft, non-prerelease release, newest first, read whole
+              # (paginated), then the first one not listed.
+              releases="$(gh api --paginate repos/unified-systems-com/tap/releases \
+                  --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')" \
+                || { echo "::error::ci-release-images: the releases could not be listed"; exit 1; }
+              tag=""
+              while read -r candidate; do
+                [ -n "$candidate" ] && ! is_never_published "$candidate" && { tag="$candidate"; break; }
+              done <<< "$releases"
+              [ -n "$tag" ] || { echo "::error::ci-release-images: every release is listed as never published"; exit 1; }
+              echo "::notice::ci-release-images: the latest release ${listed} is listed as never published; using ${tag}"
+            fi
             ;;
           previous-release)
             # A shallow graft hides the history describe walks, and its error then blames the fetch.
@@ -115,7 +152,10 @@ runs:
               echo "::error::ci-release-images: previous-release needs full history, and this checkout is shallow (fetch-depth: 0, and no later \`git fetch --depth\`)"
               exit 1
             fi
-            tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)" \
+            load_never_published
+            excludes=()
+            for s in "${skipped[@]}"; do excludes+=(--exclude "$s"); done
+            tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${excludes[@]}" HEAD^)" \
               || { echo "::error::ci-release-images: no vX.Y.Z tag behind HEAD (is the checkout's history and tags fetched?)"; exit 1; }
             ;;
           main-tip)
