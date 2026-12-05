@@ -39,7 +39,7 @@ from tap_cares.runs import (
 )
 from tap_cares.tests.fakes import NotConfigurable
 from tap_cares.tests.run_inspect_kit import forget_models
-from tap_grid.models import Batch, BaseModel
+from tap_grid.models import BaseModel, Batch
 from tap_grid.natural_key import KEYLESS, Keyless
 from tap_grid.registry import _entity_model_registry
 
@@ -84,12 +84,15 @@ def types(transactional_db: Any) -> Iterator[tuple[type[Any], type[Any]]]:
             NATURAL_KEY: ClassVar[Keyless] = KEYLESS
             NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
             TRACK_HISTORY: ClassVar[bool] = False
+            RUN_COUNTS: ClassVar[tuple[str, ...]] = ("findings",)
             FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
                 **RUN_FIELD_CRUD_SCHEMA,
                 "name": {"type": "string", "minLength": 1},
+                "findings": {"type": "integer", "minimum": 0},
             }
 
             name = models.CharField(max_length=255, blank=True, default="")
+            findings = models.PositiveIntegerField(default=0)
 
             class Meta(BaseModel.Meta):
                 app_label = "tap_grid"
@@ -255,7 +258,54 @@ def test_add_takes_only_a_declared_count(types: Any) -> None:
     with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
         run.report.declare_no_scopes()
         with pytest.raises(ValueError, match="RUN_COUNTS"):
-            run.add("findings", 2)
+            run.add("pages", 2)
+        with pytest.raises(ValueError, match="non-negative"):
+            run.add("findings", -1)
+    assert probe.objects.get(entity_id=run.run_id).findings == 0
+
+
+def _read_elsewhere(probe: Any, run_id: uuid.UUID) -> Any:
+    """The run row as another connection sees it: only what has committed."""
+    seen: dict[str, Any] = {}
+
+    def read() -> None:
+        close_old_connections()
+        try:
+            row = probe.objects.get(entity_id=run_id)
+            seen["row"] = (row.status, row.findings)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    thread.join(timeout=10)
+    return seen["row"]
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-1")
+def test_an_add_is_committed_before_the_close_and_not_doubled(types: Any) -> None:
+    _, probe = types
+    owner = _owner()
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        run.add("findings", 2)
+        run.add("findings")
+        assert _read_elsewhere(probe, run.run_id) == ("running", 3)
+    assert _read_elsewhere(probe, run.run_id) == ("complete", 3)  # the close adds nothing again
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-5")
+def test_an_add_after_the_abandon_is_refused_and_changes_nothing(types: Any) -> None:
+    _, probe = types
+    owner = _owner()
+    with _collector_actor():
+        run = open_run(probe, owner_job_id=owner, name="probe")
+        run.add("findings", 1)
+    assert run_lifecycle.abandon(probe, run.run_id, "abandoned", "test: closed from outside")
+    with _collector_actor(), pytest.raises(RunNotRunning):
+        run.add("findings", 5)
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.findings) == ("abandoned", 1)
 
 
 # ---------------------------------------------------------------------------

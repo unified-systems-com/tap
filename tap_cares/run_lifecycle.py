@@ -570,7 +570,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@d0884d8029ea/a4192fe88798 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/a4192fe88798 (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -653,7 +653,8 @@ class RunHandle:
     """One open run: what `open_run` returns and `attach_run` re-creates (req-tap-cares-run-helper).
 
     - `submit_grift(document)` imports results, stamping `run_id` (step 4);
-    - `add(name, n)` raises a count the type declares in `RUN_COUNTS`, written at the close;
+    - `add(name, n)` raises a count the type declares in `RUN_COUNTS`, committed at once and
+      refused once the run is no longer `running`;
     - `fail(failure_kind, failure)` ends the run `failed` when the block leaves;
     - `report` is the run's report (a `RunReport`), sealed at the close; a caller that builds it on
       a context of its own assigns that context's report here;
@@ -665,7 +666,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@d0884d8029ea/a7e84b8f7a3e (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/190dad98129f (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -679,7 +680,6 @@ class RunHandle:
         # Fields the run's type adds at every close of this run, explicit or on the way out, read
         # from the locked row (an emission's delivery outcome). None adds nothing.
         self.close_fields: Callable[[Any], dict[str, Any]] | None = None
-        self._counts: dict[str, int] = {}
         self._failed: tuple[str, str] | None = None
         self._close_attempted = False
 
@@ -743,12 +743,29 @@ class RunHandle:
         self._failed = (failure_kind, str(failure))
 
     def add(self, name: str, n: int = 1) -> None:
-        """Raise one of the type's own counts (`RUN_COUNTS`) by `n`; written at the close."""
+        """Raise one of the type's own counts (`RUN_COUNTS`) by `n`: a committed, checked write.
+
+        In its own transaction the run row is locked (as `submit_grift` locks it), the write is
+        refused with `RunNotRunning`, changing nothing, unless the run is still `running`, and the
+        count is persisted at once. So a count announced before an operation is on the row even if
+        the run is killed mid-operation, and nothing is added after the mop-up closed the run. That
+        durability holds only when `add` is called outside a caller's own transaction: inside one,
+        its transaction is a savepoint and commits with the caller's.
+        """
+        from tap_cares.runs import RunNotRunning
+
         if name not in self.run_type.RUN_COUNTS:
             raise ValueError(f"{name!r} is not in {self.run_type.__name__}.RUN_COUNTS {self.run_type.RUN_COUNTS}")
         if isinstance(n, bool) or not isinstance(n, int) or n < 0:
             raise ValueError(f"a count rises by a non-negative integer; got {n!r}")
-        self._counts[name] = self._counts.get(name, 0) + n
+        with transaction.atomic():
+            row = self.run_type.objects.select_for_update().filter(entity_id=self.run_id).first()
+            if row is None or row.status != RunStatus.RUNNING.value:
+                raise RunNotRunning(
+                    f"{self.run_type.__name__} {self.run_id} is {getattr(row, 'status', 'missing')}; "
+                    f"its {name} count was not raised (req-tap-cares-run-helper)"
+                )
+            _write_run(self.run_id, {name: int(getattr(row, name) or 0) + n})
 
     def submit_grift(
         self,
@@ -855,7 +872,7 @@ class RunHandle:
 
         Under the row lock, in one transaction: a row still `running` gets the terminal status,
         `finished_at`, `closed_by = run`, the failure, the conclusion and the sealed report in one
-        row update (req-tap-cares-run-report-1), with the counts `add` raised and the caller's own
+        row update (req-tap-cares-run-report-1), with the caller's own
         `fields` (or what `fields(row)` returns for the locked row). A row already terminal is left
         as it is, and the attempt is logged.
         """
@@ -882,8 +899,6 @@ class RunHandle:
                 "conclusion_reason": conclusion_reason,
                 "report": report,
             }
-            for name, n in self._counts.items():
-                values[name] = int(getattr(row, name) or 0) + n
             if self.close_fields is not None:
                 values.update(self.close_fields(row))
             values.update((fields(row) if callable(fields) else fields) or {})

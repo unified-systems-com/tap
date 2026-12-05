@@ -188,6 +188,8 @@ It:
 
 The helper never swallows the run's exception and never retries. A run that should be retried is a new run.
 
+`run.add(name, n)` is a committed, checked write: in its own transaction it locks the run row, refuses (`RunNotRunning`, changing nothing) unless the run is still `running`, and persists the count at once, so a count announced before an operation survives a run killed mid-operation; the guarantee holds when `add` is called outside a caller's own transaction.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
