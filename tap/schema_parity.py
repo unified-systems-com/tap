@@ -1,7 +1,7 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/48536bd105dd (enforcement) — the CI
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/4662afe68bca (enforcement) — the CI
     check, on every from-zero trigger and every release, that the real migrations still run from
     zero and still produce exactly the schema the models build.
 
@@ -354,6 +354,21 @@ MEANING_UNREAD: dict[str, str] = {
 ROWS_ADDED_BY_POST_MIGRATE: dict[str, str] = {
     "django_content_type": "post_migrate creates the content type of a model a migration adds",
     "auth_permission": "post_migrate creates the permissions of a model a migration adds",
+    # tap_grid's own post_migrate handlers register a type a migration adds: its version row
+    # (tap_grid.model_version), its natural-key recipe (tap_grid.spine_natural_key) and its spine
+    # table mapping (tap_grid.spine_copies). A migration that adds a model or an edge type cannot
+    # upgrade without them, and a model-built head has the same rows.
+    "tap_entity_type": "post_migrate records the version row of a type a migration adds",
+    "tap_natural_key_recipe": "post_migrate records the natural-key recipe of a type a migration adds",
+    "tap_spine_type_table": "post_migrate records the spine table of a type a migration adds",
+}
+
+#: Columns that say WHEN a post_migrate handler wrote a row, each with the reason. Two upgrades of
+#: one source write those rows at different moments, so the upgrade-against-upgrade comparison
+#: sets these aside. The source-to-upgraded comparison still reads them: an upgrade must not
+#: change one on a row the source held.
+WRITE_TIME_COLUMNS: dict[str, dict[str, str]] = {
+    "tap_natural_key_recipe": {"synced_at": "when the natural-key sync last wrote the recipe"},
 }
 
 
@@ -419,7 +434,8 @@ def compare_meaning(
     migrations declare they drop (``Drop``, Q121a): the source must have each and ``after`` must
     not. Any other dropped column fails. Rows ``after``
     adds fail, except in ``ROWS_ADDED_BY_POST_MIGRATE`` (noted); ``strict`` sets nothing aside
-    (two upgrades of the same source).
+    (two upgrades of the same source) but the ``WRITE_TIME_COLUMNS``, which say when each run
+    wrote a row and so differ between any two runs.
     """
     exempt, dropped = exempt or {}, dropped or {}
     problems: list[str] = []
@@ -481,6 +497,8 @@ def compare_meaning(
                 problems.append(f"{table}: {len(added)} row(s) added, e.g. key {added[0]}")
         changed: dict[str, list[tuple[str, str, str]]] = {}
         skip = set(exempt.get(table, {})) | set(dropped.get(table, {}))
+        if strict:
+            skip |= set(WRITE_TIME_COLUMNS.get(table, {}))
         for key, row in mine.items():
             other = theirs.get(key)
             if other is None:
@@ -557,7 +575,9 @@ def _populated_source(database: str, env: dict[str, str], source_dump: Path | No
         if pg_restore is None:
             raise RuntimeError("pg_restore is not on PATH; restoring a minted fixture needs it")
         argv = [pg_restore, "--no-owner", "--no-privileges", "--dbname", _url_for(database), str(dump)]
-        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore + a scratch database URL
+        subprocess.run(
+            argv, check=True
+        )  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore + a scratch database URL
         return True
     return _built([Build(SOURCE, database, "migrate_from_models", env)]) and _built(
         [Build(SOURCE, database, "upgrade_fixture", env, args=("write",))]
@@ -574,7 +594,7 @@ def upgraded(
 ) -> int:
     """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
 
-    TAP-IMPLEMENTS: req-boot-upgrade-parity@e7714a87cc07/cc62ac228ede (enforcement) — the one check
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@6bd13b5ff6c9/cc62ac228ede (enforcement) — the one check
         that a populated database survives an upgrade: schema against a fresh head, every row kept
         outside the declared transforms and drops, the fixture verified, stock against shallow.
 
@@ -673,7 +693,9 @@ def mint(prefix: str, out: Path, *, env: dict[str, str] | None = None) -> int:
         if pg_dump is None:
             raise RuntimeError("pg_dump is not on PATH; minting a fixture needs it")
         argv = [pg_dump, "-Fc", "--no-owner", "--no-privileges", "--file", str(dump), "--dbname", _url_for(database)]
-        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
+        subprocess.run(
+            argv, check=True
+        )  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
         held = meaning(database)
     finally:
         _recreate(database, drop_only=True)

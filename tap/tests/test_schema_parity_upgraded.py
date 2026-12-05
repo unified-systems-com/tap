@@ -99,6 +99,41 @@ def test_lost_and_added_rows_fail_outside_post_migrate_tables() -> None:
 
 
 @pytest.mark.spec("req-boot-upgrade-parity-2")
+@pytest.mark.parametrize("table", ["tap_entity_type", "tap_natural_key_recipe", "tap_spine_type_table"])
+def test_the_type_rows_post_migrate_registers_for_an_added_model_are_noted_not_failed(table: str) -> None:
+    """A migration that adds a model adds its type rows; changing or losing one still fails."""
+    held = {"id=1": {"id": "1", "entity_type": '"collector"'}}
+    before = _meaning({table: dict(held)})
+    after = _meaning({table: {**held, "id=2": {"id": "2", "entity_type": '"action"'}}})
+    problems, notes = schema_parity.compare_meaning(before, after)
+    assert problems == []
+    assert any(note.startswith(f"{table}: 1 row(s) added (post_migrate records") for note in notes)
+    changed = _meaning({table: {"id=1": {"id": "1", "entity_type": '"emitter"'}}})
+    assert schema_parity.compare_meaning(before, changed)[0] == [
+        f'{table}.entity_type: changed in 1 row(s), e.g. key id=1: "collector" -> "emitter"'
+    ]
+    assert schema_parity.compare_meaning(after, before)[0] == [f"{table}: 1 row(s) lost, e.g. key id=2"]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-5")
+def test_two_upgrades_may_differ_only_in_when_a_sync_wrote_a_row() -> None:
+    """The upgrade-against-upgrade comparison sets a write time aside and nothing else."""
+    row = {"id": "1", "entity_type": '"action"', "fingerprint": '"abc"', "synced_at": '"2026-01-01 00:00:01"'}
+    stock = _meaning({"tap_natural_key_recipe": {"id=1": dict(row)}})
+    later = _meaning({"tap_natural_key_recipe": {"id=1": {**row, "synced_at": '"2026-01-01 00:00:04"'}}})
+    assert schema_parity.compare_meaning(stock, later, strict=True)[0] == []
+    # The source-to-upgraded comparison still reads it: an upgrade must not touch a held row's.
+    assert schema_parity.compare_meaning(stock, later)[0] == [
+        'tap_natural_key_recipe.synced_at: changed in 1 row(s), e.g. key id=1: "2026-01-01 00:00:01" -> '
+        '"2026-01-01 00:00:04"'
+    ]
+    other = _meaning({"tap_natural_key_recipe": {"id=1": {**row, "fingerprint": '"xyz"'}}})
+    assert schema_parity.compare_meaning(stock, other, strict=True)[0] == [
+        'tap_natural_key_recipe.fingerprint: changed in 1 row(s), e.g. key id=1: "abc" -> "xyz"'
+    ]
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-2")
 def test_a_dropped_table_column_or_recorded_migration_fails() -> None:
     before = _meaning({TABLE: {"id=1": dict(_ROW)}, "gone": {}}, {("app", "0001_initial"), ("app", "0002_x")})
     trimmed = {k: v for k, v in _ROW.items() if k != "description"}
