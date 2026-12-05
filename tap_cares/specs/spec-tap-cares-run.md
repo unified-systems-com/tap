@@ -29,7 +29,7 @@ The tap-best-practices skill carries the short form of this rule ("Runs: a run n
 | req-tap-cares-run-lifecycle | [Lifecycle And States](#lifecycle-and-states) | Proposed | Open (UUIDv7) → any number of GRIFT batches → close; `running`, `complete`, `failed`, `abandoned`; terminal is sticky |
 | req-tap-cares-run-id | [The `run_id` Stamp](#the-run_id-stamp) | Proposed | Nodes a run creates carry `run_id` in their `NATURAL_KEY`; plain indexed UUID, not a foreign key, dimension or edge; re-observed persistent nodes never carry it |
 | req-tap-cares-run-partial | [Partial Runs Are Visible](#partial-runs-are-visible) | Proposed | No write-ahead log, staging or core completeness gate; reader policy is the plugin's; `latest_complete_runs` offered, not mandated |
-| req-tap-cares-run-helper | [The `open_run` Helper](#the-open_run-helper) | Proposed | Context manager that mints, opens, stamps, counts, classifies and conditionally closes, and registers the type for mop-up |
+| req-tap-cares-run-helper | [The `open_run` Helper](#the-open_run-helper) | Implemented | The one opener of every run, owner jobs included; its handle mints, opens, stamps, counts, classifies and conditionally closes, and registers the type for mop-up |
 | req-tap-cares-run-graceful-close | [Close In `finally`, Best-Effort](#close-in-finally-best-effort) | Proposed | The run closes itself on the way out when it can; the steady_queue limitation is named; the reaper is the guarantee |
 | req-tap-cares-run-mopup | [Mop-Up By The Reaper](#mop-up-by-the-reaper) | Proposed | Extends `req-tap-cares-collector-job-reaper`: a `running` run whose owner job is terminal or dead is closed `abandoned`, at the scheduler tick and at the next open of its type; no new numbers |
 | req-tap-cares-run-abort-cleanup | [Abort Clean-Up Hook](#abort-clean-up-hook) | Proposed | Optional `on_abort(run)` on collectors, emitters and actions, only after a recorded effect and refused if the code changed; dispatched through a pending-row outbox at the tick and at open; a lost dispatch is recovered, a hook that ran is never retried |
@@ -165,7 +165,7 @@ What a reader treats as "current" is each plugin's decision, stated in that plug
 ----
 RID: `req-tap-cares-run-helper`
 
-Status: `Proposed`
+Status: `Implemented`
 
 ```python
 with open_run(RunType, owner_job_id=job_id, **fields) as run:
@@ -174,7 +174,11 @@ with open_run(RunType, owner_job_id=job_id, **fields) as run:
     run.fail("invalid_output", "…") # optional explicit failure before leaving the block
 ```
 
-`open_run` is a context manager in `tap_cares.runs`. It:
+`open_run` is exported from `tap_cares.runs` and is the one opener of every run. Like `open()`, it opens when it is called and returns the run's handle, which is a context manager: the block closes the run on the way out. `**fields` are the run type's own fields; a field the helper writes itself (`status`, `started_at`, `owner_job_id`, the close's fields, `results_written`) is refused. The handle also carries the run's `report` (`req-tap-cares-run-report-8`), sealed at the close.
+
+**Owner jobs open through it too.** A `SELF_OWNING` type (`RunMixin.SELF_OWNING`: `CollectionJob`, `EmissionJob`, and the `ActionJob` and `ReceptionJob` to come) opens with `owner_job_id=SELF`, and the helper writes its own minted id as `owner_job_id` in the one write that creates it (`-node-5`); any other type naming `SELF` is refused, and a `SELF_OWNING` type naming another owner is refused. An owner job's open and its close are in different processes: `run_collection` and `run_emission` call `open_run` in the admission transaction, without `with`, and the task re-creates the handle with `attach_run(RunType, run_id)` (which writes nothing) and closes the run inside its block. A start refused at its concurrency limit never opens: it is one closed record written by the kickoff (`req-tap-cares-runconfig-concurrency-7`). The handle's `close(...)` and `close_sealed(sealed)` are the conditional close itself, for a body that seals its own report (a collector's or an emitter's); once one is called, the block's exit closes nothing further.
+
+It:
 
 1. registers `RunType` for mop-up (idempotent; the mop-up also enumerates every installed model carrying `RunMixin`, so a type is swept after a restart even before its next open);
 2. runs the mop-up for `RunType`'s own `running` rows (`req-tap-cares-run-mopup`) and, for a type that refuses overlap, takes its lock (`req-tap-cares-run-overlap`);
@@ -184,15 +188,15 @@ with open_run(RunType, owner_job_id=job_id, **fields) as run:
 
 The helper never swallows the run's exception and never retries. A run that should be retried is a new run.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-run-helper-1 | Open, Stamp, Count, Close | Proposed | A run that submits two batches through the handle ends `complete` with `results_written` equal to the nodes created, each carrying the run's id. | |
-| req-tap-cares-run-helper-2 | Exception Classified And Re-Raised | Proposed | An exception in the block closes the run `failed` with the exception's `failure_kind` (or `error`) and redacted text, and propagates unchanged. | |
-| req-tap-cares-run-helper-3 | Foreign run_id Refused | Proposed | A node of a run-minted type submitted with another run's `run_id` is refused and nothing in that batch is written. | |
-| req-tap-cares-run-helper-4 | Registered For Mop-Up | Proposed | After a process restart, a `running` row of a type with no new open since is still found by the tick's mop-up. | |
-| req-tap-cares-run-helper-5 | Abandon Races A Result Batch | Proposed | With a run's result batch and the mop-up's abandon started concurrently, exactly one order is observed: the batch commits with `results_written` raised and the abandon then sees that effect (and sets clean-up pending), or the abandon commits and the batch is refused with nothing written. A batch never commits onto a run already closed. | Codex review scenario: abandonment racing a GRIFT commit. |
+| req-tap-cares-run-helper-1 | Open, Stamp, Count, Close | Implemented | A run that submits two batches through the handle ends `complete` with `results_written` equal to the nodes created, each carrying the run's id. | |
+| req-tap-cares-run-helper-2 | Exception Classified And Re-Raised | Implemented | An exception in the block closes the run `failed` with the exception's `failure_kind` (or `error`) and redacted text, and propagates unchanged. | |
+| req-tap-cares-run-helper-3 | Foreign run_id Refused | Implemented | A node of a run-minted type submitted with another run's `run_id` is refused and nothing in that batch is written. | |
+| req-tap-cares-run-helper-4 | Registered For Mop-Up | Implemented | After a process restart, a `running` row of a type with no new open since is still found by the tick's mop-up. | |
+| req-tap-cares-run-helper-5 | Abandon Races A Result Batch | Implemented | With a run's result batch and the mop-up's abandon started concurrently, exactly one order is observed: the batch commits with `results_written` raised and the abandon then sees that effect (and sets clean-up pending), or the abandon commits and the batch is refused with nothing written. A batch never commits onto a run already closed. | Codex review scenario: abandonment racing a GRIFT commit. |
 
 ## Close In `finally`, Best-Effort
 ----

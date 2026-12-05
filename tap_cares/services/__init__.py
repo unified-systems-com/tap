@@ -1,8 +1,8 @@
 """tap_cares orchestration services.
 
 `run_collection` is the public entry point for starting a collector run. It
-creates the on-grid CollectionJob via `_create_node_internal` (CollectionJob
-is INTERNAL_ONLY), links it to the Collector via HAS_COLLECTION_JOB through `_create_edge_internal`
+opens the on-grid CollectionJob through `open_run` (the one opener of every run,
+req-tap-cares-run-helper; a start refused at its limit is one closed record), links it to the Collector via HAS_COLLECTION_JOB through `_create_edge_internal`
 (HAS_COLLECTION_JOB is an internal-only edge type), then enqueues the Django Task that will execute
 the registered collector class.
 
@@ -617,10 +617,11 @@ def run_collection(
          outlives its caller, so only the run can seal them. The GRIFT batches
          the collector imports stay separate; `grift_import` scopes each to
          itself.
-      1. Creates a CollectionJob node via `_create_node_internal`
-         (CollectionJob is INTERNAL_ONLY), persisting `manual_run`,
-         `manual_run_source`, and `run_mode` on the row
-         (req-tap-cares-collector-run-collection-9).
+      1. Opens the CollectionJob through `open_run` (its own owner, in the one
+         write that creates it; req-tap-cares-run-helper), persisting
+         `manual_run`, `manual_run_source`, and `run_mode` on the row
+         (req-tap-cares-collector-run-collection-9). A start refused at its
+         limit is created closed, as one record, via `_create_node_internal`.
       2. Creates a HAS_COLLECTION_JOB edge from collector.entity to the new job via
          `tap_grid.services._create_edge_internal` (an internal-only edge type,
          req-grid-edge-internal).
@@ -696,7 +697,9 @@ def run_collection(
     # (req-tap-cares-collector-run-collection-13). Under the test suite's ImmediateBackend the task
     # body runs inline, inside this transaction; the lock-release rule (-delivery-7) is a property of
     # the real queue, where the worker runs on its own connection after this commits.
+    from tap_auth.actors import acting_as
     from tap_cares.run_record import OVERLAP_REFUSED, check_admission
+    from tap_cares.runs import SELF, open_run
 
     try:
         with transaction.atomic():
@@ -710,16 +713,9 @@ def run_collection(
             refusal = (
                 None if run_mode == CollectionJobRunMode.SELF_TEST_ONLY else check_admission(collector, configuration)
             )
-            job_id = uuid.uuid7()
             payload: dict[str, Any] = {
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
-                # `running` from kickoff to close; queued until the task sets task_started_at
-                # (req-tap-cares-run-collection-job).
-                "status": RunStatus.RUNNING.value,
-                "started_at": now.isoformat(),
-                # Its own owner, in the same write (req-tap-cares-run-node-5, -collection-job-1).
-                "owner_job_id": str(job_id),
                 "run_mode": run_mode,
                 "enqueued_at": now.isoformat(),
                 "manual_run": manual_run,
@@ -727,11 +723,24 @@ def run_collection(
                 "run_configuration_id": str(configuration.entity_id),
                 "idempotency_key": idempotency_key,
             }
-            if refusal is not None:
+            if refusal is None:
+                # The run opens through the one opener (req-tap-cares-run-helper): `running` from
+                # kickoff to close, queued until the task sets task_started_at
+                # (req-tap-cares-run-collection-job), and its own owner in the same write
+                # (req-tap-cares-run-node-5, -collection-job-1). Its close is the task's.
+                with acting_as(get_builtin_actor(COLLECTOR), batch_id=lifecycle_batch_entity_id):
+                    opened = open_run(CollectionJob, owner_job_id=SELF, **payload)
+                job_id = opened.run_id
+            else:
                 # Refused at the limit: recorded, closed at once, never queued, nothing cancelled
-                # (-concurrency-7, -10). It binds no revision, so no history pin.
+                # (-concurrency-7, -10). It never opened, so it is one closed record, not a run
+                # `open_run` opens and closes. It binds no revision, so no history pin.
+                job_id = uuid.uuid7()
                 payload.update(
                     {
+                        "started_at": now.isoformat(),
+                        # Its own owner, in the same write (req-tap-cares-run-node-5).
+                        "owner_job_id": str(job_id),
                         "status": RunStatus.FAILED.value,
                         "finished_at": now.isoformat(),
                         "closed_by": ClosedBy.RUN.value,
@@ -756,12 +765,12 @@ def run_collection(
                         "blocked_by_job_id": str(refusal.blocking_job_id),
                     }
                 )
-            job_create = _create_node_internal("collection_job", payload, caller_context=ctx, entity_id=job_id)
-            if not job_create.success:
-                raise RuntimeError(
-                    f"run_collection: CollectionJob create failed: {[(e.code, e.message) for e in job_create.errors]}"
-                )
-            job = CollectionJob.objects.get(entity_id=job_create.entity_id)
+                job_create = _create_node_internal("collection_job", payload, caller_context=ctx, entity_id=job_id)
+                if not job_create.success:
+                    raise RuntimeError(
+                        f"run_collection: CollectionJob create failed: {[(e.code, e.message) for e in job_create.errors]}"
+                    )
+            job = CollectionJob.objects.get(entity_id=job_id)
             _create_edge_internal(
                 from_entity=collector.entity,
                 to_entity=job.entity,

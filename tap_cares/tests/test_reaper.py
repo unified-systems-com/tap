@@ -421,12 +421,14 @@ class TestOneSweep:
     def test_a_closed_run_stays_closed_when_its_task_closes_late(self):
         """The task body's close is conditional from `running`: after the abandon it writes nothing."""
         from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
-        from tap_cares.tasks import _close_job
+        from tap_cares.runs import attach_run
 
         job = _make_running_job(task_result_id="8102")
         _make_process_and_claim_stale(job, steady_pk=8102, pid=82)
         assert _reap_stale_collection_jobs() == [str(job.entity_id)]
+        # The task body closes through the run's handle (req-tap-cares-run-helper).
+        late = attach_run(CollectionJob, job.entity_id)
         with acting_as(get_builtin_actor(COLLECTOR), batch_name="late close", batch_description="test"):
-            assert _close_job(str(job.entity_id), RunStatus.COMPLETE.value, {"summary": "late"}) is False
+            assert late.close(RunStatus.COMPLETE.value, conclusion="complete", report={"summary": "late"}) is False
         job.refresh_from_db()
         assert job.status == RunStatus.ABANDONED and report_summary(job) != "late"

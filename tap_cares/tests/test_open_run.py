@@ -1,0 +1,501 @@
+"""The `open_run` helper (req-tap-cares-run-helper, spec-tap-cares-run.md).
+
+A plugin-style run type and a run-minted node type are declared here, for these tests only: no
+installed plugin ships either yet. Their tables are created committed and dropped on the way out
+(the pattern ``run_inspect_kit.minted_types`` uses), because the abandon race needs two real
+connections and so a transactional test.
+
+The owner job is a real `CollectionJob`, opened through the same helper with `owner_job_id=SELF`,
+the way `run_collection` opens one.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from typing import Any, ClassVar
+
+import pytest
+from django.db import close_old_connections, connection, models
+
+from tap.pytest_harness import isolated_registry
+from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
+from tap_cares import run_lifecycle
+from tap_cares.collectors import CollectorBase
+from tap_cares.models import CollectionJob, Collector
+from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.runs import (
+    RUN_FIELD_CRUD_SCHEMA,
+    SELF,
+    ForeignRunIdRefused,
+    RunMixin,
+    RunNotRunning,
+    RunOpenRefused,
+    RunOverlapRefused,
+    attach_run,
+    open_run,
+)
+from tap_cares.tests.fakes import NotConfigurable
+from tap_cares.tests.run_inspect_kit import forget_models
+from tap_grid.models import Batch, BaseModel
+from tap_grid.natural_key import KEYLESS, Keyless
+from tap_grid.registry import _entity_model_registry
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+FINDING_TYPE = "tap_grid__open_run_finding"
+PROBE_TYPE = "tap_grid__open_run_probe"
+SCOPE = "tap_cares.tests.openrun"
+
+
+@pytest.fixture
+def types(transactional_db: Any) -> Iterator[tuple[type[Any], type[Any]]]:
+    """(the run-minted node type, the plugin-style run type), their tables created committed."""
+    saved = _entity_model_registry.all()
+    created: list[type[Any]] = []
+    try:
+
+        class OpenRunFinding(BaseModel):
+            ENTITY_TYPE: ClassVar[str] = FINDING_TYPE
+            ENTITY_NAME: ClassVar[str] = "Open Run Finding"
+            NATURAL_KEY: ClassVar[tuple[str, ...]] = ("run_id", "name")
+            TRACK_HISTORY: ClassVar[bool] = False
+            FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
+                "name": {"type": "string", "minLength": 1},
+                "run_id": {"type": "string", "format": "uuid"},
+            }
+            CREATE_REQUIRED: ClassVar[list[str]] = ["name", "run_id"]
+
+            name = models.CharField(max_length=255, blank=True, default="")
+            run_id = models.UUIDField(db_index=True)
+
+            class Meta(BaseModel.Meta):
+                app_label = "tap_grid"
+                db_table = FINDING_TYPE
+
+            def get_name(self) -> str:
+                return self.name
+
+        class OpenRunProbe(BaseModel, RunMixin):
+            ENTITY_TYPE: ClassVar[str] = PROBE_TYPE
+            ENTITY_NAME: ClassVar[str] = "Open Run Probe"
+            NATURAL_KEY: ClassVar[Keyless] = KEYLESS
+            NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
+            TRACK_HISTORY: ClassVar[bool] = False
+            FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
+                **RUN_FIELD_CRUD_SCHEMA,
+                "name": {"type": "string", "minLength": 1},
+            }
+
+            name = models.CharField(max_length=255, blank=True, default="")
+
+            class Meta(BaseModel.Meta):
+                app_label = "tap_grid"
+                db_table = PROBE_TYPE
+
+            def get_name(self) -> str:
+                return self.name
+
+        with connection.schema_editor() as editor:
+            for model in (OpenRunFinding, OpenRunProbe):
+                editor.create_model(model)
+                created.append(model)
+        yield OpenRunFinding, OpenRunProbe
+    finally:
+        if created:
+            with connection.schema_editor() as editor:
+                for model in created:
+                    editor.delete_model(model)
+        run_lifecycle._REGISTERED.difference_update(created)
+        forget_models("OpenRunFinding", "OpenRunProbe")
+        _entity_model_registry._reset_for_testing(saved)
+
+
+def _owner() -> uuid.UUID:
+    """A live owner job, opened as `run_collection` opens one: its own owner, in one write."""
+    with acting_as(get_builtin_actor(COLLECTOR), batch_name="owner", batch_description="test owner job"):
+        return open_run(CollectionJob, owner_job_id=SELF, name="owner", description="test owner job").run_id
+
+
+def _finding(name: str, run_id: str | None = None) -> dict[str, Any]:
+    node: dict[str, Any] = {"name": name}
+    if run_id is not None:
+        node["run_id"] = run_id
+    return {
+        "entity": {"entity_id": str(uuid.uuid4()), "entity_type": FINDING_TYPE, "name": name, "dimensions": {}},
+        "node": node,
+    }
+
+
+def _doc(*nodes: dict[str, Any]) -> dict[str, Any]:
+    from tap_grid.tests.test_grift import _batch_container, _batch_entity_id, _minimal_doc
+
+    return _minimal_doc([_batch_container(_batch_entity_id(), nodes=list(nodes))])
+
+
+def _collector_actor() -> Any:
+    return acting_as(get_builtin_actor(COLLECTOR), batch_name="open_run test", batch_description="test run bookkeeping")
+
+
+# ---------------------------------------------------------------------------
+# -helper-1: open, stamp, count, close
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-1")
+def test_two_batches_close_complete_counted_and_stamped(types: Any) -> None:
+    finding, probe = types
+    owner = _owner()
+    with _collector_actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            run.report.declare_no_scopes()
+            first = run.submit_grift(_doc(_finding("a"), _finding("b")))
+            second = run.submit_grift(_doc(_finding("c")))
+            assert first.success and second.success, (first.errors, second.errors)
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.conclusion, row.closed_by, row.owner_job_id) == ("complete", "complete", "run", owner)
+    assert row.results_written == 3 == finding.objects.count()
+    assert set(finding.objects.values_list("run_id", flat=True)) == {run.run_id}
+    assert row.started_at is not None and row.finished_at is not None
+    assert row.entity_id.version == 7  # minted UUIDv7 at open (req-tap-cares-run-lifecycle-1)
+    # A sealed report, under the same schema as every run's (req-tap-cares-run-report-8).
+    assert row.report["scopes_declared"] == "none"
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-1")
+def test_a_resubmitted_node_is_not_counted_twice(types: Any) -> None:
+    """`results_written` counts nodes created; the same node submitted again is an upsert."""
+    finding, probe = types
+    owner = _owner()
+    node = _finding("same")
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        run.submit_grift(_doc(node))
+        run.submit_grift(_doc(node))
+    assert probe.objects.get(entity_id=run.run_id).results_written == 1 == finding.objects.count()
+
+
+# ---------------------------------------------------------------------------
+# -helper-2: exception classified, redacted and re-raised
+# ---------------------------------------------------------------------------
+
+
+class _InvalidOutput(Exception):
+    failure_kind = "invalid_output"
+
+
+class _Interrupt(BaseException):
+    """A shutdown or interrupt: not an `Exception`."""
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-2")
+def test_an_exception_closes_failed_with_its_kind_and_propagates_unchanged(types: Any) -> None:
+    from tap.secret_masker import mask_value
+
+    _, probe = types
+    owner = _owner()
+    token = "open-run-secret-" + uuid.uuid4().hex
+    mask_value(token)
+    raised = _InvalidOutput(f"the vendor echoed {token}")
+    with pytest.raises(_InvalidOutput) as caught, _collector_actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            run.report.declare_no_scopes()
+            raise raised
+    assert caught.value is raised  # never swallowed, never replaced
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.failure_kind, row.conclusion, row.conclusion_reason) == (
+        "failed",
+        "invalid_output",
+        "failed",
+        "invalid_output",
+    )
+    assert "the vendor echoed" in row.failure and token not in row.failure
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-2")
+def test_an_exception_without_a_kind_is_error(types: Any) -> None:
+    _, probe = types
+    owner = _owner()
+    with pytest.raises(RuntimeError, match="boom"), _collector_actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            raise RuntimeError("boom")
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.failure_kind, row.conclusion_reason) == ("failed", "error", "error")
+    # It raised before declaring scopes: `error`, not `scopes_undeclared` (req-tap-cares-run-report-11).
+    assert row.report["scopes_declared"] == "undeclared"
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-2")
+def test_a_base_exception_closes_failed_cancelled_and_propagates(types: Any) -> None:
+    _, probe = types
+    owner = _owner()
+    with pytest.raises(_Interrupt), _collector_actor():
+        with open_run(probe, owner_job_id=owner, name="probe") as run:
+            raise _Interrupt()
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.failure_kind) == ("failed", "cancelled")
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-2")
+def test_fail_sets_the_ending(types: Any) -> None:
+    _, probe = types
+    owner = _owner()
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        run.fail("invalid_output", "the export was empty")
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.failure_kind, row.failure) == ("failed", "invalid_output", "the export was empty")
+
+
+def test_add_takes_only_a_declared_count(types: Any) -> None:
+    _, probe = types
+    owner = _owner()
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        with pytest.raises(ValueError, match="RUN_COUNTS"):
+            run.add("findings", 2)
+
+
+# ---------------------------------------------------------------------------
+# -helper-3: a foreign run_id refuses the whole document
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-3")
+def test_a_foreign_run_id_refuses_the_whole_batch(types: Any) -> None:
+    finding, probe = types
+    owner = _owner()
+    document = _doc(_finding("mine"), _finding("theirs", run_id=str(uuid.uuid4())))
+    batch_id = document["batches"][0]["batch_entity"]["entity_id"]
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        with pytest.raises(ForeignRunIdRefused):
+            run.submit_grift(document)
+    assert finding.objects.count() == 0
+    assert not Batch.all_objects.filter(entity_id=batch_id).exists()
+    assert probe.objects.get(entity_id=run.run_id).results_written == 0
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-3")
+def test_its_own_run_id_is_accepted(types: Any) -> None:
+    finding, probe = types
+    owner = _owner()
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        run.submit_grift(_doc(_finding("named", run_id=str(run.run_id))))
+    assert finding.objects.get().run_id == run.run_id
+
+
+# ---------------------------------------------------------------------------
+# -helper-4: registered for mop-up, and swept after a restart
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-4")
+def test_a_running_run_is_swept_by_the_tick_after_a_restart(types: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, probe = types
+    owner = _owner()
+    with _collector_actor():
+        run = open_run(probe, owner_job_id=owner, name="probe")  # left running: its process "died"
+    assert probe in run_lifecycle._REGISTERED  # registered at open
+    with _collector_actor():
+        attach_run(CollectionJob, owner).close("complete", conclusion="complete", report={})
+    # A fresh process: nothing opened since, so nothing is registered in it.
+    monkeypatch.setattr(run_lifecycle, "_REGISTERED", set())
+    assert probe in run_lifecycle.run_types()
+    assert str(run.run_id) in run_lifecycle.mop_up()  # the tick's sweep, every type
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.closed_by, row.failure_kind) == ("abandoned", "mop_up", "abandoned")
+
+
+# ---------------------------------------------------------------------------
+# Owner job and the self-owning bootstrap (req-tap-cares-run-node-2, -node-5)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-run-node-5")
+def test_an_owner_job_opens_itself_in_one_write(types: Any) -> None:
+    owner = CollectionJob.objects.get(entity_id=_owner())
+    assert owner.owner_job_id == owner.entity_id and owner.status == "running"
+
+
+@pytest.mark.spec("req-tap-cares-run-node-5")
+def test_only_a_self_owning_type_may_own_itself(types: Any) -> None:
+    _, probe = types
+    with pytest.raises(RunOpenRefused, match="may not own itself"):
+        open_run(probe, owner_job_id=SELF, name="probe")
+    with pytest.raises(RunOpenRefused, match="owner_job_id=SELF"):
+        open_run(CollectionJob, owner_job_id=_owner(), name="not itself", description="")
+    assert probe.objects.count() == 0
+
+
+@pytest.mark.spec("req-tap-cares-run-node-2")
+def test_an_owner_that_is_missing_or_terminal_is_refused_before_any_write(types: Any) -> None:
+    _, probe = types
+    with pytest.raises(RunOpenRefused, match="resolves to no owner job"):
+        open_run(probe, owner_job_id=uuid.uuid4(), name="probe")
+    owner = _owner()
+    with _collector_actor():
+        attach_run(CollectionJob, owner).close("complete", conclusion="complete", report={})
+    with pytest.raises(RunOpenRefused, match="is complete"):
+        open_run(probe, owner_job_id=owner, name="probe")
+    assert probe.objects.count() == 0
+
+
+def test_a_field_the_helper_writes_is_refused(types: Any) -> None:
+    _, probe = types
+    with pytest.raises(RunOpenRefused, match="status"):
+        open_run(probe, owner_job_id=_owner(), name="probe", status="complete")
+
+
+def test_overlap_refused_under_the_lock(types: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, probe = types
+    monkeypatch.setattr(probe, "ALLOW_OVERLAP", False)
+    owner = _owner()
+    with _collector_actor():
+        first = open_run(probe, owner_job_id=owner, name="first")
+        with pytest.raises(RunOverlapRefused, match=str(first.run_id)):
+            open_run(probe, owner_job_id=owner, name="second")
+    assert probe.objects.count() == 1
+
+
+# ---------------------------------------------------------------------------
+# -helper-5: the mop-up's abandon races a result batch
+# ---------------------------------------------------------------------------
+
+
+class _Aborting(NotConfigurable, CollectorBase):
+    """A collector whose runs have something to clean up after an abandon."""
+
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+
+    def on_abort(self, run: Any) -> None:
+        return None
+
+
+@pytest.fixture
+def aborting_owner(types: Any) -> Iterator[uuid.UUID]:
+    """A live `CollectionJob` of a collector that overrides `on_abort`, linked as `run_collection` links it."""
+    from tap_cares.registry import collector_registry
+    from tap_grid.services import _create_edge_internal
+
+    with isolated_registry(collector_registry):
+        register_collector(key="aborting", cls=_Aborting, scope=SCOPE, name="aborting", description="open_run race")
+        reconcile_collector_nodes()
+        collector = Collector.objects.get(collector_registry=f"{SCOPE}:aborting")
+        owner = _owner()
+        with _collector_actor():
+            _create_edge_internal(
+                from_entity=collector.entity,
+                to_entity=CollectionJob.objects.get(entity_id=owner).entity,
+                edge_type="HAS_COLLECTION_JOB",
+            )
+        yield owner
+
+
+def _in_thread(target: Any, outcome: dict[str, Any], key: str) -> threading.Thread:
+    def body() -> None:
+        close_old_connections()
+        try:
+            with _collector_actor():
+                outcome[key] = target()
+        except BaseException as exc:  # noqa: BLE001 - the test reads what happened
+            outcome[key] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=body)
+    thread.start()
+    return thread
+
+
+def _race(probe: Any, owner: uuid.UUID, *, hold: str | None) -> tuple[Any, dict[str, Any], str]:
+    """Submit one batch and abandon the run at once. `hold` makes one side hold the row lock first."""
+    from tap_grid import grift
+
+    with _collector_actor():
+        run = open_run(probe, owner_job_id=owner, name="raced")
+        run.report.declare_no_scopes()
+    document = _doc(_finding("raced"))
+    batch_id = document["batches"][0]["batch_entity"]["entity_id"]
+    holding, waiting = threading.Event(), threading.Event()
+    start = threading.Barrier(2)
+    real_import, real_capability_of = grift.grift_import, run_lifecycle._capability_of
+
+    def importing(*args: Any, **kwargs: Any) -> Any:  # runs while submit holds the row lock
+        holding.set()
+        if waiting.wait(timeout=5):
+            time.sleep(0.4)  # the abandon is now blocked on the row lock
+        return real_import(*args, **kwargs)
+
+    def judging(row: Any) -> Any:  # runs while the abandon holds the row lock
+        holding.set()
+        if waiting.wait(timeout=5):
+            time.sleep(0.4)  # the submit is now blocked on the row lock
+        return real_capability_of(row)
+
+    def submit() -> Any:
+        start.wait(timeout=5)
+        if hold == "abandon":
+            assert holding.wait(timeout=5)
+            waiting.set()
+        return run.submit_grift(document)
+
+    def abandon() -> Any:
+        start.wait(timeout=5)
+        if hold == "batch":
+            assert holding.wait(timeout=5)
+            waiting.set()
+        return run_lifecycle.abandon(probe, run.run_id, "abandoned", "test: the race")
+
+    outcome: dict[str, Any] = {}
+    with pytest.MonkeyPatch.context() as patch:
+        if hold == "batch":
+            patch.setattr(grift, "grift_import", importing)
+        elif hold == "abandon":
+            patch.setattr(run_lifecycle, "_capability_of", judging)
+        threads = [_in_thread(submit, outcome, "submit"), _in_thread(abandon, outcome, "abandon")]
+        for thread in threads:
+            thread.join(timeout=20)
+            assert not thread.is_alive()
+    return run, outcome, batch_id
+
+
+def _which_order(finding: Any, probe: Any, run: Any, outcome: dict[str, Any], batch_id: str) -> str:
+    """Exactly one of the two orders, or an assertion naming what was seen instead."""
+    row = probe.objects.get(entity_id=run.run_id)
+    assert outcome["abandon"] is True and row.status == "abandoned"  # the abandon always lands
+    if isinstance(outcome["submit"], RunNotRunning):
+        # The abandon committed first: the batch was refused whole and the run recorded no effect.
+        assert finding.objects.count() == 0 and not Batch.all_objects.filter(entity_id=batch_id).exists()
+        assert (row.results_written, row.cleanup_status) == (0, "")
+        return "abandon first"
+    # The batch committed first: its effect is on the row the abandon read, so clean-up is pending.
+    assert getattr(outcome["submit"], "success", False), outcome["submit"]
+    assert finding.objects.filter(run_id=run.run_id).count() == 1
+    assert (row.results_written, row.cleanup_status) == (1, "pending")
+    return "batch first"
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-5")
+def test_a_batch_that_takes_the_lock_first_commits_and_the_abandon_sees_it(types: Any, aborting_owner: Any) -> None:
+    finding, probe = types
+    run, outcome, batch_id = _race(probe, aborting_owner, hold="batch")
+    assert _which_order(finding, probe, run, outcome, batch_id) == "batch first"
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-5")
+def test_an_abandon_that_takes_the_lock_first_refuses_the_batch_whole(types: Any, aborting_owner: Any) -> None:
+    finding, probe = types
+    run, outcome, batch_id = _race(probe, aborting_owner, hold="abandon")
+    assert _which_order(finding, probe, run, outcome, batch_id) == "abandon first"
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-5")
+def test_started_together_exactly_one_order_is_observed(types: Any, aborting_owner: Any) -> None:
+    finding, probe = types
+    run, outcome, batch_id = _race(probe, aborting_owner, hold=None)
+    assert _which_order(finding, probe, run, outcome, batch_id) in ("batch first", "abandon first")
