@@ -164,10 +164,10 @@ Every tool call runs as a named actor through the service layer (`req-tap-auth-a
 
 #### Implementation
 
-- **The MCP endpoint** (the MCP plugin) binds the delegated agent actor that `spec-tap-auth-agent-oauth-v0.md` resolves from the token (`req-tap-auth-oauth-delegated-actor`).
+- **The MCP endpoint** (the MCP plugin): through a receiver, the caller IS the human (owner ruling 2026-12-05, Q72a). The receiver gate binds the token's human that `spec-tap-auth-agent-oauth-v0.md` resolves from the token (`req-tap-auth-oauth-delegated-actor`, `req-tap-cares-receiver-actor`), and the endpoint passes that bound caller to `tap_ai.registry.call`. When the MCP plugin is built (`req-tap-ai-mcp`), it also passes the token's scopes as a new parameter of `call`, and the registry checks the tool's capability, the scopes and `ai.delegate` once, at the top of the call (`req-tap-auth-oauth-scopes-4`); that parameter does not exist yet, and the CLI adapter, which has no token, passes none. So `/mcp` shows exactly the tools the human's capabilities (and the token's scopes) allow, within the bound tool list. Under the shared `tap_cares.receiver` actor of the Q71 interim it would instead have hidden `grid.query.help`, `grid.schema.describe`, `plugins.list` and `grid.history.timeline` from every caller, because that actor lacks `grid.discover`, `plugins.read` and `grid.read_history`.
 - **The CLI adapter** binds the actor its caller names explicitly (`req-tap-ai-cli`). It has no default actor, and naming the superuser is not a shortcut: a call is authorized exactly as that user's UI request would be.
 - **Reads go through the canonical read path.** Graph reads use Gryphon or a stored Search on the read-only role (`req-grid-search-canonical-read`, `req-grid-search-readonly.sec`); registry and run reads use their owning app's service functions. No tool issues raw SQL, and no tool reads `Entity.objects` or `Edge.objects` outside those functions.
-- **No `acting_as` in tools.** A tool never switches identity; `acting_as` stays reserved for program actors at a no-request boundary and for delegation, as `req-tap-auth-actor-model` says.
+- **No `acting_as` in tools.** A tool never switches identity; `acting_as` stays reserved for program actors at a no-request boundary and for delegation, as `req-tap-auth-actor-model` says. The receiver gate binding the authenticated human with `acting_as` before an MCP call is that delegation, made by core's gate outside any tool, not a workaround: the forbidden workaround is a tool or script switching to an identity other than its caller's, such as the superuser (owner ruling 2026-12-05, Q72a).
 
 #### Acceptance Criteria
 
@@ -427,7 +427,7 @@ The second door: an MCP server speaking Streamable HTTP at `/mcp`, that carries 
 
 - **Transport:** MCP Streamable HTTP at `/mcp`, using a reviewed MCP library that the plugin brings, not a core dependency. The plugin reserves `/mcp` through the `reserved_url_prefixes` registry (`req-tap-auth-app` describes the mechanism).
 - **Through the registry only.** The plugin lists and calls tools only through `tap_ai.registry` (`req-tap-ai-registry-4`), so a tool is never re-implemented in the plugin.
-- **Authentication** is `tap_auth`'s token middleware, which binds the delegated agent actor before the endpoint runs (`req-tap-auth-oauth-middleware`). The endpoint never reads a token itself.
+- **Authentication** is `tap_auth`'s token middleware (the receiver gate with `tap_auth.oauth_bearer`), which binds the token's human before the endpoint runs (`req-tap-auth-oauth-middleware`; owner ruling 2026-12-05, Q72a). The endpoint never reads a token itself.
 - **Discovery:** an unauthenticated request gets `401` with a `WWW-Authenticate` header naming the protected-resource metadata, so MCP clients find TAP's authorization server.
 - **Its resource identifier** (the concrete audience a token for `/mcp` carries) is settled in the OAuth phase, with the delegated execution context, not here (owner ruling 2026-12-01, Q119c; `spec-tap-auth-agent-oauth-v0.md`, *OAuth Phase Order And Open Items*).
 - **Tools:** `tools/list` returns the registry's tools filtered by the caller's effective capabilities (`req-tap-ai-registry`); `tools/call` runs one through the registry, with its input and output schemas.
@@ -612,7 +612,7 @@ RID: `req-tap-ai-read-only`
 
 Status: `Implemented`
 
-Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GRIFT import are phase 2, when they will run under the delegated agent actor through the service layer.
+Phase 1 is reading only, so `req-ai-readonly-v0` stays as written. Writes and GRIFT import are phase 2, when they will run as the token's human through the service layer (owner ruling 2026-12-05, Q72a).
 
 #### Implementation
 
