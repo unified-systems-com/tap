@@ -292,3 +292,15 @@ class TestGriftImportRefusesASuppliedKey:
         assert any("natural_key" in e.message for e in result.errors), (
             f"refused, but not for the right reason: {[e.message for e in result.errors]}"
         )
+
+
+def test_an_ambiguity_names_its_candidates_in_one_order_however_they_were_found() -> None:
+    """The message and the candidates are read by operators and compared by tests; a search
+    that returns a set, or a query with no ORDER BY, must not decide their order (Issue# 1691 - tap)."""
+    from tap_grid.natural_key import AmbiguousIdentity
+
+    first, second = "0a000000-0000-7000-8000-000000000001", "0b000000-0000-7000-8000-000000000002"
+    one_way = AmbiguousIdentity("panel", {"slug": "dup"}, [first, second])
+    other_way = AmbiguousIdentity("panel", {"slug": "dup"}, [second, first])
+    assert one_way.candidates == other_way.candidates == [first, second]
+    assert str(one_way) == str(other_way)
