@@ -1143,3 +1143,19 @@ def test_a_miss_at_a_count_that_fell_stops_rather_than_retrying(tmp_path: Path) 
     done, calls = _release_pull(tmp_path, [40, 39, 40], "41")
     assert done.returncode == 1 and "does not verify as publish-images on main" in done.stdout
     assert len([c for c in calls if c.startswith("gh attestation verify")]) == 2
+
+
+@pytest.mark.spec("req-boot-upgrade-parity-10")
+def test_the_listed_latest_is_probed_even_when_the_release_list_omits_it(tmp_path: Path) -> None:
+    """The two API reads disagree: /releases/latest says v0.6.6, the list no longer has it."""
+    gh = (
+        "#!/bin/sh\n"
+        'case "$*" in *releases/latest*) echo v0.6.6 ;; '
+        "*--paginate*) printf 'v0.6.5\\nv0.6.4\\n' ;; esac\n"
+    )
+    action_dir = _listing(tmp_path, "v0.6.5 x/y#1\nv0.6.6 x/y#1\n")
+    stubs = {"gh": gh, "git": _LS_REMOTE_GIT, "docker": _DOCKER_SOME}
+    env = {**_skip_env(tmp_path, "latest-release", action_dir)}
+    env["STUB_PRESENT"] = "ghcr.io/unified-systems-com/tap-web:0.6.6"
+    done = _run(_body("ci-release-images"), tmp_path, stubs, env)
+    assert done.returncode == 1 and "v0.6.6 is listed as never published, but tap-web:0.6.6 exists" in done.stdout
