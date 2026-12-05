@@ -44,14 +44,14 @@ def _install(root: Path, answer: str | None) -> str:
     env = {**os.environ, "HOME": str(root.parent), "GIT_CONFIG_NOSYSTEM": "1"}
     argv = ["bash", str(root / "scripts" / "hooks-install")]
     if answer is None:
-        done = subprocess.run(  # nosec B603 - the installer under test, fixed path
+        done = subprocess.run(  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the installer under test, a fixed path in a temp repo
             argv, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
         )
         return done.stdout + done.stderr
     primary, secondary = pty.openpty()
     try:
         os.write(primary, answer.encode() + b"\n")
-        done = subprocess.run(  # nosec B603 - the installer under test, fixed path
+        done = subprocess.run(  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the installer under test, a fixed path in a temp repo
             argv, cwd=root, env=env, stdin=secondary, capture_output=True, text=True, check=False
         )
     finally:
