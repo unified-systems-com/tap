@@ -13,7 +13,7 @@ mismatch; a scenario file the loader refuses is a collection error, and a pendin
 holds fails as a stale tag.
 
 The corpus and what it must hold are specified by req-grid-service-batch-matrix. No test here
-carries a spec marker yet: nothing has been run, and the markers land once the tests have been.
+carries a spec marker yet: the criteria stay Proposed until each is marked on the test that holds it.
 """
 
 from __future__ import annotations

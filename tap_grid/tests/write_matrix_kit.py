@@ -24,6 +24,7 @@ The kit lives beside the tests because it calls the write surface directly, as a
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import uuid
 from collections.abc import Callable, Iterator
@@ -33,6 +34,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from django.db import models as django_models
 from django.db import transaction
 from django.db.models import QuerySet
 from django.db.models.signals import post_save, pre_save
@@ -74,7 +76,9 @@ FIXTURE_TYPES = (NODE, HUB)
 LINKS = reference_model.LINKS
 NESTS = reference_model.NESTS
 TYPED_FIELDS = ("name", "description", "kind", "severity_score", "is_open", "observed_at", "tags", "flip_map")
-HISTORY_FIELDS = ("name", "kind", "severity_score", "history_type", "batch_id")
+#: The history columns the differential leaves out: ids the database or the recorder generates and
+#: the recorder's own write time. Every other column of a history row is compared.
+HISTORY_GENERATED = ("id", "history_id", "history_date", "history_user_id")
 
 _ID_BASE = 0x0F00D000_0000_7000_8000_000000000000
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -134,6 +138,10 @@ class Run:
     #: It differs between the engines by design, so it is kept out of ``rows`` and judged apart.
     engine_records: dict[str, Any] = field(default_factory=dict)
     added: dict[str, int] = field(default_factory=dict)
+    #: how many bulk inserts an injected fault refused: none under per_row, which issues none
+    bulk_refusals: int = 0
+    #: whether the buffer logged that a bulk write failed and its rows were written singly
+    fallback_logged: bool = False
 
 
 def build(scenario: Scenario, namespace: int = 0) -> Built:
@@ -443,7 +451,7 @@ class _InjectedFailure(RuntimeError):
     """The failure a scenario's fault raises where a row is inserted."""
 
 
-def _install_faults(stack: contextlib.ExitStack, scenario: Scenario, built: Built, clock: _Clock) -> None:
+def _install_faults(stack: contextlib.ExitStack, scenario: Scenario, built: Built, clock: _Clock, into: Run) -> None:
     faults = scenario.faults
     if not faults:
         return
@@ -463,6 +471,7 @@ def _install_faults(stack: contextlib.ExitStack, scenario: Scenario, built: Buil
     def refuse_bulk(at: str, rows: list[Any]) -> None:
         for fault in live(at):
             if "entity" not in fault or any(names(fault, row) for row in rows):
+                into.bulk_refusals += 1
                 raise _InjectedFailure(f"write matrix: a bulk {at} was refused")
 
     real_event_save = BatchEvent.save
@@ -483,14 +492,16 @@ def _install_faults(stack: contextlib.ExitStack, scenario: Scenario, built: Buil
     stack.enter_context(mock.patch.object(BatchEvent, "save", event_save))
     stack.enter_context(mock.patch.object(QuerySet, "bulk_create", bulk_create))
     if any(f["at"] == "history_insert" for f in faults):
-        for history_model in history_models:
-            real_history_save = history_model.save
+        # At the insert itself, wherever it is issued: at the operation under per_row, and in the
+        # buffer's row-by-row fallback under auto, after its bulk insert was refused above.
+        real_model_save = django_models.Model.save
 
-            def history_save(self: Any, *args: Any, _real: Any = real_history_save, **kwargs: Any) -> Any:
+        def model_save(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if type(self) in history_models:
                 refuse_single("history_insert", self)
-                return _real(self, *args, **kwargs)
+            return real_model_save(self, *args, **kwargs)
 
-            stack.enter_context(mock.patch.object(history_model, "save", history_save))
+        stack.enter_context(mock.patch.object(django_models.Model, "save", model_save))
     if any(f["at"] == "consistency" for f in faults):
 
         def injected_check(touched: batch_consistency.TouchedEntities) -> list[batch_consistency.ConsistencyFailure]:
@@ -527,7 +538,19 @@ def _world(scenario: Scenario, built: Built, engine: str, into: Run, clock: _Clo
                 into.readings.append(_reading(_label, instance, built))
 
             _connect(stack, behaviour, f"write_matrix.{scenario.id}.{engine}.{position}", record)
-        _install_faults(stack, scenario, built, clock)
+        _install_faults(stack, scenario, built, clock, into)
+
+        class _Fallbacks(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if "[7c1e]" in record.getMessage():
+                    into.fallback_logged = True
+
+        handler = _Fallbacks(level=logging.WARNING)
+        # On the root logger: the kit reaches the engine through its public surface only, and
+        # the buffer's warning propagates there.
+        buffer_log = logging.root
+        buffer_log.addHandler(handler)
+        stack.callback(buffer_log.removeHandler, handler)
         yield
 
 
@@ -584,7 +607,7 @@ def _rows(built: Built) -> dict[str, Any]:
             built.symbolic(row.pop("entity_id")): built.symbolic(row)
             for row in typed_model.all_objects.filter(entity_id__in=objects).values("entity_id", *TYPED_FIELDS)
         }
-        history[slug] = _history(typed_model, HISTORY_FIELDS, built)
+        history[slug] = _history(typed_model, built)
 
     edges = {
         built.symbolic(row.pop("entity_id")): built.symbolic(row)
@@ -592,7 +615,7 @@ def _rows(built: Built) -> dict[str, Any]:
             "entity_id", "from_entity_id", "to_entity_id", "edge_type", "properties"
         )
     }
-    history["edge"] = _history(edge_model, ("history_type", "batch_id"), built)
+    history["edge"] = _history(edge_model, built)
 
     batch_rows: dict[str, Any] = {}
     engine_records: dict[str, Any] = {}
@@ -617,12 +640,15 @@ def _rows(built: Built) -> dict[str, Any]:
     }
 
 
-def _history(model_cls: Any, fields: tuple[str, ...], built: Built) -> dict[str, list[dict[str, Any]]]:
-    """Each object's history rows, in the order they were written."""
+def _history(model_cls: Any, built: Built) -> dict[str, list[dict[str, Any]]]:
+    """Each object's history rows, in the order they were written, every column but the generated ones."""
     out: dict[str, list[dict[str, Any]]] = {}
     rows = model_cls.history.filter(entity_id__in=built.object_ids).order_by("entity_id", "history_date", "history_id")
-    for row in rows.values("entity_id", "spine_deleted_at", *fields):
+    for row in rows.values():
+        for generated in HISTORY_GENERATED:
+            row.pop(generated, None)
         name = built.symbolic(row.pop("entity_id"))
+        # The copy of the spine's retirement time is a write time; whether the row has one is compared.
         row["retirement_copy"] = row.pop("spine_deleted_at") is not None
         out.setdefault(name, []).append(built.symbolic(row))
     return dict(sorted(out.items()))
@@ -779,7 +805,9 @@ def check_candidate(scenario: Scenario, reference: Run, candidate: Run) -> list[
     failures: list[str] = []
     events_received = any(b["kind"] == "receiver" and b["on"] == "batch_event" for b in scenario.behaviours)
     for position, reason in enumerate(reference.engine_reasons):
-        if reason is not None and reason != "forced":
+        # A write_batch call reports its reason on its result; a GRIFT import's result has no such
+        # field (its None), and its batch row is judged below.
+        if reference.tokens[position] is not None and reason != "forced":
             failures.append(f"call {position}: per_row reported engine_reason {reason!r}, expected 'forced'")
     for position, reason in enumerate(candidate.engine_reasons):
         if reason is None:
@@ -795,20 +823,32 @@ def check_candidate(scenario: Scenario, reference: Run, candidate: Run) -> list[
             failures.append(
                 f"call {position}: auto reported engine_reason {reason!r} for a batch nothing kept unbuffered"
             )
-    if scenario.caller == reference_model.WRITE_BATCH:
-        forced = {"engine": "per_operation", "reason": "forced"}
-        for batch, record in reference.engine_records.items():
-            if record != forced:
-                failures.append(f"batch {batch}: per_row left the engine record {record!r}, expected {forced!r}")
-        for batch, record in candidate.engine_records.items():
-            if events_received:
-                if not isinstance(record, dict) or not str(record.get("reason", "")).startswith("receiver:"):
-                    failures.append(
-                        f"batch {batch}: a receiver on batch events kept the batch unbuffered and its row records "
-                        f"{record!r}, not that receiver"
-                    )
-            elif record is not None:
-                failures.append(f"batch {batch}: auto left the engine record {record!r} on a batch it buffered")
+    # Every batch row left behind, whichever caller wrote it: a GRIFT import writes through
+    # write_batch, so its batch carries the record too.
+    forced = {"engine": "per_operation", "reason": "forced"}
+    for batch, record in reference.engine_records.items():
+        if record != forced:
+            failures.append(f"batch {batch}: per_row left the engine record {record!r}, expected {forced!r}")
+    for batch, record in candidate.engine_records.items():
+        if events_received:
+            if not isinstance(record, dict) or not str(record.get("reason", "")).startswith("receiver:"):
+                failures.append(
+                    f"batch {batch}: a receiver on batch events kept the batch unbuffered and its row records "
+                    f"{record!r}, not that receiver"
+                )
+        elif record is not None:
+            failures.append(f"batch {batch}: auto left the engine record {record!r} on a batch it buffered")
+    # A scenario that refuses an insert must reach the buffered path it is about: per_row issues
+    # no bulk insert to refuse, and auto must have had one refused. Without this a run that
+    # quietly wrote row by row would report and leave exactly the same.
+    insert_faults = [f for f in scenario.faults if f["at"] in ("event_insert", "history_insert")]
+    if insert_faults:
+        if reference.bulk_refusals:
+            failures.append(f"per_row had {reference.bulk_refusals} bulk insert(s) refused; it issues none")
+        if not events_received and not candidate.bulk_refusals:
+            failures.append("auto never had a bulk insert refused, so the buffered path was not exercised")
+        if any(f.get("bulk_only", False) for f in insert_faults) and not candidate.fallback_logged:
+            failures.append("a bulk-only failure did not log that its rows were written singly ([7c1e])")
     return failures
 
 

@@ -16,6 +16,7 @@ read as coverage either.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 from typing import Any
@@ -33,18 +34,38 @@ MATRIX = Path(loader.__file__).resolve().parent / "MATRIX.md"
 #: What each awaited requirement adds to tap_cares, as the definitions its spec names. A scenario's
 #: feature has landed when every one of them is defined somewhere in tap_cares outside its tests.
 SURFACES: dict[str, tuple[str, ...]] = {
-    "req-tap-cares-collector-parallel": ("def submit_grift_batches(",),
-    "req-tap-cares-cancel-parallel-import": ("def submit_grift_batches(", "def check_cancel("),
-    "req-tap-cares-cancel-threads": ("def check_cancel(", "cancel_event"),
+    "req-tap-cares-collector-parallel": ("submit_grift_batches",),
+    "req-tap-cares-cancel-parallel-import": ("submit_grift_batches", "check_cancel"),
+    "req-tap-cares-cancel-threads": ("check_cancel", "cancel_event"),
 }
 
 
-def _defined_in_tap_cares(text: str) -> bool:
+def _defined_names(source: str) -> set[str]:
+    """Every function, class, assigned name and assigned attribute a module's code defines.
+
+    Read from the syntax tree, so a name in a comment or a docstring does not count and a
+    definition does however it is spaced.
+    """
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+                elif isinstance(target, ast.Attribute):
+                    names.add(target.attr)
+    return names
+
+
+def _defined_in_tap_cares(name: str) -> bool:
     for path in sorted(CARES.rglob("*.py")):
         relative = path.relative_to(CARES)
         if "tests" in relative.parts or "migrations" in relative.parts:
             continue
-        if text in path.read_text(encoding="utf-8"):
+        if name in _defined_names(path.read_text(encoding="utf-8")):
             return True
     return False
 
@@ -55,7 +76,14 @@ def _params() -> list[Any]:
 
 def test_the_scan_reads_tap_cares() -> None:
     """The probe that decides "not built" must be able to find something that is built."""
-    assert _defined_in_tap_cares("def submit_grift("), "the scan read nothing, so every scenario would stay pending"
+    assert _defined_in_tap_cares("submit_grift"), "the scan read nothing, so every scenario would stay pending"
+
+
+def test_the_scan_counts_definitions_and_not_mentions() -> None:
+    mentioned = '"""Calls submit_grift_batches one day."""\n# def submit_grift_batches(\nx = 1\n'
+    assert "submit_grift_batches" not in _defined_names(mentioned)
+    assert "submit_grift_batches" in _defined_names("class C:\n    def submit_grift_batches (self):\n        pass\n")
+    assert "cancel_event" in _defined_names("class C:\n    def __init__(self):\n        self.cancel_event = None\n")
 
 
 def test_every_scenario_waits_on_a_requirement_the_matrix_knows() -> None:
