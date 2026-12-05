@@ -148,3 +148,82 @@ class TestFipsAlgorithmRescue:
         req = RequestFactory().get("/auth/oidc/example-google/login/")
         req.user = AnonymousUser()
         assert self._mw().process_exception(req, ValueError("some unrelated bug")) is None
+
+
+_SCOPED_APPS = {
+    "openid_connect": {
+        "APPS": [
+            {
+                **_APPS["openid_connect"]["APPS"][0],
+                "settings": {"server_url": _IDP, "scope": ["openid", "email", "profile", "groups"]},
+            }
+        ]
+    }
+}
+
+
+@pytest.mark.django_db
+class TestDeclaredScopesReachTheIdp:
+    """req-tap-auth-google-oidc-13 at the wire: the authorization request carries exactly the
+    declared scopes, in order, and a sign-in link cannot add its own."""
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_the_authorization_redirect_asks_for_exactly_the_declared_scopes(self, settings):
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post("/auth/oidc/example-google/login/", SERVER_NAME="localhost")
+        assert r.status_code == 302
+        q = urlparse.parse_qs(urlparse.urlparse(r.headers["Location"]).query)
+        # A scope is a set (RFC 6749 3.3: order carries no meaning), and allauth reorders it.
+        sent = q["scope"][0].split(" ")
+        assert sorted(sent) == sorted(["openid", "email", "profile", "groups"]) and len(sent) == 4
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    @pytest.mark.parametrize("path", ["/auth/oidc/example-google/login/", "/auth/github/login/"])
+    @pytest.mark.parametrize(
+        "query",
+        ["scope=offline_access", "auth_params=scope%3Doffline_access", "auth_params=redirect_uri%3Dhttps%3A%2F%2Fx"],
+    )
+    def test_request_supplied_authorization_parameters_are_refused(self, settings, path, query):
+        """allauth appends ``?scope=`` and merges ``?auth_params=`` over every generated parameter."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post(f"{path}?{query}", SERVER_NAME="localhost")
+        assert r.status_code == 400
+        assert "Location" not in r.headers
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_the_refusal_logs_a_fixed_label_not_the_request_path(self, settings, caplog):
+        """The provider segment is unresolved input; a raw path could forge log lines (CWE-117)."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post("/auth/oidc/evil%0Aforged/login/?scope=x", SERVER_NAME="localhost")
+        assert r.status_code == 400
+        refused = [rec.getMessage() for rec in caplog.records if "[c3a1]" in rec.getMessage()]
+        assert refused == ["[c3a1] login refused: request-supplied authorization parameters on the oidc login"]
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_a_script_prefix_does_not_move_the_login_out_from_under_the_check(self, settings):
+        """Django routes on ``path_info``; behind a prefix, ``path`` gains it and ``path_info`` does not."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post(
+                "/auth/oidc/example-google/login/?scope=offline_access",
+                SERVER_NAME="localhost",
+                SCRIPT_NAME="/tap",
+            )
+        assert r.status_code == 400
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_a_body_scope_is_not_read_so_the_declared_set_is_sent(self, settings):
+        """allauth reads ``scope`` and ``auth_params`` from the query string only."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post(
+                "/auth/oidc/example-google/login/",
+                {"scope": "offline_access", "auth_params": "scope=offline_access"},
+                SERVER_NAME="localhost",
+            )
+        assert r.status_code == 302
+        q = urlparse.parse_qs(urlparse.urlparse(r.headers["Location"]).query)
+        assert sorted(q["scope"][0].split(" ")) == sorted(["openid", "email", "profile", "groups"])
