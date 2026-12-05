@@ -20,8 +20,13 @@ writer, apart from the mop-up's abandon. The task, in order:
 The whole body runs as the `tap_cares.action` program actor, whoever started the run. The close is
 sticky (req-tap-cares-run-lifecycle-3): a run the mop-up already abandoned stays abandoned.
 
-Not built here: `ctx.files`, the cancel members (`check_cancel`, `cancel_event`), and the mop-up
-and clean-up branches for an action. The context carries no member that does nothing.
+The mop-up's abandon and the abort clean-up of an action are in `tap_cares.run_lifecycle`, beside
+the collector's and the emitter's. What is here for them is the lifecycle batch: `seal_action_batch`
+seals only the batch its job was created in, and `seal_closed_action_batches` is the mop-up's sweep
+for a batch a closed job left open with no execution to seal it.
+
+Not built here: `ctx.files` and the cancel members (`check_cancel`, `cancel_event`). The context
+carries no member that does nothing.
 """
 
 from __future__ import annotations
@@ -370,9 +375,29 @@ def _bookkeeping_scope(operation: str) -> Any:
     return authorized(CallerContext(user=get_builtin_actor(ACTION)), WRITE_CAPABILITY, operation=operation)
 
 
+def lifecycle_batch_id_of(job_entity_id: Any) -> str:
+    """The id of the batch `job_entity_id` was created in, its lifecycle batch; "" when none is recorded.
+
+    Read from the job's own history: the row its creation wrote names the batch that wrote it, and
+    no later write changes that row. The spine's `last_changed_batch_id` is not used, because it
+    moves with every write to the job: the mop-up's abandon rides a batch of its own.
+    """
+    created = (
+        ActionJob.history.model.objects.filter(entity_id=job_entity_id, history_type="+")
+        .order_by("history_id")
+        .values_list("batch_id", flat=True)
+        .first()
+    )
+    return str(created or "")
+
+
 def seal_action_batch(batch_entity_id: str, job_entity_id: str) -> None:
     """Close the run's lifecycle batch once the job concluded `complete`, fail it once it ended any
-    other way, and leave it open while the job is running."""
+    other way, and leave it open while the job is running.
+
+    Only the lifecycle batch of the job it is given: a batch the job was not created in is refused,
+    logged with both ids, and left as it is (Issue# 1701 - tap, point 4).
+    """
     from tap_auth.actors import ACTION, acting_as, get_builtin_actor
     from tap_grid.batch import close_batch, fail_batch
     from tap_grid.models import Batch, BatchStatus
@@ -383,6 +408,16 @@ def seal_action_batch(batch_entity_id: str, job_entity_id: str) -> None:
         batch = cast("Batch | None", Batch.objects.filter(entity_id=batch_entity_id).first())
         job = cast("ActionJob | None", ActionJob.objects.filter(entity_id=job_entity_id).first())
         if batch is None or job is None or batch.status != BatchStatus.OPEN or batch.source != LIFECYCLE_BATCH_SOURCE:
+            return
+        created_in = lifecycle_batch_id_of(job_entity_id)
+        if created_in != str(batch_entity_id):
+            logger.error(
+                "[1820] action: seal refused: batch %s is not the lifecycle batch of job %s, which was created in "
+                "%s; the batch is left as it is",
+                batch_entity_id,
+                job_entity_id,
+                created_in or "no recorded batch",
+            )
             return
         if job.status == RunStatus.RUNNING.value:
             return
@@ -396,6 +431,66 @@ def seal_action_batch(batch_entity_id: str, job_entity_id: str) -> None:
                 )
     except Exception:
         logger.exception("[59f9] action: could not seal lifecycle batch %s; it stays open", batch_entity_id)
+
+
+def seal_closed_action_batches() -> list[str]:
+    """Seal each open action lifecycle batch whose job is closed and has no execution left to seal it.
+
+    The mop-up's sweep (Issue# 1701 - tap, point 3). The seal belongs to the execution that claimed
+    the job's start (`run_action_job`), and two endings leave none: a job abandoned while it was
+    still queued, whose late delivery runs nothing, and a job whose worker died after closing it and
+    before its seal. So an open batch of the action runtime is sealed here when the one `ActionJob`
+    created in it is no longer `running` and either no execution ever claimed its start or its task
+    is no longer claimed by a live process (`task_still_executing`, the occupancy predicate's own
+    evidence). A job whose task is still executing is left to that execution: its thread may still
+    be writing on the batch.
+
+    A batch no job was created in is left alone: it is a start being admitted, seen by its own
+    transaction. One with more than one job is logged and left as it is. Returns the ids sealed.
+    """
+    from tap_auth.actors import ACTION, acting_as, get_builtin_actor
+    from tap_auth.capabilities import READ_CAPABILITY
+    from tap_auth.enforcement import authorized
+    from tap_cares.run_record import task_still_executing
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.models import Batch, BatchStatus
+
+    actor = get_builtin_actor(ACTION)
+    unsealed: list[tuple[str, str]] = []
+    with acting_as(actor), authorized(CallerContext(user=actor), READ_CAPABILITY, operation="tap_cares.action.seal"):
+        open_ids = Batch.objects.filter(source=LIFECYCLE_BATCH_SOURCE, status=BatchStatus.OPEN).values_list(
+            "entity_id", flat=True
+        )
+        for batch_id in [str(entity_id) for entity_id in open_ids]:
+            created = ActionJob.history.model.objects.filter(batch_id=batch_id, history_type="+")
+            job_ids = sorted({str(entity_id) for entity_id in created.values_list("entity_id", flat=True)})
+            if not job_ids:
+                continue
+            if len(job_ids) > 1:
+                logger.error(
+                    "[eb28] action: lifecycle batch %s created %d action jobs (%s), not one; it is left open",
+                    batch_id,
+                    len(job_ids),
+                    ", ".join(job_ids),
+                )
+                continue
+            job = cast("ActionJob | None", ActionJob.objects.filter(entity_id=job_ids[0]).first())
+            if job is None or job.status == RunStatus.RUNNING.value:
+                continue
+            if job.task_started_at is not None and task_still_executing(job):
+                continue
+            unsealed.append((batch_id, job_ids[0]))
+    if not unsealed:
+        return []
+    for batch_id, job_id in unsealed:
+        seal_action_batch(batch_id, job_id)
+    with acting_as(actor), authorized(CallerContext(user=actor), READ_CAPABILITY, operation="tap_cares.action.seal"):
+        still_open = set(
+            Batch.objects.filter(entity_id__in=[b for b, _ in unsealed], status=BatchStatus.OPEN).values_list(
+                "entity_id", flat=True
+            )
+        )
+    return [batch_id for batch_id, _ in unsealed if uuid.UUID(batch_id) not in still_open]
 
 
 @contextmanager
