@@ -9,15 +9,19 @@ section's Reason Register, so this guard parses the file and fails on:
 * a `# spec:` line naming a RID that is not a row of the Reason Register
   (`req-cicd-image-context-reason-<n>`);
 * a `#` on a pattern line (Docker reads it as part of the pattern, not as a comment);
-* a pattern that matches no path of the tree (a stale line), unless `.gitignore` ignores the same
-  pattern and the Docker pattern covers at least git's scope (`**/name` for a git pattern that
-  matches at any depth): that names untracked local state, which a clean checkout never holds.
+* a pattern that matches no path of the tree (a stale line), unless it is in the local-state block
+  (`req-cicd-image-context-reason-3`), `.gitignore` effectively ignores the same pattern (no later
+  `!` re-include that could un-ignore it), and the Docker pattern covers at least git's scope
+  (`**/name` for a git pattern that matches at any depth): that names untracked local state, which a
+  clean checkout never holds.
 
 A block is one or more comment lines, then the patterns they explain, then a blank line
 (`req-cicd-image-context-3`). The pattern matcher follows Docker's own rules closely enough for the
 shapes this file uses: `*` and `?` stay inside one path segment, `**` crosses segments, a leading `!`
-re-includes, a leading `/` is dropped (the context root is the repository root), and a pattern that
-names a directory matches everything below it.
+re-includes, a leading `/` and a trailing `/` are dropped (Docker cleans each pattern, so `name/`
+also matches a file or a symlink called `name`; the local-state block writes `tap_secrets` without the
+slash anyway, since in a session worktree it is a symlink), and a pattern that names a directory
+matches everything below it. Symlinks are tree entries of their own, never followed.
 
 The tree is read with a filesystem walk rather than `git ls-files`, so the guard runs in the container
 (a worktree's `.git` file points at a host path the container cannot see) and in a plain checkout alike.
@@ -32,6 +36,8 @@ from collections.abc import Iterable
 from tap.guards.base import REPO_ROOT, Guard, defined_requirement_rids
 
 REASON_PREFIX = "req-cicd-image-context-reason-"
+#: The one reason whose patterns name untracked local state, so the only block the stale-line exemption covers.
+LOCAL_STATE_REASON = "req-cicd-image-context-reason-3"
 _SPEC_LINE = re.compile(r"^#\s*spec:\s*(\S+)\s*$")
 _REASON_RID = re.compile(r"^req-cicd-image-context-reason-\d+$")
 
@@ -85,39 +91,86 @@ def _git_anchored(pattern: str) -> bool:
     return body.startswith("/") or "/" in body
 
 
-def gitignore_patterns(text: str) -> frozenset[tuple[str, bool]]:
-    """The ignore (not re-include) patterns of a `.gitignore` text: (normalized form, root-anchored)."""
-    return frozenset(
-        (_normalized(line.strip()), _git_anchored(line.strip()))
-        for line in text.splitlines()
-        if line.strip() and not line.strip().startswith(("#", "!"))
+#: One `.gitignore` rule, in file order: (normalized form, root-anchored, a `!` re-include).
+GitRule = tuple[str, bool, bool]
+
+
+def gitignore_patterns(text: str) -> tuple[GitRule, ...]:
+    """Every rule of a `.gitignore` text, in order, re-includes (`!pattern`) included.
+
+    Order matters: git takes the LAST rule that matches a path, so a `!pattern` below an ignore
+    un-ignores what it matches (gitignore(5)). `covers_git_scope` reads the rules that way.
+    """
+    rules: list[GitRule] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        body = line[1:] if negated else line
+        rules.append((_normalized(body), _git_anchored(body), negated))
+    return tuple(rules)
+
+
+def _git_regex(body: str, anchored: bool) -> re.Pattern[str]:
+    """A git rule as a path regex: from the root when anchored, at any depth otherwise."""
+    return _pattern_regex(body if anchored else "**/" + body)
+
+
+def _overlaps(docker_body: str, docker_any_depth: bool, rule: GitRule) -> bool:
+    """Whether a git re-include could un-ignore a path the Docker pattern names (conservatively).
+
+    Each pattern is read as a sample path of the other: a re-include that matches the Docker name, or
+    that the Docker pattern matches, or one inside or around it, is taken to overlap. A false overlap
+    costs an exemption, never a leak.
+    """
+    body, anchored, _negated = rule
+    docker_regex = _pattern_regex(("**/" if docker_any_depth else "") + docker_body)
+    git_regex = _git_regex(body, anchored)
+    samples = (docker_body, "nested/" + docker_body)
+    return (
+        any(git_regex.match(sample) for sample in samples)
+        or bool(docker_regex.match(body))
+        or bool(docker_regex.match("nested/" + body))
+        or body.startswith(docker_body + "/")
+        or docker_body.startswith(body + "/")
     )
 
 
-def covers_git_scope(pattern: str, local_state: frozenset[tuple[str, bool]]) -> bool:
-    """Whether a `.dockerignore` pattern excludes at least what a matching `.gitignore` pattern ignores.
+def covers_git_scope(pattern: str, local_state: tuple[GitRule, ...]) -> bool:
+    """Whether git's EFFECTIVE result ignores what a `.dockerignore` pattern names, at least at git's scope.
 
     Docker reads every pattern from the context root, so a root-anchored git pattern is covered by the
     same name, and a depth-free one only by the same name under `**/`. A narrower pattern would let a
     nested copy that git ignores reach `COPY . .`, so it earns no exemption. The Docker pattern's scope
     is read from the raw pattern before its name is normalized, as git's is in `gitignore_patterns`.
+
+    Git takes the last matching rule, so the covering ignore must not be followed by a `!` re-include
+    that could match the same paths (`.env.local` then `!.env.local` leaves it tracked): such a name
+    is not effectively ignored and earns no exemption.
     """
     docker_any_depth = pattern.lstrip("!").lstrip("/").startswith("**/")
     body = _normalized(pattern)
-    if (body, True) in local_state:
-        return True
-    return docker_any_depth and (body, False) in local_state
+    covering = [
+        i
+        for i, (name, anchored, negated) in enumerate(local_state)
+        if not negated and name == body and (anchored or docker_any_depth)
+    ]
+    if not covering:
+        return False
+    later = local_state[covering[-1] + 1 :]
+    return not any(rule[2] and _overlaps(body, docker_any_depth, rule) for rule in later)
 
 
 def lint_dockerignore(
     text: str,
     reasons: set[str],
     paths: Iterable[str],
-    local_state: frozenset[tuple[str, bool]] = frozenset(),
+    local_state: tuple[GitRule, ...] = (),
 ) -> list[str]:
     """Return one message per defect in a `.dockerignore` text; an empty list means it conforms.
 
-    TAP-IMPLEMENTS: req-cicd-image-context@634a87edbeb7/a19fdb9dd575 (enforcement) — the one predicate
+    TAP-IMPLEMENTS: req-cicd-image-context@634a87edbeb7/4dce59102d43 (enforcement) — the one predicate
         deciding whether a `.dockerignore` line has its reason and spec line, names a Reason Register
         row, carries no trailing `#`, and matches a path of the tree.
 
@@ -125,15 +178,17 @@ def lint_dockerignore(
         text: The file's contents.
         reasons: The RIDs of the Reason Register's rows.
         paths: Repository-relative `/`-separated paths a pattern may match.
-        local_state: The repository's `.gitignore` patterns (`gitignore_patterns`). A `.dockerignore`
-            pattern that git also ignores, over at least git's scope (`covers_git_scope`), names local
-            state that is never tracked, so a clean checkout has nothing for it to match; the stale-line
-            check skips it (`req-cicd-image-context-reason-3`).
+        local_state: The repository's `.gitignore` rules (`gitignore_patterns`). A pattern of the
+            local-state block (`req-cicd-image-context-reason-3`) that git EFFECTIVELY ignores, over at
+            least git's scope (`covers_git_scope`, re-includes honoured), names state that is never
+            tracked, so a clean checkout has nothing for it to match; the stale-line check skips it.
+            A pattern under any other reason gets no such exemption.
     """
     defects: list[str] = []
     path_list = list(paths)
     comments: list[str] = []
     patterns: list[tuple[int, str]] = []
+    block_spec: dict[int, str] = {}
 
     def close_block() -> None:
         if not patterns:
@@ -150,6 +205,7 @@ def lint_dockerignore(
                     f"'# spec: <RID>' naming a Reason Register row"
                 )
             else:
+                block_spec.update((number, spec.group(1)) for number, _ in patterns)
                 if spec.group(1) not in reasons:
                     defects.append(
                         f"line {first_line}: '# spec: {spec.group(1)}' names no row of the Reason Register "
@@ -185,7 +241,11 @@ def lint_dockerignore(
         line = raw.strip()
         if not line or line.startswith("#") or "#" in line:
             continue
-        if not line.startswith("!") and covers_git_scope(line, local_state):
+        if (
+            not line.startswith("!")
+            and block_spec.get(number) == LOCAL_STATE_REASON
+            and covers_git_scope(line, local_state)
+        ):
             continue
         regex = _pattern_regex(line)
         if not any(regex.match(p) for p in path_list):
@@ -193,12 +253,19 @@ def lint_dockerignore(
     return defects
 
 
-def _tree_paths() -> list[str]:
+def _tree_paths(base: os.PathLike[str] | str = REPO_ROOT) -> list[str]:
+    """Every entry Docker would send from `base`: files, and symlinks as entries of their own.
+
+    A symlink to a directory (a session worktree's `tap_secrets`) is listed as itself and never
+    followed, as the build context carries it: `os.walk` puts it among the directories and does not
+    descend into it.
+    """
     paths: list[str] = []
-    for root, dirs, files in os.walk(REPO_ROOT):
-        dirs[:] = sorted(d for d in dirs if d not in _PRUNE)
-        rel_root = os.path.relpath(root, REPO_ROOT)
+    for root, dirs, files in os.walk(base):
+        rel_root = os.path.relpath(root, base)
         prefix = "" if rel_root == "." else rel_root.replace(os.sep, "/") + "/"
+        paths.extend(prefix + d for d in dirs if os.path.islink(os.path.join(root, d)))
+        dirs[:] = sorted(d for d in dirs if d not in _PRUNE and not os.path.islink(os.path.join(root, d)))
         paths.extend(prefix + f for f in files)
     return paths
 

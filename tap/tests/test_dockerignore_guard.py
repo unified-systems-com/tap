@@ -18,6 +18,7 @@ from tap.guards.dockerignore import (
 )
 
 REASONS = {"req-cicd-image-context-reason-1"}
+LOCAL = "req-cicd-image-context-reason-3"
 # The committed file is checked against the live register, as the guard does.
 REGISTER = {rid for rid in defined_requirement_rids() if rid.startswith("req-cicd-image-context-reason-")}
 LOCAL_STATE = gitignore_patterns((REPO_ROOT / ".gitignore").read_text(encoding="utf-8"))
@@ -108,13 +109,54 @@ def test_committed_file_keeps_scripts_out_but_codespace_env_in():
 @pytest.mark.spec("req-cicd-image-context-4")
 def test_a_gitignored_pattern_is_not_stale_on_a_clean_checkout():
     """Local state (reason 3) is untracked, so a clean checkout has nothing for it to match."""
-    text = GOOD + "\n# Session credentials.\n# spec: req-cicd-image-context-reason-1\n**/.dev-credentials\nlogs/\n"
-    assert any("matches no path" in d for d in lint_dockerignore(text, REASONS, PATHS))
+    reasons = REASONS | {LOCAL}
+    text = GOOD + f"\n# Session credentials.\n# spec: {LOCAL}\n**/.dev-credentials\nlogs/\n"
+    assert any("matches no path" in d for d in lint_dockerignore(text, reasons, PATHS))
     # git: `.dev-credentials` at any depth, `/logs/` at the root only.
     local = gitignore_patterns("# local\n.dev-credentials\n/logs/\n!keep\n")
-    assert lint_dockerignore(text, REASONS, PATHS, local) == []
-    # A re-include is never exempt: it must name something that exists.
-    assert gitignore_patterns("!keep\n") == frozenset()
+    assert lint_dockerignore(text, reasons, PATHS, local) == []
+    # A re-include is read as one (git takes the last match), never as an ignore.
+    assert gitignore_patterns("!keep\n") == (("keep", False, True),)
+
+
+@pytest.mark.spec("req-cicd-image-context-4")
+def test_only_the_local_state_block_is_exempt():
+    """The reviewer's case: a gitignored name under the scanner-fixture reason is still a stale line."""
+    text = GOOD + "\n# Not local state.\n# spec: req-cicd-image-context-reason-1\n**/.dev-credentials\n"
+    local = gitignore_patterns(".dev-credentials\n")
+    assert any("'**/.dev-credentials' matches no path" in d for d in lint_dockerignore(text, REASONS, PATHS, local))
+
+
+@pytest.mark.spec("req-cicd-image-context-4")
+@pytest.mark.parametrize(
+    ("gitignore", "pattern", "exempt"),
+    [
+        # The reviewer's case: ignored, then re-included. Git tracks it, so it is not local state.
+        (".env.local\n!.env.local", "**/.env.local", False),
+        ("/tap_secrets\n!/tap_secrets", "tap_secrets", False),
+        # A re-include matching the name by glob, at another depth, or below a named directory.
+        ("*.secret.json\n!keep.secret.json", "**/*.secret.json", False),
+        (".env.local\n!nested/.env.local", "**/.env.local", False),
+        ("logs/\n!logs/keep.log", "**/logs/", False),
+        ("logs/\n!**/logs", "**/logs/", False),
+        # An ignore after the re-include wins again: git takes the LAST matching rule.
+        (".env.local\n!.env.local\n.env.local", "**/.env.local", True),
+        # A re-include of something else entirely does not touch the exemption.
+        (".env.local\n!.env.example", "**/.env.local", True),
+        ("/tap_secrets\n!.claude/skills/get-started", "tap_secrets", True),
+    ],
+)
+def test_a_later_re_include_withholds_the_exemption(gitignore, pattern, exempt):
+    assert covers_git_scope(pattern, gitignore_patterns(gitignore + "\n")) is exempt
+
+
+@pytest.mark.spec("req-cicd-image-context-4")
+def test_a_re_included_local_state_line_is_stale_again():
+    text = GOOD + f"\n# Local state.\n# spec: {LOCAL}\n**/.env.local\n"
+    reasons = REASONS | {LOCAL}
+    assert lint_dockerignore(text, reasons, PATHS, gitignore_patterns(".env.local\n")) == []
+    defects = lint_dockerignore(text, reasons, PATHS, gitignore_patterns(".env.local\n!.env.local\n"))
+    assert any("'**/.env.local' matches no path" in d for d in defects), defects
 
 
 @pytest.mark.spec("req-cicd-image-context-4")
@@ -123,8 +165,9 @@ def test_a_gitignored_pattern_is_not_stale_on_a_clean_checkout():
     [
         (".env.local", ".env.local", False),  # git: any depth; Docker: root only — narrower
         (".env.local", "**/.env.local", True),
-        ("/tap_secrets", "tap_secrets/", True),  # both root-anchored
-        ("/tap_secrets", "**/tap_secrets/", True),  # wider than git is still covered
+        ("/tap_secrets", "tap_secrets", True),  # both root-anchored
+        ("/tap_secrets", "tap_secrets/", True),  # Docker cleans the trailing slash away
+        ("/tap_secrets", "**/tap_secrets", True),  # wider than git is still covered
         ("boot/*__dev.boot.json", "boot/*__dev.boot.json", True),  # a mid-slash anchors in git
         ("logs/", "logs/", False),
         ("logs/", "**/logs/", True),
@@ -150,10 +193,39 @@ def test_committed_local_state_block_is_all_gitignored():
     text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
     block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-3" in b)
     patterns = [line for line in block if line and not line.startswith("#")]
-    assert {"**/.dev-credentials", "**/.env.local", "tap_secrets/", "**/logs/", "**/.codespace-secret-key"} <= set(
+    assert {"**/.dev-credentials", "**/.env.local", "tap_secrets", "**/logs/", "**/.codespace-secret-key"} <= set(
         patterns
     )
     assert [p for p in patterns if not covers_git_scope(p, LOCAL_STATE)] == []
+
+
+@pytest.mark.spec("req-cicd-image-context-3")
+def test_a_tap_secrets_symlink_is_excluded_like_a_directory(tmp_path):
+    """In a session worktree `tap_secrets` is a symlink to the shared host secret set. The build context
+    carries it as an entry of its own; the committed pattern excludes that entry, and anything a build
+    could reach below it, exactly as it excludes a real directory."""
+    shared = tmp_path / "shared-secrets"
+    (shared / "github_core").mkdir(parents=True)
+    (shared / "github_core" / "collector.secret.json").write_text("{}", encoding="utf-8")
+    tree = tmp_path / "worktree"
+    tree.mkdir()
+    (tree / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (tree / "tap_secrets").symlink_to(shared, target_is_directory=True)
+    paths = _tree_paths(tree)
+    assert "tap_secrets" in paths, "the symlink is an entry of the build context"
+    assert not [p for p in paths if p.startswith("tap_secrets/")], "the walk followed the symlink"
+
+    text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
+    block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-3" in b)
+    patterns = [line for line in block if line and not line.startswith("#")]
+    assert "tap_secrets" in patterns and "tap_secrets/" not in patterns
+    excluded = [p for p in paths if any(_pattern_regex(pattern).match(p) for pattern in patterns)]
+    assert excluded == ["tap_secrets"]
+    for below in ("tap_secrets/github_core/collector.secret.json", "tap_secrets/x"):
+        assert _pattern_regex("tap_secrets").match(below), below
+    # Not stale even with no exemption at all: the guard sees the symlink as a path of the tree.
+    defects = lint_dockerignore(text, REGISTER, paths, ())
+    assert defects and not [d for d in defects if "'tap_secrets'" in d], defects
 
 
 @pytest.mark.spec("req-cicd-image-context-3")

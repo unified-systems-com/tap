@@ -415,8 +415,12 @@ def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -
     with _as_owner(model):
         row = model.objects.get(entity_id=run_id)
         try:
-            instance, secret_data = _construct(kind, cls, row)
+            envelope = _envelope(row)
+            secret_data = envelope[3]
+            # Registered before the capability class is built: whatever its constructor raises, an
+            # interrupt included, reaches the queue masked with the envelope's values.
             boundary.redact(secret_data)
+            instance = _construct(kind, cls, envelope)
         except Exception as exc:
             failure = safe_exception_text(exc, [secret_data])
             _patch_run(
@@ -438,8 +442,12 @@ def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -
     del key
 
 
-def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
-    """The capability class with its CURRENT configuration and envelope, as a run builds it."""
+def _envelope(run: Any) -> tuple[Any, Any, str, dict[str, Any]]:
+    """(owner job, its CURRENT configuration, the secret reference, the envelope's data) for `run`.
+
+    Resolved apart from `_construct`, so the clean-up registers the envelope's values with the queue
+    boundary before any capability code runs.
+    """
     from tap_cares.models import RunConfiguration
     from tap_cares.secrets.models import SecretRef
     from tap_cares.secrets.registry import resolve_secret
@@ -451,43 +459,43 @@ def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
     if ref:
         scope, _, key = ref.partition(":")
         secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+    return owner, config, ref, secret_data
+
+
+def _construct(kind: str, cls: Any, envelope: tuple[Any, Any, str, dict[str, Any]]) -> Any:
+    """The capability class with its CURRENT configuration and envelope (`_envelope`), as a run builds it."""
+    owner, config, ref, secret_data = envelope
     if kind == "emitter":
         from tap_cares.emitters.base import EmitterConfig
         from tap_grid.models import Edge
 
         source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_EMISSION_JOB").first())
-        return (
-            cls(
-                EmitterConfig(
-                    emitter_entity_id=source.from_entity_id,
-                    emission_job_entity_id=owner.entity_id,
-                    run_configuration_entity_id=config.entity_id,
-                    run_configuration_history_id=owner.run_configuration_history_id,
-                    run_configuration_version=owner.run_configuration_version,
-                    settings=dict(config.settings or {}),
-                    secret_ref=ref,
-                    secret_data=secret_data,
-                )
-            ),
-            secret_data,
-        )
-    from tap_cares.collectors.config import CollectorConfig
-    from tap_grid.models import Edge
-
-    source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_COLLECTION_JOB").first())
-    return (
-        cls(
-            CollectorConfig(
-                collector_entity_id=source.from_entity_id,
-                collection_job_entity_id=owner.entity_id,
+        return cls(
+            EmitterConfig(
+                emitter_entity_id=source.from_entity_id,
+                emission_job_entity_id=owner.entity_id,
                 run_configuration_entity_id=config.entity_id,
                 run_configuration_history_id=owner.run_configuration_history_id,
                 run_configuration_version=owner.run_configuration_version,
                 settings=dict(config.settings or {}),
                 secret_ref=ref,
+                secret_data=secret_data,
             )
-        ),
-        secret_data,
+        )
+    from tap_cares.collectors.config import CollectorConfig
+    from tap_grid.models import Edge
+
+    source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_COLLECTION_JOB").first())
+    return cls(
+        CollectorConfig(
+            collector_entity_id=source.from_entity_id,
+            collection_job_entity_id=owner.entity_id,
+            run_configuration_entity_id=config.entity_id,
+            run_configuration_history_id=owner.run_configuration_history_id,
+            run_configuration_version=owner.run_configuration_version,
+            settings=dict(config.settings or {}),
+            secret_ref=ref,
+        )
     )
 
 

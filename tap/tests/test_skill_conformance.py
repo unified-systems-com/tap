@@ -380,6 +380,21 @@ def test_a_rule_without_a_wildcard_matches_that_command_only(tmp_path: Path) -> 
         "echo payload > .githooks/pre-commit",
         "cat a >> b",
         "sed -i s/a/b/ file",
+        "sed -ni p file",
+        # sed writes without `-i`: the `w`/`W` commands, the `s///w` flag, and a script the scan cannot read.
+        "sed 's/a/b/w out' file",
+        "sed -n 's/a/b/gw out' file",
+        "sed -n '1w out' file",
+        "sed -n '/x/,$W out' file",
+        "sed -e p -e 'w out' file",
+        "sed --expression='1,3w out' file",
+        "sed -f script.sed file",
+        "sed --file=script.sed file",
+        "sed -n -e '1{p' -e 'w out' -e '}' file",
+        # GNU sed executes with `e` and `s///e`.
+        "sed '1e touch x' file",
+        "sed 's/.*/touch x/e' file",
+        "sed --unknown-option p file",
         "find . -exec rm {} ;",
         "find . -delete",
         "sort -o out in",
@@ -402,6 +417,12 @@ def test_side_effects_inside_a_fence_are_not_read_only(tmp_path: Path, command: 
         "grep -c x --boot-dir <worktree>/boot",
         "git diff --stat",
         "sed -n 1,5p file",
+        "sed -n '/^## Active/,/^## /p' file",
+        "sed 's/ = models\\.//' file",
+        "sed -E 's/(a)w/\\1/g' file",
+        "sed -e 1d -e '$d' file",
+        "sed -nE '/start/{p;n;p}' file",
+        "sed 'y/abc/xyz/' file",
     ],
 )
 def test_reads_stay_read_only(tmp_path: Path, command: str) -> None:
@@ -457,8 +478,20 @@ def test_every_registered_script_exists_and_every_granted_script_is_registered()
 
 
 @pytest.mark.spec("req-dev-localexec-skill-grants-10")
-@pytest.mark.parametrize("grant", ["Bash(scripts/dc up -d *)", "Bash(scripts/dc up -d web)"])
-def test_a_committed_skill_may_not_start_containers(tmp_path: Path, grant: str) -> None:
+@pytest.mark.parametrize(
+    "grant",
+    [
+        "Bash(scripts/dc up -d *)",
+        "Bash(scripts/dc up -d web)",
+        # Any repo script runs the clone's own copy, so a committed skill pre-approves none of them.
+        "Bash(scripts/dc logs *)",
+        "Bash(scripts/dc ps *)",
+        "Bash(scripts/uuid7 *)",
+        "Bash(./scripts/dc logs *)",
+        "Bash(/home/x/clone/scripts/dc logs *)",
+    ],
+)
+def test_a_committed_skill_may_not_grant_any_repo_script(tmp_path: Path, grant: str) -> None:
     (tmp_path / ".gitignore").write_text(".claude/skills/*\n!.claude/skills/committed\n", encoding="utf-8")
     front = f"description: d\nallowed-tools: Read {grant}\nmetadata:\n  tap-audience: development\n"
     body = "```bash\nscripts/dc up -d web\n```\n"
@@ -473,4 +506,5 @@ def test_get_started_is_the_committed_skill_and_starts_nothing() -> None:
     assert sk.committed_skills() == frozenset({"get-started"})
     skill = REPO_ROOT / "tap_boot" / "skills" / "get-started" / "SKILL.md"
     grant = str((sk.split_frontmatter(skill.read_text(encoding="utf-8"))[0] or {}).get("allowed-tools"))
-    assert "scripts/dc up" not in grant
+    assert "scripts/" not in grant
+    assert sk.grant_entries(grant) == ["Read", "Grep", "Glob", "Bash(uname *)", "Bash(mkdir *)"]

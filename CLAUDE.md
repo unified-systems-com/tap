@@ -39,7 +39,7 @@ so the rest are per-clone).
 | Asked how big TAP is — running code excluding tests per module, figures for a talk, size change between commits | `code-profile` — reads git at a commit, so one commit always gives the same numbers |
 | Rebuilding Tailwind after a template class change | `tailwind-rebuild` |
 | Verifying rendered behavior in a real browser | `drive-browser` |
-| Adding a skill, or changing a skill's frontmatter | `create-skill`, then `verify-skill` — a `tap-audience` marker on every skill; `allowed-tools` pre-approves and never restricts, so nothing outward or arbitrary is ever on it (the `skill-conformance` guard holds the rest) |
+| Adding a skill, or changing a skill's frontmatter | `create-skill`, then `verify-skill` — a `tap-audience` marker on every skill; `allowed-tools` pre-approves and never restricts, so nothing outward is ever on it and the only arbitrary execution is the owner-accepted pinned exec inside the session's web container for development skills (Q57c); a committed skill pre-approves no repo script (the `skill-conformance` guard holds the rest) |
 
 A skill is the procedure; the spec it cites is the canon. When they disagree, the spec wins and the
 skill is the bug.

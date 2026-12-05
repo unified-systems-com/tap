@@ -385,3 +385,161 @@ def test_an_unreadable_value_source_withholds_the_text() -> None:
 
 def test_a_normal_return_passes_through() -> None:
     assert at_queue_boundary(lambda boundary: 42) == 42
+
+
+# ---------------------------------------------------------------------------
+# A constructor that attaches a traceback, a cause or a context before it returns.
+# ---------------------------------------------------------------------------
+
+
+def _linked_to_the_value() -> BaseException:
+    """An exception holding the value, raised so it carries a traceback whose frame holds it too."""
+    held = f"held by a frame: {_LEAK_CANARY}"
+    try:
+        raise ValueError(held)
+    except ValueError as linked:
+        return linked
+
+
+class _Sticky(RuntimeError):
+    """Every construction, the boundary's rebuild included, attaches a traceback, a cause and a context."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        linked = _linked_to_the_value()
+        self.__traceback__ = linked.__traceback__
+        self.__cause__ = linked
+        self.__context__ = linked
+        self.__suppress_context__ = False
+
+
+def _links(exc: BaseException) -> list[str]:
+    from tap_cares.queue_boundary import _graph
+
+    found = []
+    for node in _graph(exc):
+        for name in ("__cause__", "__context__"):
+            if getattr(node, name) is not None:
+                found.append(f"{type(node).__name__}.{name}")
+    return found
+
+
+def test_a_constructor_that_attaches_a_traceback_cause_or_context_is_stripped() -> None:
+    raised = _raise_in_task(_Sticky("request failed"))
+    assert type(raised) is _Sticky and str(raised) == "request failed"
+    assert _links(raised) == [] and raised.__suppress_context__
+    # The traceback is the delivery's own (the boundary frame), never the constructor's.
+    tb = raised.__traceback__
+    while tb is not None:
+        assert tb.tb_frame.f_code.co_name != "_linked_to_the_value"
+        tb = tb.tb_next
+    assert _LEAK_CANARY not in _printed(raised)
+
+
+def test_every_group_child_at_every_depth_is_stripped() -> None:
+    inner = ExceptionGroup("inner", [_Sticky("deep child")])
+    raised = _raise_in_task(ExceptionGroup("outer", [_Sticky("child"), inner]))
+    assert isinstance(raised, ExceptionGroup)
+    children = [raised.exceptions[0], raised.exceptions[1], raised.exceptions[1].exceptions[0]]
+    assert [type(c).__name__ for c in children] == ["_Sticky", "ExceptionGroup", "_Sticky"]
+    for child in children:
+        assert child.__traceback__ is None and child.__cause__ is None and child.__context__ is None
+        assert child.__suppress_context__
+    assert _links(raised) == [] and _LEAK_CANARY not in _printed(raised)
+
+
+class _Clinging(RuntimeError):
+    """A traceback the class will not give up: reading it always finds one, whatever is set."""
+
+    @property
+    def __traceback__(self) -> Any:
+        return _linked_to_the_value().__traceback__
+
+    @__traceback__.setter
+    def __traceback__(self, value: Any) -> None:
+        pass
+
+
+def test_a_copy_still_holding_a_link_after_the_strip_is_withheld() -> None:
+    """The final check reads every copy and every child the way a reader would; one that still shows a
+    traceback is refused, and the failure goes on under the nearest built-in class, text-free."""
+    fresh = scrubbed_for_queue(_Clinging("request failed"), [{"token": _LEAK_CANARY}])
+    assert type(fresh) is RuntimeError and "withheld" in str(fresh)
+    # A group whose child clings is withheld whole: the nearest built-in class that builds from a
+    # message alone is `Exception`, so no child (and no clinging traceback) is handed on.
+    group = scrubbed_for_queue(ExceptionGroup("outer", [_Clinging("child")]), [])
+    assert type(group) is Exception and "withheld" in str(group)
+    assert group.__traceback__ is None and group.__cause__ is None and group.__context__ is None
+
+
+# ---------------------------------------------------------------------------
+# The abort clean-up registers the envelope before it builds the capability class.
+# ---------------------------------------------------------------------------
+
+
+def _abort_cleanup_world(monkeypatch: pytest.MonkeyPatch, construct: Any) -> list[dict[str, Any]]:
+    """`_run_abort_cleanup` with its database steps stood in for, an envelope whose one value is the
+    canary (known only to the envelope), and `construct` as the capability build. Returns the patches
+    the clean-up wrote to its run row."""
+    import contextlib
+    import types
+
+    import tap_cares.run_lifecycle as lifecycle
+
+    row = types.SimpleNamespace(cleanup_started_at=None, cleanup_status="enqueued")
+
+    class _Rows:
+        def select_for_update(self) -> _Rows:
+            return self
+
+        def filter(self, **kw: Any) -> _Rows:
+            return self
+
+        def first(self) -> Any:
+            return row
+
+        def get(self, **kw: Any) -> Any:
+            return row
+
+    patches: list[dict[str, Any]] = []
+    monkeypatch.setattr(lifecycle, "_model", lambda label: types.SimpleNamespace(objects=_Rows()))
+    monkeypatch.setattr(lifecycle, "_as_owner", lambda model: contextlib.nullcontext())
+    monkeypatch.setattr(lifecycle, "transaction", types.SimpleNamespace(atomic=contextlib.nullcontext))
+    monkeypatch.setattr(lifecycle, "_capability_of", lambda run: ("emitter", "key", object))
+    monkeypatch.setattr(lifecycle, "_refusal", lambda run, cls: "")
+    monkeypatch.setattr(lifecycle, "_patch_run", lambda run, fields, why: patches.append(fields))
+    monkeypatch.setattr(lifecycle, "_envelope", lambda run: (None, None, "scope:key", {"token": _LEAK_CANARY}))
+    monkeypatch.setattr(lifecycle, "_construct", construct)
+    return patches
+
+
+def test_an_interrupt_while_building_the_capability_is_masked_with_the_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The envelope's values reach the boundary before the constructor runs, so an interrupt it raises
+    carrying a value only the envelope knows reaches the queue masked."""
+    import tap_cares.run_lifecycle as lifecycle
+
+    def construct(kind: str, cls: Any, envelope: Any) -> Any:
+        raise KeyboardInterrupt(f"stopped while building with {envelope[3]['token']}")
+
+    _abort_cleanup_world(monkeypatch, construct)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        at_queue_boundary(lambda boundary: lifecycle._run_abort_cleanup(boundary, "tap_cares.emissionjob", "id"))
+    assert str(caught.value).startswith("stopped while building with ")
+    assert _LEAK_CANARY not in _printed(caught.value)
+
+
+def test_an_ordinary_construction_failure_is_recorded_masked_with_the_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tap_cares.run_lifecycle as lifecycle
+
+    def construct(kind: str, cls: Any, envelope: Any) -> Any:
+        raise RuntimeError(f"bad configuration for {envelope[3]['token']}")
+
+    patches = _abort_cleanup_world(monkeypatch, construct)
+    at_queue_boundary(lambda boundary: lifecycle._run_abort_cleanup(boundary, "tap_cares.emissionjob", "id"))
+    failed = [p for p in patches if p.get("cleanup_status") == "failed"]
+    assert len(failed) == 1 and "bad configuration for " in failed[0]["cleanup_failure"]
+    assert _LEAK_CANARY not in failed[0]["cleanup_failure"]
