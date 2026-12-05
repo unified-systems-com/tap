@@ -127,6 +127,10 @@ READ_HISTORY_CAPABILITY: str = "grid.read_history"
 # separately named so read and discover stay independently grantable).
 DISCOVER_CAPABILITY: str = "grid.discover"
 
+# Running the health probes and reading their full report through an authorized surface
+# (req-tap-health-agent-tool): operator detail, admin-only.
+HEALTH_READ_CAPABILITY: str = "health.read"
+
 _BY_NAME: dict[str, CapabilitySpec] = {c.name: c for c in CAPABILITIES}
 
 # Every Python-side name constant must exist in the JSON registry — fail loud at
@@ -141,6 +145,7 @@ for _constant in (
     READ_CAPABILITY,
     READ_HISTORY_CAPABILITY,
     DISCOVER_CAPABILITY,
+    HEALTH_READ_CAPABILITY,
 ):
     if _constant not in _BY_NAME:
         raise ImproperlyConfigured(f"capability constant '{_constant}' is not defined in tap_auth.capabilities.json")

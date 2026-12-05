@@ -48,6 +48,7 @@ A survey of systems that actually ship a *registry* of named, component-contribu
 - **`docs/aar/2026-06-26-tap-cache-latent-provisioning.md`** — the incident this system answers; the source of the "pair" framing (fail-at-boot check + verify/monitor endpoint).
 - **`specs/spec-dev-validation.md`** — the Validation Map carries the "assembled-instance health" surface and its honest guard status; the internal service, the boot check, and the spawn gate are the guards that row tracks. The spawn gate **migrates** from an unauthenticated `/healthz` curl to a `dc exec … manage.py health` exec (`req-tap-health-exposure-2`, agreed); this removes the gate's dependency on a network endpoint and is the prerequisite that lets the unauthenticated `/healthz` be deleted (`req-tap-health-exposure-4`). The spawn-gate change touches `spec-dev-multisession.md` (Step 6.5).
 - **`specs/spec-tap-boot-v0.md`** — boot converges *instance state*; this system guards the *schema/provisioning preconditions* beneath it. The cache-table system check is the boot-time counterpart to the runtime health service; its home **moves from `tap_boot` to `tap_health`** (`req-tap-health-service-2`) while staying a `Tags.database` check that fires at `migrate` (its id namespace moves accordingly, `tap_boot.E001` → `tap_health.E001`). The standing convergence target (one canonical provisioning sequence) is recorded in the AAR and carried toward the plugin-config / pre-Django-install work.
+- **`tap_ai/specs/spec-tap-ai-v0.md`** — the agent tool registry, its CLI and call record, which carry `health.report` (`req-tap-health-agent-tool`); `tap_health` declares and registers the tool itself (`req-tap-ai-plugin-tools`).
 - **CLAUDE.md logging conventions** — probe diagnostics use the bare `[<hex>]` site-token convention and `%s` placeholders.
 - **`docs/misc/agent-affordance-laws.md`** — the programmatic-actor design lens (not a spec) behind the structured-result, projection-boundary, and truth-preservation requirements here. Health is its first concrete pressure test: stable `code`s over prose (Law 4), tested projection boundaries (Law 5), `unknown` never silently dropped (Law 1), declared capabilities/effect-class for the deferred plugin tier (Laws 2/7). This spec deliberately stops at "don't foreclose those affordances" — it builds none of the AI-specific fields, per the doc's own guidance.
 
@@ -57,6 +58,7 @@ A survey of systems that actually ship a *registry* of named, component-contribu
 | --- | --- | :---: | --- |
 | req-tap-health-service | [Internal Health Service](#internal-health-service) | Implemented | `tap_health` app; in-process pure-producer `run_health() → HealthReport` is the foundation; structured results (status/critical/group/code + projected detail/context); CLI/API are projections |
 | req-tap-health-exposure | [Tiered Exposure And Projections](#tiered-exposure-and-projections) | Implemented | One rich report, projected per caller trust; CLI is network-free; unauth scorecard is a demoted, optional projection; projection boundary is a security boundary |
+| req-tap-health-agent-tool | [Health Report Tool](#health-report-tool) | Implemented | `health.report`, the authorized tier-2 surface: an agent tool declared and registered by `tap_health`, under the admin-only `health.read`, returning `agent_view()` (the full report, secret values withheld); side effects stated; a dead database is a typed answer (owner rulings 2026-12-04, Q42–Q46) |
 | req-tap-health-endpoint | [Health Endpoint](#health-endpoint) | Deprecated | unauthenticated `/healthz` **removed**; replaced by the internal service + `manage.py health` |
 | req-tap-health-probes | [Real-Backend Probes](#real-backend-probes) | Implemented | Independent db / cache-round-trip / secrets / queue / migrations / http-serving / grid-tables / plugins-loaded probes; report never raise; `migrations` is the first *readiness*-class (vs liveness) probe |
 | req-tap-health-probe-registry | [Pluggable Health-Probe Registry](#pluggable-health-probe-registry) | Implemented | First-party apps register named probes from `ready()`, grouped; verdict derived from `critical=` flags; inverts the core→app dependency |
@@ -64,7 +66,7 @@ A survey of systems that actually ship a *registry* of named, component-contribu
 | req-tap-health-probe-actor | [Probe Execution Identity](#probe-execution-identity) | Proposed | Anonymous caller never becomes an actor; service-boundary probe work runs as a named `tap_health.health_probe` program actor, materialized lazily |
 | req-tap-health-unauth | [Unauthenticated, Coarse-Status Only](#unauthenticated-coarse-status-only) | Deprecated | parked with the endpoint; no unauthenticated surface remains |
 | req-tap-health-bootcheck | [Boot-Time Provisioning Check](#boot-time-provisioning-check) | Implemented | DB-tagged system check; missing `tap_cache` → loud `tap_health.E001` (owned by `tap_health`) |
-| req-tap-health-nongoals | [v0 Non-Goals](#v0-non-goals) | Proposed | Metrics, auth'd diagnostics, worker-liveness, plugin probes deferred |
+| req-tap-health-nongoals | [v0 Non-Goals](#v0-non-goals) | Proposed | Metrics, worker-liveness, plugin probes deferred (auth'd diagnostics built 2026-12-04 as `req-tap-health-agent-tool`) |
 
 ### Internal Health Service
 ----
@@ -115,9 +117,9 @@ The internal service produces one rich `HealthReport`; how much of it a caller s
 
 #### Surfaces (most-trusted to least)
 
-0. **Internal service** — in-process `run_health()`. Returns the full `HealthReport`; `report.full()` and `report.scorecard()` are its two projection methods. The foundation; every surface below projects from it.
+0. **Internal service** — in-process `run_health()`. Returns the full `HealthReport`; `report.full()`, `report.agent_view()` and `report.scorecard()` are its projection methods. The foundation; every surface below projects from it.
 1. **CLI / exec** — `manage.py health --set <selection>` runs `run_health()` in-process (**actor-free** — the v0 probes resolve no actor, so the gate works even when auth/DB is broken), prints `report.full()` (human, or `--json` for the machine view), and exits **0 healthy / 1 critical-unhealthy / 2 usage error** (`req-tap-health-selection-4`); `--list-sets` describes the vocabulary. The CLI is a *trusted* surface, so it gets `full()`, not the scorecard. It sets **`requires_system_checks = []`** so a failing system check (e.g. the untagged `tap_cares.E001` from a required-for-boot malformed secret) cannot abort the command before it reports — health must *report* broken state, not be preempted by it; the probes themselves surface that state. This is the surface the spawn post-boot gate and any container **exec** readiness probe use — **no network exposure at all**. Migrating the spawn gate from the unauthenticated HTTP curl to `manage.py health --json` is what lets the HTTP endpoint be deleted (`req-tap-health-exposure-4`, coordinated removal pass below).
-2. **Authorized rich API** *(future)* — an authenticated, authZ-gated affordance returning the full report (reasoning + context) for AI agents, operators, and plugins. The eventual "agents introspect system status" surface; deferred until there is a consumer.
+2. **Authorized rich API** — an authenticated, authZ-gated affordance returning the full report (reasoning + context) for AI agents, operators, and plugins. The "agents introspect system status" surface. *Note, 2026-12-04:* its first consumer is built: the `health.report` agent tool (`req-tap-health-agent-tool`), reached through `manage.py agent_tools` now and listed for `/mcp` once `/mcp` exists, under the admin-only `health.read`, returning `report.agent_view()` — the full report with secret values withheld (owner ruling 2026-12-04, Q42c, which replaced this tier's earlier "deferred until there is a consumer").
 3. **Unauthenticated coarse scorecard** — **parked (resolved).** The existing unauthenticated `/healthz` (`req-tap-health-endpoint`, `req-tap-health-unauth`) is **removed** once the spawn gate migrates to `manage.py health` (tier 1) — it was an over-eager build with no consumer we actually need, and standing an unauthenticated surface on the web service by default is more exposure than the current need warrants. The coarse-scorecard *shape* (per-probe `status` + overall verdict, no `detail`/`reasoning`/`context`) is retained as a `HealthReport.scorecard()` projection method so a future external surface can be stood up deliberately — but **no endpoint exposes it** in this version. Re-introducing any externally-reachable health surface is a future, explicit decision with its own threat model, not a default.
 
 #### The projection boundary is load-bearing security
@@ -157,7 +159,7 @@ Known gap, deliberately not closed here: probe modules also `logger.warning("…
 4. **Delete the surface** — `tap/health.py` view + the `/healthz` route in `tap/urls.py` + the `TAP_LOGIN_EXEMPT_PREFIXES` entry in `tap/settings.py`.
 5. **Update tests** — retire `tap/tests/test_health.py`'s endpoint cases; the secrets degraded-vs-blocking assertions move onto `run_health()` / the CLI; keep the projection leak-test.
 
-After the pass there is **no externally-reachable health surface** — internal service + `manage.py health` only (`req-tap-health-service`, `req-tap-health-exposure` tiers 0–1).
+After the pass there is **no externally-reachable health surface** — internal service + `manage.py health` only (`req-tap-health-service`, `req-tap-health-exposure` tiers 0–1). (The tier-2 `health.report` tool added 2026-12-04 runs inside the container through the CLI; it becomes reachable from outside only when an install lists it on `/mcp`, behind OAuth and `health.read`, `req-tap-health-agent-tool`.)
 
 #### Container health check (`req-tap-health-exposure-6`)
 
@@ -183,6 +185,53 @@ Four properties make this a projection of the health service rather than a new h
 The per-flag reasoning (measured cost, the watchdog and statement bounds the timeout sits inside, and the boot budget the start period must cover) is written beside the instruction in the `Dockerfile`, which is where anyone changing a number will be standing.
 
 **Known limit, stated so nobody expects more:** the check costs ~2.5s per run, essentially all of it `django.setup()`. A warm loopback-bound HTTP probe would cost ~50ms and is backlogged as tap#524, coupled to tap#515; this requirement deliberately ships the cheap version.
+
+### Health Report Tool
+----
+RID: `req-tap-health-agent-tool`
+
+Status: `Implemented`
+
+Owner rulings 2026-12-04, Q42a–d, Q43a–d, Q44 and Q46 (tap#1663). The first consumer of exposure tier 2 (`req-tap-health-exposure`): an agent asks "is this instance healthy, and if not, what is wrong?" and gets the report the health service produces, through the agent tool registry (`tap_ai/specs/spec-tap-ai-v0.md`, `req-tap-ai-registry`). It is the first tool an app other than `tap_ai` declares and registers itself (`req-tap-ai-plugin-tools`, owner ruling 2026-12-04, Q44), so this spec, not `tap_ai`'s, specifies it (Q43b).
+
+#### Implementation
+
+- **The tool:** `health.report` (Q42a), declared in `tap_health/agent_tools.py` and registered by `TapHealthConfig.ready()` through `tap_ai.registry.register(tool, app=self)`. `tap_health` sits before `tap_ai` in `INSTALLED_APPS`, so the registration is queued and lands when `tap_ai`'s registry is ready; the tool records `tap_health` as its app.
+- **Source:** `run_health(selection=...)` (`req-tap-health-service`), unchanged. The tool returns `report.agent_view()` exactly and holds no health logic and no projection of its own.
+- **Input:** `selection`, required, from the selection vocabulary (`SELECTION_NAMES`, `req-tap-health-selection`); the schema's enum and description are built from `STANDARD_SELECTIONS`, never retyped. There is no default (`req-tap-health-selection-4`).
+- **Output:** the overall `status`, `ok`, the `selection`, and `probes`, a list of every selected probe in `(group, name)` order with its `name`, `status`, `critical`, `group`, and, where the probe set them, `code`, `detail`, `reasoning` and `context`. An unhealthy instance is a normal result, not an error; `liveness` answers `unknown` with no probes, never `healthy`.
+- **Capability:** `health.read` (Q42b, Q46), new in the `tap_auth` capability registry, risk `medium`, held by `tap_admin` alone through `*`; no other role, including `tap_viewer`, holds it. It reads no graph data.
+- **Projection — `HealthReport.agent_view()` (Q42c).** The caller gets the full report: everything `full()` carries. What is withheld is **secret values** and nothing else. Every registered probe was read for this on 2026-12-04 (`db`, `cache`, `migrations`, `queue`, `http.web`, `http.api`, `secrets`, `auth.providers`, `files`, `grid.tables`, `grid.history_agreement`, `grid.spine_copies`, `plugins-loaded`, `plugin-data`, `web.landing`): each emits names, paths, counts, statuses and exception type names, and none emits a secret value. `agent_view()` is the backstop for the day one does: every string it emits, context keys included, passes through the process-wide secret masker (`tap.secret_masker.mask`, `req-tap-cares-secrets-masker`), which replaces every value a loaded envelope registered, in every encoded form, and every self-identifying credential shape. A secret's name, a file-system path and free space stay readable: they are the operator detail this caller tier is trusted with. The projection lives here, in `tap_health`, because it is a security boundary this app owns; the tool filters nothing. The CLI's `full()` is unchanged.
+- **Class and side effects (Q43a).** Class `read`: it changes no grid data. A run is not free of effects, and the tool description and `health.read`'s description both say so: the `cache` probe writes and deletes a cache key, `plugin-data` writes and removes a probe file in each plugin data directory, and `http.web` / `http.api` make two loopback HTTP GETs to this instance's web tier.
+- **Rows:** the number of probes in the report. Over the registry's row or byte bound the call is refused whole (`req-tap-ai-bounds-3`); the remedy says no narrower selection drops probes today and points to `manage.py health --set <selection> --json` inside the container.
+- **Failures:**
+
+  | Failure | Code |
+  | --- | --- |
+  | Caller lacks `health.read` | `capability_denied`, naming it (registry) |
+  | `selection` missing or outside the vocabulary | `invalid_input` (input schema, before the body runs) |
+  | `run_health` raises `ValueError` | `invalid_input`; unreachable behind the enum, message lists the valid selections only |
+  | Anything else `run_health` raises | `execution_failed`, generic message; probes are isolated, so this is the runner itself |
+  | The instance is unhealthy | none: a normal result |
+  | The database is unreachable | `database_unavailable` from the CLI, carrying the `db` probe's own result (Q43d, `req-tap-ai-cli-4`) |
+
+- **Database down (Q43d).** `manage.py agent_tools` resolves the actor from the database and authorizes through `tap_auth.policy`, which queries it, so with the database down no tool can run. The CLI then answers `database_unavailable` with `db` set to `probe_db()`'s result (`status`, `code` such as `db.query_failed`, `detail`, which is an exception type name), exits 1, and prints no traceback. Inside the container only; no unauthenticated surface.
+- **Audit (Q43c):** the registry's standard record, one per call, naming the tool and its app; the tool adds no field.
+- **Exposure (Q42d):** ships now through the CLI; listed for `/mcp` once `/mcp` exists, where it appears only if the install's `tools` setting names it and the receiver role holds `health.read` (`req-tap-ai-plugin-tools`). Nothing here builds `/mcp`.
+- **Caller context.** The registry binds the agent's caller while the tool runs. Every probe today runs below the service boundary and acts as no one, so none uses that caller. A future probe that crosses the boundary must bind `tap_health.health_probe` itself (`req-tap-health-probe-actor-3`) rather than inherit the surface's caller.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-health-agent-tool-1 | Registered By tap_health | Implemented | `health.report` is declared in `tap_health`, registered from `TapHealthConfig.ready()`, records `tap_health` as its app, is `read`-class and requires `health.read`; its required `selection` enum is `SELECTION_NAMES`. | Q43b, Q44 |
+| req-tap-health-agent-tool-2 | Admins Only | Implemented | `health.read` is held by `tap_admin` and by no other role; an admin lists the tool; a `tap_viewer` does not see it, and `call` and `describe` refuse with `capability_denied` naming `health.read`. | Q42b, Q46 |
+| req-tap-health-agent-tool-3 | Same Report As The Service | Implemented | For each selection, the tool's output through the registry and through `manage.py agent_tools call` equals `run_health(selection).agent_view()`; an unhealthy instance is a normal result; with the registered probes every selected probe is reported and `liveness` answers `unknown`; a runner failure is `execution_failed` with no internal text. | |
+| req-tap-health-agent-tool-4 | Full Report, Secret Values Withheld | Implemented | `agent_view()` carries `code`, `detail`, `reasoning` and `context`; a registered secret value planted in a probe's detail, reasoning, context value and context key appears nowhere in the tool's output, an unregistered credential shape is withheld too, and a secret's name and path stay readable. | Q42c; leak test in `tap_health/tests/test_health_tool.py` |
+| req-tap-health-agent-tool-5 | Side Effects Stated | Implemented | The tool's description and `health.read`'s description state the cache write, the probe file and the loopback HTTP GETs. | Q43a |
+| req-tap-health-agent-tool-6 | Database Down Is A Typed Answer | Implemented | With the database unreachable, `agent_tools call health.report` exits 1 with `database_unavailable` and the `db` probe's result, and no driver text. | Q43d; `req-tap-ai-cli-4` |
+| req-tap-health-agent-tool-7 | One Standard Record | Implemented | Each call, allowed or refused, writes exactly one standard call record naming `health.report` and `tap_health`, with no added field. | Q43c |
+| req-tap-health-agent-tool-8 | Rows Are Probes | Implemented | A report over the row bound is refused whole with `result_too_large`, the produced probe count and the remedy. | `req-tap-ai-bounds-3` |
 
 ### Health Endpoint
 ----
@@ -397,6 +446,11 @@ question nobody answered.
 | `plugins-loaded` (`tap_plugins`) | ✓ | — | ✓ |
 | `plugin-data` (`tap_plugins`) | ✓ | — | — |
 | `grid.history_agreement` (`tap_grid`) | ✓ | — | — |
+| `grid.spine_copies` (`tap_grid`) | ✓ | — | — |
+| `files` (`tap_files`) | ✓ | — | — |
+| `web.landing` (`tap_web`) | ✓ | — | — |
+
+Fifteen probes, as registered on 2026-12-04 (the table listed twelve until then; `grid.spine_copies`, `files` and `web.landing` are specified by their owning apps' specs).
 
 #### Acceptance Criteria
 
@@ -519,7 +573,7 @@ Status: `Proposed`
 This specification does not define:
 
 - per-component latency or metrics (timing histograms, Prometheus exposition)
-- the **build-out** of the authorized, detailed-diagnostics API (the rich reasoning/context surface for agents/operators) — its *shape* is now named as exposure tier 2 (`req-tap-health-exposure`), but the actual authenticated endpoint/affordance is deferred until a consumer exists
+- ~~the **build-out** of the authorized, detailed-diagnostics API (the rich reasoning/context surface for agents/operators) — its *shape* is now named as exposure tier 2 (`req-tap-health-exposure`), but the actual authenticated endpoint/affordance is deferred until a consumer exists~~ *Note, 2026-12-04: no longer a non-goal.* Its first consumer is built as the `health.report` agent tool (`req-tap-health-agent-tool`, owner rulings 2026-12-04, Q42–Q46); an HTTP endpoint of its own is still not built.
 - worker / scheduler liveness probing beyond the light queue-table reachability check. **Deliberately deferred (2026-08-12), not overlooked**: `steady_queue_process.last_heartbeat_at` makes it straightforward, but nothing depends on it today and "no worker rows" is ambiguous (normal in dev, a silent backlog in production) — that policy question is unanswered. Consequence named honestly: a dead worker remains invisible; the `queue` probe checks only that the tables exist, and reports `unknown` rather than green when it cannot tell.
 - **agreement between the in-code entity-type registry and the `EntityType` DB catalog.** Measured on a healthy booted instance: 87 catalog rows, 30 in-code node models, 12 in-code core edge types — the union of both code registries covers only 19 of the 87. They are *different populations*, so any probe asserting a relationship between them would be permanently red. Two measured causes, neither a divergence bug:
   - The catalog stores **edge types alongside node types**: `tap_plugins/base.py` writes an `EntityType` row for every `manifest.models` entry *and* every `manifest.edges` entry.
