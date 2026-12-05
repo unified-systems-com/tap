@@ -1,13 +1,17 @@
 ---
 name: provision-secrets
 description: Guide an operator from "this boot profile declares secrets" to "every required secret present, kind-matched, and alive" — enumerate needs offline from the profile's required_secrets declaration, check current state via the boot record and envelope metadata, route each gap to its kind's canonical minting docs, place the envelope safely, and verify through the boot preflight. Use when a boot/preflight reports a missing or dead secret, before first boot of a credentialed profile (e.g. samsite), or when someone asks "what credentials does this need?" NOT for wiring a NEW secret kind into the system — that is /manage-secret.
-allowed-tools: Read Grep Glob Bash(scripts/dc *) Bash(scripts/*) Bash(docker *) Bash(git *) Bash(ls *) Bash(cat boot/*) Bash(python3 *) Bash(grep *) Bash(mkdir *) Bash(chmod *) Bash(tail *)
-argument-hint: [boot-profile]  (default: the session's TAP_BOOT_PROFILE from .env.local)
+allowed-tools: Read Grep Glob
+argument-hint: "[boot-profile]  (default: the session's TAP_BOOT_PROFILE from .env.local)"
+metadata:
+  tap-audience: both
 ---
 
 # Provision the Secrets a Boot Profile Requires
 
-> **Skill source-of-truth.** Canonical location: `tap_boot/skills/provision-secrets/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical.
+> **Skill source-of-truth.** Canonical location: `tap_boot/skills/provision-secrets/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-tap-boot-v0.md` (`req-boot-required-secrets`); where this skill and the spec disagree, the spec wins and this skill is the bug.
+>
+> **It pre-approves reading only.** It runs against real credentials, so it is held to the operator rule (owner ruling 2026-12-04, Q57a/Q57d): no exec, no restart, no write, nothing that touches a secret runs without a prompt. Every command below — the offline credential check, `chmod`, the restart, the boot — prompts, so the operator sees each one.
 
 A profile declares what it needs in **two** machine-readable places, and this skill is the named consumer of both:
 
@@ -40,16 +44,16 @@ Read the profile — `boot/<profile>.boot.json` (repo-local) or the staged recor
 
 **Install credentials.** For each ENABLED git install entry carrying a `credential`: the key, the slugs that share it, and the repo URLs they pull. The machine answer — presence, both lookup rules, kind, token — is one command, offline, host-runnable, no venv (`req-tap-plugin-arch-source-secret-7`):
 
-```
-python3 -m tap.install_credentials --profile <id> --boot-dir <worktree>/boot     # exit 3 ⇒ unsatisfiable
+```bash
+python3 -m tap.install_credentials --profile <id> --boot-dir <worktree>/boot     # prompts; exit 3 ⇒ unsatisfiable
 ```
 
 Run it before minting anything: its verdict names every unsatisfiable credential at once, and its message is the worklist.
 
 **Ask the public-repo question BEFORE provisioning an install credential.** A `credential` on a source whose repo is *public* is unsatisfiable for no reason, and minting a PAT to satisfy it is the wrong fix — it papers over a record defect and mints a credential nobody needed. Records travel and outlive their claims about other repos (a repo opened up, or an org migration that left the URL behind). Check:
 
-```
-GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote <url> <rev>
+```bash
+GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote <url> <rev>     # prompts
 ```
 
 If that resolves, the fix is to **drop the `credential` key from the record** (in the plugin repo that ships it, then re-release) — not to provision. Say this plainly and stop; do not mint.
@@ -90,16 +94,16 @@ Write the skeleton at `$TAP_SECRETS_ROOT/<scope>/<key>.secret.json` (create the 
 
 The secrets loader is **load-once (restart-to-rotate)**: a new or changed envelope is invisible until the web container restarts. So:
 
-```bash
+```bash prompts
 scripts/dc restart web
 # wait for readiness, then:
-scripts/dc exec web uv run python manage.py boot --profile <profile>
+scripts/dc exec -T web uv run --no-sync python manage.py boot --profile <profile>
 ```
 
 For an **install credential**, verify offline first — it needs no container and no restart, because the host tools read the store directly:
 
 ```bash
-python3 -m tap.install_credentials --profile <profile> --boot-dir <worktree>/boot   # exit 0 ⇒ satisfiable
+python3 -m tap.install_credentials --profile <profile> --boot-dir <worktree>/boot   # prompts; exit 0 ⇒ satisfiable
 ```
 
 Then let the real install prove it (a boot performs the pull). The rest of this step is the population lane.

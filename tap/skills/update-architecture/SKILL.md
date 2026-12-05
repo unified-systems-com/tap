@@ -1,11 +1,15 @@
 ---
 name: update-architecture
 description: Refresh architecture.md against what TAP has actually become — verify its current claims, find what moved across the specs and the plumbing since it was last revised, and revise it with the maintainer, one checkpoint at a time. Use when a new Django app or root spec lands, when a ruling changes a core concept, after a breaking plumbing change, when the architecture-doc guard fails, or for the twice-yearly sweep. NOT for editing a spec (specs are canon; this doc points at them) and NOT for AGENTS.md or CLAUDE.md, which are instruction surfaces with their own review rules.
-allowed-tools: Read Write Edit Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git rev-parse *) Bash(scripts/dc *) Bash(scripts/change-tier *) Bash(scripts/check-issue-link *) Bash(scripts/check-dco *) Bash(scripts/pr-via *) Bash(scripts/pr-review-triage *) Bash(gh *) Bash(grep *) Bash(ls *) Bash(find *) Bash(python3 *) Glob Grep
-argument-hint: [--check]   # --check runs the evidence sweep and stops, changing nothing
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/change-tier *) Bash(scripts/check-issue-link *) Bash(scripts/check-dco *) Bash(scripts/pr-via *)
+argument-hint: "[--check]"   # --check runs the evidence sweep and stops, changing nothing
+metadata:
+  tap-audience: development
 ---
 
 # Update architecture.md
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/update-architecture/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-docs.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 `architecture.md` is TAP's **orientation surface**: `AGENTS.md` sends every session there before
 designing anything, and a cold reader — human or AI — reads it to learn the shape of the system and
@@ -65,7 +69,7 @@ Run all four, then check in once. They produce one picture; splitting them fragm
 Start with the mechanical half, which is already a guard:
 
 ```bash
-scripts/dc exec -T web uv run pytest tap/tests/test_guards.py -k architecture-doc-fitness
+scripts/dc exec -T web uv run --no-sync pytest tap/tests/test_guards.py -k architecture-doc-fitness
 ```
 
 That covers subsystem coverage, path citations, RID citations and line-number citations. Then the
@@ -125,8 +129,8 @@ Derived, never remembered:
 
 ```bash
 sed -n '/^## Active/,/^## /p' plan/road-products.md          # the fence
-gh project item-list 1 --owner unified-systems-com           # what is committed and moving
-gh issue list --repo unified-systems-com/tap --label epic --state open
+gh project item-list 1 --owner unified-systems-com           # prompts; what is committed and moving
+gh issue list --repo unified-systems-com/tap --label epic --state open     # prompts
 ```
 
 An initiative that neither the fence nor the board knows about does not go in the document.
@@ -185,6 +189,18 @@ them. Initiatives come from Step 4 and are written so they age honestly (dated, 
    --wait`, and **verify the verdict covers your head sha** — the reviewer edits its comment in
    place and its run's `head_sha` is the base, not the PR head (`tap#721`). Read every seat; a
    missing seat is SEAT ABSENT, not a pass.
+
+The checks behind steps 3, 5 and 6. The local ones are pre-approved repo scripts; the triage reads
+GitHub and prompts, as every `gh` call here does (owner ruling 2026-12-04, Q58e: outward acts prompt),
+and opening the PR itself goes through `open-a-pr`:
+
+```bash
+scripts/change-tier                    # docs | specs | full | boot: which battery to run
+scripts/check-issue-link               # the trailer from step 5 parses
+scripts/check-dco                      # every commit carries the sign-off trailer
+scripts/pr-via                         # the "[via <session>]" title suffix
+scripts/pr-review-triage <pr> --wait   # prompts; step 6 (it reads GitHub)
+```
 
 **CHECKPOINT E (final):** the PR link, what each seat said, and what remains for the maintainer.
 

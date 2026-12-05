@@ -1,13 +1,17 @@
 ---
 name: get-started
 description: Get a fresh developer from a bare machine (or a fresh clone) to a running, logged-in-able TAP dev session by preparing the host and driving scripts/spawn-session.sh — the single entry point for first boot AND every later session. Use when someone says "get TAP running", "stand up TAP/Rampart", "set me up", or asks how to log in for the first time. NOT for an already-provisioned session worktree (that is scripts/dc up -d).
-allowed-tools: Read Grep Glob Bash(scripts/*) Bash(docker *) Bash(docker compose *) Bash(git *) Bash(uname *) Bash(grep *) Bash(cat *) Bash(ls *) Bash(tail *) Bash(mkdir *)
-argument-hint: [session-name] [boot-profile]  (defaults: prompt for name; core_dev profile)
+allowed-tools: Read Grep Glob Bash(scripts/dc logs *) Bash(uname *) Bash(mkdir *)
+argument-hint: "[session-name] [boot-profile]  (defaults: prompt for name; core_dev profile)"
+metadata:
+  tap-audience: development
 ---
 
 # Get Started: Fresh Machine → Running TAP Session
 
-> **Skill source-of-truth.** Canonical location: `tap_boot/skills/get-started/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`); this skill's symlink is the ONE committed in a fresh clone, because it bootstraps everything else.
+> **Skill source-of-truth.** Canonical location: `tap_boot/skills/get-started/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`); this skill's symlink is the ONE committed in a fresh clone, because it bootstraps everything else. The canon is `specs/spec-dev-multisession.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
+>
+> **Because it is committed, its grant reaches anyone who clones and runs Claude Code**, even in a `-p` run in a folder nobody trusted: a project skill's `allowed-tools` applies there too. So it pre-approves only `scripts/dc logs`, `uname` and `mkdir` (owner rulings 2026-12-04, Q58a, and 2026-12-05, Q63a). Starting containers (`scripts/dc up -d`) runs services the checkout defines, so it prompts; so do the clone, `scripts/spawn-session.sh` and everything else: starting and spawning are the human's yes.
 
 `scripts/spawn-session.sh` is the **single canonical entry point** — first boot on a
 bare machine and the Nth concurrent session are the same command. Its Step 0.1
@@ -30,7 +34,12 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
 ## Step 0 — Recognize which situation you are in
 
 - **`.env.local` here has `TAP_SESSION_LABEL`** → an already-provisioned session
-  worktree. `scripts/dc up -d` starts it; nothing to get started.
+  worktree. `scripts/dc up -d` starts it (it prompts: offer it, don't run it unasked); nothing to
+  get started.
+
+  ```bash
+  scripts/dc up -d     # prompts
+  ```
 - **Repo present, no sessions yet** → proceed. The script self-detects first-run.
 - **No clone at all** → start at Step 1's clone stanza.
 
@@ -58,7 +67,7 @@ Spawn enforces this (the layout seatbelt) — set it up right the first time:
 
 ```bash
 mkdir -p ~/tap-sessions
-git clone git@github.com:unified-systems-com/tap.git ~/tap-sessions/main
+git clone git@github.com:unified-systems-com/tap.git ~/tap-sessions/main     # prompts
 cd ~/tap-sessions/main
 ```
 
@@ -90,7 +99,7 @@ work is already in the clone.
 ## Step 4 — Run it
 
 ```bash
-scripts/spawn-session.sh <name>            # or: scripts/spawn-session.sh <name> <profile>
+scripts/spawn-session.sh <name>            # prompts; or: scripts/spawn-session.sh <name> <profile>
 ```
 
 Narrate the `==>` step banners as they pass. The noisy steps show one status line

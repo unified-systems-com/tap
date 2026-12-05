@@ -45,6 +45,7 @@ secret-leak
 secret-pattern
 service-boundary-coverage
 service-boundary-import-encapsulation
+skill-conformance
 wog-citation-resolution
 wog-entry-shape
 wog-name-uniqueness

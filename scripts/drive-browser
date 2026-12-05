@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# scripts/drive-browser -- the commands behind the drive-browser skill
+# (tap_web/skills/drive-browser/SKILL.md). The skill pre-approves four of these subcommands by
+# exact name, so this file is the boundary: it does the session-mint and drive steps the skill
+# used to spell out with $(...), and nothing else (owner ruling 2026-12-04, Q58c).
+#
+#   scripts/drive-browser install                  NOT pre-approved; a human approves it. Creates the
+#                                                  Playwright venv OUTSIDE the worktree and installs the
+#                                                  exact, hash-checked versions in
+#                                                  tap_web/skills/drive-browser/requirements.txt, then
+#                                                  that Playwright release's own Chromium build
+#   scripts/drive-browser probe                    HTTP status of /auth/login/ on this session's port
+#   scripts/drive-browser drive <path> [flags]     mint a session, then drive.py against <path>;
+#                                                  flags: --tz ZONE --select CSS --shot NAME.png
+#                                                  --wait-ms N --public (skip the mint)
+#   scripts/drive-browser fetch <path> <name>      mint a session, GET <path> with its cookie into
+#                                                  .drive-browser/<name> (the server HTML, before JS)
+#   scripts/drive-browser graph-nodes <path>       mint, fetch <path>, follow its first panel
+#                                                  fragment, print the graph data script's node count
+#
+# What it may do: run tap_web/skills/drive-browser/mint_session.py inside THIS worktree's web
+# container (it refuses unless settings.DEBUG is on); open http://localhost:<WEB_PORT> pages, with
+# drive.py aborting every request to any other origin; write new files into <worktree>/.drive-browser/
+# only (gitignored). `install` alone reaches the network (PyPI and Playwright's browser CDN).
+#
+# What it may not do: install or upgrade anything outside `install` (`drive` refuses when the venv is
+# missing); take a URL from its arguments (a <path> starts with `/`); write outside .drive-browser/,
+# through a symlink, or over an existing file; print the minted session key (it is passed to the
+# browser and curl, never echoed); run anything in the container besides the mint.
+# TAP_DRIVE_USER picks the user (default admin); TAP_PLAYWRIGHT_VENV moves the venv.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+SKILL_DIR="tap_web/skills/drive-browser"
+VENV="${TAP_PLAYWRIGHT_VENV:-$HOME/.cache/tap-playwright/venv}"
+DRIVE_USER="${TAP_DRIVE_USER:-admin}"
+OUT_DIR=".drive-browser"
+
+die() { echo "drive-browser: $*" >&2; exit 2; }
+
+web_port() {
+  local port
+  port="$(grep -E '^WEB_PORT=' .env.local 2>/dev/null | cut -d= -f2 || true)"
+  [[ "$port" =~ ^[0-9]+$ ]] || die "no WEB_PORT in .env.local: run from a session worktree"
+  printf '%s' "$port"
+}
+
+check_path() {
+  # It is appended to http://localhost:<port>, so a leading `/` keeps it on this stack.
+  [[ "$1" == /* && "$1" != *[[:space:]]* ]] || die "not a page path (must start with /, no spaces): $1"
+}
+
+# An early, friendly refusal of a bad output name, before the mint. It is NOT the guarantee: these
+# checks are by name and could be raced. The file is created by write_new.py (fetch) or drive.py
+# (screenshot) with O_CREAT|O_EXCL|O_NOFOLLOW relative to a directory descriptor opened O_NOFOLLOW,
+# and written through that descriptor, so a racing run or a symlink swapped in later is refused then.
+out_file() {
+  local name="$1"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$name" != *..* ]] \
+    || die "an output is a plain file name inside $OUT_DIR/ (no /, no ..): $name"
+  [[ -L "$OUT_DIR" ]] && die "$OUT_DIR is a symlink; refusing to write through it"
+  [[ -e "$OUT_DIR/$name" || -L "$OUT_DIR/$name" ]] && die "$OUT_DIR/$name exists; pick a new name"
+  printf '%s' "$name"
+}
+
+# Every request this script makes goes through here, so none depends on the developer's curl setup:
+# -q (FIRST, or curl has already read it) skips ~/.curlrc, --noproxy '*' ignores proxy variables,
+# --proto limits to http(s), and no -L plus --max-redirs 0 means a redirect is never followed.
+local_curl() {
+  curl -q --noproxy '*' --proto =http,https --max-redirs 0 -sf "$@"
+}
+
+# The minted session goes to curl as a config line on stdin, never on its argv, where `ps` would show
+# it to every local user. `printf` is a shell builtin, so the key is in no process's arguments. `-q`
+# skips only the default ~/.curlrc; an explicit `--config -` is still read. Callers must not need
+# curl's stdin for anything else.
+cookie_curl() {
+  printf 'cookie = "%s=%s"\n' "$SNAME" "$SKEY" | local_curl --config - "$@"
+}
+
+require_venv() {
+  [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
+}
+
+install() {
+  if [[ ! -x "$VENV/bin/python" ]]; then
+    # A host python without ensurepip (Debian without python3-venv) cannot make a venv with pip;
+    # uv can, seeded with its own pinned pip, when it is installed.
+    scripts/py -m venv "$VENV" 2>/dev/null || { command -v uv >/dev/null && uv venv --seed --no-project --allow-existing "$VENV"; } \
+      || die "cannot create $VENV: install python3-venv, or uv"
+  fi
+  "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
+  "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
+  "$VENV/bin/python" -m playwright install chromium
+}
+
+# Sets SKEY and SNAME in the caller's scope; never prints them.
+mint() {
+  [[ "$DRIVE_USER" =~ ^[A-Za-z0-9_.@+-]+$ ]] || die "TAP_DRIVE_USER is not a username: $DRIVE_USER"
+  local out
+  out="$(scripts/dc exec -T -e "TAP_DRIVE_USER=$DRIVE_USER" web uv run --no-sync python manage.py shell \
+    < "$SKILL_DIR/mint_session.py")"
+  SKEY="$(printf '%s\n' "$out" | sed -n 's/^SESSIONKEY=//p')"
+  SNAME="$(printf '%s\n' "$out" | sed -n 's/^SESSIONCOOKIE=//p')"
+  [[ -n "$SKEY" && -n "$SNAME" ]] || die "the mint printed no session (is the stack up and DEBUG on?)"
+  # Both go inside a quoted curl config value: refuse anything that could close the quote.
+  [[ "$SKEY" =~ ^[A-Za-z0-9]+$ && "$SNAME" =~ ^[A-Za-z0-9_.-]+$ ]] || die "the mint printed an unexpected session shape"
+  echo "drive-browser: session minted for $DRIVE_USER (cookie $SNAME)" >&2
+}
+
+cmd="${1:-}"
+[[ $# -gt 0 ]] && shift
+case "$cmd" in
+  install)
+    install
+    echo "drive-browser: venv ready at $VENV"
+    ;;
+  probe)
+    port="$(web_port)"
+    local_curl -o /dev/null -w "login %{http_code}\n" "http://localhost:$port/auth/login/" \
+      || die "http://localhost:$port/ does not answer: scripts/dc up -d web, then retry"
+    ;;
+  drive)
+    [[ $# -ge 1 ]] || die "usage: scripts/drive-browser drive <path> [--tz Z] [--select CSS] [--shot NAME] [--wait-ms N] [--public]"
+    path="$1"; shift
+    check_path "$path"
+    port="$(web_port)"
+    require_venv
+    flags=()
+    public=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --tz|--select|--wait-ms)
+          [[ $# -ge 2 ]] || die "$1 needs a value"
+          flags+=("$1" "$2"); shift 2 ;;
+        --shot)
+          [[ $# -ge 2 ]] || die "--shot needs a file name"
+          shot="$(out_file "$2")"
+          flags+=(--shot "$shot"); shift 2 ;;
+        --public) public=1; shift ;;
+        *) die "unknown flag: $1" ;;
+      esac
+    done
+    if [[ $public -eq 0 ]]; then
+      mint
+      # The key reaches drive.py on stdin, like curl's cookie: never on an argv `ps` can read.
+      flags+=(--session-stdin --cookie-name "$SNAME")
+    fi
+    # ${a[@]+…}: an empty array under `set -u` is an error on macOS's bash 3.2.
+    printf '%s\n' "${SKEY:-}" \
+      | "$VENV/bin/python" "$SKILL_DIR/drive.py" --url "http://localhost:$port$path" ${flags[@]+"${flags[@]}"}
+    ;;
+  fetch)
+    [[ $# -eq 2 ]] || die "usage: scripts/drive-browser fetch <path> <file-name>"
+    check_path "$1"
+    port="$(web_port)"
+    dest="$(out_file "$2")"
+    mint
+    # write_new.py creates the file exclusively, refusing links, and writes curl's bytes through
+    # that one descriptor; curl itself never opens an output path.
+    cookie_curl "http://localhost:$port$1" | scripts/py "$SKILL_DIR/write_new.py" "$dest" \
+      || die "GET $1 failed, or $OUT_DIR/$dest could not be created new (an empty file may remain)"
+    ;;
+  graph-nodes)
+    [[ $# -eq 1 ]] || die "usage: scripts/drive-browser graph-nodes <page-path>"
+    check_path "$1"
+    port="$(web_port)"
+    mint
+    page="$(cookie_curl "http://localhost:$port$1")" || die "GET $1 failed"
+    panel="$(printf '%s' "$page" | grep -o 'hx-get="/panel/[^"]*"' | head -1 | sed 's/^hx-get="//;s/"$//' || true)"
+    [[ -n "$panel" ]] || die "no /panel/ fragment on $1"
+    check_path "$panel"
+    cookie_curl "http://localhost:$port$panel" | scripts/py -c '
+import html, json, re, sys
+m = re.search(r"<script id=\"tap-graph-nodes-[^\"]*\"[^>]*>(.*?)</script>", sys.stdin.read(), re.S)
+print("nodes", len(json.loads(html.unescape(m.group(1)))) if m else "NO DATA SCRIPT")
+'
+    echo "drive-browser: fragment $panel" >&2
+    ;;
+  *)
+    die "usage: scripts/drive-browser <install|probe|drive|fetch|graph-nodes> ...  (see the header)"
+    ;;
+esac

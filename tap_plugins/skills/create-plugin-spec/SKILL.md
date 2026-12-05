@@ -2,12 +2,16 @@
 name: create-plugin-spec
 description: Work WITH the author to specify a new TAP plugin — gather intent, search prior art, propose an approach and a requirement list, get buy-in, then draft — as the first artifact in a standalone plugin repo, before any code. The new-plugin skill scaffolds FROM this spec.
 argument-hint: <slug> <display-name>
+metadata:
+  tap-audience: development
 ---
 
 # Create a Plugin Spec
 
 > **Skill source-of-truth.** Canonical location: `tap_plugins/skills/create-plugin-spec/SKILL.md`;
-> `.claude/skills/create-plugin-spec` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical.
+> `.claude/skills/create-plugin-spec` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon
+> is `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and the spec disagree, the spec wins and
+> this skill is the bug.
 
 You are writing the specification for a plugin that does not exist yet. The order is fixed: **create the
 repository, drop the spec, review it, then build the plugin from the spec.** This skill covers the first

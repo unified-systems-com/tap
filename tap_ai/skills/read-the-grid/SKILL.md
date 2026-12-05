@@ -2,6 +2,8 @@
 name: read-the-grid
 description: Read a running TAP grid through the supported agent tools — `manage.py agent_tools` inside the stack — instead of `manage.py shell` scripts, raw SQL or `acting_as` to the superuser. Use whenever you need to know what a live grid holds — a query, a stored Search, the schema, how a collector or emitter run went, the loaded plugins, the instance's health — while building or debugging in a session. NOT for database administration (locks, plans, test databases), which stays a developer's job, and NOT for writes (phase 1 is read only).
 allowed-tools: Read
+metadata:
+  tap-audience: both
 ---
 
 # Read the grid through the agent tools
@@ -36,7 +38,7 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
 
 Every call names who it runs as. There is no default.
 
-```bash
+```bash prompts
 scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <id> list
 ```
 
@@ -60,7 +62,7 @@ scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <
 | Which plugin versions produced the data | `plugins.list` |
 | Whether the instance is healthy, and what is wrong if not (database, cache, migrations, serving, secrets, plugins, grid tables, files) | `health.report` with `{"selection": "readiness"}` (or `all`; `liveness` answers `unknown` by design). Needs `health.read`, which only admins hold. An unhealthy instance is a normal answer: read `status`, `ok` and each probe's `code`. It writes a cache key and a probe file and makes loopback HTTP calls, so do not poll it in a loop |
 
-```bash
+```bash prompts
 scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <id> \
   call grid.query --input '{"query": "MATCH (b:batch) RETURN b.name AS name ORDER BY name LIMIT 5"}'
 ```

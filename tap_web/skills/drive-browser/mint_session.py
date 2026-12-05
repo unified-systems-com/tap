@@ -2,7 +2,7 @@
 
 Reaches auth-walled pages without the Google OIDC login flow: create a real
 server-side session bound to an existing user, then inject its key as the
-browser's ``sessionid`` cookie (``drive.py --session``).
+browser's ``sessionid`` cookie (``drive.py --session-stdin``, via ``scripts/drive-browser``).
 
 Run inside the web container, reading this file on stdin::
 
