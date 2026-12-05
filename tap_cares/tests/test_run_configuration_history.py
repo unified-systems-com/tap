@@ -80,7 +80,7 @@ class TestHistoryCountEqualsVersion:
     @pytest.mark.spec("req-tap-cares-runconfig-not-configurable-1")
     def test_grift_seed_paths(self, collectors):
         config_id, edge_id = str(uuid.uuid7()), str(uuid.uuid7())  # a seed's ids are fixed in its bundle
-        dims = {"tap_cares": "run_configuration"}
+        dims = {"tap.cares": "run_configuration"}
         with plugin_seed_scope(SCOPE):
             first = grift_import(_seed_doc(config_id, dims, edge_id))
             assert first.success, first.errors
@@ -96,5 +96,5 @@ class TestHistoryCountEqualsVersion:
         assert cfg.entity.version == 2
 
     def test_seed_outside_its_plugin_is_refused(self, collectors):
-        result = grift_import(_seed_doc(str(uuid.uuid7()), {"tap_cares": "run_configuration"}))
+        result = grift_import(_seed_doc(str(uuid.uuid7()), {"tap.cares": "run_configuration"}))
         assert not result.success

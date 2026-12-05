@@ -65,7 +65,7 @@ class Collector(BaseModel):
     # Version 2: the natural key above (was KEYLESS) and the inbound CONFIGURES edge from a run
     # configuration (req-tap-cares-runconfig-edge). No stored value changes (model_links).
     MODEL_VERSION: ClassVar[int] = 2
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "collector"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collector"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
@@ -166,7 +166,7 @@ class Emitter(BaseModel):
     NATURAL_KEY: ClassVar[tuple[str, ...]] = ("emitter_registry",)
     # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "emitter"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "emitter"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
@@ -245,7 +245,7 @@ class Action(BaseModel):
     NATURAL_KEY: ClassVar[tuple[str, ...]] = ("action_registry",)
     # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "action"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "action"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
@@ -383,7 +383,7 @@ class CollectionJob(BaseModel, RunMixin):
     # 5: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and `report`
     # on RunMixin; `summary` and `results` move into the report and are dropped.
     MODEL_VERSION: ClassVar[int] = 5
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "collection_job"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
 
@@ -579,7 +579,7 @@ class EmissionJob(BaseModel, RunMixin):
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "emission_job"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "emission_job"}
     INTERNAL_ONLY: ClassVar[bool] = True
     HAS_DEADLINE: ClassVar[bool] = True
 
@@ -722,7 +722,7 @@ class ActionJob(BaseModel, RunMixin):
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "action_job"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "action_job"}
     INTERNAL_ONLY: ClassVar[bool] = True
     HAS_DEADLINE: ClassVar[bool] = True
     # The count the run's context raises through `RunHandle.add` before each mutation
@@ -827,7 +827,7 @@ class ActionJob(BaseModel, RunMixin):
 class Schedule(BaseModel):
     """An on-grid recurring policy that says "run this collector when cron matches."
 
-    TAP-IMPLEMENTS: req-tap-cares-scheduler-model@da4d5cabb307/734c9e06f91e (derivation) — the
+    TAP-IMPLEMENTS: req-tap-cares-scheduler-model@da4d5cabb307/8cb876715019 (derivation) — the
         on-grid recurring-policy node.
 
     `Schedule` is user-creatable: writes flow through the tap_cares scheduler
@@ -852,7 +852,7 @@ class Schedule(BaseModel):
     # Version 3: SCHEDULED_TARGET points at a run configuration, not a collector
     # (req-tap-cares-runconfig-selection-1). No stored value changes.
     MODEL_VERSION: ClassVar[int] = 3
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "schedule"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "schedule"}
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "run_configuration"}], "edges": [{"type": "SCHEDULED_TARGET"}]},
@@ -991,7 +991,7 @@ class ScheduleFireStatus(models.TextChoices):
 class ScheduleFire(BaseModel):
     """The on-grid execution-decision record for one evaluated cron slot.
 
-    TAP-IMPLEMENTS: req-tap-cares-scheduler-fire-model@3c7180cf74e0/9f596f6dae2d (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-scheduler-fire-model@3c7180cf74e0/58a65826d0d6 (derivation) —
         the per-slot execution-decision record.
 
     Created in Stage 1 of the scheduler tick (slot claim, status=PENDING) and
@@ -1020,7 +1020,7 @@ class ScheduleFire(BaseModel):
     # 3: the outbound TRIGGERED_EMISSION edge to an emission job (req-tap-cares-v0-emitter-2). No stored value changes.
     # 4: the outbound TRIGGERED_ACTION edge to an action job (req-tap-cares-action-job). No stored value changes.
     MODEL_VERSION: ClassVar[int] = 4
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "schedule_fire"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "schedule_fire"}
     INTERNAL_ONLY: ClassVar[bool] = True
 
     INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
@@ -1100,7 +1100,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@0667027c3f6e/5a5e75710698 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40295904cdea/5c383c16c36e (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1130,7 +1130,7 @@ class RunConfiguration(BaseModel):
     )
     # No event time: a configuration is TAP's own statement of what to do; nothing in the world happened at its times.
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
-    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "run_configuration"}
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "run_configuration"}
 
     OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}], "edges": [{"type": "CONFIGURES"}]},
