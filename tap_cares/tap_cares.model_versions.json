@@ -5041,6 +5041,268 @@
         },
         "fingerprint": "dfd6818761f49511b522770f7c8a871d04c59e1f7e5578c048a03475d03ca475",
         "version": 2
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "SCHEDULED_TARGET"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "CONFIGURES"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collector"
+                  },
+                  {
+                    "type": "emitter"
+                  },
+                  {
+                    "type": "action"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "armed_emitter_version": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "armed_secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_source_hash": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "configurability": {
+              "choices": [
+                "configurable",
+                "not_configurable"
+              ],
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "import_workers": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "max_concurrent_runs": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "schema_id": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "schema_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "seeded_by": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "send_authority": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "settings": {
+              "null": false,
+              "type": "JSONField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "configurability",
+              "name"
+            ],
+            "fields": {
+              "armed_emitter_version": {
+                "type": "string"
+              },
+              "armed_history_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "armed_secret_ref": {
+                "type": "string"
+              },
+              "armed_source_hash": {
+                "type": "string"
+              },
+              "armed_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "configurability": {
+                "enum": [
+                  "configurable",
+                  "not_configurable"
+                ],
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "import_workers": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_concurrent_runs": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "secret_ref": {
+                "type": "string"
+              },
+              "seeded_by": {
+                "type": "string"
+              },
+              "send_authority": {
+                "type": "boolean"
+              },
+              "settings": {
+                "type": "object"
+              }
+            },
+            "validation": {
+              "configurability": {
+                "schema": {
+                  "enum": [
+                    "configurable",
+                    "not_configurable"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "description": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "import_workers": {
+                "schema": {
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "max_concurrent_runs": {
+                "schema": {
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "secret_ref": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "seeded_by": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "settings": {
+                "schema": {
+                  "type": "object"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "23c6ab20d1ecdc7d4641e16f128364760a79a2749ab3bdf07a6d3fd69e073733",
+        "version": 3
       }
     ],
     "schedule": [

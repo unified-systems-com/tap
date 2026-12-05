@@ -107,6 +107,7 @@ def create_run_configuration(
     description: str = "",
     secret_ref: str = "",
     max_concurrent_runs: int | None = None,
+    import_workers: int | None = None,
     seeded_by: str = "",
     entity_id: uuid.UUID | None = None,
     caller_context: CallerContext | None = None,
@@ -127,6 +128,8 @@ def create_run_configuration(
     }
     if max_concurrent_runs is not None:
         payload["max_concurrent_runs"] = max_concurrent_runs
+    if import_workers is not None:
+        payload["import_workers"] = import_workers
     _write(
         [
             WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
@@ -149,12 +152,14 @@ def update_run_configuration(
     settings: Any = _UNSET,
     secret_ref: Any = _UNSET,
     max_concurrent_runs: Any = _UNSET,
+    import_workers: Any = _UNSET,
     seeded_by: Any = _UNSET,
     caller_context: CallerContext | None = None,
 ) -> RunConfiguration:
     """Change the named fields of a configuration; fields not passed are left as they are.
 
-    `max_concurrent_runs=None` clears the cap. The component, configurability, schema stamp and
+    `max_concurrent_runs=None` clears the cap, and `import_workers=None` withdraws the declared
+    workers. The component, configurability, schema stamp and
     arming fields are not parameters: none of them is the editor's to change.
     """
     changes = {
@@ -165,6 +170,7 @@ def update_run_configuration(
             "settings": settings,
             "secret_ref": secret_ref,
             "max_concurrent_runs": max_concurrent_runs,
+            "import_workers": import_workers,
             "seeded_by": seeded_by,
         }.items()
         if v is not _UNSET

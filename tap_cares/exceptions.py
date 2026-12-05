@@ -57,9 +57,29 @@ class GriftRejectedError(TapCaresError):
     structured `GRIFT_BATCH_REJECTED` error and raises this so the run
     fails loudly via the standard collector failure mode rather than
     silently losing the collection (req-tap-cares-collector-grift-import-9).
+
+    Raised by `submit_grift_batches` too, under `on_rejection="abort"`, once every document core
+    took has its outcome. `outcomes` then carries them, in input order, and says the call stopped
+    early (req-tap-cares-collector-parallel rules 2 and 5). It is None from `submit_grift`.
     """
 
-    pass
+    def __init__(self, message: str, *, outcomes: object | None = None) -> None:
+        super().__init__(message)
+        self.outcomes = outcomes
+
+
+class ParallelImportRefused(TapCaresError):
+    """`submit_grift_batches` refused to run, or refused one document, before importing it.
+
+    The component does not declare `PARALLEL_IMPORT = True`, the configuration declares no
+    `import_workers`, `on_rejection` was not stated, or a document is not one batch
+    (req-tap-cares-collector-parallel rules 1 and 11). Nothing of the refused document was
+    written. `outcomes` carries the documents the call had already imported, if any.
+    """
+
+    def __init__(self, message: str, *, outcomes: object | None = None) -> None:
+        super().__init__(message)
+        self.outcomes = outcomes
 
 
 # ---------------------------------------------------------------------------
