@@ -6,10 +6,7 @@ differential: every scenario is run once with ``TAP_GRID_WRITE_ENGINE=per_row``,
 it was, and once buffered, from the same starting grid, and the results and the rows left in
 every table must be the same, generated ids and timestamps excepted.
 
-The history rows are not buffered yet, so the statement-count claim is made for events and
-observe stamps only; the differential already compares every table. For the same reason no test
-here cites an acceptance criterion: ACIDs 16, 17, 18 and 21 each also speak of the stamps or the
-history rows, and the markers land with the change that completes them.
+All three buffers are held here: batch events, observe stamps and history rows.
 """
 
 from __future__ import annotations
@@ -105,6 +102,36 @@ def per_row(settings: Any) -> None:
     settings.TAP_GRID_WRITE_ENGINE = write_buffer.ENGINE_PER_ROW
 
 
+def _history_inserts(captured: CaptureQueriesContext, model: Any) -> list[str]:
+    table = model.history.model._meta.db_table
+    return [q["sql"] for q in captured if q["sql"].startswith(f'INSERT INTO "{table}"')]
+
+
+def _break_history_insert(monkeypatch: pytest.MonkeyPatch, entity: str) -> None:
+    """Make the insert of the history row of `entity` fail, singly and in bulk."""
+    from django.db import models as django_models
+
+    real_save = django_models.Model.save
+    real_bulk = QuerySet.bulk_create
+
+    def broken(row: Any) -> bool:
+        return type(row).__name__.startswith("Historical") and str(getattr(row, "entity_id", "")) == entity
+
+    def failing_save(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if broken(self):
+            raise RuntimeError("the history table refused the row")
+        return real_save(self, *args, **kwargs)
+
+    def failing_bulk(self: Any, objs: Any, *args: Any, **kwargs: Any) -> Any:
+        objs = list(objs)
+        if any(broken(row) for row in objs):
+            raise RuntimeError("the history table refused the rows")
+        return real_bulk(self, objs, *args, **kwargs)
+
+    monkeypatch.setattr(django_models.Model, "save", failing_save)
+    monkeypatch.setattr(QuerySet, "bulk_create", failing_bulk)
+
+
 def _break_event_insert(monkeypatch: pytest.MonkeyPatch, entity: str | None, *, bulk_only: bool = False) -> None:
     """Make the insert of the event for `entity` fail (every event when None), on both paths."""
     real_save = BatchEvent.save
@@ -131,6 +158,7 @@ def _break_event_insert(monkeypatch: pytest.MonkeyPatch, entity: str | None, *, 
 # --- what the buffer does ------------------------------------------------------------------
 
 
+@pytest.mark.spec("req-grid-service-batch-setbased-16")
 def test_a_plain_batch_inserts_its_events_in_one_statement_however_many_operations() -> None:
     def inserts(count: int, batch: int) -> int:
         ops = [_create(batch * 100 + i, f"n{batch}-{i}") for i in range(count)]
@@ -171,6 +199,191 @@ def test_the_events_are_inserted_in_chunks_under_the_bind_parameter_bound(monkey
     assert len(_events()) == 5
 
 
+@pytest.mark.spec("req-grid-service-batch-setbased-16")
+def test_history_rows_are_inserted_in_one_statement_per_type_however_many_operations() -> None:
+    def inserts(count: int, batch: int) -> tuple[int, int, int]:
+        ops = [_create(batch * 100 + i, f"n{batch}-{i}") for i in range(count)]
+        ops += [_create(batch * 100 + 50 + i, f"h{batch}-{i}", HUB) for i in range(count)]
+        ops += [_edge(batch * 100 + 80 + i, batch * 100 + i, batch * 100 + 50 + i) for i in range(count)]
+        with CaptureQueriesContext(connection) as captured:
+            result = _run(ops, batch=batch)
+        assert result.success, result.errors
+        assert PgNode.history.filter(entity_id__in=[_id(batch * 100 + i) for i in range(count)]).count() == count
+        return (
+            len(_history_inserts(captured, PgNode)),
+            len(_history_inserts(captured, PgHub)),
+            len(_history_inserts(captured, Edge)),
+        )
+
+    assert inserts(3, 1) == (1, 1, 1)
+    assert inserts(12, 2) == (1, 1, 1)
+
+
+def _fresh_history_row(model: Any = PgNode, *, from_recorder: bool = True) -> Any:
+    """A history row of an existing object, reset so that saving it inserts a new row.
+
+    `from_recorder` gives it the mark the recorder's `pre_create_historical_record` leaves.
+    """
+    row = model.history.model.objects.order_by("history_id").first()
+    assert row is not None
+    row.pk = None
+    row._state.adding = True
+    if from_recorder:
+        row._tap_recorder_insert = True
+    return row
+
+
+def test_only_the_recorders_plain_insert_of_the_operations_type_waits() -> None:
+    """Every other history save is written at once: another caller's, another model's, a named database's."""
+    assert _run([_create(1, "a"), _create(2, "h", HUB)]).success
+    history = PgNode.history.model
+    buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
+    with transaction.atomic(), write_buffer.buffering(buffer):
+        buffer.start_operation(0)
+        buffer.before_write("create_node", PgNode)
+        before = history.objects.count()
+
+        _fresh_history_row().save(using="default")
+        assert (history.objects.count(), len(buffer)) == (before + 1, 0)
+
+        _fresh_history_row(from_recorder=False).save()
+        assert (history.objects.count(), len(buffer)) == (before + 2, 0)
+
+        hubs = PgHub.history.model.objects.count()
+        _fresh_history_row(PgHub).save()
+        assert (PgHub.history.model.objects.count(), len(buffer)) == (hubs + 1, 0)
+
+        _fresh_history_row().save()
+        assert (history.objects.count(), len(buffer)) == (before + 2, 1)
+        transaction.set_rollback(True)
+
+
+def test_buffered_history_rows_are_inserted_on_the_database_they_were_admitted_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A router that answers differently without a row cannot move the bulk insert elsewhere."""
+    from django.db import router
+
+    asked: list[bool] = []
+
+    class _Fickle:
+        def db_for_write(self, model: Any, **hints: Any) -> str | None:
+            if model is not PgNode.history.model:
+                return None
+            asked.append("instance" in hints)
+            return "default" if "instance" in hints else "elsewhere"
+
+    monkeypatch.setattr(router, "routers", [_Fickle()])
+    before = PgNode.history.model.objects.using("default").count()
+    result = _run([_create(i, f"n{i}") for i in range(3)])
+    assert result.success, result.errors
+    assert PgNode.history.model.objects.using("default").count() == before + 3
+    assert asked and all(asked), "the router is only ever asked with the row in hand"
+
+
+def test_nothing_is_taken_between_a_flush_and_the_next_operations_writes() -> None:
+    assert _run([_create(1, "a")]).success
+    history = PgNode.history.model
+    buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
+    with transaction.atomic(), write_buffer.buffering(buffer):
+        buffer.start_operation(0)
+        buffer.before_write("create_node", PgNode)
+        before = history.objects.count()
+        _fresh_history_row().save()
+        buffer.flush()
+        assert (history.objects.count(), len(buffer)) == (before + 1, 0)
+        assert not buffer.accepting
+
+        _fresh_history_row().save()
+        assert (history.objects.count(), len(buffer)) == (before + 2, 0)
+        transaction.set_rollback(True)
+
+
+def test_a_buffered_history_row_holds_its_json_values_as_they_were_at_its_operation() -> None:
+    """The recorder copies by reference; a dict changed in place before the flush must not reach the row."""
+    assert _run([_create(1, "a")]).success
+    buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
+    with transaction.atomic(), write_buffer.buffering(buffer):
+        buffer.start_operation(0)
+        buffer.before_write("create_node", PgNode)
+        row = _fresh_history_row()
+        shared = {"seen": "at the operation"}
+        row.spine_dimensions = shared
+        row.save()
+        shared["seen"] = "changed before the flush"
+        buffer.flush()
+        stored = PgNode.history.model.objects.get(pk=row.pk)
+        assert stored.spine_dimensions == {"seen": "at the operation"}
+        transaction.set_rollback(True)
+
+
+def test_a_type_whose_history_tracks_many_to_many_fields_is_not_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder writes those rows straight after the history row's save, and they point at it."""
+    from tap_grid.models import BASE_HISTORY
+
+    assert write_buffer.own_behaviour(PgHub) is None
+    monkeypatch.setattr(BASE_HISTORY, "get_m2m_fields_from_model", lambda model: [object()] if model is PgHub else [])
+    assert write_buffer.own_behaviour(PgHub) == "history_m2m"
+    assert write_buffer.own_behaviour(PgNode) is None
+
+
+def test_per_row_inserts_each_history_row_at_its_own_operation(per_row: None) -> None:
+    with CaptureQueriesContext(connection) as captured:
+        result = _run([_create(i, f"n{i}") for i in range(4)])
+    assert result.success, result.errors
+    assert len(_history_inserts(captured, PgNode)) == 4
+
+
+@pytest.mark.spec("req-grid-service-batch-setbased-16")
+def test_each_history_row_holds_the_values_of_its_own_operation() -> None:
+    """One object written three times in a batch: three history rows, each with that write's values."""
+    result = _run(
+        [
+            _create(1, "a", kind="first"),
+            _create(2, "b"),
+            _patch(1, kind="second"),
+            _create(3, "c"),
+            _patch(1, kind="third", name="a3"),
+        ]
+    )
+    assert result.success, result.errors
+    rows = PgNode.history.filter(entity_id=_id(1)).order_by("history_date", "history_id")
+    assert [(r.history_type, r.name, r.kind) for r in rows] == [
+        ("+", "a", "first"),
+        ("~", "a", "second"),
+        ("~", "a3", "third"),
+    ]
+    # Each row also carries the batch that wrote it, set at its operation by the history filler.
+    assert {r.batch_id for r in rows} == {_id(9000)}
+    assert [r.history_date for r in rows] == sorted(r.history_date for r in rows)
+
+
+def test_history_rows_are_inserted_in_chunks_under_the_bind_parameter_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tap_grid import set_lookup
+
+    width = len(PgNode.history.model._meta.concrete_fields)
+    monkeypatch.setattr(set_lookup, "MAX_BIND_PARAMETERS", 2 * width)
+    monkeypatch.setattr(write_buffer, "_events_per_statement", lambda: 5)
+    with CaptureQueriesContext(connection) as captured:
+        result = _run([_create(i, f"n{i}") for i in range(5)])
+    assert result.success, result.errors
+    assert len(_history_inserts(captured, PgNode)) == 3
+    assert PgNode.history.filter(entity_id__in=[_id(i) for i in range(5)]).count() == 5
+
+
+def test_a_history_row_that_cannot_be_written_is_reported_on_its_own_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _break_history_insert(monkeypatch, _id(2))
+    result = _run([_create(1, "a"), _create(2, "b"), _create(3, "c")])
+    assert not result.success
+    assert [r.success for r in result.results] == [True, False]
+    assert result.results[1].errors[0].code == "internal_error"
+    assert not Entity.objects.filter(pk__in=[_id(1), _id(2), _id(3)]).exists()
+    assert not PgNode.history.filter(entity_id__in=[_id(1), _id(2), _id(3)]).exists()
+
+
+@pytest.mark.spec("req-grid-service-batch-setbased-16")
 def test_unchanged_observations_are_stamped_by_one_update_per_collection_window() -> None:
     names = {i: f"n{i}" for i in range(12)}
     assert _run([_create(i, name) for i, name in names.items()], batch=1).success
@@ -728,6 +941,26 @@ def _stamp_failure(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
     return [first, _run([_observe(0, "n0"), _observe(1, "n1"), _observe(2, "n2"), bad], batch=2)]
 
 
+def _history_failure_before_an_event_failure(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
+    """An injected history-insert failure at an earlier operation than an injected event-insert failure."""
+    _break_event_insert(monkeypatch, _id(3))
+    _break_history_insert(monkeypatch, _id(2))
+    return [_run([_create(1, "a"), _create(2, "b"), _create(3, "c"), _create(4, "d")])]
+
+
+def _event_failure_before_a_history_failure(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
+    """The other order: the event of an earlier operation fails, the history row of a later one would."""
+    _break_event_insert(monkeypatch, _id(2))
+    _break_history_insert(monkeypatch, _id(3))
+    return [_run([_create(1, "a"), _create(2, "b"), _create(3, "c"), _create(4, "d")])]
+
+
+def _one_object_written_three_times(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
+    del monkeypatch
+    ops = [_create(1, "a", kind="first"), _create(2, "b"), _patch(1, kind="second"), _patch(1, kind="third", name="a3")]
+    return [_run(ops)]
+
+
 def _delete_between(monkeypatch: pytest.MonkeyPatch) -> list[BatchWriteResult]:
     del monkeypatch
     first = _run([_create(1, "old"), _create(2, "kept")], batch=1)
@@ -798,6 +1031,9 @@ SCENARIOS: dict[str, Scenario] = {
     "an unchanged observation, then a changed patch of the same object": _observed_then_changed,
     "unchanged observations in two windows, one object twice": _observations_in_two_windows,
     "a stamp cannot be written, before a validation failure": _stamp_failure,
+    "a history insert fails at an earlier operation than an event insert": _history_failure_before_an_event_failure,
+    "an event insert fails at an earlier operation than a history insert": _event_failure_before_a_history_failure,
+    "one object written three times": _one_object_written_three_times,
     "a delete between creates": _delete_between,
     "a validation failure in the middle": _validation_failure,
     "an event insert fails at an earlier operation than a validation failure": _event_failure_before_a_validation_failure,
