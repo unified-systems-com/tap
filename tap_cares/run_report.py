@@ -305,6 +305,11 @@ class RunReport:
     def declared(self) -> str:
         return self._declared
 
+    @property
+    def redact_values(self) -> list[Any]:
+        """The values the seal masks besides the loaded-secret registry (an emitter's envelope data)."""
+        return list(self._redact_values)
+
     # -- progress (req-tap-cares-run-progress) ------------------------------
 
     def progress(self) -> dict[str, Any]:
