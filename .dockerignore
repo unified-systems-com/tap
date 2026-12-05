@@ -5,5 +5,5 @@ tap/tests/fixtures/sbom/
 # scripts/ is host-side developer tooling: every lane and stack that runs it bind-mounts the checkout over /app.
 # The one exception is scripts/codespace-env, which docker/entrypoint.sh runs from the image as /app/scripts/codespace-env.
 # spec: req-cicd-image-context-reason-2
-scripts/
+scripts/*
 !scripts/codespace-env

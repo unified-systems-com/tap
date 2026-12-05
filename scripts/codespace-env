@@ -311,7 +311,16 @@ secret_line=""
 if [[ "$secret" == true ]]; then
   key_file=".codespace-secret-key"
   if [[ ! -s "$key_file" ]]; then
-    ( umask 077; _mint_key > "$key_file" )
+    # Minted to a temp file and renamed only on success: an interrupted or failed
+    # mint never leaves a partial key that the `-s` check above would then trust.
+    key_tmp="$(umask 077; mktemp "${key_file}.XXXXXX")"
+    if ( umask 077; _mint_key > "$key_tmp" ) && [[ -s "$key_tmp" ]]; then
+      mv -f "$key_tmp" "$key_file"
+    else
+      rm -f "$key_tmp"
+      echo "codespace-env: minting the signing key failed; nothing was written" >&2
+      exit 1
+    fi
   fi
   secret_line="SECRET_KEY=$(cat "$key_file")"
 fi

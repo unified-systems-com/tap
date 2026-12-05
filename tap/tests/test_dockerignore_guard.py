@@ -94,7 +94,7 @@ def test_committed_file_keeps_scripts_out_but_codespace_env_in():
     """Reason 2 (owner ruling 2026-12-04, Q56a): only the script the image runs itself rides along."""
     text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
     block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-2" in b)
-    assert block[-2:] == ["scripts/", "!scripts/codespace-env"]
+    assert block[-2:] == ["scripts/*", "!scripts/codespace-env"]
     assert "/app/scripts/codespace-env" in (REPO_ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
 
 
