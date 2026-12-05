@@ -71,7 +71,10 @@ class CallerContextMiddleware:
         if _PROVIDER_LOGIN_PATH.match(request.path_info) and any(
             name in request.GET for name in _REQUEST_AUTH_OVERRIDES
         ):
-            logger.warning("[c3a1] login refused: request-supplied authorization parameters on %s", request.path_info)
+            # A fixed label, never the path: the provider segment is unresolved request input, and a
+            # raw path could carry control characters into the auth log (CWE-117).
+            route = "github" if request.path_info.startswith("/auth/github/") else "oidc"
+            logger.warning("[c3a1] login refused: request-supplied authorization parameters on the %s login", route)
             return HttpResponseBadRequest("A sign-in link cannot choose its own scopes or authorization parameters.")
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)

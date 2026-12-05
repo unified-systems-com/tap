@@ -193,6 +193,16 @@ class TestDeclaredScopesReachTheIdp:
         assert "Location" not in r.headers
 
     @pytest.mark.spec("req-tap-auth-google-oidc-13")
+    def test_the_refusal_logs_a_fixed_label_not_the_request_path(self, settings, caplog):
+        """The provider segment is unresolved input; a raw path could forge log lines (CWE-117)."""
+        settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS
+        with mock.patch("requests.Session.get", return_value=_discovery_response()):
+            r = Client().post("/auth/oidc/evil%0Aforged/login/?scope=x", SERVER_NAME="localhost")
+        assert r.status_code == 400
+        refused = [rec.getMessage() for rec in caplog.records if "[c3a1]" in rec.getMessage()]
+        assert refused == ["[c3a1] login refused: request-supplied authorization parameters on the oidc login"]
+
+    @pytest.mark.spec("req-tap-auth-google-oidc-13")
     def test_a_script_prefix_does_not_move_the_login_out_from_under_the_check(self, settings):
         """Django routes on ``path_info``; behind a prefix, ``path`` gains it and ``path_info`` does not."""
         settings.SOCIALACCOUNT_PROVIDERS = _SCOPED_APPS

@@ -49,6 +49,10 @@ http://localhost:8010/auth/oidc/example-google/login/callback/
   from — neither has a default: `"type": "openid_connect"`,
   `"server_url": "https://accounts.google.com"`, `"domain_source": "hd"`,
   `"scopes": ["openid", "email", "profile"]` (required: TAP requests exactly these).
+  **Upgrading a record from tap 0.6.7 or earlier:** add `scopes` to every `openid_connect`
+  provider before booting the new release, or boot validation refuses the record.
+  `["openid", "email", "profile"]` keeps what the provider was asked for before
+  (allauth's default); add `"groups"` for Okta's reserved groups claim.
   The same type serves Okta, Entra ID or Keycloak with that IdP's issuer and
   `"domain_source": "email"`.
 
