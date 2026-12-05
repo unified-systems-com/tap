@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final
 
 from django.core.exceptions import ImproperlyConfigured
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError
 
 from tap.registry import Registry, validate_scoped_token
@@ -167,6 +167,10 @@ def limits_schema_problems(schema: dict[str, Any]) -> list[str]:
         out.append(f"LIMITS_SCHEMA must require every limit; not required: {unrequired}")
     if schema.get("additionalProperties") is not False:
         out.append("LIMITS_SCHEMA must set additionalProperties to false")
+    # With additionalProperties false, patternProperties is the one other way to admit a key, and a
+    # key it admits is optional: every limit must be named under properties instead.
+    if "patternProperties" in schema:
+        out.append("LIMITS_SCHEMA must name every limit under properties, not patternProperties")
     defaults = sorted(path for path, node in _walk_schema(schema) if "default" in node)
     if defaults:
         out.append(f"LIMITS_SCHEMA must carry no default; found at {defaults}")
@@ -221,7 +225,7 @@ def register_protocol_handler(name: str, cls: type[ProtocolHandler], *, scope: s
     ``name`` that does not match the label pattern or is already registered, a malformed ``scope``,
     and an empty ``description``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@5f64f89259e0/be7954325813 (enforcement) — the one way a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@21660320c29a/be7954325813 (enforcement) — the one way a
         handler, core's or a plugin's, enters the protocol-handler registry, refused unless it
         declares the whole contract.
 
@@ -262,8 +266,18 @@ def get_protocol_handler(name: str) -> ProtocolHandlerRegistration:
     return registration
 
 
+#: Draft 2020-12 with ``integer`` meaning a real ``int``: JSON Schema counts ``10.0`` as an integer,
+#: and a limit such as ``max_body_bytes`` is used as a byte count. ``bool`` is refused already.
+_StrictIntValidator = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+        "integer", lambda _checker, instance: type(instance) is int
+    ),
+)
+
+
 def _validation_errors(schema: dict[str, Any], instance: Any) -> list[str]:
-    validator = Draft202012Validator(schema)
+    validator = _StrictIntValidator(schema)
     return [
         f"{'/'.join(str(p) for p in err.absolute_path) or '/'}: {err.message}"
         for err in sorted(validator.iter_errors(instance), key=lambda e: list(map(str, e.absolute_path)))

@@ -159,6 +159,7 @@ def test_https_protocol_config_schema_requires_path_methods_and_resource() -> No
     assert protocol_config_errors("https", good) == []
     assert protocol_config_errors("https", {**good, "path": "/two/segments"})
     assert protocol_config_errors("https", {**good, "path": "/Upper"})
+    assert protocol_config_errors("https", {**good, "path": "/mcp\n"}), "a trailing newline is not a full match"
     assert protocol_config_errors("https", {**good, "methods": []})
     assert protocol_config_errors("https", {**good, "methods": ["BREW"]})
     assert protocol_config_errors("https", {**good, "extra": 1})
@@ -175,6 +176,29 @@ def test_https_max_body_bytes_is_required_with_no_default() -> None:
     assert any("'max_body_bytes' is a required property" in e for e in limits_errors("https", {}))
     assert limits_errors("https", {"max_body_bytes": 0})
     assert limits_errors("https", {"max_body_bytes": 1024, "max_in_flight": 4})
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_a_limit_must_be_a_real_int() -> None:
+    assert limits_errors("https", {"max_body_bytes": 10.0}), "an integral float is not an int"
+    assert limits_errors("https", {"max_body_bytes": True}), "a bool is not an int"
+    for bad in (10.0, True, 0, -1):
+        environ, stream = _environ(b"x" * 5, content_length=None)
+        with pytest.raises(ValueError, match="positive int"):
+            read_body(environ, max_body_bytes=bad)  # type: ignore[arg-type]
+        assert stream.bytes_read == 0
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-1")
+def test_a_limits_schema_with_pattern_properties_is_refused(isolated_handlers: None) -> None:
+    class Patterned(SyslogishHandler):
+        LIMITS_SCHEMA = {
+            **SyslogishHandler.LIMITS_SCHEMA,
+            "patternProperties": {"^max_": {"type": "integer", "minimum": 1}},
+        }
+
+    with pytest.raises(ProtocolHandlerError, match="not patternProperties"):
+        register_protocol_handler("patterned", Patterned, scope="example_plugin", description="d")
 
 
 class _CountingInput(io.BytesIO):
@@ -233,3 +257,20 @@ def test_an_understated_length_reads_no_more_than_limit_plus_one() -> None:
     assert stream.bytes_read == 11
     environ, _ = _environ(b"x" * 10, content_length="not-a-number")
     assert read_body(environ, max_body_bytes=10) == b"x" * 10
+
+
+class _ShortReadInput(_CountingInput):
+    """A ``wsgi.input`` that returns at most three bytes per read, as PEP 3333 allows."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        return super().read(min(3, size) if size is not None and size >= 0 else 3)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_short_reads_do_not_slip_a_body_past_the_limit() -> None:
+    stream = _ShortReadInput(b"x" * 1000)
+    with pytest.raises(BodyTooLarge):
+        read_body({"wsgi.input": stream}, max_body_bytes=10)
+    assert stream.bytes_read == 11
+    stream = _ShortReadInput(b"x" * 10)
+    assert read_body({"wsgi.input": stream}, max_body_bytes=10) == b"x" * 10

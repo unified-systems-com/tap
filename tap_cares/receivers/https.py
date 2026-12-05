@@ -55,7 +55,8 @@ class HttpsHandler(ProtocolHandler):
             "path": {
                 "description": "The receiver's own top-level path, one lowercase segment, such as /mcp.",
                 "type": "string",
-                "pattern": "^/[a-z][a-z0-9_-]*$",
+                # \Z, not $: Python's $ also matches before a trailing newline.
+                "pattern": r"^/[a-z][a-z0-9_-]*\Z",
             },
             "methods": {
                 "description": "The HTTP methods it accepts; any other gets 405.",
@@ -105,18 +106,35 @@ def read_body(environ: Mapping[str, Any], *, max_body_bytes: int) -> bytes:
 
     A declared ``Content-Length`` over the limit is refused before anything is read. Otherwise at
     most ``max_body_bytes + 1`` bytes are read from ``wsgi.input``, and a body that fills them is
-    refused: nothing past the limit plus one byte is ever read, whatever the client sends.
+    refused: nothing past the limit plus one byte is ever read, whatever the client sends. Short
+    reads are read through to that bound or EOF. The unread rest of a refused body is never parsed
+    as a next request: the sync worker closes every connection after its response.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-limits@870697d400d8/f03c82fb3a60 (enforcement) — the https
+    TAP-IMPLEMENTS: req-tap-cares-receiver-limits@870697d400d8/56193113f7f1 (enforcement) — the https
         handler's body-size limit: 413 over max_body_bytes, never reading past it plus one byte.
 
     Raises:
         BodyTooLarge: the body is, or declares itself, longer than ``max_body_bytes`` (answer 413).
+        ValueError: ``max_body_bytes`` is not a positive ``int``.
     """
+    if type(max_body_bytes) is not int or max_body_bytes < 1:
+        raise ValueError(f"max_body_bytes must be a positive int, not {max_body_bytes!r}")
     declared = _declared_length(environ)
     if declared is not None and declared > max_body_bytes:
         raise BodyTooLarge(f"declared Content-Length {declared} exceeds max_body_bytes {max_body_bytes}")
-    data: bytes = environ["wsgi.input"].read(max_body_bytes + 1)
+    # WSGI lets read(n) return fewer than n bytes before EOF (PEP 3333), so read until the limit
+    # plus one byte is in hand or the stream ends.
+    stream = environ["wsgi.input"]
+    wanted = max_body_bytes + 1
+    chunks: list[bytes] = []
+    received = 0
+    while received < wanted:
+        chunk: bytes = stream.read(wanted - received)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+    data = b"".join(chunks)
     if len(data) > max_body_bytes:
         raise BodyTooLarge(f"body exceeds max_body_bytes {max_body_bytes}")
     return data
