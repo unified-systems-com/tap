@@ -9,7 +9,13 @@ from __future__ import annotations
 import pytest
 
 from tap.guards.base import REPO_ROOT, defined_requirement_rids
-from tap.guards.dockerignore import _normalized, _tree_paths, gitignore_patterns, lint_dockerignore
+from tap.guards.dockerignore import (
+    _pattern_regex,
+    _tree_paths,
+    covers_git_scope,
+    gitignore_patterns,
+    lint_dockerignore,
+)
 
 REASONS = {"req-cicd-image-context-reason-1"}
 # The committed file is checked against the live register, as the guard does.
@@ -102,22 +108,58 @@ def test_committed_file_keeps_scripts_out_but_codespace_env_in():
 @pytest.mark.spec("req-cicd-image-context-4")
 def test_a_gitignored_pattern_is_not_stale_on_a_clean_checkout():
     """Local state (reason 3) is untracked, so a clean checkout has nothing for it to match."""
-    text = GOOD + "\n# Session credentials.\n# spec: req-cicd-image-context-reason-1\n.dev-credentials\nlogs/\n"
+    text = GOOD + "\n# Session credentials.\n# spec: req-cicd-image-context-reason-1\n**/.dev-credentials\nlogs/\n"
     assert any("matches no path" in d for d in lint_dockerignore(text, REASONS, PATHS))
+    # git: `.dev-credentials` at any depth, `/logs/` at the root only.
     local = gitignore_patterns("# local\n.dev-credentials\n/logs/\n!keep\n")
     assert lint_dockerignore(text, REASONS, PATHS, local) == []
     # A re-include is never exempt: it must name something that exists.
     assert gitignore_patterns("!keep\n") == frozenset()
 
 
+@pytest.mark.spec("req-cicd-image-context-4")
+@pytest.mark.parametrize(
+    ("gitignore", "pattern", "exempt"),
+    [
+        (".env.local", ".env.local", False),  # git: any depth; Docker: root only — narrower
+        (".env.local", "**/.env.local", True),
+        ("/tap_secrets", "tap_secrets/", True),  # both root-anchored
+        ("/tap_secrets", "**/tap_secrets/", True),  # wider than git is still covered
+        ("boot/*__dev.boot.json", "boot/*__dev.boot.json", True),  # a mid-slash anchors in git
+        ("logs/", "logs/", False),
+        ("logs/", "**/logs/", True),
+        ("*.secret.json", "*.secret.json", False),
+        ("*.secret.json", "**/*.secret.json", True),
+        (".env.local", "**/.env.other", False),  # not the same name at all
+    ],
+)
+def test_the_exemption_needs_at_least_gits_scope(gitignore, pattern, exempt):
+    assert covers_git_scope(pattern, gitignore_patterns(gitignore + "\n")) is exempt
+
+
 @pytest.mark.spec("req-cicd-image-context-3")
 def test_committed_local_state_block_is_all_gitignored():
-    """Reason 3 (owner ruling 2026-12-05, Q59a): every pattern is local state git also ignores."""
+    """Reason 3 (owner ruling 2026-12-05, Q59a): every pattern is local state git also ignores, at git's scope."""
     text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
     block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-3" in b)
     patterns = [line for line in block if line and not line.startswith("#")]
-    assert {".dev-credentials", ".env.local", "tap_secrets/", "logs/", ".codespace-secret-key"} <= set(patterns)
-    assert [p for p in patterns if _normalized(p) not in LOCAL_STATE] == []
+    assert {"**/.dev-credentials", "**/.env.local", "tap_secrets/", "**/logs/", "**/.codespace-secret-key"} <= set(
+        patterns
+    )
+    assert [p for p in patterns if not covers_git_scope(p, LOCAL_STATE)] == []
+
+
+@pytest.mark.spec("req-cicd-image-context-3")
+@pytest.mark.parametrize(
+    "path",
+    [".env.local", "nested/.env.local", "plugins/x/.env.dev.local", "a/b/.dev-credentials", "sub/logs/run.log"],
+)
+def test_a_nested_copy_of_local_state_is_excluded(path):
+    """The reviewer's case: a nested `.env.local` git ignores is excluded from the build context too."""
+    text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
+    block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-3" in b)
+    patterns = [line for line in block if line and not line.startswith("#")]
+    assert any(_pattern_regex(p).match(path) for p in patterns), path
 
 
 @pytest.mark.spec("req-cicd-image-context-5")

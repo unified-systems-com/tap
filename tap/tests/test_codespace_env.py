@@ -217,6 +217,62 @@ def test_the_key_is_minted_alone_at_token_urlsafe_64_strength(tmp_path: Path) ->
     assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
 
 
+_URLSAFE = set(string.ascii_letters + string.digits + "-_")
+
+
+def _stub_openssl(tmp_path: Path, body: str) -> str:
+    """A PATH with an `openssl` that runs `body` first, so the mint's failure handling is what is tested."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "openssl").write_text(f"#!/bin/sh\n{body}\n")
+    (stub / "openssl").chmod(0o755)
+    return f"{stub}:{os.environ['PATH']}"
+
+
+def _assert_valid_key_or_nothing(tmp_path: Path, proc: subprocess.CompletedProcess[str]) -> None:
+    """Either a fallback minted a valid key, or the run failed; never an empty or junk key, never a temp file."""
+    tree = tmp_path / "tree"
+    leftovers = sorted(p.name for p in tree.iterdir() if p.name.startswith(".codespace-secret-key."))
+    assert leftovers == [], leftovers
+    key_file = tree / ".codespace-secret-key"
+    if proc.returncode == 0:
+        key = key_file.read_text().strip()
+        assert len(key) >= 86 and set(key) <= _URLSAFE, key
+        assert f"SECRET_KEY={key}" in (tmp_path / "out.env").read_text().splitlines()
+    else:
+        assert not key_file.exists()
+        assert "minting the signing key failed" in proc.stderr
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.parametrize(
+    "body",
+    ["exit 1", "echo 'not!a*key' ; exit 0", "printf '%0100d' 0 | tr 0 '!' ; exit 0"],
+    ids=["fails-silent", "prints-garbage", "prints-long-garbage"],
+)
+def test_a_broken_openssl_never_stores_a_bad_key(tmp_path: Path, body: str) -> None:
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-four"))
+    proc = _derive(tmp_path, str(ident), PATH=_stub_openssl(tmp_path, body))
+    _assert_valid_key_or_nothing(tmp_path, proc)
+    if os.access("/app/.venv/bin/python", os.X_OK):
+        # In the container the venv interpreter is the fallback, so the mint must succeed through it.
+        assert proc.returncode == 0, proc.stderr
+        assert "openssl did not produce a valid key" in proc.stderr
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+def test_an_empty_stored_key_is_reminted_not_trusted(tmp_path: Path) -> None:
+    """A key file an older version left empty (just a newline) is replaced, not served as SECRET_KEY=."""
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / ".codespace-secret-key").write_text("\n")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-five"))
+    proc = _derive(tmp_path, str(ident))
+    assert proc.returncode == 0, proc.stderr
+    _assert_valid_key_or_nothing(tmp_path, proc)
+
+
 def _line(tmp_path: Path, key: str) -> str | None:
     for line in (tmp_path / "out.env").read_text().splitlines():
         if line.startswith(f"{key}="):

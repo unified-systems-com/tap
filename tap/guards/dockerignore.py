@@ -10,7 +10,8 @@ section's Reason Register, so this guard parses the file and fails on:
   (`req-cicd-image-context-reason-<n>`);
 * a `#` on a pattern line (Docker reads it as part of the pattern, not as a comment);
 * a pattern that matches no path of the tree (a stale line), unless `.gitignore` ignores the same
-  pattern: that names untracked local state, which a clean checkout never holds.
+  pattern and the Docker pattern covers at least git's scope (`**/name` for a git pattern that
+  matches at any depth): that names untracked local state, which a clean checkout never holds.
 
 A block is one or more comment lines, then the patterns they explain, then a blank line
 (`req-cicd-image-context-3`). The pattern matcher follows Docker's own rules closely enough for the
@@ -70,21 +71,46 @@ def _normalized(pattern: str) -> str:
     return pattern.removeprefix("**/")
 
 
-def gitignore_patterns(text: str) -> frozenset[str]:
-    """The ignore (not re-include) patterns of a `.gitignore` text, normalized for comparison."""
+def _git_anchored(pattern: str) -> bool:
+    """Whether git reads this `.gitignore` pattern from the root rather than at any depth.
+
+    Git anchors a pattern that starts with `/` or holds a `/` before its last character; any other
+    pattern (`.env.local`, `logs/`, `*.secret.json`) matches that name in every directory.
+    """
+    return pattern.startswith("/") or "/" in pattern.rstrip("/")
+
+
+def gitignore_patterns(text: str) -> frozenset[tuple[str, bool]]:
+    """The ignore (not re-include) patterns of a `.gitignore` text: (normalized form, root-anchored)."""
     return frozenset(
-        _normalized(line.strip())
+        (_normalized(line.strip()), _git_anchored(line.strip()))
         for line in text.splitlines()
         if line.strip() and not line.strip().startswith(("#", "!"))
     )
 
 
+def covers_git_scope(pattern: str, local_state: frozenset[tuple[str, bool]]) -> bool:
+    """Whether a `.dockerignore` pattern excludes at least what a matching `.gitignore` pattern ignores.
+
+    Docker reads every pattern from the context root, so a root-anchored git pattern is covered by the
+    same name, and a depth-free one only by the same name under `**/`. A narrower pattern would let a
+    nested copy that git ignores reach `COPY . .`, so it earns no exemption.
+    """
+    body = _normalized(pattern)
+    if (body, True) in local_state:
+        return True
+    return (body, False) in local_state and pattern.lstrip("/").startswith("**/")
+
+
 def lint_dockerignore(
-    text: str, reasons: set[str], paths: Iterable[str], local_state: frozenset[str] = frozenset()
+    text: str,
+    reasons: set[str],
+    paths: Iterable[str],
+    local_state: frozenset[tuple[str, bool]] = frozenset(),
 ) -> list[str]:
     """Return one message per defect in a `.dockerignore` text; an empty list means it conforms.
 
-    TAP-IMPLEMENTS: req-cicd-image-context@634a87edbeb7/f195b7bbe3a2 (enforcement) — the one predicate
+    TAP-IMPLEMENTS: req-cicd-image-context@634a87edbeb7/a19fdb9dd575 (enforcement) — the one predicate
         deciding whether a `.dockerignore` line has its reason and spec line, names a Reason Register
         row, carries no trailing `#`, and matches a path of the tree.
 
@@ -93,8 +119,9 @@ def lint_dockerignore(
         reasons: The RIDs of the Reason Register's rows.
         paths: Repository-relative `/`-separated paths a pattern may match.
         local_state: The repository's `.gitignore` patterns (`gitignore_patterns`). A `.dockerignore`
-            pattern that git also ignores names local state that is never tracked, so a clean checkout
-            has nothing for it to match; the stale-line check skips it (`req-cicd-image-context-reason-3`).
+            pattern that git also ignores, over at least git's scope (`covers_git_scope`), names local
+            state that is never tracked, so a clean checkout has nothing for it to match; the stale-line
+            check skips it (`req-cicd-image-context-reason-3`).
     """
     defects: list[str] = []
     path_list = list(paths)
@@ -151,7 +178,7 @@ def lint_dockerignore(
         line = raw.strip()
         if not line or line.startswith("#") or "#" in line:
             continue
-        if not line.startswith("!") and _normalized(line) in local_state:
+        if not line.startswith("!") and covers_git_scope(line, local_state):
             continue
         regex = _pattern_regex(line)
         if not any(regex.match(p) for p in path_list):
