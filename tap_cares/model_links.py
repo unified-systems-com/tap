@@ -6,8 +6,8 @@ at N+1, and never imports a model.
 The floor. Each chain starts at the version its type had at the compatibility floor
 (``tap.compat_floor.COMPAT_FLOOR``, the 0.6.0 reset): ``oldest`` is that version, a record stated
 below it is refused by name, and the links below it were deleted with the pre-reset migration chain
-that applied them (rule 17). A type first declared after the floor (``run_configuration`` and the
-emitter types are at 1) needs no entry until it moves.
+that applied them (rule 17). A type first declared after the floor is at 1 and needs no entry until
+it moves.
 """
 
 from __future__ import annotations
@@ -43,11 +43,6 @@ def _collection_job_4(record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _run_configuration_2(record: dict[str, Any]) -> dict[str, Any]:
-    """run_configuration 1 -> 2: every field carries over; `import_workers` is new and not derived."""
-    return dict(record)
-
-
 def _conclusion_from_status(out: dict[str, Any]) -> dict[str, Any]:
     """The run report's conclusion fields for a record stated before them (req-tap-cares-run-report).
 
@@ -75,6 +70,11 @@ def _collection_job_5(record: dict[str, Any]) -> dict[str, Any]:
 def _emission_job_2(record: dict[str, Any]) -> dict[str, Any]:
     """emission_job 1 -> 2: the conclusion follows from the status."""
     return _conclusion_from_status(dict(record))
+
+
+def _unchanged(record: dict[str, Any]) -> dict[str, Any]:
+    """A step for a version that changes nothing a record asserts."""
+    return record
 
 
 LINKS: dict[str, TypeLinks] = {
@@ -111,8 +111,15 @@ LINKS: dict[str, TypeLinks] = {
     # 2: the target is a run configuration (req-tap-cares-runconfig-selection-1).
     "SCHEDULED_TARGET": TypeLinks({}, oldest=2),
     # 3: a fire may also trigger an emission (TRIGGERED_EMISSION, req-tap-cares-v0-emitter-2).
-    "schedule_fire": TypeLinks({}, oldest=3),
-    # 2: `import_workers` (req-tap-cares-collector-parallel rule 11). A record stated at 1 says
+    # 4: or an action run (TRIGGERED_ACTION, req-tap-cares-action-job). An edge rule widened; no
+    # field of a fire changes, so a version-3 record is already a version-4 record.
+    "schedule_fire": TypeLinks({4: Step(_unchanged)}, oldest=3),
+    # 2: a configuration may also configure an action (req-tap-cares-runconfig-action). The CONFIGURES
+    # rule widened; no field of a configuration changes.
+    # 3: `import_workers` (req-tap-cares-collector-parallel rule 11). A record stated below 3 says
     # nothing about workers, and nothing is derived for it: the field stays unset, which declares none.
-    "run_configuration": TypeLinks({2: Step(_run_configuration_2)}, oldest=1),
+    "run_configuration": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
+    # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
+    # (no live edge is refused by it) and the edge carries no properties.
+    "CONFIGURES": TypeLinks({2: Step(_unchanged)}, oldest=1),
 }

@@ -549,7 +549,7 @@
       }
     },
     "configurations": {
-      "description": "Run configurations of configurable collectors and emitters this profile brings up (req-tap-cares-runconfig-boot). Each enabled entry is validated offline in preflight and applied by entity_id after the plugins' run-configuration bundles and before the live collector preflight (req-tap-cares-runconfig-seed-guard-6); an unchanged entry writes nothing. A not-configurable component's configuration comes only from its plugin's seed, and no entry arms an emitter: arming is an operator act.",
+      "description": "Run configurations of configurable collectors, emitters and actions this profile brings up (req-tap-cares-runconfig-boot). Each enabled entry is validated offline in preflight and applied by entity_id after the plugins' run-configuration bundles and before the live collector preflight (req-tap-cares-runconfig-seed-guard-6); an unchanged entry writes nothing. A not-configurable component's configuration comes only from its plugin's seed, and no entry arms an emitter: arming is an operator act.",
       "type": "array",
       "items": {
         "description": "One run configuration, applied by its entity_id at every boot.",
@@ -571,6 +571,11 @@
             "required": [
               "emitter"
             ]
+          },
+          {
+            "required": [
+              "action"
+            ]
           }
         ],
         "properties": {
@@ -582,12 +587,17 @@
           "collector": {
             "type": "string",
             "minLength": 1,
-            "description": "The configurable collector this configures, by registry key (scope:key). Exactly one of collector or emitter."
+            "description": "The configurable collector this configures, by registry key (scope:key). Exactly one of collector, emitter or action."
           },
           "emitter": {
             "type": "string",
             "minLength": 1,
-            "description": "The configurable emitter this configures, by registry key (scope:key). Exactly one of collector or emitter."
+            "description": "The configurable emitter this configures, by registry key (scope:key). Exactly one of collector, emitter or action."
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The configurable action this configures, by registry key (scope:key). Exactly one of collector, emitter or action."
           },
           "name": {
             "description": "The configuration's name.",

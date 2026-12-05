@@ -27,6 +27,7 @@ Mirrors the search runner registry pattern in `tap_grid/registry.py`:
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from typing import Any, Final
 
@@ -34,6 +35,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from tap.registry import ScopedRegistry, validate_scoped_token
 from tap_auth.enforcement import requires_capability
+from tap_cares.actions.base import ActionBase
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.emitters.base import EmitterBase
 from tap_cares.exceptions import (
@@ -118,6 +120,7 @@ def register_collector(
     if not (isinstance(cls, type) and issubclass(cls, CollectorBase)):
         raise ImproperlyConfigured(f"register_collector: {cls!r} must be a subclass of CollectorBase.")
 
+    _refuse_key_another_kind_holds("register_collector", "collector", f"{scope}:{key}")
     # In-memory registration of the runner class (validates the token format and
     # raises on a duplicate before anything is recorded).
     collector_registry.register(key, cls, scope=scope)
@@ -267,7 +270,7 @@ def get_collector(collector_key: str) -> type[CollectorBase]:
         return collector_registry.get(collector_key)
     except KeyError:
         raise CollectorNotFoundError(
-            f"No collector registered for key '{collector_key}'. " f"Registered: {collector_registry.keys()}"
+            f"No collector registered for key '{collector_key}'. Registered: {collector_registry.keys()}"
         ) from None
 
 
@@ -334,6 +337,29 @@ def _self_test_problems(cls: type) -> list[str]:
     return []
 
 
+def kinds_holding(registry_key: str, *, besides: str) -> list[str]:
+    """The component kinds, other than `besides`, that hold `registry_key` in their registry."""
+    return [
+        kind
+        for kind, registry in (
+            ("collector", collector_registry),
+            ("emitter", emitter_registry),
+            ("action", action_registry),
+        )
+        if kind != besides and registry.get_optional(registry_key) is not None
+    ]
+
+
+def _refuse_key_another_kind_holds(caller: str, kind: str, registry_key: str) -> None:
+    """One registry key names one component, whichever kind registers first (req-tap-cares-action-node-4)."""
+    held_by = kinds_holding(registry_key, besides=kind)
+    if held_by:
+        raise ImproperlyConfigured(
+            f"{caller} {registry_key}: the key is already registered as {' and '.join(held_by)}; "
+            "a registry key names one component"
+        )
+
+
 def register_emitter(
     key: str,
     cls: type[EmitterBase],
@@ -353,6 +379,7 @@ def register_emitter(
     problems = emitter_class_problems(cls)
     if problems:
         raise ImproperlyConfigured(f"register_emitter {scope}:{key}: " + "; ".join(problems))
+    _refuse_key_another_kind_holds("register_emitter", "emitter", f"{scope}:{key}")
     emitter_registry.register(key, cls, scope=scope)
     _EMITTER_NODE_METADATA[f"{scope}:{key}"] = {"name": name, "description": description}
 
@@ -449,6 +476,248 @@ def reconcile_emitter_nodes() -> dict[str, int]:
         failed = [(r.operation, [(e.code, e.message) for e in r.errors]) for r in result.results if not r.success]
         raise ImproperlyConfigured(
             f"reconcile_emitter_nodes: batch of {len(ops)} op(s) failed "
+            f"(batch errors={[(e.code, e.message) for e in result.errors]}; op errors={failed})"
+        )
+    return summary
+
+
+# --- Actions (spec-tap-cares-action.md) ---------------------------------------------------------
+#
+# The emitter's dual existence, copied as it stands: `register_action` at ready() writes no grid
+# node (req-tap-cares-action-node-1).
+
+action_registry: ScopedRegistry[type[ActionBase]] = ScopedRegistry(
+    "action",
+    validate_key=_validate_collector_token,
+    validate_scope=_validate_collector_token,
+    title="Action Registry",
+    description="Scoped registry of registered tap_cares action classes.",
+)
+
+_ACTION_NODE_METADATA: dict[str, dict[str, str]] = {}
+
+
+def action_has_self_test(cls: type) -> bool:
+    """True when `cls` implements `self_test` itself rather than inheriting ActionBase's refusal."""
+    return getattr(cls.self_test, "__func__", None) is not ActionBase.self_test.__func__  # type: ignore[attr-defined]
+
+
+def _is_async(function: Any) -> bool:
+    """True for a coroutine, async-generator or generator function: calling one runs none of its body."""
+    return (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    )
+
+
+def _takes_one_argument(bound: Any) -> bool:
+    """True when the bound callable can be called with exactly one positional argument."""
+    try:
+        inspect.signature(bound).bind(object())
+    except TypeError, ValueError:
+        return False
+    return True
+
+
+def _takes_arguments(function: Any, count: int) -> bool:
+    """True when the plain function can be called with exactly `count` positional arguments."""
+    try:
+        inspect.signature(function).bind(*([object()] * count))
+    except TypeError, ValueError:
+        return False
+    return True
+
+
+def action_class_problems(cls: type) -> list[str]:
+    """Every reason registration refuses `cls` as an action (req-tap-cares-action-class-1, -2).
+
+    Each missing declaration is named, and so is each choice made both ways: nothing is inferred
+    from silence. The run-configuration and overlap declarations are `check_declaration`'s.
+    """
+    from datetime import timedelta
+
+    from tap_cares.emitters.base import NO_SELF_TEST
+    from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
+
+    if not (isinstance(cls, type) and issubclass(cls, ActionBase)):
+        return [f"{cls!r} must be a subclass of ActionBase"]
+    problems: list[str] = []
+    if inspect.isabstract(cls):
+        missing = ", ".join(sorted(cls.__abstractmethods__))
+        problems.append(f"it is abstract ({missing} is not implemented); an action implements act(self, ctx)")
+    else:
+        # Overriding `act` with something that is not a method taking the context makes the class
+        # concrete without making it runnable: core calls `instance.act(ctx)`.
+        act = inspect.getattr_static(cls, "act", None)
+        if not inspect.isfunction(act):
+            problems.append(f"act is {act!r}; it must be a method act(self, ctx)")
+        elif not _takes_arguments(act, 2):
+            problems.append("act must take exactly one argument beside self, the run's context: act(self, ctx)")
+        elif _is_async(act):
+            problems.append(
+                "act is async or a generator; core calls act(self, ctx) directly and neither awaits nor iterates it"
+            )
+    own = cls.__dict__.get("ACTION_VERSION")
+    if "ACTION_VERSION" not in cls.__dict__:
+        problems.append("ACTION_VERSION is not declared in the class's own body")
+    elif type(own) is not int or own < 1:
+        problems.append(f"ACTION_VERSION is {own!r}; it must be an integer of 1 or more")
+    deadline = getattr(cls, "DEADLINE", None)
+    if not isinstance(deadline, timedelta) or deadline <= timedelta(0):
+        problems.append(f"DEADLINE is {deadline!r}; it must be a positive timedelta the author chooses")
+    if hasattr(cls, "SECRET_KIND") or hasattr(cls, "SECRET_SCHEMA"):
+        problems.append("it declares SECRET_KIND / SECRET_SCHEMA; an action declares a SECRET_KINDS mapping")
+    if not hasattr(cls, "SECRET_KINDS") and not hasattr(cls, "SECRETS"):
+        problems.append("it declares neither SECRET_KINDS nor SECRETS = NO_SECRETS; nothing is inferred from silence")
+    elif hasattr(cls, "SECRET_KINDS") and not cls.SECRET_KINDS and not hasattr(cls, "SECRETS"):
+        problems.append("SECRET_KINDS is empty; an action with no envelope kind declares SECRETS = NO_SECRETS")
+    declared_none = getattr(cls, "SELF_TEST", None) is NO_SELF_TEST
+    static_self_test = inspect.getattr_static(cls, "self_test", None)
+    if not isinstance(static_self_test, classmethod):
+        # `self_test = None`, a plain function or a staticmethod is not an implementation: phase 1
+        # calls it as `cls.self_test(config)`.
+        problems.append(
+            f"self_test is {static_self_test!r}; it must be a classmethod self_test(cls, config), "
+            "or be left out with SELF_TEST = NO_SELF_TEST declared"
+        )
+    elif action_has_self_test(cls) and not _takes_one_argument(cls.self_test):
+        problems.append("self_test must take exactly one argument beside cls, the run's config: self_test(cls, config)")
+    elif action_has_self_test(cls) and _is_async(static_self_test.__func__):
+        problems.append(
+            "self_test is async or a generator; core calls self_test(cls, config) directly and neither awaits nor iterates it"
+        )
+    elif action_has_self_test(cls) and declared_none:
+        problems.append("it implements self_test and also declares SELF_TEST = NO_SELF_TEST; choose one")
+    elif not action_has_self_test(cls) and not declared_none:
+        problems.append("it neither implements self_test(cls, config) nor declares SELF_TEST = NO_SELF_TEST")
+    try:
+        check_declaration(cls)
+    except ConfigurationDeclarationError as exc:
+        problems.append(str(exc))
+    return problems
+
+
+def register_action(
+    key: str,
+    cls: type[ActionBase],
+    *,
+    scope: str,
+    name: str,
+    description: str,
+) -> None:
+    """Register an action: the read-only half of dual existence (req-tap-cares-action-node-1).
+
+    Writes no grid node (req-tap-plugin-load-v0-ready-readonly). `scope` is the plugin's stable
+    slug, never inferred. Refuses, naming every problem, a class `action_class_problems` rejects.
+    A class may be registered under several keys.
+    """
+    problems = action_class_problems(cls)
+    # One registry key names one component: the configuration service, the form and a boot profile
+    # entry find a component by its key, and a key held by two kinds would let one be read as the other.
+    held_by = kinds_holding(f"{scope}:{key}", besides="action")
+    if held_by:
+        problems.append(f"the key is already registered as {' and '.join(held_by)}; a registry key names one component")
+    if problems:
+        raise ImproperlyConfigured(f"register_action {scope}:{key}: " + "; ".join(problems))
+    action_registry.register(key, cls, scope=scope)
+    _ACTION_NODE_METADATA[f"{scope}:{key}"] = {"name": name, "description": description}
+
+
+def get_action(action_key: str) -> type[ActionBase]:
+    """Return the action class registered under 'scope:key'."""
+    from tap_cares.exceptions import ActionNotFoundError
+
+    try:
+        return action_registry.get(action_key)
+    except KeyError:
+        raise ActionNotFoundError(
+            f"No action registered for key '{action_key}'. Registered: {action_registry.keys()}"
+        ) from None
+
+
+@requires_capability("cares.reconcile_actions")
+def reconcile_action_nodes() -> dict[str, int]:
+    """Converge the grid's `Action` nodes on the registered actions, in one batch.
+
+    The sole writer of `Action` rows (req-tap-cares-action-node), under the caller-bound actor (boot
+    binds `tap_bootloader`). A missing row is created with a minted UUIDv7 id; a drifted `name`,
+    `description`, `secret_kinds`, `deadline_seconds` or `action_version` is patched;
+    `action_registry` is identity and never patched. Idempotent: a second call with nothing changed
+    writes nothing. Returns `created` / `updated` / `unchanged` counts. Never retires a row: an
+    action whose plugin is gone keeps its node and its run history, as collectors and emitters do.
+    """
+    from dataclasses import replace
+
+    from tap_cares.models import Action
+    from tap_cares.run_configuration import check_declaration
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    summary = {"created": 0, "updated": 0, "unchanged": 0}
+    registered = action_registry.keys()
+    if not registered:
+        return summary
+    existing: dict[str, Any] = {
+        a.action_registry: a  # type: ignore[attr-defined]  # django-stubs: BaseModel manager
+        for a in list(Action.objects.filter(action_registry__in=registered))
+    }
+    ops: list[WriteOperation] = []
+    for qualified_key in registered:
+        meta = _ACTION_NODE_METADATA.get(qualified_key)
+        if meta is None:
+            raise ImproperlyConfigured(
+                f"reconcile_action_nodes: action {qualified_key!r} is registered but has no node descriptor; "
+                "register_action records both halves together, so a registration path bypassed it."
+            )
+        cls = action_registry.get(qualified_key)
+        desired: dict[str, object] = {
+            "name": meta["name"],
+            "description": meta["description"],
+            # The declared kinds by name, sorted so the stored list has one order; [] for NO_SECRETS.
+            "secret_kinds": sorted(check_declaration(cls).secret_kinds),
+            "deadline_seconds": cls.DEADLINE.total_seconds(),
+            "action_version": cls.__dict__["ACTION_VERSION"],
+        }
+        row = existing.get(qualified_key)
+        if row is None:
+            ops.append(
+                WriteOperation(
+                    verb="create_node",
+                    type_slug="action",
+                    payload={**desired, "action_registry": qualified_key},
+                    entity_id=uuid.uuid7(),
+                )
+            )
+            summary["created"] += 1
+            continue
+        drift = {k: v for k, v in desired.items() if getattr(row, k) != v}
+        if drift:
+            ops.append(WriteOperation(verb="patch_node", target=row.entity_id, payload=drift))
+            summary["updated"] += 1
+        else:
+            summary["unchanged"] += 1
+    if not ops:
+        return summary
+    bound = get_caller_context() or CallerContext()
+    labelled = replace(
+        bound,
+        batch_name="Reconcile action nodes",
+        batch_description=(
+            f"Converge the grid's Action nodes on the registered actions: "
+            f"{summary['created']} created, {summary['updated']} updated."
+        ),
+    )
+    result = write_batch(  # TAP-AUTHZ-COV: runs under the caller-bound program actor; grid.write re-checked at the write backstop
+        ops,
+        caller_context=labelled,
+        _internal_only_bypass=True,
+    )
+    if not result.success:
+        failed = [(r.operation, [(e.code, e.message) for e in r.errors]) for r in result.results if not r.success]
+        raise ImproperlyConfigured(
+            f"reconcile_action_nodes: batch of {len(ops)} op(s) failed "
             f"(batch errors={[(e.code, e.message) for e in result.errors]}; op errors={failed})"
         )
     return summary
