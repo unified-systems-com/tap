@@ -219,18 +219,23 @@ def test_history_rows_are_inserted_in_one_statement_per_type_however_many_operat
     assert inserts(12, 2) == (1, 1, 1)
 
 
-def _fresh_history_row() -> Any:
-    """A history row of an existing node, reset so that saving it inserts a new row."""
-    row = PgNode.history.model.objects.order_by("history_id").first()
+def _fresh_history_row(model: Any = PgNode, *, from_recorder: bool = True) -> Any:
+    """A history row of an existing object, reset so that saving it inserts a new row.
+
+    `from_recorder` gives it the mark the recorder's `pre_create_historical_record` leaves.
+    """
+    row = model.history.model.objects.order_by("history_id").first()
     assert row is not None
     row.pk = None
     row._state.adding = True
+    if from_recorder:
+        row._tap_recorder_insert = True
     return row
 
 
-def test_only_the_recorders_plain_insert_waits_and_nothing_is_taken_after_a_flush() -> None:
-    """A history save that names a database is written at once; so is one saved after a flush."""
-    assert _run([_create(1, "a")]).success
+def test_only_the_recorders_plain_insert_of_the_operations_type_waits() -> None:
+    """Every other history save is written at once: another caller's, another model's, a named database's."""
+    assert _run([_create(1, "a"), _create(2, "h", HUB)]).success
     history = PgNode.history.model
     buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
     with transaction.atomic(), write_buffer.buffering(buffer):
@@ -241,15 +246,51 @@ def test_only_the_recorders_plain_insert_waits_and_nothing_is_taken_after_a_flus
         _fresh_history_row().save(using="default")
         assert (history.objects.count(), len(buffer)) == (before + 1, 0)
 
-        _fresh_history_row().save()
-        assert (history.objects.count(), len(buffer)) == (before + 1, 1)
-
-        buffer.flush()
+        _fresh_history_row(from_recorder=False).save()
         assert (history.objects.count(), len(buffer)) == (before + 2, 0)
+
+        hubs = PgHub.history.model.objects.count()
+        _fresh_history_row(PgHub).save()
+        assert (PgHub.history.model.objects.count(), len(buffer)) == (hubs + 1, 0)
+
+        _fresh_history_row().save()
+        assert (history.objects.count(), len(buffer)) == (before + 2, 1)
+        transaction.set_rollback(True)
+
+
+def test_nothing_is_taken_between_a_flush_and_the_next_operations_writes() -> None:
+    assert _run([_create(1, "a")]).success
+    history = PgNode.history.model
+    buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
+    with transaction.atomic(), write_buffer.buffering(buffer):
+        buffer.start_operation(0)
+        buffer.before_write("create_node", PgNode)
+        before = history.objects.count()
+        _fresh_history_row().save()
+        buffer.flush()
+        assert (history.objects.count(), len(buffer)) == (before + 1, 0)
         assert not buffer.accepting
 
         _fresh_history_row().save()
-        assert (history.objects.count(), len(buffer)) == (before + 3, 0)
+        assert (history.objects.count(), len(buffer)) == (before + 2, 0)
+        transaction.set_rollback(True)
+
+
+def test_a_buffered_history_row_holds_its_json_values_as_they_were_at_its_operation() -> None:
+    """The recorder copies by reference; a dict changed in place before the flush must not reach the row."""
+    assert _run([_create(1, "a")]).success
+    buffer = write_buffer.WriteBuffer(stamp_writer=lambda *args: None)
+    with transaction.atomic(), write_buffer.buffering(buffer):
+        buffer.start_operation(0)
+        buffer.before_write("create_node", PgNode)
+        row = _fresh_history_row()
+        shared = {"seen": "at the operation"}
+        row.spine_dimensions = shared
+        row.save()
+        shared["seen"] = "changed before the flush"
+        buffer.flush()
+        stored = PgNode.history.model.objects.get(pk=row.pk)
+        assert stored.spine_dimensions == {"seen": "at the operation"}
         transaction.set_rollback(True)
 
 

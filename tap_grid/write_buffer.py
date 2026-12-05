@@ -13,6 +13,7 @@ it was, and the reference the differential test holds the buffered pipeline to.
 
 from __future__ import annotations
 
+import copy
 import logging
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -226,6 +227,7 @@ class WriteBuffer:
         self._index = -1
         self._verb = ""
         self._accepting = False
+        self._history_model: Any = None
         self._own_behaviour: dict[type, str | None] = {}
         self.flushes = 0
 
@@ -270,6 +272,7 @@ class WriteBuffer:
             self.flush()
         self._verb = verb
         self._accepting = plain
+        self._history_model = getattr(getattr(model, "history", None), "model", None) if plain else None
 
     @property
     def accepting(self) -> bool:
@@ -279,8 +282,34 @@ class WriteBuffer:
         self._pending.append((self._index, verb, "event", event))
         self._targets.add(event.entity_id)
 
+    def takes_history(self, row: Any) -> bool:
+        """Whether this history row's insert may wait: the recorder's own, for this operation's type.
+
+        The limits `own_behaviour` checks (receivers, many-to-many history) were checked for the
+        operation's type, so only that type's history row is taken. The recorder's insert is
+        known by the mark `fill_history_row` sets when the recorder sends
+        `pre_create_historical_record`; a history row some other code saves has none. A row a
+        database router would send anywhere but the batch's own database is not taken either.
+        """
+        if not self._accepting or type(row) is not self._history_model:
+            return False
+        if not getattr(row, "_tap_recorder_insert", False):
+            return False
+        from django.db import DEFAULT_DB_ALIAS, router
+
+        return bool(router.db_for_write(type(row), instance=row) == DEFAULT_DB_ALIAS)
+
     def add_history(self, row: Any) -> None:
-        """Hold a history row the recorder built and filled at its operation; inserted at the next flush."""
+        """Hold a history row the recorder built and filled at its operation; inserted at the next flush.
+
+        The recorder copies the object's values by reference, so a JSON value is the object's
+        own dict or list. It is copied here, so the row holds what the operation gave it even
+        if the object is changed in place before the flush.
+        """
+        for field in row._meta.concrete_fields:
+            value = row.__dict__.get(field.attname)
+            if isinstance(value, dict | list):
+                row.__dict__[field.attname] = copy.deepcopy(value)
         self._pending.append((self._index, self._verb, "history", row))
         self._targets.add(getattr(row, "entity_id", None))
 

@@ -166,10 +166,11 @@ class HistoricalBatchRecord(models.Model):
         from tap_grid import write_buffer
 
         buffer = write_buffer.active()
-        # Only the recorder's plain insert waits. A save that names a database, or passes
-        # anything else, is written at once, as it would be with no buffer.
+        # Only the recorder's plain insert of the operation's own history row waits. A save
+        # that names a database or passes anything else, a row some other code saves, and a
+        # row of any other model are written at once, as they would be with no buffer.
         plain = not args and not {key for key, value in kwargs.items() if value is not None}
-        if buffer is not None and buffer.accepting and self._state.adding and plain:
+        if buffer is not None and plain and self._state.adding and buffer.takes_history(self):
             buffer.add_history(self)
             return
         super().save(*args, **kwargs)
