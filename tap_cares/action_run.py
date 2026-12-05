@@ -427,6 +427,7 @@ def run_action_job(action_entity_id: str, action_job_entity_id: str, lifecycle_b
         )
         return
     with _action_scope(lifecycle_batch_entity_id):
+        claimed: _Claimed | None = None
         try:
             claimed = _claim_start(action_entity_id, action_job_entity_id)
             if claimed is not None:
@@ -434,7 +435,13 @@ def run_action_job(action_entity_id: str, action_job_entity_id: str, lifecycle_b
                 with attach_run(ActionJob, action_job_entity_id) as run:
                     _run_action_job(run, lifecycle_batch_entity_id, claimed)
         finally:
-            seal_action_batch(lifecycle_batch_entity_id, action_job_entity_id)
+            # The seal belongs to the execution that claimed the start. A delivery that lost the
+            # claim to another execution writes nothing (req-tap-cares-action-execution-7), the
+            # lifecycle batch included: the winner may have closed the job and not sealed yet. A job
+            # no execution ever started (closed before its task claimed it) is sealed here, since
+            # nothing else will.
+            if claimed is not None or not _started_elsewhere(action_job_entity_id):
+                seal_action_batch(lifecycle_batch_entity_id, action_job_entity_id)
 
 
 class _Claimed:
@@ -449,6 +456,11 @@ class _Claimed:
         self.unloaded = ""
         self.identity: dict[str, Any] = {}
         self.deadline_at: datetime | None = None
+
+
+def _started_elsewhere(job_id: str) -> bool:
+    """Whether an execution has claimed this job's start; asked only by one that did not."""
+    return bool(ActionJob.objects.filter(entity_id=job_id, task_started_at__isnull=False).exists())
 
 
 def _claim_start(action_entity_id: str, job_id: str) -> _Claimed | None:
@@ -518,6 +530,11 @@ def _self_test_passes(cls: Any, registry: str, run: RunHandle, config: ActionCon
     An action that declares `NO_SELF_TEST` has no self-test and its run goes on. An exception from
     the hook is a failed check, stored as scrubbed text (req-tap-cares-secrets-masker-5). A result
     the hook returns is scrubbed with the same values: the process masker's and the run's envelope data.
+
+    A self-test takes time, and the run can be closed from outside while it runs. The result is
+    written under the job's row lock and only while the job is still `running`; on a closed job
+    nothing is written and the answer is False, whatever the self-test reported, so the class is
+    never constructed and `act` never called for a run that is over.
     """
     from tap.secret_masker import safe_exception_text, scrub_text
     from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
@@ -548,7 +565,17 @@ def _self_test_passes(cls: Any, registry: str, run: RunHandle, config: ActionCon
     result = result.with_collector_registry(registry).with_checked_at(datetime.now(UTC))
     # The result's text is the action's; scrub it as stored, like any text a run keeps.
     extra = [config.secret_data]
-    _patch(job_id, {"self_test": _scrubbed(json.loads(json.dumps(result.to_dict(), default=str)), extra)})
+    with transaction.atomic():
+        status = _locked(job_id).status
+        if status != RunStatus.RUNNING.value:
+            logger.warning(
+                "[38f4] action job %s was closed (%s) during its self-test; its result is not recorded and act "
+                "is not called",
+                job_id,
+                status,
+            )
+            return False
+        _patch(job_id, {"self_test": _scrubbed(json.loads(json.dumps(result.to_dict(), default=str)), extra)})
     if result.runnable:
         return True
     failure = scrub_text(f"self-test {result.status.value}: {result.summary}", extra)

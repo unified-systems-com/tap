@@ -45,14 +45,16 @@ def _job_for_key(run_configuration_id: Any, idempotency_key: str) -> ActionJob |
 def _requester_id(caller_context: CallerContext | None) -> int:
     """The id of the authenticated user whose authority admits this run (req-tap-cares-action-job-4).
 
-    The caller is resolved as the capability gate resolved it: an explicit context that names a
-    user, otherwise the ambient one. A start with no named user is refused before any read or write:
-    a run's requester is recorded, never left empty and never guessed.
+    The caller is resolved by the capability gate's own resolver (`requires_capability` calls the
+    same function on the same argument), so the user recorded is the user the gate authorized: an
+    explicit context that names a user, otherwise the ambient one. A start with no named user is
+    refused before any read or write: a run's requester is recorded, never left empty and never
+    guessed.
     """
+    from tap_auth.enforcement import _resolve_caller_context
     from tap_auth.errors import MissingActor
-    from tap_grid.caller_context import get_caller_context
 
-    ctx = caller_context if caller_context is not None and caller_context.user is not None else get_caller_context()
+    ctx = _resolve_caller_context({"caller_context": caller_context})
     user = ctx.user if ctx is not None else None
     user_id = getattr(user, "pk", None)
     if user is None or isinstance(user_id, bool) or not isinstance(user_id, int):

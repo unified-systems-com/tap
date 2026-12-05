@@ -310,6 +310,28 @@ class TestRequester:
         assert not ActionJob.all_objects.exists() and Batch.objects.count() == batches
 
     @pytest.mark.spec("req-tap-cares-action-job-4")
+    @pytest.mark.spec("req-tap-cares-action-entry-2")
+    def test_the_recorded_requester_is_the_identity_the_gate_authorized(self, world: kit.ActionWorld):
+        """An explicit `caller_context` that names a user is both who is authorized and who is recorded."""
+        from tap_grid.caller_context import CallerContext
+
+        holder, other_holder = _operator("cares.run_actions"), _operator("cares.run_actions", "cares.configure")
+        outsider = _operator("cares.configure")
+        action, config = world.actions["conf"], world.configure("conf")
+        # A holder cannot record the run as a user who could not have started it: the gate judges
+        # the named user, not the ambient one.
+        with acting_as(holder), pytest.raises(CapabilityDenied):
+            run_action(action, run_configuration=config, caller_context=CallerContext(user=outsider))
+        with acting_as(outsider):
+            named = run_action(action, run_configuration=config, caller_context=CallerContext(user=other_holder))
+        assert not ActionJob.all_objects.exclude(entity_id=named.entity_id).exists()
+        assert named.requested_by == other_holder.pk
+        # A context that carries only a batch scope names no one: the ambient user is judged and recorded.
+        with acting_as(holder):
+            scoped = run_action(action, run_configuration=config, caller_context=CallerContext(user=None))
+        assert scoped.requested_by == holder.pk
+
+    @pytest.mark.spec("req-tap-cares-action-job-4")
     def test_a_refused_start_records_its_requester_too(self, world: kit.ActionWorld):
         operator = _operator("cares.run_actions")
         config = world.configure("conf")
@@ -486,6 +508,37 @@ class TestPhases:
         assert "401 from" in job.self_test["checks"][0]["message"] and kit.ACTED == []
 
     @pytest.mark.spec("req-tap-cares-action-execution-3")
+    @pytest.mark.spec("req-tap-cares-action-deadline-3")
+    def test_a_run_abandoned_during_its_self_test_never_starts_act(self, world: kit.ActionWorld):
+        """The self-test reports runnable, but the run was closed from outside while it ran.
+
+        The class is not constructed, `act` is not called, and the task writes nothing to the closed
+        job: not the self-test's result, and no close of its own.
+        """
+        from tap_cares import run_lifecycle
+        from tap_cares.collectors.readiness import CollectorSelfTestResult, check_pass
+
+        closed: dict[str, Any] = {}
+
+        def slow(config: Any) -> Any:
+            job_id = config.action_job_entity_id
+            assert run_lifecycle.abandon(ActionJob, job_id, "deadline_exceeded", "test: past its deadline")
+            row = ActionJob.objects.get(entity_id=job_id)
+            closed.update(report=row.report, self_test=row.self_test, finished_at=row.finished_at)
+            return CollectorSelfTestResult.from_checks([check_pass("READY", "nothing stands in the way")])
+
+        kit.SELF_TESTS["tested"] = slow
+        job = world.run(world.configure("tested", secret="main"))
+        assert kit.SELF_TESTED == [str(job.entity_id)] and kit.CONSTRUCTED == [] and kit.ACTED == []
+        assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
+        assert (job.report, job.self_test, job.finished_at) == (
+            closed["report"],
+            closed["self_test"],
+            closed["finished_at"],
+        )
+        assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
+
+    @pytest.mark.spec("req-tap-cares-action-execution-3")
     def test_a_self_test_only_run_calls_no_act(self, world: kit.ActionWorld):
         job = world.run(world.configure("tested", secret="main"), self_test_only=True)
         assert (job.status, job.conclusion, job.run_mode) == ("complete", "complete", "self_test_only")
@@ -579,6 +632,58 @@ class TestPhases:
         job.refresh_from_db()
         assert (job.status, job.conclusion) == ("complete", "complete")
         assert kit.CONSTRUCTED == kit.ACTED == [str(job.entity_id)]
+
+    @pytest.mark.spec("req-tap-cares-action-execution-7")
+    def test_a_second_delivery_does_not_seal_the_batch_the_first_has_yet_to_seal(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+    ):
+        """The first delivery has closed the job and not yet sealed its lifecycle batch."""
+        kit.BODIES["conf"] = lambda action, ctx: ctx.report.declare_no_scopes()
+        job = world.run(world.configure("conf"))
+        payload = held_enqueue[0]
+        with monkeypatch.context() as patched:
+            patched.setattr(action_run, "seal_action_batch", lambda batch_id, job_id: None)
+            run_action_job.func(*payload)
+        job.refresh_from_db()
+        batch = _lifecycle_batch_of(job)
+        assert (job.status, batch.status) == ("complete", BatchStatus.OPEN)
+        before = (batch.status, batch.closed_at, batch.entity.version)
+        run_action_job.func(*payload)  # the queue hands the same task to a second worker
+        batch.refresh_from_db()
+        batch.entity.refresh_from_db()
+        assert (batch.status, batch.closed_at, batch.entity.version) == before
+        assert kit.ACTED == [str(job.entity_id)]
+        # The seal is the first delivery's: it closes the batch when it gets there.
+        action_run.seal_action_batch(str(batch.entity_id), str(job.entity_id))
+        batch.refresh_from_db()
+        assert batch.status == BatchStatus.CLOSED
+
+    @pytest.mark.spec("req-tap-cares-action-execution-7")
+    def test_the_only_delivery_of_a_job_closed_before_its_claim_seals_its_batch(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+    ):
+        """The job is closed between the task's check of its payload and its claim of the start.
+
+        No execution claimed the start, so nothing else would fail the lifecycle batch: this
+        delivery does, and runs nothing.
+        """
+        from tap_cares import run_lifecycle
+
+        job = world.run(world.configure("conf"))
+        batch = _lifecycle_batch_of(job)
+        is_job_of = action_run._is_job_of
+
+        def verified_then_closed(action_entity_id: str, job_entity_id: str) -> bool:
+            verified = is_job_of(action_entity_id, job_entity_id)
+            assert run_lifecycle.abandon(ActionJob, job_entity_id, "abandoned", "test: closed before the claim")
+            return verified
+
+        monkeypatch.setattr(action_run, "_is_job_of", verified_then_closed)
+        run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        batch.refresh_from_db()
+        assert (job.status, job.task_started_at) == ("abandoned", None) and kit.CONSTRUCTED == []
+        assert batch.status == BatchStatus.FAILED
 
     @pytest.mark.spec("req-tap-cares-action-deadline-5")
     def test_the_deadline_counts_from_the_tasks_start_not_the_enqueue(
