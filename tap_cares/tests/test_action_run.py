@@ -752,7 +752,7 @@ class TestPhases:
 def test_a_live_action_job_owns_a_plugin_run_and_a_closed_one_does_not(
     world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
 ):
-    """The mop-up half of the criterion (a plugin run abandoned with its job) is a later step."""
+    """The mop-up half of the criterion (a plugin run abandoned with its job) is in `test_action_mop_up.py`."""
     _result, _note, plugin_run = action_types
     opened: list[uuid.UUID] = []
 
