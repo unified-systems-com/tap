@@ -235,7 +235,7 @@ This specifies the delegation `req-tap-auth-ai-placeholder` reserved: a delegate
 
 - **The actor** is a `program` actor built per call from the token: it carries the human user it acts for, the OAuth client, and the token's scopes. It is not a stored user row per agent.
 - **Authorization** is the human's capabilities intersected with the token's scopes (`req-tap-auth-oauth-scopes`); the actor can never hold a capability the human lacks.
-- **Restrictions are enforced from a scope of their own** (2026-12-04): inside a receiver request, the token's scopes, the delegator and the client are held in the request-restriction scope the receiver gate binds, which policy and the write backstop read on every check, not only on `CallerContext`, which helpers rebuild (`req-tap-cares-receiver-actor`).
+- **Restrictions that survive rebuilt contexts** (2026-12-04; deferred 2026-12-05): inside a receiver request, the token's scopes, the delegator and the client are to be held where a helper that rebuilds `CallerContext` cannot drop them. That is Backlog in the receiver spec (`req-tap-cares-receiver-lockdown`, owner direction 2026-12-05: get the receiver working first, then lock down the security); until it is built, receivers run as the shared `tap_cares.receiver` actor (`req-tap-cares-receiver-actor`), and no receiver that authenticates by OAuth bearer token is activated.
 - **Attribution.** `CallerContext` exposes both the actor and the human; logs record both and the client (`req-tap-auth-logging`); a phase 2 write would record both on its batch.
 - **Gate.** Delegation requires the human to hold `ai.delegate`, checked at consent and again on every delegated call and every refresh, separately from the token's scopes. Removing `ai.delegate` from a user stops their existing tokens at the next call even if their read capabilities remain.
 
@@ -245,7 +245,7 @@ This specifies the delegation `req-tap-auth-ai-placeholder` reserved: a delegate
 | --- | --- | :---: | --- | --- |
 | req-tap-auth-oauth-delegated-actor-1 | Both Recorded | Proposed | A token call's `CallerContext` and log records carry the human, the client and the agent actor. | |
 | req-tap-auth-oauth-delegated-actor-2 | Never Exceeds The Human | Proposed | No combination of scopes lets a token call pass a check the human would fail. | |
-| req-tap-auth-oauth-delegated-actor-4 | Restrictions Survive Rebuilt Contexts | Proposed | Inside a request through a receiver, the token's scopes, the delegator, the client and the receiver's ceiling are enforced from the request-restriction scope the receiver gate binds, so a helper that rebuilds `CallerContext` from the actor (GRIFT's importer does) or binds another actor cannot drop or widen them. | Round 6 of PR #1619; `req-tap-cares-receiver-actor-7`, `-9`. |
+| req-tap-auth-oauth-delegated-actor-4 | Restrictions Survive Rebuilt Contexts | Backlog | Inside a request through a receiver, the token's scopes, the delegator, the client and the receiver's ceiling are enforced so that a helper that rebuilds `CallerContext` from the actor (GRIFT's importer does) or binds another actor cannot drop or widen them. | Round 6 of PR #1619. Deferred with `req-tap-cares-receiver-lockdown-6`, `-8` (owner direction 2026-12-05). |
 | req-tap-auth-oauth-delegated-actor-3 | Delegation Gated | Proposed | A user without `ai.delegate` cannot complete consent; removing `ai.delegate` after consent makes the user's existing tokens fail on the next call and the next refresh. | Review finding, PR 1453. |
 
 ---
