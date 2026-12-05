@@ -361,7 +361,7 @@ class TapSocialAccountAdapter(DefaultSocialAccountAdapter):
     def _reconcile_group_roles(self, sociallogin: SocialLogin, user: Any) -> None:
         """Reconcile the provider's IdP group mapping for this login (req-tap-auth-idp-groups).
 
-        TAP-IMPLEMENTS: req-tap-auth-idp-groups@8fe9fe1adf34/11cf49f5ae4d (enforcement) — mapped roles added
+        TAP-IMPLEMENTS: req-tap-auth-idp-groups@75615901ea74/11cf49f5ae4d (enforcement) — mapped roles added
             and removed on every login, removal bounded by recorded provenance.
 
         Desired = the human-assignable roles ``group_roles`` maps the token's groups to.
