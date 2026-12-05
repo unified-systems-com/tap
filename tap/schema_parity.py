@@ -1,7 +1,7 @@
 """Prove a model-built database equals a migrated one (req-boot-schema-from-models-5, tap#1258), and a
 shallow-reload migrated one equals a stock-migrated one (req-boot-shallow-reload-5, tap#1275).
 
-TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/4662afe68bca (enforcement) — the CI
+TAP-IMPLEMENTS: req-boot-schema-from-models@caf1aaca1278/e6a17581616d (enforcement) — the CI
     check, on every from-zero trigger and every release, that the real migrations still run from
     zero and still produce exactly the schema the models build.
 
@@ -372,6 +372,38 @@ WRITE_TIME_COLUMNS: dict[str, dict[str, str]] = {
 }
 
 
+#: Django's two post_migrate tables, matched in the upgrade-against-upgrade comparison by what a row
+#: NAMES rather than by its surrogate id. post_migrate creates the content types and permissions
+#: of the models a migration adds; when it adds more than one, Django's reload and the shallow one
+#: create them in a different order, so the same permission gets a different id in each. The id is
+#: an accident of insertion order (as ``_table_rows`` already holds); what the row names is not.
+NAMED_BY: dict[str, tuple[str, ...]] = {
+    "django_content_type": ("app_label", "model"),
+    "auth_permission": ("content_type_id", "codename"),
+}
+
+
+def _named(meaning: Meaning, table: str) -> dict[str, dict[str, str]] | None:
+    """``table``'s rows keyed by what they name: no ``id``, a content type by app label and model."""
+    rows = meaning.rows.get(table)
+    if rows is None:
+        return None
+    types = {
+        row.get("id", ""): f"{row.get('app_label', '')}.{row.get('model', '')}"
+        for row in meaning.rows.get("django_content_type", {}).values()
+    }
+    named: dict[str, dict[str, str]] = {}
+    for row in rows.values():
+        kept = {column: value for column, value in row.items() if column != "id"}
+        if "content_type_id" in kept:
+            kept["content_type_id"] = types.get(kept["content_type_id"], kept["content_type_id"])
+        ident = ", ".join(f"{column}={kept.get(column, '')}" for column in NAMED_BY[table])
+        while ident in named:  # two rows naming the same thing stay distinct, and so are reported
+            ident += "'"
+        named[ident] = kept
+    return named
+
+
 @dataclass
 class Meaning:
     """Every row of every table, keyed by primary key, every column kept as JSON text."""
@@ -435,7 +467,8 @@ def compare_meaning(
     not. Any other dropped column fails. Rows ``after``
     adds fail, except in ``ROWS_ADDED_BY_POST_MIGRATE`` (noted); ``strict`` sets nothing aside
     (two upgrades of the same source) but the ``WRITE_TIME_COLUMNS``, which say when each run
-    wrote a row and so differ between any two runs.
+    wrote a row and so differ between any two runs, and it matches the ``NAMED_BY`` tables' rows
+    by what they name, not by surrogate id.
     """
     exempt, dropped = exempt or {}, dropped or {}
     problems: list[str] = []
@@ -478,6 +511,8 @@ def compare_meaning(
             problems.append(f"django_migrations: {app}.{name} recorded only by {names[1]}")
     for table in sorted(set(before.rows) | set(after.rows)):
         mine, theirs = before.rows.get(table), after.rows.get(table)
+        if strict and table in NAMED_BY:
+            mine, theirs = _named(before, table), _named(after, table)
         if theirs is None:
             problems.append(f"{table}: dropped by {names[1]}, with {len(mine or {})} row(s)")
             continue
@@ -592,7 +627,7 @@ def upgraded(
 ) -> int:
     """Upgrade a populated source to head twice (stock and shallow reload) and check the result.
 
-    TAP-IMPLEMENTS: req-boot-upgrade-parity@6bd13b5ff6c9/cc62ac228ede (enforcement) — the one check
+    TAP-IMPLEMENTS: req-boot-upgrade-parity@eb7fea941517/cc62ac228ede (enforcement) — the one check
         that a populated database survives an upgrade: schema against a fresh head, every row kept
         outside the declared transforms and drops, the fixture verified, stock against shallow.
 
