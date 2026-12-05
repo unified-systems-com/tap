@@ -273,6 +273,44 @@ def test_an_empty_stored_key_is_reminted_not_trusted(tmp_path: Path) -> None:
     _assert_valid_key_or_nothing(tmp_path, proc)
 
 
+# The system directories alone: no venv bin on PATH, and the throwaway tree carries no scripts/py,
+# so the only generator the script can reach without a failure message is openssl itself.
+_SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_openssl_alone_mints_the_key(tmp_path: Path) -> None:
+    """The openssl branch succeeds on its own, so no tr build can quietly hand the key to a fallback."""
+    real = shutil.which("openssl")
+    mark = tmp_path / "openssl-ran"
+    path = _stub_openssl(tmp_path, f'touch "{mark}"\nexec "{real}" "$@"')
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-six"))
+    proc = _derive(tmp_path, str(ident), PATH=path.replace(os.environ["PATH"], _SYSTEM_PATH))
+    assert proc.returncode == 0, proc.stderr
+    assert mark.exists()
+    # A fallback announces itself; none may have run.
+    assert "did not produce a valid key" not in proc.stderr, proc.stderr
+    assert not (tmp_path / "tree" / "scripts" / "py").exists()
+    key = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
+    assert len(key) == 86 and set(key) <= _URLSAFE, key
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+def test_openssl_output_is_mapped_to_the_url_safe_alphabet(tmp_path: Path) -> None:
+    """Fixed base64 in, exact key out: '+' becomes '-', '/' becomes '_', padding and newlines go."""
+    b64 = ("ab+/" * 22)[:86] + "==\n"
+    path = _stub_openssl(tmp_path, f"printf '%s' '{b64}'")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-seven"))
+    proc = _derive(tmp_path, str(ident), PATH=path.replace(os.environ["PATH"], _SYSTEM_PATH))
+    assert proc.returncode == 0, proc.stderr
+    assert "did not produce a valid key" not in proc.stderr, proc.stderr
+    expected = b64.strip().rstrip("=").replace("+", "-").replace("/", "_")
+    assert (tmp_path / "tree" / ".codespace-secret-key").read_text().strip() == expected
+
+
 def _line(tmp_path: Path, key: str) -> str | None:
     for line in (tmp_path / "out.env").read_text().splitlines():
         if line.startswith(f"{key}="):

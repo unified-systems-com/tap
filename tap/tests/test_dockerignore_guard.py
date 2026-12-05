@@ -131,6 +131,13 @@ def test_a_gitignored_pattern_is_not_stale_on_a_clean_checkout():
         ("*.secret.json", "*.secret.json", False),
         ("*.secret.json", "**/*.secret.json", True),
         (".env.local", "**/.env.other", False),  # not the same name at all
+        # A leading `**/` in git means any depth, never anchored, though the pattern holds a slash.
+        ("**/.env.local", ".env.local", False),
+        ("**/.env.local", "**/.env.local", True),
+        ("**/a/b.txt", "a/b.txt", False),  # any-depth `a/b.txt` in git; root only in Docker
+        ("**/a/b.txt", "**/a/b.txt", True),
+        ("/a/b.txt", "a/b.txt", True),
+        ("tap_secrets/", "tap_secrets/", False),  # trailing slash only: still any depth in git
     ],
 )
 def test_the_exemption_needs_at_least_gits_scope(gitignore, pattern, exempt):

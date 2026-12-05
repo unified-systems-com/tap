@@ -74,10 +74,15 @@ def _normalized(pattern: str) -> str:
 def _git_anchored(pattern: str) -> bool:
     """Whether git reads this `.gitignore` pattern from the root rather than at any depth.
 
-    Git anchors a pattern that starts with `/` or holds a `/` before its last character; any other
-    pattern (`.env.local`, `logs/`, `*.secret.json`) matches that name in every directory.
+    Read from the raw pattern, before `_normalized` strips anything, following gitignore(5):
+    a leading `**/` matches in every directory (`**/.env.local`); otherwise a leading `/` or a
+    `/` in the middle anchors it to the root (`/tap_secrets`, `boot/*.json`); a pattern with no
+    slash but a trailing one (`.env.local`, `logs/`, `*.secret.json`) matches in every directory.
     """
-    return pattern.startswith("/") or "/" in pattern.rstrip("/")
+    body = pattern.rstrip("/")
+    if body.startswith("**/"):
+        return False
+    return body.startswith("/") or "/" in body
 
 
 def gitignore_patterns(text: str) -> frozenset[tuple[str, bool]]:
@@ -94,12 +99,14 @@ def covers_git_scope(pattern: str, local_state: frozenset[tuple[str, bool]]) -> 
 
     Docker reads every pattern from the context root, so a root-anchored git pattern is covered by the
     same name, and a depth-free one only by the same name under `**/`. A narrower pattern would let a
-    nested copy that git ignores reach `COPY . .`, so it earns no exemption.
+    nested copy that git ignores reach `COPY . .`, so it earns no exemption. The Docker pattern's scope
+    is read from the raw pattern before its name is normalized, as git's is in `gitignore_patterns`.
     """
+    docker_any_depth = pattern.lstrip("!").lstrip("/").startswith("**/")
     body = _normalized(pattern)
     if (body, True) in local_state:
         return True
-    return (body, False) in local_state and pattern.lstrip("/").startswith("**/")
+    return docker_any_depth and (body, False) in local_state
 
 
 def lint_dockerignore(

@@ -305,7 +305,9 @@ _valid_key() {
 _mint_key() {
   local key="" py
   if command -v openssl >/dev/null 2>&1; then
-    key="$(openssl rand -base64 64 | tr -d '\n=' | tr '+/' '-_')" || key=""
+    # base64 -> URL-safe: '/' becomes '_' and '+' becomes '-'. The sets are ordered so
+    # that neither argument starts with '-', which some tr builds would read as an option.
+    key="$(openssl rand -base64 64 | tr -d '\n=' | tr '/+' '_-')" || key=""
     if _valid_key "$key"; then
       printf '%s\n' "$key"
       return 0
