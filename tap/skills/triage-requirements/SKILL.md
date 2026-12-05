@@ -1,11 +1,16 @@
 ---
 name: triage-requirements
-description: Drain the Unaccounted requirement set toward the traceability Definition of Done — map each requirement to code (TAP-IMPLEMENTS claim / test-cited ACID) or document its exclusion (Trace: disposition), one spec-batch at a time. Use for any "triage requirements", "drain Unaccounted", "wave C batch", or "map spec X to code" request.
-allowed-tools: Read Write Edit Bash(scripts/implements-tag *) Bash(scripts/dc *) Bash(git log *) Bash(git show *) Bash(grep *) Bash(python3 *) Glob Grep
+description: >-
+  Drain the Unaccounted requirement set toward the traceability Definition of Done — map each requirement to code (TAP-IMPLEMENTS claim / test-cited ACID) or document its exclusion (Trace: disposition), one spec-batch at a time. Use for any "triage requirements", "drain Unaccounted", "wave C batch", or "map spec X to code" request.
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/implements-tag *)
 argument-hint: <spec-path or batch-theme>
+metadata:
+  tap-audience: development
 ---
 
 # Triage Requirements — Drain the Unaccounted Set
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/triage-requirements/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-tap-requirement-traceability.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 You are closing the gap toward the traceability Definition of Done: **every requirement mapped or
 documented-excluded** (`specs/spec-tap-requirement-traceability.md` §Definition of Done). The
@@ -26,7 +31,7 @@ The shared list is [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best
   vocabulary, the bucket model, the ratchet. Canonical; this skill is operational summary.
 - **`docs/misc/doc-tap-traceability-closure-plan.md`** — the wave plan and decision log.
 - The per-spec **fragments** (`specs/traceability/<spec>.md`, the committed form) and the
-  on-demand corpus table (`scripts/dc exec -T web uv run python manage.py guards --accounting`)
+  on-demand corpus table (`scripts/dc exec -T web uv run --no-sync python manage.py guards --accounting`)
   — pick batches from the per-spec Unaccounted counts.
 
 ## The decision tree, per requirement
@@ -116,7 +121,7 @@ Work spec-by-spec. For each Unaccounted requirement, in this order:
 1. Pick the spec(s) from the per-spec Unaccounted counts (`guards --accounting` or the burndown dashboard), largest honest wins first.
 2. Print the batch inventory before editing:
 
-       scripts/dc exec -T web uv run python -c "
+       scripts/dc exec -T web uv run --no-sync python -c "
        import sys; sys.path.insert(0, '.')
        from pathlib import Path
        from tap.spec_trace import load_corpus, unaccounted_rids
@@ -137,7 +142,7 @@ Work spec-by-spec. For each Unaccounted requirement, in this order:
        # cannot silently enter. A new unaccounted RID must FAIL the ratchet and force a
        # real disposition — a full rewrite here is how the acid-floor requirement once
        # grandfathered itself on arrival (caught by AI review on PR #105).
-       scripts/dc exec -T web uv run python -c "
+       scripts/dc exec -T web uv run --no-sync python -c "
        import sys; sys.path.insert(0, '.')
        from pathlib import Path
        from tap.spec_trace import unaccounted_rids
@@ -148,8 +153,8 @@ Work spec-by-spec. For each Unaccounted requirement, in this order:
        p.write_text('\n'.join(header + keep) + '\n')"
        # one artifact since the fragmentation: per-spec files in specs/traceability/
        # (either flag or both; only YOUR batch's specs' fragments change)
-       scripts/dc exec -T web uv run python manage.py guards --sync-accounting --sync-evidence
-       scripts/dc exec -T web uv run pytest tap/tests/test_requirement_dispositions.py \
+       scripts/dc exec -T web uv run --no-sync python manage.py guards --sync-accounting --sync-evidence
+       scripts/dc exec -T web uv run --no-sync pytest tap/tests/test_requirement_dispositions.py \
            tap/tests/test_requirement_evidence.py tap/tests/test_implements_claims.py \
            tap/tests/test_guards.py -q
 

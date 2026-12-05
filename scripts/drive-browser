@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# scripts/drive-browser -- the commands behind the drive-browser skill
+# (tap_web/skills/drive-browser/SKILL.md). The skill pre-approves this script by exact path, so
+# this file is the boundary: it does the venv, session-mint and drive steps the skill used to
+# spell out with $(...), and nothing else (owner ruling 2026-12-04, Q58c).
+#
+#   scripts/drive-browser setup                    create or reuse the Playwright venv OUTSIDE the
+#                                                  worktree (~150 MB of Chromium; idempotent)
+#   scripts/drive-browser probe                    HTTP status of /auth/login/ on this session's port
+#   scripts/drive-browser drive <path> [flags]     mint a session, then drive.py against <path>;
+#                                                  flags: --tz ZONE --select CSS --shot FILE.png
+#                                                  --wait-ms N --public (skip the mint)
+#   scripts/drive-browser fetch <path> <out-file>  mint a session, GET <path> with its cookie into
+#                                                  <out-file> (the server HTML, before any JS runs)
+#   scripts/drive-browser graph-nodes <path>       mint, fetch <path>, follow its first panel
+#                                                  fragment, print the graph data script's node count
+#
+# What it may do: create the venv under $TAP_PLAYWRIGHT_VENV (default ~/.cache/tap-playwright/venv)
+# and install playwright + Chromium into it (the one network step, to PyPI and Microsoft's CDN);
+# run tap_web/skills/drive-browser/mint_session.py inside THIS worktree's web container, which
+# refuses unless settings.DEBUG is on; open http://localhost:<WEB_PORT> pages only.
+#
+# What it may not do: reach any host but localhost, take a URL from its arguments (a <path> starts
+# with `/`), print the minted session key (it is passed to the browser and curl, never echoed), or
+# run anything in the container besides the mint. TAP_DRIVE_USER picks the user (default admin).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+SKILL_DIR="tap_web/skills/drive-browser"
+VENV="${TAP_PLAYWRIGHT_VENV:-$HOME/.cache/tap-playwright/venv}"
+DRIVE_USER="${TAP_DRIVE_USER:-admin}"
+
+die() { echo "drive-browser: $*" >&2; exit 2; }
+
+web_port() {
+  local port
+  port="$(grep -E '^WEB_PORT=' .env.local 2>/dev/null | cut -d= -f2 || true)"
+  [[ "$port" =~ ^[0-9]+$ ]] || die "no WEB_PORT in .env.local: run from a session worktree"
+  printf '%s' "$port"
+}
+
+check_path() {
+  # A page path on this stack, never a URL: the script is the boundary on where the browser goes.
+  # It is appended to http://localhost:<port>, so a leading `/` keeps it on this stack.
+  [[ "$1" == /* && "$1" != *[[:space:]]* ]] || die "not a page path (must start with /, no spaces): $1"
+}
+
+setup() {
+  if [[ ! -x "$VENV/bin/python" ]]; then
+    scripts/py -m venv "$VENV"
+    "$VENV/bin/pip" install --quiet --upgrade pip playwright
+    "$VENV/bin/python" -m playwright install chromium
+  fi
+}
+
+# Sets SKEY and SNAME in the caller's scope; never prints them.
+mint() {
+  [[ "$DRIVE_USER" =~ ^[A-Za-z0-9_.@+-]+$ ]] || die "TAP_DRIVE_USER is not a username: $DRIVE_USER"
+  local out
+  out="$(scripts/dc exec -T -e "TAP_DRIVE_USER=$DRIVE_USER" web uv run --no-sync python manage.py shell \
+    < "$SKILL_DIR/mint_session.py")"
+  SKEY="$(printf '%s\n' "$out" | sed -n 's/^SESSIONKEY=//p')"
+  SNAME="$(printf '%s\n' "$out" | sed -n 's/^SESSIONCOOKIE=//p')"
+  [[ -n "$SKEY" && -n "$SNAME" ]] || die "the mint printed no session (is the stack up and DEBUG on?)"
+  echo "drive-browser: session minted for $DRIVE_USER (cookie $SNAME)" >&2
+}
+
+cmd="${1:-}"
+[[ $# -gt 0 ]] && shift
+case "$cmd" in
+  setup)
+    setup
+    echo "drive-browser: venv ready at $VENV"
+    ;;
+  probe)
+    port="$(web_port)"
+    curl -sf -o /dev/null -w "login %{http_code}\n" "http://localhost:$port/auth/login/" \
+      || die "http://localhost:$port/ does not answer: scripts/dc up -d web, then retry"
+    ;;
+  drive)
+    [[ $# -ge 1 ]] || die "usage: scripts/drive-browser drive <path> [--tz Z] [--select CSS] [--shot F] [--wait-ms N] [--public]"
+    path="$1"; shift
+    check_path "$path"
+    port="$(web_port)"
+    flags=()
+    public=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --tz|--select|--shot|--wait-ms)
+          [[ $# -ge 2 ]] || die "$1 needs a value"
+          flags+=("$1" "$2"); shift 2 ;;
+        --public) public=1; shift ;;
+        *) die "unknown flag: $1" ;;
+      esac
+    done
+    setup
+    if [[ $public -eq 0 ]]; then
+      mint
+      flags+=(--session "$SKEY" --cookie-name "$SNAME")
+    fi
+    # ${a[@]+…}: an empty array under `set -u` is an error on macOS's bash 3.2.
+    "$VENV/bin/python" "$SKILL_DIR/drive.py" --url "http://localhost:$port$path" ${flags[@]+"${flags[@]}"}
+    ;;
+  fetch)
+    [[ $# -eq 2 ]] || die "usage: scripts/drive-browser fetch <path> <out-file>"
+    check_path "$1"
+    port="$(web_port)"
+    mint
+    curl -sf -b "$SNAME=$SKEY" -o "$2" "http://localhost:$port$1" || die "GET $1 failed"
+    echo "drive-browser: wrote $2"
+    ;;
+  graph-nodes)
+    [[ $# -eq 1 ]] || die "usage: scripts/drive-browser graph-nodes <page-path>"
+    check_path "$1"
+    port="$(web_port)"
+    mint
+    page="$(curl -sf -b "$SNAME=$SKEY" "http://localhost:$port$1")" || die "GET $1 failed"
+    panel="$(printf '%s' "$page" | grep -o 'hx-get="/panel/[^"]*"' | head -1 | sed 's/^hx-get="//;s/"$//' || true)"
+    [[ -n "$panel" ]] || die "no /panel/ fragment on $1"
+    check_path "$panel"
+    curl -sf -b "$SNAME=$SKEY" "http://localhost:$port$panel" | scripts/py -c '
+import html, json, re, sys
+m = re.search(r"<script id=\"tap-graph-nodes-[^\"]*\"[^>]*>(.*?)</script>", sys.stdin.read(), re.S)
+print("nodes", len(json.loads(html.unescape(m.group(1)))) if m else "NO DATA SCRIPT")
+'
+    echo "drive-browser: fragment $panel" >&2
+    ;;
+  *)
+    die "usage: scripts/drive-browser <setup|probe|drive|fetch|graph-nodes> ...  (see the header)"
+    ;;
+esac

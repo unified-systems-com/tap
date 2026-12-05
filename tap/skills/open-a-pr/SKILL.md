@@ -3,9 +3,13 @@ name: open-a-pr
 description: Open a pull request the way this repo requires — claim the issue, regenerate what is derived, run the cheap checks CI would fail on (see run-tests), then let promote-to-main.sh open it and arm the watcher. Use before opening any PR in tap or a plugin repo, including from a subagent. The twin of close-out-pr, which takes over the moment the PR exists.
 allowed-tools: Read Grep Glob
 argument-hint: <issue-number>
+metadata:
+  tap-audience: development
 ---
 
 # Open a pull request
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/open-a-pr/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-multisession.md` (`req-dev-multisession-pr-open-redirect`); where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 A PR is not ready when the code works. It is ready when **the checks that will run
 in CI have already run here**, the derived artifacts match the tree, and the issue it
@@ -49,10 +53,11 @@ that a boundary which depends on remembering is not a boundary.
 `Read`, `Grep`, `Glob`. It asks for nothing that executes, writes, or reaches the
 network, for the reasons `close-out-pr` documents at length after ten false claims about
 its own grant. **Everything that acts — running the lane, committing, pushing, opening
-the PR — is the operator's.** Whether the host treats `allowed-tools` as a revoking
-allowlist or merely as a prompt-skipping hint is client behaviour this repository does
-not control; assume Bash is still present and rely on the rule that does not depend on
-it.
+the PR — is the operator's.** `allowed-tools` only pre-approves; it never restricts
+(Claude Code permissions reference, https://code.claude.com/docs/en/permissions). So a
+short grant removes nothing: Bash is still there under the session's own settings, and
+each command below prompts unless the operator's settings allow it. Rely on the rule, not
+the grant.
 
 ## The procedure
 
@@ -74,7 +79,7 @@ it.
 
 3. **Regenerate what is DERIVED — after the LAST change, not the first.**
 
-       scripts/dc exec -T web uv run python manage.py guards --sync-accounting --sync-evidence
+       scripts/dc exec -T web uv run --no-sync python manage.py guards --sync-accounting --sync-evidence
        scripts/implements-tag --check
 
    Traceability fragments are a function of the tree, including every
@@ -90,7 +95,7 @@ it.
    sync) and `implements-tag --check` are what `run-tests` tells you to run; it also says what to
    leave to the server `gate`, which decides the merge.
 
-       scripts/dc exec -T web uv run pytest <the test files you touched> -q -n0
+       scripts/dc exec -T web uv run --no-sync pytest <the test files you touched> -q -n0
 
    The promote then runs its own scoped, capped local lane after the PR is open
    (`req-dev-validation-suite-tiers-6`/`-7`). Do not hand-run the full `scripts/test` first.

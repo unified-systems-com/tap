@@ -1,14 +1,19 @@
 ---
 name: new-project
 description: Start a brand-new TAP initiative — from "I have an idea" to a running, login-able instance built from exactly one new anchor plugin plus a starter set of EXISTING plugins. Use when someone says "let's build a new demo/product/instance", "I need to stand up something new to explore an idea", or asks how to start a project similar to how samsite or git-serious-double-tap started. NOT for adding one plugin to an already-running setup (that's /new-plugin) and NOT for getting a bare machine to a running TAP session at all (that's /get-started — this skill assumes that part is already done).
-allowed-tools: Read Write Edit Bash(scripts/*) Bash(gh *) Bash(git *) Bash(docker *) Bash(docker compose *) Bash(ls *) Bash(cat *) Bash(mkdir *) Glob Grep Skill AskUserQuestion
-argument-hint: [project-name]
+allowed-tools: Read Write Edit Glob Grep Skill AskUserQuestion Bash(scripts/uuid7 *) Bash(git ls-remote *) Bash(gh repo list *)
+argument-hint: "[project-name]"
+metadata:
+  tap-audience: development
 ---
 
 # New Project: Idea → Running, Login-able Anchor
 
 > **Skill source-of-truth.** Canonical location: `tap_boot/skills/new-project/SKILL.md`. `.claude/skills/…`
-> is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical.
+> is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is
+> `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and the spec disagree, the spec wins and
+> this skill is the bug. It pre-approves `scripts/uuid7`, `git ls-remote` and `gh repo list`; `gh api`, the spawn
+> and every other command prompt.
 
 ## Best practices for TAP
 
@@ -90,15 +95,15 @@ know exists until they hit the placeholder.
 Don't guess what's available — enumerate it, the way this session actually did it:
 
 ```bash
-gh repo list unified-systems-com --json name,description -L 100 | \
-  jq -r '.[] | select(.name | startswith("tap-plugin-") or endswith("-tap")) | .name'
+gh repo list unified-systems-com --json name,description -L 100 \
+  --jq '.[] | select(.name | startswith("tap-plugin-") or endswith("-tap")) | .name'
 ```
 
 For each candidate plugin worth a look, pull its manifest rather than assume from the name:
 
 ```bash
 gh api "repos/unified-systems-com/<repo>/contents/tap_plugin/<slug>/tap-plugin.toml" \
-  --jq '.content' | base64 -d
+  --jq '.content' | base64 -d     # prompts: gh api is never pre-approved
 ```
 
 Sort what you find into two buckets, out loud, so the author can correct you:
@@ -151,7 +156,7 @@ record pinned by tag a new instance of the problem rather than an inherited one.
 Resolve the SHA at the moment you write the record — and mind the difference between a tag object
 and the commit it points at:
 
-```
+```bash
 git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'
 ```
 
@@ -169,8 +174,8 @@ $ git ls-remote https://github.com/unified-systems-com/github-core-tap 'refs/tag
 
 Copy-paste form, which handles both kinds:
 
-```
-git ls-remote <url> 'refs/tags/<tag>*' | awk '{sha=$1; ref=$2} END{}; /\^\{\}$/{print $1; found=1} END{if(!found) print sha}'
+```bash
+git ls-remote <url> 'refs/tags/<tag>*' | awk '{sha=$1; ref=$2} END{}; /\^\{\}$/{print $1; found=1} END{if(!found) print sha}'     # prompts (awk)
 ```
 
 Keep the tag beside the SHA for legibility — the tag says which release a human meant, the SHA says
@@ -234,7 +239,7 @@ holds a Keystone, and opens onto a page nobody chose for it. This step closes th
 ## Step 6 — Spawn and walk them in the door
 
 ```bash
-scripts/spawn-session.sh <name> cli --boot-file <path-to-the-new-record>
+scripts/spawn-session.sh <name> cli --boot-file <path-to-the-new-record>     # prompts
 ```
 
 (`--boot-file` for a still-local, not-yet-tagged record — matches `--dev-plugins`' own "everyday fork/dev

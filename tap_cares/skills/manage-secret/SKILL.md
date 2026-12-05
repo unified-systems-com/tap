@@ -1,11 +1,15 @@
 ---
 name: manage-secret
 description: Review and wire a TAP secret — a new secret kind, a new credential for a plugin/collector/connector, or any change to how a credential is stored, resolved, scoped or detected. Use whenever the work involves an API token, password, private key, client secret, or any material that must not enter source control — including when merely DISCUSSING whether something needs a credential, before code exists.
-allowed-tools: Read Write Edit Bash(scripts/dc *) Bash(grep *) Bash(find *) Bash(ls *) Bash(git *) Glob Grep
-argument-hint: [consumer] [what the secret authenticates to]
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *)
+argument-hint: "[consumer] [what the secret authenticates to]"
+metadata:
+  tap-audience: development
 ---
 
 # Wire a TAP Secret
+
+> **Skill source-of-truth.** Canonical location: `tap_cares/skills/manage-secret/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_cares/specs/spec-tap-cares-secrets.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 > **Authoring, not provisioning.** This skill wires a secret INTO the system — a new
 > kind, a new consumer, scanner/redaction/necessity plumbing (developer-facing). If the
@@ -225,8 +229,8 @@ TAP secret, so there is no resolution recursion.
    is core's.
 2. **Tests** for the schema and any new pattern.
 3. **Run the guards:**
-   ```
-   scripts/dc exec -T web uv run pytest tap/tests/test_guards.py tap/tests/test_credential_patterns.py -q
+   ```bash
+   scripts/dc exec -T web uv run --no-sync pytest tap/tests/test_guards.py tap/tests/test_credential_patterns.py -q
    ```
 4. **Confirm the real secret is ignored:** `git status --short` must not list your
    `*.secret.json`. If it does, stop — `.gitignore` is not covering it.

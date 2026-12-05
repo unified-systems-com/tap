@@ -1016,6 +1016,9 @@ def test_the_bug_skill_names_every_change_it_must_not_make_and_grants_no_verb_th
         "scripts/test",
         "manage.py migrate",
         "Bash(scripts/dc *)",
+        # Owner ruling 2026-12-04, Q58b: exec in the reporter's container is arbitrary execution
+        # beside their data; an operator skill pre-approves none, so every grid read prompts.
+        "scripts/dc exec",
         "Edit",
     ):
         assert verb not in grant.split() and verb not in grant, verb
@@ -1492,8 +1495,9 @@ def test_each_skill_names_the_one_schema_and_restates_none_of_its_fields(skill: 
 @pytest.mark.spec("req-dev-bugfix-handback-3")
 def test_neither_skill_requests_a_tool_that_can_push_open_a_pr_comment_or_reach_the_network() -> None:
     allowed_commands = {
-        "scripts/bug-report *", "scripts/bug-fix-intake *", "scripts/dc *", "scripts/dc logs *", "scripts/dc ps *", "scripts/dc exec *",
-        "scripts/test *", "git status *", "git diff *", "git log *", "git show *", "git switch -c *", "git worktree add *", "git add *", "git commit *",
+        "scripts/bug-report *", "scripts/bug-fix-intake *", "scripts/dc logs *", "scripts/dc ps *",
+        "scripts/dc exec -T web uv run --no-sync *",  # the fix skill only; the bug skill is held below
+        "scripts/test *", "git switch -c *", "git add *", "git commit *",
     }  # fmt: skip
     for skill in (BUG_SKILL, FIX_SKILL):
         grant = frontmatter(skill)["allowed-tools"]
@@ -1508,6 +1512,9 @@ def test_neither_skill_requests_a_tool_that_can_push_open_a_pr_comment_or_reach_
         for needle in ("git push", "gh pr", "gh issue", "gh api", "Bash(gh", "WebFetch", "WebSearch"):
             assert needle not in grant, f"{skill.parent.name} grants {needle}"
     assert "Edit" not in frontmatter(BUG_SKILL)["allowed-tools"].split()
+    assert "scripts/dc exec" not in frontmatter(BUG_SKILL)["allowed-tools"], (
+        "the bug skill runs in the reporter's install: no exec is pre-approved (owner ruling 2026-12-04, Q58b)"
+    )
     assert "Write " not in frontmatter(BUG_SKILL)["allowed-tools"] + " ", (
         "the bug skill writes only under .bug-reports/"
     )

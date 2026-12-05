@@ -3,9 +3,13 @@ name: tap-best-practices
 description: The module-by-module guard rails for building on TAP — nodes and edges, dimensions and tags, layouts, tables, collectors and secrets, projects and plugins, specs and PRs. Read the sections for the modules you are touching before you start, check each group as you go, and finish by reviewing what you did and proposing additions to this skill. Use before building or changing a view, a table, a bundle, a spec or a plugin, and whenever you are about to invent something the platform may already have.
 allowed-tools: Read Grep Glob
 argument-hint: "[module or task, default: all]"
+metadata:
+  tap-audience: development
 ---
 
 # TAP best practices
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/tap-best-practices/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `AGENTS.md` § Best practices for TAP and the spec each rule names, starting with `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and a spec disagree, the spec wins and this skill is the bug.
 
 The shared defaults every piece of TAP work starts from are the thirteen in
 [AGENTS.md § Best practices for TAP](../../../AGENTS.md#best-practices-for-tap), and that list stays the single
@@ -243,6 +247,11 @@ the procedure. These are the guard rails around it.
   owner of the change runs the guards and the lane themselves. A supporting thread never pushes.
 - **Never hand-write a `Signed-off-by`.** The installed hook stamps it where it runs.
 - **Report outcomes faithfully.** Say what was verified and how; a check that did not run is not a pass.
+- **A new or changed repo skill goes through `create-skill`, then `verify-skill`.** Every `*/skills/*/SKILL.md`
+  carries `metadata.tap-audience`, a source-of-truth note whose spec resolves, and an `allowed-tools` grant chosen
+  by its audience: it pre-approves and never restricts, so nothing outward, consent-gated or arbitrary
+  (`scripts/dc *`, `git *`, `gh *`, `curl *`) is ever on it. *canon `spec-dev-local-execution`
+  (`req-dev-localexec-skill-grants`); ruling George 2026-12-04 (Q57/Q58); guard `skill-conformance`.*
 
 ---
 

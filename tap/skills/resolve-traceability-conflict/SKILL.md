@@ -1,11 +1,15 @@
 ---
 name: resolve-traceability-conflict
 description: Resolve a merge conflict involving the traceability surfaces — per-spec fragments (specs/traceability/, the current committed form; monolithic generated blocks only on pre-fragmentation branches), ratchet baselines, or two sessions editing the same spec's requirements. Use for any "conflict in spec-tap-requirement-traceability", "fragment conflict", "baseline conflict", or promote aborted on a traceability file.
-allowed-tools: Read Write Edit Bash(git status *) Bash(git diff *) Bash(git log *) Bash(git checkout *) Bash(git add *) Bash(git commit *) Bash(git merge *) Bash(scripts/dc *) Bash(scripts/implements-tag *) Grep Glob
+allowed-tools: Read Write Edit Grep Glob Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/implements-tag *) Bash(git add *) Bash(git commit *) Bash(git checkout --ours *) Bash(git checkout --theirs *)
 argument-hint: <conflicted-file or "promote aborted">
+metadata:
+  tap-audience: development
 ---
 
 # Resolve a Traceability Conflict
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/resolve-traceability-conflict/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-tap-requirement-traceability.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 The governing fact, learned across three conflicts in one day (2026-08-24): **git cannot
 compute the true merge of a generated artifact — the generator can.** Every resolution
@@ -65,11 +69,18 @@ static pointers, and §B is the live recipe.
    fragments now and will never strip a resurrected legacy block, and the
    no-committed-aggregates test reds until it is gone. Between two
    pre-fragmentation sides, either works. `git add` it and complete the merge
-   commit.
+   commit:
+
+   ```bash
+   git checkout --theirs -- <spec-file>     # the post-fragmentation side, when it is theirs
+   git checkout --ours -- <spec-file>       # … or when it is ours
+   git add <spec-file>
+   git commit --no-edit                     # completes the merge commit
+   ```
 3. Regenerate on the merged tree (flags compose since PR #119; separate invocations
    equally fine):
 
-       scripts/dc exec -T web uv run python manage.py guards --sync-accounting --sync-evidence
+       scripts/dc exec -T web uv run --no-sync python manage.py guards --sync-accounting --sync-evidence
 
 4. Amend the merge commit with the regenerated file, or commit as an immediate
    follow-up. NEVER leave the regeneration for "the next push" — the drift test reds
@@ -98,7 +109,7 @@ the INTERSECTION of what each side kept — i.e. all removals apply.
 2. Regenerate shrink-only-by-construction — measurement ∩ committed, so every
    removal from both sides lands and nothing new can slip IN through the merge:
 
-       scripts/dc exec -T web uv run python -c "
+       scripts/dc exec -T web uv run --no-sync python -c "
        import sys; sys.path.insert(0, '.')
        from pathlib import Path
        from tap.spec_trace import unaccounted_rids, zero_acid_built
@@ -142,7 +153,7 @@ if you are the one landing a format change, land it ALONE, never inside a triage
 ## Close the loop (every class, no exceptions)
 
     scripts/implements-tag --check                     # zero problems
-    scripts/dc exec -T web uv run pytest \
+    scripts/dc exec -T web uv run --no-sync pytest \
         tap/tests/test_requirement_dispositions.py tap/tests/test_requirement_evidence.py \
         tap/tests/test_implements_claims.py tap/tests/test_guards.py -q
 

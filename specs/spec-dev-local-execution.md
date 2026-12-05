@@ -54,6 +54,7 @@ TAP's contribution is not novelty. It is applying the rule to *agent* configurat
 | req-dev-localexec-host-syntax-floor | [Host Code Parses On A Host Interpreter](#host-code-parses-on-a-host-interpreter) | Implemented | The container is 3.14; the machine running the code is not |
 | req-dev-localexec-runner-interpreter | [CI Runs Repo Python On The Repo's Interpreter](#ci-runs-repo-python-on-the-repos-interpreter) | Implemented | A workflow job installs the interpreter `requires-python` names before it runs repo code; the floor is never CI's safety net |
 | req-dev-localexec-prepush | [The Push Is Gated Locally](#the-push-is-gated-locally) | Implemented | A pre-push hook refuses a push whose bookkeeping CI would reject; skipped-with-a-warning when no stack is up |
+| req-dev-localexec-skill-grants | [Skill Grants Follow Their Audience](#skill-grants-follow-their-audience) | Implemented | Every repo skill declares its audience; its `allowed-tools` pre-approves only what that audience may, and nothing outward or arbitrary |
 
 ---
 
@@ -462,6 +463,71 @@ image together. `tap/tests/test_python_uv_pins.py` holds them in step.
 | req-dev-localexec-runner-interpreter-4 | Catches The Break It Exists For | Implemented | The scan flags the pre-`tap#518` `publish-images.yml` manifest job and passes the fixed one. |
 | req-dev-localexec-runner-interpreter-5 | One Minor Line, Bounded | Implemented | `requires-python` admits exactly one Python minor version, and it is the minor of the Wolfi `python-3.N` packages the Dockerfile installs; an open upper bound fails. |
 | req-dev-localexec-runner-interpreter-6 | The uv Version Is Derived Too | Implemented | `[tool.uv] required-version` names a range within one uv minor that the Dockerfile's `ghcr.io/astral-sh/uv:<tag>` satisfies. Every `setup-uv` step carries no `version:` literal, and either runs where this repository is checked out at the workspace root or sets `version-file` to a `pyproject.toml`; a job whose root is another repository and that sets neither fails. |
+
+---
+
+### Skill Grants Follow Their Audience
+----
+RID: `req-dev-localexec-skill-grants`
+
+Status: `Implemented`
+
+Every repo skill (`<app>/skills/<name>/SKILL.md`) declares who runs it, and its `allowed-tools` grant
+pre-approves only what that audience may run without a prompt. Nothing outward, consent-gated or
+arbitrary is ever pre-approved.
+
+#### Implementation
+
+A skill is local execution twice over: its body is text an agent obeys, and its frontmatter grant is
+something Claude Code acts on before anyone reads the body. The Claude Code skills and permissions
+references settle what that grant is, which older skills hedged on: `allowed-tools` **pre-approves and
+never restricts**, for the turn that invokes the skill; a project skill's grant applies even in a `-p`
+run in a folder nobody trusted, so the one committed skill (`get-started`) is a grant to anyone who
+clones; and a Bash rule is a prefix text match that does not strip runners, so `Bash(scripts/dc *)`
+pre-approves anything `docker compose` can do. Read-only built-ins (`ls`, `cat`, `grep`, `find`,
+read-only `git`) never prompt, so granting them is noise.
+
+The rules below are the owner rulings of 2026-12-04 (George, Q57a–e and Q58a–g), recorded here so
+they can be checked:
+
+- **The audience marker** (Q57a). `metadata.tap-audience` is `development`, `operator` or `both`,
+  required with no default; `both` is held to the operator rule. `metadata` is the Agent Skills spec's
+  free string map, which Claude Code ignores, so the marker changes nothing at run time and everything
+  at review time. There is no `maintainer` audience (Q58e): outward acts prompt for everyone.
+- **The never list** (Q57b): bare `Bash`, `Bash(scripts/*)`, `scripts/py`, `python3 *`, `docker *`,
+  an unpinned `scripts/dc *`, `scripts/dc run`, `scripts/dc down`, `git *`, `git push`, `git config`,
+  `gh *`, `curl *`, `gpg *`, and `scripts/hooks-install`, `promote-to-main.sh`, `release-plugin.sh`,
+  `spawn-session.sh`, `despawn-session.sh`.
+- **Development** (Q57c, Q58d) may pre-approve the one pinned in-container form,
+  `Bash(scripts/dc exec -T web uv run --no-sync *)`, with every in-container command in the body
+  written that way; `scripts/dc ps|logs|up -d|restart|stop`; repo scripts named exactly; local
+  `git add|commit|switch -c`; `Write` and `Edit`. Everything else prompts.
+- **Operator and both** (Q57d) may pre-approve only `Read`, `Grep`, `Glob`, their own vetted wrapper
+  script, `scripts/dc ps|logs` and one `Write(<dir>/*)`: no exec, restart, write or secret.
+
+`tap/guards/skills.py` (slug `skill-conformance`) holds every skill to this per commit, and
+`tap/tests/test_skill_conformance.py` runs it once per skill so a failure names the skill. The procedure
+is the `create-skill` skill and the read-only review is `verify-skill`, both under `tap/skills/`. The
+guard's two body cross-checks (every granted prefix is used; every fenced command is granted, a
+read-only built-in, or marked `# prompts`) were ruled warn-first until the backlog drained (Q57e); the
+backlog was drained in the change that added them, so they fail hard.
+
+**What it does not do.** It reads ` ```bash ` fences, not prose or indented code, so a command written
+inline is reviewed by `verify-skill` rather than the guard. It cannot say a grant is the *narrowest*
+that keeps the common path prompt-free; that stays a reviewer's judgement.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-dev-localexec-skill-grants-1 | Audience Declared | Implemented | A skill whose frontmatter does not parse, whose `name` is not its directory, or whose `metadata.tap-audience` is absent or not `development`/`operator`/`both` fails. | No default: an unmarked skill is a defect, not a development skill. |
+| req-dev-localexec-skill-grants-2 | Never List Refused | Implemented | A grant of bare `Bash`, `scripts/*`, an interpreter, `docker`, an unpinned or unlisted `scripts/dc` form, `git *`, `git push`, `git config`, `gh *`, `curl *`, `gpg *`, or a consent or release script fails, in every audience. | The pinned exec form is the only `scripts/dc exec` that passes. |
+| req-dev-localexec-skill-grants-3 | Operator Allow-List | Implemented | An `operator` or `both` skill granting anything beyond `Read`/`Grep`/`Glob`, its registered wrapper, `scripts/dc ps` or `logs` and one `Write(<dir>/*)` fails. | Wrappers are registered by name in the guard, so adding one is a reviewed edit. |
+| req-dev-localexec-skill-grants-4 | No Read-Only Grants | Implemented | A grant of a command that already runs without a prompt (`ls`, `cat`, `grep`, `find`, read-only `git`) fails. | Noise hides the grants that matter. |
+| req-dev-localexec-skill-grants-5 | Source Of Truth Resolves | Implemented | A skill without a `Skill source-of-truth` note naming its own path, saying the spec wins, and citing a spec path that exists fails. | |
+| req-dev-localexec-skill-grants-6 | Listed Where Agents Look | Implemented | `CLAUDE.md` § Skills names every skill in its table, and its "TAP ships N repo skills" equals the number of skills. | |
+| req-dev-localexec-skill-grants-7 | House Rules In Skill Text | Implemented | A skill assigning a `SECRET*`/`TOKEN*`/`PASSWORD*`/`API_KEY*`-named constant, or hedging on whether `allowed-tools` restricts, fails. | Codacy matches secret-shaped names; the docs settle the hedge. |
+| req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash prefix appears in the body, and every command in a ` ```bash ` fence is granted, a read-only built-in, or marked `# prompts`. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
 
 ---
 
