@@ -533,21 +533,22 @@ and to the encoded forms a library prints.
   (`tap.secret_masker.install_excepthooks`, installed by settings and by those entry points). A
   live handler without the formatter (one a library adds) gets it at boot, around its own, and is
   named; one added after boot is named by a system check, as a warning. A run record stores exception text only through
-  `safe_exception_text`. What a task hands the queue holds no masked value anywhere reachable from
-  it, since the queue stores the text in its own table and the worker keeps the exception. Every
-  CARES run task (collector, emitter, abort clean-up) runs inside one queue boundary
-  (`tap_cares.queue_boundary.at_queue_boundary`). Whatever escapes it, of any class, an interrupt or
-  a shutdown included, is checked whole: its message, arguments, notes and the values of its own
-  attributes (an attribute that cannot be rendered counts as masked), its cause and its context
-  (suppressed or not), and a group's children. When the masker and the run's redact values change
-  none of that, it is re-raised unchanged. Otherwise a twin is raised from None in its place,
-  holding no chain and no attribute: the same class, or, where that class cannot be rebuilt from
-  the scrubbed arguments, its nearest base class that can be, with scrubbed arguments and notes, and
-  a group's children twinned the same way. When the scrub cannot be done, the text is withheld under
-  the nearest built-in class; an interrupt or a shutdown that arrives during the scrub, a rebuilt
-  class's constructor included, wins. The boundary's own frame, which the raised exception's
-  traceback names, holds neither the boundary nor the original once it raises. Nothing is
-  swallowed, so a worker still stops as it was told to.
+  `safe_exception_text`. The queue stores the text in its own table and the worker keeps the
+  exception, so a task never hands the queue the exception that escaped it (owner ruling
+  2026-12-05, Q62a/Q62b). Every CARES run task (collector, emitter, abort clean-up) runs inside one
+  queue boundary (`tap_cares.queue_boundary.at_queue_boundary`). Whatever escapes it, of any class,
+  an interrupt or a shutdown included, is replaced by a fresh exception of the same class, or, where
+  that class cannot be built from them, its nearest base class that can be, built only from its
+  scrubbed arguments: a string scrubbed by the masker and the run's redact values, a number or None
+  kept (a `SystemExit` keeps its integer code), anything else replaced by its scrubbed `repr`. A
+  group's children are replaced the same way. The copy carries scrubbed notes and nothing else: no
+  traceback of the original, no cause or context, and no attribute, whether in the instance dict,
+  in `__slots__` or in a built-in field such as `AttributeError.obj` or `OSError.filename`. Its
+  context is cleared after the raise, so an exception the caller is handling is not attached to it,
+  and the boundary's own frame holds neither the boundary nor the original once it raises. When
+  the copy cannot be made clean, its text is withheld under the nearest built-in class; an
+  interrupt or a shutdown that arrives during the scrub, a constructor's included, wins as a
+  text-free copy of its own class. Nothing is swallowed, so a worker still stops as it was told to.
 - **Not covered**, by design and documented for plugin authors (`manage-secret`): a value
   transformed before it is printed (hashed, signed, truncated, split other than by line), a run-time
   credential with no issuer prefix that is not passed to `mask_value`, a non-string secret, and
@@ -563,11 +564,11 @@ and to the encoded forms a library prints.
 | req-tap-cares-secrets-masker-3 | Secret Data Never Printed | In Development | A `Secret`'s data, an `EmitterConfig`'s `secret_data` and any dataclass field holding a credential print without their values in a repr or str. | |
 | req-tap-cares-secrets-masker-4 | Secret-Flow Ratchet | In Development | A static guard flags, in functions holding secret material or calling plugin code, a raw re-raise, a logged traceback and exception text used without a sanitizer, and a secret-named dataclass field that prints; the flagged set equals its baseline, which ratchets toward zero. | `tap/guards/secret_flow.py` |
 | req-tap-cares-secrets-masker-6 | Short Values Warned, Still Masked | In Development | A registered value shorter than 8 characters that its kind has not marked `"x-tap-secret": false` is still masked, and is warned about once per kind and field, naming its envelope (`scope:key`), kind and field and never the value. | Owner ruling 2026-11-28 (cares-config Q14): a short value is most likely an unmarked setting whose masking rewrites every log line. |
-| req-tap-cares-secrets-masker-5 | Scrubbed Run Failures | In Development | A collector, emitter or clean-up task that fails stores only scrubbed exception text on its record and raises to the queue only an exception from which no masked value is reachable: the original when nothing reachable from it is masked, otherwise a scrubbed twin with no chained original (`req-tap-cares-secrets-masker-10`). | |
+| req-tap-cares-secrets-masker-5 | Scrubbed Run Failures | In Development | A collector, emitter or clean-up task that fails stores only scrubbed exception text on its record and raises to the queue only a fresh scrubbed copy of what escaped, never the original and never chained to it (`req-tap-cares-secrets-masker-10`). | |
 | req-tap-cares-secrets-masker-7 | Live Handlers Scrubbed | In Development | At boot, every live log handler, on the root or a named logger, whose formatter is not the scrubbing formatter gets one around its own (its format kept) and is named in the boot log; a handler without it after boot is named in a `tap_cares.W002` system check, a warning that does not stop the boot. | Owner rulings 2026-11-28: cares-config Q15d (warn) and Q17a (scrub at boot, keep the warning for a later handler). |
 | req-tap-cares-secrets-masker-8 | Runtime Output Scanned In CI | In Development | The `core_ci` line runs gitleaks, in the gate profile, over what the booted instance wrote (the web container's log, and a dump of its run records and task-queue tables, `tap_cares` and `steady_queue`), after the test lane, and fails on a finding. | Q15c. The tree scan (`secret-scan`) and this scan share one pinned install (`.github/actions/install-gitleaks`). |
 | req-tap-cares-secrets-masker-9 | Labelled Masks | In Development | A mask names the kind and field of the value it hid, `runtime` for a value passed to `mask_value`, or the credential shape's name, and never any part of the value; overlapping matches become one mask. | Q15e. |
-| req-tap-cares-secrets-masker-10 | Queue Failure Text Masked Whatever The Class | Implemented | Failure text the task queue records for a run (the failure row and the exception its worker keeps) is masked with the run's redact values and the masker, whatever the exception's class, across everything reachable from the exception (its attributes, cause, context whether suppressed or not, and a group's children). One with nothing masked anywhere in that graph is re-raised unchanged. Any other reaches the worker as a twin with no chain and no attribute: its own class, or its nearest base class where its own cannot be rebuilt from the scrubbed arguments, so a `KeyboardInterrupt` or `SystemExit` stays one. When the scrub cannot be done, the text is withheld under the nearest built-in class, and an interrupt raised during the scrub reaches the worker as a text-free copy of its own class. Neither the boundary nor the original is reachable from the boundary's frame in the raised exception's traceback. | `tap_cares/tests/test_queue_boundary.py`; `test_scheduler_fault_matrix.py` I11 on emitter, collector and clean-up tasks, and with the masker emptied so only the run's redact values know the value. |
+| req-tap-cares-secrets-masker-10 | Queue Failure Text Masked Whatever The Class | Implemented | Failure text the task queue records for a run (the failure row and the exception its worker keeps) is masked with the run's redact values and the masker, whatever the exception's class. What escapes a run task is never handed on: the worker always receives a fresh copy of its class, or of its nearest base class where its own cannot be built from the scrubbed arguments, built only from those arguments (a `SystemExit` keeps its integer code, an interrupt stays an interrupt), with scrubbed notes, a group's children copied the same way, and nothing else: no traceback of the original, no cause or context (an exception its caller is handling included), and no attribute in the instance dict, in `__slots__` or in a built-in field such as `AttributeError.obj` or `OSError.filename`. Neither the task body's frames nor the boundary, a run handle or the original are reachable from it. When the copy cannot be made clean, the text is withheld under the nearest built-in class, and an interrupt raised during the scrub reaches the worker as a text-free copy of its own class. | `tap_cares/tests/test_queue_boundary.py`; `test_scheduler_fault_matrix.py` I11 on emitter, collector and clean-up tasks, and with the masker emptied so only the run's redact values know the value. |
 
 ## Consumer-Defined Secret Kinds
 ----
