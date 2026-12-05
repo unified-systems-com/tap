@@ -24,6 +24,7 @@ The kit lives beside the tests because it calls the write surface directly, as a
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 import re
 import uuid
@@ -78,7 +79,9 @@ NESTS = reference_model.NESTS
 TYPED_FIELDS = ("name", "description", "kind", "severity_score", "is_open", "observed_at", "tags", "flip_map")
 #: The history columns the differential leaves out: ids the database or the recorder generates and
 #: the recorder's own write time. Every other column of a history row is compared.
-HISTORY_GENERATED = ("id", "history_id", "history_date", "history_user_id")
+HISTORY_GENERATED = ("id", "history_id", "history_date")
+#: How the engine names the receiver `_connect` installs, in a reason it reports (`receiver:<name>`).
+CONNECTED_RECEIVER = f"receiver:{__name__}._connect.<locals>.receiver"
 
 _ID_BASE = 0x0F00D000_0000_7000_8000_000000000000
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -505,6 +508,25 @@ def _install_faults(stack: contextlib.ExitStack, scenario: Scenario, built: Buil
     if any(f["at"] == "consistency" for f in faults):
 
         def injected_check(touched: batch_consistency.TouchedEntities) -> list[batch_consistency.ConsistencyFailure]:
+            # What the check can read when it runs: the buffers must have been written first
+            # (rule 16), so both engines' checks must find the same events, history rows and stamps.
+            watched = [built.ids[fault["entity"]] for fault in live("consistency")]
+            entity_model: Any = Entity
+            into.readings.append(
+                built.symbolic(
+                    {
+                        "label": "consistency check",
+                        "events": BatchEvent.objects.filter(entity_id__in=watched).count(),
+                        "history": sum(m.objects.filter(entity_id__in=watched).count() for m in history_models),
+                        "observed_by": sorted(
+                            str(b)
+                            for b in entity_model.objects.filter(pk__in=watched).values_list(
+                                "last_observed_batch_id", flat=True
+                            )
+                        ),
+                    }
+                )
+            )
             return [
                 batch_consistency.ConsistencyFailure(
                     entity_id=built.ids[fault["entity"]],
@@ -620,13 +642,18 @@ def _rows(built: Built) -> dict[str, Any]:
     batch_rows: dict[str, Any] = {}
     engine_records: dict[str, Any] = {}
     for row in batch_model.all_objects.filter(entity_id__in=batches).values(
-        "entity_id", "status", "source", "metadata"
+        "entity_id", "name", "description", "description_json", "status", "source", "metadata"
     ):
         name = built.symbolic(row.pop("entity_id"))
         metadata = dict(row.pop("metadata") or {})
         # Which engine wrote the batch, and why, is recorded on the batch itself when there is a
         # reason to give (rules 3 and 16). per_row always has one, so it is judged apart.
         engine_records[name] = metadata.pop("write_engine", None)
+        # A GRIFT import stamps the time it ran into the batch's description: a write time.
+        described = copy.deepcopy(row.get("description_json") or {})
+        if isinstance(described.get("data"), dict):
+            described["data"].pop("imported_at", None)
+        row["description_json"] = described
         batch_rows[name] = built.symbolic({**row, "metadata": metadata})
     return {
         "events": events,
@@ -810,12 +837,12 @@ def check_candidate(scenario: Scenario, reference: Run, candidate: Run) -> list[
         if reference.tokens[position] is not None and reason != "forced":
             failures.append(f"call {position}: per_row reported engine_reason {reason!r}, expected 'forced'")
     for position, reason in enumerate(candidate.engine_reasons):
-        if reason is None:
-            continue
-        if events_received and not reason.startswith("receiver:"):
+        if candidate.tokens[position] is None:
+            continue  # a GRIFT import's result carries no reason; its batch row is judged below
+        if events_received and reason != CONNECTED_RECEIVER:
             failures.append(
                 f"call {position}: a receiver is connected to batch events and the engine reported {reason!r}, "
-                "not the receiver that kept the batch unbuffered"
+                f"not {CONNECTED_RECEIVER!r}, the receiver that kept the batch unbuffered"
             )
         if not events_received and reason != "":
             # A hook or a receiver on one type keeps that type's operations unbuffered; only a
@@ -831,10 +858,10 @@ def check_candidate(scenario: Scenario, reference: Run, candidate: Run) -> list[
             failures.append(f"batch {batch}: per_row left the engine record {record!r}, expected {forced!r}")
     for batch, record in candidate.engine_records.items():
         if events_received:
-            if not isinstance(record, dict) or not str(record.get("reason", "")).startswith("receiver:"):
+            if record != {"engine": "per_operation", "reason": CONNECTED_RECEIVER}:
                 failures.append(
                     f"batch {batch}: a receiver on batch events kept the batch unbuffered and its row records "
-                    f"{record!r}, not that receiver"
+                    f"{record!r}, not {CONNECTED_RECEIVER!r}"
                 )
         elif record is not None:
             failures.append(f"batch {batch}: auto left the engine record {record!r} on a batch it buffered")

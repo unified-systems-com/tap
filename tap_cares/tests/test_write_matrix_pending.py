@@ -125,11 +125,13 @@ def test_every_covers_entry_names_a_requirement_that_exists() -> None:
 
 def test_every_acceptance_criterion_of_the_awaited_requirements_has_a_scenario() -> None:
     """The matrix exists so no criterion of the three requirements is left without a situation."""
-    wanted = (
-        {f"req-tap-cares-collector-parallel-{n}" for n in range(1, 10)}
-        | {f"req-tap-cares-cancel-parallel-import-{n}" for n in range(1, 5)}
-        | {"req-tap-cares-cancel-threads-1", "req-tap-cares-cancel-threads-2"}
-    )
+    # Read from the specs, so a criterion added to one of the three later is wanted at once.
+    wanted: set[str] = set()
+    for name in ("spec-tap-cares-collector.md", "spec-tap-cares-run-cancel.md"):
+        text = (CARES / "specs" / name).read_text(encoding="utf-8")
+        for requirement in SURFACES:
+            wanted |= set(re.findall(rf"\| ({re.escape(requirement)}-\d+) \|", text))
+    assert {"req-tap-cares-collector-parallel-9", "req-tap-cares-cancel-threads-2"} <= wanted, "the scan read nothing"
     covered = {rid for s in SCENARIOS for rid in s.covers}
     assert sorted(wanted - covered) == []
 

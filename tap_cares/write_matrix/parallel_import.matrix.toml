@@ -201,7 +201,7 @@ call = { workers = 2, on_rejection = "return", documents = [
   { batch = "d1", fate = "worker_dies_other_job_committed" },
   { batch = "d2", fate = "already_present" },
 ] }
-outcome = { outcomes = ["skipped", "skipped"], stopped_early = true, stop_reason = "worker_death", also = ["d2 was already present at dispatch, so its worker's death leaves it skipped"] }
+outcome = { outcomes = ["skipped", "skipped"], stopped_early = true, stop_reason = "worker_death", also = ["d2 was already present, so it is skipped before dispatch and no worker is ever given it; only d1 loses a worker"] }
 
 [[scenarios]]
 id = "B-15"
