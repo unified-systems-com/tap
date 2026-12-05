@@ -575,9 +575,7 @@ def _populated_source(database: str, env: dict[str, str], source_dump: Path | No
         if pg_restore is None:
             raise RuntimeError("pg_restore is not on PATH; restoring a minted fixture needs it")
         argv = [pg_restore, "--no-owner", "--no-privileges", "--dbname", _url_for(database), str(dump)]
-        subprocess.run(
-            argv, check=True
-        )  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore + a scratch database URL
+        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_restore + a scratch database URL
         return True
     return _built([Build(SOURCE, database, "migrate_from_models", env)]) and _built(
         [Build(SOURCE, database, "upgrade_fixture", env, args=("write",))]
@@ -693,9 +691,7 @@ def mint(prefix: str, out: Path, *, env: dict[str, str] | None = None) -> int:
         if pg_dump is None:
             raise RuntimeError("pg_dump is not on PATH; minting a fixture needs it")
         argv = [pg_dump, "-Fc", "--no-owner", "--no-privileges", "--file", str(dump), "--dbname", _url_for(database)]
-        subprocess.run(
-            argv, check=True
-        )  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
+        subprocess.run(argv, check=True)  # nosec B603  # nosemgrep — fixed argv: the resolved pg_dump + a scratch database URL
         held = meaning(database)
     finally:
         _recreate(database, drop_only=True)
