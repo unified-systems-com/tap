@@ -281,6 +281,35 @@ def test_buffered_history_rows_are_inserted_on_the_database_they_were_admitted_f
     assert asked and all(asked), "the router is only ever asked with the row in hand"
 
 
+def test_rows_of_a_bulk_insert_that_was_rolled_back_are_written_once_by_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One history model's bulk insert succeeds, the next one's fails: the savepoint undoes both.
+
+    The first model's row objects come out of the rolled-back insert already holding the ids the
+    database gave them. The row-by-row fallback writes those same objects; each must land once.
+    """
+    real_bulk = QuerySet.bulk_create
+    seen: list[str] = []
+
+    def failing_bulk(self: Any, objs: Any, *args: Any, **kwargs: Any) -> Any:
+        objs = list(objs)
+        if objs and type(objs[0]) is PgHub.history.model:
+            raise RuntimeError("the hub history table refused the bulk statement")
+        if objs and type(objs[0]) is PgNode.history.model:
+            seen.append("node history in bulk")
+        return real_bulk(self, objs, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "bulk_create", failing_bulk)
+    with caplog.at_level(logging.WARNING):
+        result = _run([_create(1, "a"), _create(2, "b"), _create(3, "h", HUB)])
+    assert result.success, result.errors
+    assert seen == ["node history in bulk"], "the node rows went through a bulk insert that was then undone"
+    for model, entity in ((PgNode, _id(1)), (PgNode, _id(2)), (PgHub, _id(3))):
+        assert model.history.model.objects.filter(entity_id=entity).count() == 1
+    assert [r for r in caplog.records if "[7c1e]" in r.getMessage()]
+
+
 def test_nothing_is_taken_between_a_flush_and_the_next_operations_writes() -> None:
     assert _run([_create(1, "a")]).success
     history = PgNode.history.model
