@@ -1,4 +1,4 @@
-# `tap_cares`
+# `tap.cares`
 
 ## Blurb
 
@@ -8,7 +8,7 @@ Partitions the machinery that *does* the collecting away from the data it collec
 
 TAP models its own collection machinery on its own grid: a `Collector` is a node, so is each `CollectionJob` it runs, so is the `Schedule` that triggers it and each `ScheduleFire` that schedule produced. That is the right design — a collection run becomes queryable, historied, and connectable to the batch it landed — but it creates the same hazard as the web furniture. A count of nodes on an instance that has collected three repositories should not be dominated by the job records describing the act of collecting them.
 
-`tap_cares` is that partition: the apparatus, distinguished from the observations it produced.
+`tap.cares` is that partition: the apparatus, distinguished from the observations it produced.
 
 ## Goals
 
@@ -18,7 +18,7 @@ TAP models its own collection machinery on its own grid: a `Collector` is a node
 
 ## Identity
 
-The key is `tap_cares` — the app that owns it. Note it carries **no dot**: it is a flat namespace where `tap.meta` and `tap.graph` are nested under `tap.`. That inconsistency is real and is recorded here rather than quietly normalised, because a dimension key is effectively immutable: it is written into every entity's `dimensions` JSONB and covered by a GIN index, so renaming it to `tap.cares` would be a migration across the whole grid, not an edit. It is named for the owning app, which makes ownership unambiguous even if the spelling is not uniform.
+The key is `tap.cares`, under the `tap.` prefix core's other keys carry (`tap.meta`, `tap.graph`, `tap.time`). It was `tap_cares`, the owning app's label, until the owner ruled it renamed on 2026-12-04 (unified-systems-com/tap#1659), for every CARES model at once so that a query for everything in CARES never spans two keys. An entity's `dimensions` map is keyed by the Dimension node's id, not its name (`req-grid-dimension-reference-1`), so the rename kept the node id `01a1d14c-d80b-725d-8002-eb0d87d7f8e5` and changed only its name. The app label `tap_cares`, the program actor names (`tap_cares.collector` and its siblings) and the logger names did not change.
 
 ## Boundaries
 
@@ -35,7 +35,7 @@ The key is `tap_cares` — the app that owns it. Note it carries **no dot**: it 
 
 **Always fully observable — declared, never fetched.** Applied from `DEFAULT_DIMENSIONS` at entity creation (`req-grid-dimension-dc`), so it is present the moment a collector, job, schedule or fire exists. It can never be absent because a credential could not see it, which distinguishes it sharply from a collected dimension whose absence is ambiguous.
 
-The gap worth naming is that the values enumerate node *types*, so the vocabulary grows whenever the apparatus does. A fifth `tap_cares` node type that forgot the stamp would silently join the estate partition — a declaration gap, not an observation one, and now caught: the coverage guard fails on a value no article explains.
+The gap worth naming is that the values enumerate node *types*, so the vocabulary grows whenever the apparatus does. A new `tap_cares` node type that forgot the stamp would silently join the estate partition — a declaration gap, not an observation one, and now caught: the coverage guard fails on a value no article explains.
 
 ## Authoritative Source
 
@@ -45,7 +45,7 @@ The gap worth naming is that the values enumerate node *types*, so the vocabular
 
 ## Prior Art
 
-- `tap_grid/specs/spec-grid-dimension.md` (2026-08-27) — default-dimension application, and the dot-notation nesting convention this key predates.
+- `tap_grid/specs/spec-grid-dimension.md` (2026-08-27) — default-dimension application, and the dot-notation nesting convention this key predated and now follows.
 - `tap_cares/specs/spec-tap-cares-collector.md` (2026-08-27) — the collector contract and its registry-key discipline.
 - `specs/spec-dev-validation.md` (2026-08-27) — the honest-accounting posture this article follows in recording the flat-key inconsistency rather than hiding it.
 

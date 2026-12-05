@@ -10,8 +10,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/grid-fixtures-tap",
-          "rev": "v0.4.1",
-          "commit": "dec9e7dcee674a4c78c0b09762050a25a044c8ff"
+          "rev": "v0.4.2",
+          "commit": "41b1fc7b488732e52c812aa04d258caa51e444b3"
         },
         "note": "Fixture: the neutral grid_fixtures__* vocabulary the core suites build fixtures from (tap.plugin_testing.BASELINE_PLUGIN_SLUGS)."
       },

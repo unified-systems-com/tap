@@ -474,7 +474,7 @@ def test_missing_secret_under_continue_skips_the_fire(monkeypatch):
 class TestCoreVocabulary:
     """aws-build Q63: every boot imports core's dimension vocabulary first, once per grid."""
 
-    CORE = {"tap.meta", "tap.graph", "tap_cares"}
+    CORE = {"tap.meta", "tap.graph", "tap.cares"}
 
     def _core_rows(self) -> set[str]:
         from tap_grid.models import Dimension
