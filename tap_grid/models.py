@@ -1035,8 +1035,13 @@ class BaseModelQuerySet(_GuardedWriteQuerySet["BaseModel"]):
         # Re-read by primary key through all_objects, not through self: the write may have changed
         # the very column self filters on. Deriving from stored values is safe for a row the write
         # skipped too: its stored values give back the key it already has.
+        # In chunks: one statement cannot bind more values than the backend allows.
+        from tap_grid.set_lookup import MAX_BIND_PARAMETERS
+
+        stored = self.model.all_objects.using(self.db)
         with unguarded_read():
-            _copy_keys_to_spine(self.model.all_objects.using(self.db).filter(pk__in=pks), using=self.db)
+            for start in range(0, len(pks), MAX_BIND_PARAMETERS):
+                _copy_keys_to_spine(stored.filter(pk__in=pks[start : start + MAX_BIND_PARAMETERS]), using=self.db)
 
     def update(self, **kwargs: Any) -> int:
         # Django's bulk_update writes through update(); ours re-derives every key after itself.

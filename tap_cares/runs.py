@@ -9,7 +9,7 @@ Spec: tap_cares/specs/spec-tap-cares-run.md
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeGuard
 
 from django.db import models
 
@@ -220,3 +220,51 @@ def refuse_bad_conclusion(sender: Any, instance: Any, **kwargs: Any) -> None:
         raise ValidationError(
             {"report": ["a run's report is written in its close, never while it is running (req-tap-cares-run-report-1)"]}
         )
+
+
+RUN_CHECKS = (refuse_foreign_self_owner, refuse_bad_conclusion)
+
+
+def is_run_type(model: Any) -> TypeGuard[type[RunMixin]]:
+    """A concrete model carrying `RunMixin`: the one test for "a run type", whatever it is named.
+
+    A history model is not one, and needs no exception here: simple-history copies a model's
+    fields onto its history model and does not make it inherit the model's mixins.
+    """
+    return isinstance(model, type) and issubclass(model, RunMixin) and not model._meta.abstract
+
+
+def _connect_run_checks_to(model: Any) -> None:
+    from django.db.models.signals import pre_save
+
+    for check in RUN_CHECKS:
+        pre_save.connect(check, sender=model, dispatch_uid=f"tap_cares.runs.{check.__name__}:{model._meta.label_lower}")
+
+
+def _connect_a_later_run_type(sender: Any, **kwargs: Any) -> None:
+    del kwargs
+    if is_run_type(sender):
+        _connect_run_checks_to(sender)
+
+
+def connect_run_checks() -> None:
+    """Connect both run checks to every concrete run type, and to no other model.
+
+    They used to be connected with no sender, so they ran on every save of every model and
+    returned at once for anything that is not a run row. A receiver with no sender counts for
+    every sender, and `write_batch` buffers a batch only when no receiver would miss a signal its
+    bulk writes do not send (req-grid-service-batch-setbased-21, rule 16), so those two would have
+    kept every batch unbuffered. Connected per run type, no run row loses a check: every model is
+    loaded before any app is ready, and a run type prepared later (a test's own model) is
+    connected as its class is prepared. Called more than once, it connects nothing twice.
+    """
+    from django.apps import apps
+    from django.db.models.signals import class_prepared, pre_save
+
+    # The old connections, in a process that made them before this ran (a reloaded app config).
+    for check in RUN_CHECKS:
+        pre_save.disconnect(dispatch_uid=f"tap_cares.runs.{check.__name__}")
+    for model in apps.get_models():
+        if is_run_type(model):
+            _connect_run_checks_to(model)
+    class_prepared.connect(_connect_a_later_run_type, dispatch_uid="tap_cares.runs.connect_a_later_run_type")
