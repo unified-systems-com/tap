@@ -4,8 +4,9 @@ Spec: tap_cares/specs/spec-tap-cares-run-configuration.md (req-tap-cares-runconf
 tap_cares/specs/spec-tap-cares-action.md (req-tap-cares-action-class-3, -secrets-1, -capabilities-2,
 -capabilities-4, -schedule-3, -node-3).
 
-Nothing here runs an action: `run_action` is a later step. Each test reads the action branch of one
-site that used to know only collectors and emitters, so it fails if that branch is missing.
+The runs themselves are in `test_action_run.py` and `test_action_context.py`. Each test here reads
+the action branch of one site that used to know only collectors and emitters, so it fails if that
+branch is missing.
 """
 
 from __future__ import annotations
@@ -105,7 +106,7 @@ def _action_actor() -> Any:
 
 
 def _job(config: RunConfiguration, **fields: Any) -> ActionJob:
-    """One `ActionJob` row of `config`, written as a run would write it (no run path exists yet)."""
+    """One `ActionJob` row of `config`, written as a run would write it, with no task behind it."""
     job_id = uuid.uuid7()
     now = datetime.now(UTC).isoformat()
     payload = {
@@ -303,11 +304,13 @@ class TestSitesThatNameTheKind:
     def test_nothing_blocks_an_action_while_none_runs(self, nodes: dict[str, Action]):
         assert status.blocker_of(_configure()) is None
 
-    def test_a_running_action_job_is_not_judged_by_another_kinds_rule(self, nodes: dict[str, Action]):
-        cfg = _configure()
-        _job(cfg)
-        with pytest.raises(NotImplementedError, match="admission for actions is not built"):
-            status.blocker_of(cfg)
+    def test_a_running_action_job_blocks_by_the_actions_own_rule(self, nodes: dict[str, Action]):
+        """`conf` forbids overlap within a configuration and allows it across them."""
+        cfg, sibling = _configure(), _configure(name="sibling")
+        job = _job(cfg)
+        blocker = status.blocker_of(cfg)
+        assert blocker is not None and (blocker.blocking_job_id, blocker.rule) == (job.entity_id, "within")
+        assert status.blocker_of(sibling) is None
 
     def test_a_component_of_an_unknown_kind_is_refused_by_the_blocker_and_the_schedule_target(
         self, nodes: dict[str, Action], monkeypatch: pytest.MonkeyPatch
@@ -816,8 +819,8 @@ class TestSeedGuard:
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-cares-runconfig-action-1")
-def test_a_due_schedule_on_an_action_starts_no_collection_and_no_emission(nodes: dict[str, Action]):
-    """No run path for an action exists yet: a due slot must not start another kind's run in its place."""
+def test_a_due_schedule_on_an_action_starts_an_action_run_and_no_other_kind(nodes: dict[str, Action]):
+    """A due slot on an action's configuration goes down the action's own path, never another kind's."""
     from tap_cares.models import EmissionJob, ScheduleFire
     from tap_cares.services import evaluate_tick
 
@@ -827,10 +830,13 @@ def test_a_due_schedule_on_an_action_starts_no_collection_and_no_emission(nodes:
     fires = evaluate_tick(now=datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1))
     assert not CollectionJob.all_objects.exists()
     assert not EmissionJob.all_objects.exists()
-    assert not ActionJob.all_objects.exists()
-    assert [ScheduleFire.objects.get(entity_id=f.entity_id).status for f in fires] == ["FAILED"]
-    # The reason is stated, and it is the action's own: nothing fell through to another kind's path.
-    assert "no run path for actions" in ScheduleFire.objects.get(entity_id=fires[0].entity_id).summary
+    assert [ScheduleFire.objects.get(entity_id=f.entity_id).status for f in fires] == ["TRIGGERED"]
+    job = cast("ActionJob", ActionJob.objects.get())
+    assert job.run_configuration_id == cfg.entity_id
+    assert Edge.objects.filter(edge_type="TRIGGERED_ACTION", to_entity_id=job.entity_id).count() == 1
+    # The test action's `act` declares nothing about its scopes, so its run fails by the run report's
+    # own rule; the fire still triggered it.
+    assert (job.status, job.conclusion_reason) == ("failed", "scopes_undeclared")
 
 
 @pytest.mark.django_db
