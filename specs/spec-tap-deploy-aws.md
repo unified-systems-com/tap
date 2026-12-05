@@ -7,17 +7,22 @@ in a commercial region or GovCloud, launched from a **stock Amazon Linux image**
 supported) and configured on the instance itself. No TAP image of an operating system is baked. A
 Terraform module creates the AWS objects (the instance, an internal load balancer, roles, encrypted
 volumes, empty secret entries, the backup plan), and an Ansible playbook, run on the instance at first
-boot and again for every later change, installs the container engine and starts TAP as its published
+boot and again for every later change, installs the container engine and starts TAP in its published
 container images, pinned by digest, with every byte of state on a separate encrypted EBS volume. The
-customer's boot record lives in its own git repository and is a pinned input to the deployment. All
-of it is driven from a CI pipeline (GitHub Actions first, Jenkins too) and from git; nobody runs it
-from a laptop, and no S3 bucket is involved. Nobody logs in with a standing credential: the pipeline
-and break-glass operators reach the box over a declared access channel (SSM, SSH or Teleport), all of
+customer's boot record lives in its own git repository and is a pinned input to the deployment. The
+box's declared shape is driven from a CI pipeline (GitHub Actions first, Jenkins too) and from git;
+nobody runs it from a laptop, and no S3 bucket is involved. Nobody logs in with a standing credential:
+the pipeline and people reach the box over a declared access channel (SSM, SSH or Teleport), all of
 which are SSH with short-lived keys. Every choice the box makes, from how it gets a TLS certificate to
-how long it keeps a backup, is written in one validated declaration and is never inferred. An AI agent
-can operate the box, but it proposes and a human or the pipeline applies, and it never sees a secret
-value. A later high-availability tier (ALB, ECS on Fargate, RDS) implements the same deployment
-contract and is out of scope here except where the two share it.
+how long it keeps a backup, is written in one validated declaration and is never inferred. A later
+high-availability tier (ALB, ECS on Fargate, RDS) implements the same deployment contract and is out of
+scope here except where the two share it.
+
+**Phase 1 is a staging box** ([Phase 1 Is Staging](#phase-1-is-staging), aws-box Q96, 2026-12-04). It is
+production-grade at the network edge, in its sign-in and in its data, but TAP's code on it is a git
+checkout on the data volume, and the people and agents who sign in to the box may change that code,
+restart the stack, commit and push fixes, and update packages. The hardened read-only product image is
+a later phase.
 
 The plan changed on 2026-12-03 from a baked Marketplace AMI with a CloudFormation template to this
 one (rulings recorded in PR# 1500 - tap). Requirements that only the AMI plan needed are kept with the
@@ -34,12 +39,15 @@ TAP has no AWS deployment at all. This spec is that deployment, for one box.
 
 Six convictions shape the requirements below.
 
-**The container image is the only TAP artifact.** The box runs the images CI already builds, signs,
-attests and scans. They carry the pinned OpenSSL FIPS provider with its fail-closed self-check
-(`tap/fips.py`, wired in `docker/entrypoint.sh`), the crypto-BOM gate (`tap/crypto_bom.py`), and the
-product's baked plugins (`req-tap-bake-product-image`). Installing TAP onto the host instead would be
-a second distribution that loses all three. The playbook adds a container engine and host tools around
-the images on a stock operating system. It never adds a second copy of TAP.
+**TAP runs only in containers, on the images CI ships.** The box runs the images CI already builds,
+signs, attests and scans. They carry the pinned OpenSSL FIPS provider with its fail-closed self-check
+(`tap/fips.py`, wired in `docker/entrypoint.sh`) and the crypto-BOM gate (`tap/crypto_bom.py`).
+Installing TAP into the host's own Python would be a second distribution that loses both. The playbook
+adds a container engine and host tools around the images on a stock operating system. In phase 1 the
+image is the runtime and TAP's code is a git checkout bind-mounted into it, the way a development stack
+runs ([Phase 1 Is Staging](#phase-1-is-staging)); the image as the *only* TAP artifact, with the
+product's plugins baked in (`req-tap-bake-product-image`), is the later hardened phase
+([`req-tap-aws-image-only`](#the-image-is-the-only-tap-artifact), Backlog).
 
 **One box is one installation, and the data volume is the installation.** Everything that makes this
 installation itself (its database, its identity, its secrets, its files, its logs) lives on one EBS
@@ -56,11 +64,13 @@ retention or egress policy refuses to serve and names the missing field. Every n
 (a retention, a cadence, a size, a timeout) is written either as the customer's declared value or as
 an open decision for the maintainer with its failure impact; none is a silent default.
 
-**The agent proposes; a human or pipeline applies.** TAP's v0 AI is read-only
+**TAP grants an agent nothing; a person may bring one.** TAP's v0 AI is read-only
 ([`req-ai-readonly-v0`](spec-ai-integration.md)), and TAP has no machine credential or MCP server yet
-(`tap#175`, `tap#162`). So an agent's reach on the box is a read-only view plus the same allow-listed
-operations a human triggers, and every change it wants is a reviewable diff that someone else applies.
-Secret values move between the customer and AWS Secrets Manager, never through an agent.
+(`tap#175`, `tap#162`). The deployment builds no agent operation of its own
+([`req-tap-aws-agent`](#agent-operation), Retired). On a staging box a person who signs in over the
+declared channel may run an agent in their own session; that agent acts with that person's access, and
+what it does is that person's act ([`req-tap-aws-staging`](#working-on-the-staging-box)). Secret values
+move between the customer and AWS Secrets Manager; the deployment never routes one through an agent.
 
 **Core ships no transports.** Anything that talks to an AWS API (publishing a metric, reading Secrets
 Manager) is host tooling the playbook installs, or a separately released, allow-listed distribution
@@ -69,8 +79,80 @@ spec.
 
 **Driven from CI and git (ruled 2026-12-03).** What a deployment is (which release, which boot record,
 which channels, which network) is a set of variables in a git repository, and the only thing that
-changes a box is a pipeline run of the deploy repository's one CLI. Plan and apply are separate,
-reviewed steps; the pipeline holds no long-lived AWS key; and nothing in this spec needs an S3 bucket.
+changes a box's declared shape is a pipeline run of the deploy repository's one CLI. Plan and apply are
+separate, reviewed steps; the pipeline holds no long-lived AWS key; and nothing in this spec needs an S3
+bucket. On a phase 1 staging box, TAP's code and packages are the exception: people on the box may
+change them by hand, and those changes are theirs to carry back to git (aws-box Q96).
+
+### Phase 1 Is Staging
+
+Ruled 2026-12-04 by George (aws-box Q96, with Q96b to Q96d and an addendum the same day). Phase 1's
+single box is a **staging** server: a production server that can still be changed, one step on from a
+standard development server on AWS. George's words: "We want to be on the path to a prod baked image
+system, but by the time we get to that we'll more likely ship the full ecs -> rds experience. So this is
+getting us closer to that, without locking us down prematurely." And: "we want to give people the
+ability to login to the box, run an agent, make changes to the code, restart it, etc. They should still
+be able to submit their fixes to github and update their packages."
+
+**Production-grade, and kept as specified (Q96c).**
+
+- The `tap-nginx` TLS edge with its hardening: non-root, a read-only container, its 14 required
+  settings, and the timeout chain ([`req-tap-aws-tls-edge`](#the-tls-edge-tap-nginx)).
+- The containers pinned at fixed addresses on the declared app subnet (aws-box Q87), so the edge
+  reaches gunicorn by address and needs no resolver.
+- The scoped container-credentials service, with IMDS denied to containers
+  ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only),
+  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)).
+- SSM-only access in the first pass, with nothing on 22 ([`req-tap-aws-access`](#declared-access-channels)).
+- The internal ALB with its ACM certificate ([`req-tap-aws-tls`](#tls-modes)).
+- Okta/OIDC sign-in ([`req-tap-aws-idp`](#identity-provider-at-first-boot)).
+- The data volume and its backups ([`req-tap-aws-data-volume`](#the-data-volume),
+  [`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)).
+- Postgres with durable settings: no `fsync`, `synchronous_commit` or `full_page_writes` override
+  ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)).
+- gunicorn as the server, and production settings derived from the declaration: hostname, proxy trust,
+  `DEBUG` off ([`req-tap-aws-runtime-2`](#the-staging-runtime), [`req-tap-aws-tls-6`](#tls-modes)).
+- The declaration and its validation ([`req-tap-aws-declaration`](#the-box-declaration)).
+
+**Changeable, which is new (Q96d).**
+
+- TAP runs from a **git checkout of tap on the data volume**, cloned at a declared release tag to start
+  with and bind-mounted into `web` ([`req-tap-aws-runtime`](#the-staging-runtime)).
+- The **venv and the uv cache are writable named volumes**, with the development stack's image-stamped
+  seed mechanics ([`req-dev-multisession-volumes-one-image`](spec-dev-multisession.md#the-cache-and-venv-belong-to-one-image)).
+- **Pre-boot installs the record's plugins** into that venv at every start
+  ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
+- The **bootstrap secret source** installs through the existing development hook
+  (`TAP_SECRET_SOURCE_DISTS`, `docker/entrypoint.sh`), fed the hash-locked requirements file the deploy
+  release pins, with `--require-hashes` ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+- **People and agents** sign in through the declared access channel, run an agent, edit code, restart
+  the stack, commit and push fixes to GitHub, and update packages
+  ([`req-tap-aws-staging`](#working-on-the-staging-box)).
+
+**The operator's, not TAP's (addendum, 2026-12-04).** The box gives a person or agent a normal checkout
+to work in. How they authenticate to GitHub, how they keep their changes visible against `main`, and how
+they reconcile with it are up to them, the way they are on any developer's machine; TAP builds nothing
+for these. One guarantee stays in the spec: an update never silently discards local changes. It stops,
+says what it found, and the operator decides ([`req-tap-aws-app-update-15`](#updating-tap-on-the-box)).
+
+**What staging gives up, stated.** A box whose code people change is not the reviewed, attested artifact
+CI built: the image's digest still pins the runtime (the interpreter, the FIPS provider, the system
+libraries), but the code and the venv are whatever the checkout and the last sync made them. A person's
+shell on the host carries root, so an agent run there reaches whatever that person can, including a
+running container's memory; the scoped identity and in-memory secrets bound what TAP's own processes
+reach, not what a person on the host reaches. The record's plugins and the box's packages resolve from
+the index at start, as on a development stack.
+
+**The road ahead.** The hardened, read-only product-image shape is a later phase, not phase 1. Its
+parked pieces are the declared writable package layer (Issue# 1661 - tap, branch
+`issue-1661-package-layer`) and baking from a record with no plugins (Issue# 1665 - tap), and the
+requirements that need them are kept, set `Backlog`, each with a pointer here:
+[`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images) on
+the box, [`req-tap-aws-image-only`](#the-image-is-the-only-tap-artifact) and
+[`req-tap-aws-runtime-1`](#the-staging-runtime) "No Development Shape". The likelier production path is
+not that phase but the managed-service shape: RDS for the database (Issue# 1516 - tap) and the container
+deploy beyond one box (Issue# 1613 - tap), toward ECS and RDS. Phase 1 moves toward that shape without
+locking the box down before it arrives.
 
 ### What TAP is today, and what this spec adds
 
@@ -81,14 +163,14 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | --- | --- | --- |
 | Images | `tap-web` and `tap-db` built on Wolfi, multi-arch, attested and Trivy-scanned on every main push (`.github/workflows/publish-images.yml`, `trivy-nightly.yml`); product images baked `FROM tap-web@digest` (`.github/workflows/bake-product-image.yml`, `req-tap-bake-product-image`) | A release manifest naming every digest of one product release, verified before the box runs it |
 | Lifecycle | One initializer per installation under an advisory lock in the maintenance database, durable progress, minting of `SECRET_KEY`, role passwords and grid id (`tap/initialize.py`, `req-tap-bake-initializer`); a `TAP_FIRST_ADMIN_LINK` (`print`, `owner` or `none`) is required (`req-tap-bake-initializer-10`) | The box declares `none`; the first admin comes from the IdP (`initial_admins`, or a `group_roles` mapping to `tap_admin`), and break-glass is `enroll_admin` in a native Session Manager shell |
-| Reference compose | Two containers, `db` and `web`, by digest, an `installation` volume, a bootstrap database password the initializer re-keys (`deploy/compose.yml` in `rampart-20x-playground-tap`) | A production definition: no bootstrap constant, durable tuning, persisted logs, production serve profile, restart policies, a systemd unit |
+| Reference compose | Two containers, `db` and `web`, by digest, an `installation` volume, a bootstrap database password the initializer re-keys (`deploy/compose.yml` in `rampart-20x-playground-tap`) | A staging definition: no bootstrap constant, durable Postgres, persisted logs, production serve profile, restart policies, a systemd unit; TAP's code from a git checkout on the data volume with writable venv and cache volumes (phase 1) |
 | Serving | gunicorn sync workers, WhiteNoise, fail-closed settings, `TAP_SECURE_PROXY_SSL_HEADER` unset by default (`tap/settings.py:209-226`, `req-tap-serving-server`); proxy posture Proposed (`req-tap-serving-proxy`) | A TLS edge on the box and the trusted-proxy settings derived from it |
 | Health | `manage.py health --set readiness` in the image `HEALTHCHECK` every 120 s (`Dockerfile:497`); no unauthenticated HTTP health endpoint (`req-tap-health-exposure`, `/healthz` removed) | Host-side probes that turn the CLI verdict into metrics and alarms |
 | Logs | Text lines on stderr through the scrubbing formatter (`tap/logging.py:305-314`); the JSON sink is Proposed (`req-tap-logging-format-6`) | JSON on the box, shipped by the container engine to a declared destination |
 | Backup | Full backup Proposed (`spec-tap-backup.md`); pre-migrate `pg_dump` snapshot (`req-boot-snapshot`) | A nightly application-consistent dump on the data volume, AWS Backup snapshots of that volume under Vault Lock (the frozen-containers tier for one box), scheduled restore tests |
 | FIPS | Pinned OpenSSL FIPS provider 3.5.9 (CMVP #5586) in both images, system-wide activation, crypto-BOM gate (`docker/build-openssl-fips.sh`, `spec-fips.md`) | A FIPS-mode host, and a boundary statement that says which module covers which hop |
 | Secrets | `*.secret.json` envelopes under `TAP_SECRETS_ROOT` (default `/run/tap-secrets`, `tap/settings.py:330`); a value may route to an allow-listed external source (`tap/secret_sources.py`, `req-tap-plugin-depres-sources`, Partially Implemented) | Where each kind of secret lives on the box, and how it gets there without an agent seeing it |
-| Deployment | None: TAP has no AWS deployment (`tap#640`) | A Terraform module, an Ansible playbook and one CLI in a deploy repository, run by a CI pipeline, with the boot record in its own repository |
+| Deployment | None: TAP has no AWS deployment (`tap#640`) | A Terraform module, an Ansible playbook and one CLI in a deploy repository, run by a CI pipeline, with the boot record in its own repository; phase 1 is a staging box people may work on |
 
 ## Goals
 
@@ -99,7 +181,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | 3. | Recoverable From A Bad Update | A failed update rolls back to the previous release from its pre-update dump and snapshot, and a snapshot restore is proven once by test. Surviving the loss of the instance or a region, and restores proven on a schedule, are future capabilities (Issue# 1526 - tap, Issue# 1525 - tap). |
 | 4. | Two Layers, Both Updatable | TAP (core and plugins) and the host (Amazon Linux, kernel, engine) each update deterministically, in place, from the pipeline, with a snapshot before and a stated way back. |
 | 5. | Legible To Standard Tooling | Health is a CLI verdict (`manage.py health`) the pipeline and an operator read over the declared channel. Logs, metrics, alarms and SIEM delivery are future capabilities (Issue# 1521 - tap, Issue# 1523 - tap, Issue# 1524 - tap). |
-| 6. | Driven From A Pipeline | Every change to a box, from first apply to a TAP update, is a reviewed pipeline run from git, with no laptop step and no stored AWS key. |
+| 6. | Driven From A Pipeline | Every change to a box's declared shape, from first apply to a TAP update, is a reviewed pipeline run from git, with no laptop step and no stored AWS key; on a phase 1 staging box, people may also change TAP's code and packages by hand. |
 
 ## Requirements
 
@@ -111,10 +193,11 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | req-tap-aws-pipeline | [Driven By A Pipeline](#driven-by-a-pipeline) | Proposed | One CLI wrapped by GitHub Actions (first) and Jenkins; OIDC roles only; plan and apply gated; drift detected; sandbox end-to-end per release |
 | req-tap-aws-repos | [Three Repositories](#three-repositories) | Proposed | Deploy code, environment, boot record: separate lifecycles; a record change reaches a box only through a reviewed bump |
 | req-tap-aws-registry | [Images From A Declared Registry](#images-from-a-declared-registry) | Proposed | `image_registry` is required (GHCR or the customer's); images by digest; credentials by role or by Secrets Manager name |
-| req-tap-aws-image-only | [The Image Is The Only TAP Artifact](#the-image-is-the-only-tap-artifact) | Proposed | No host install of TAP; base images by digest; plugins come from the customer's record at boot |
+| req-tap-aws-image-only | [The Image Is The Only TAP Artifact](#the-image-is-the-only-tap-artifact) | Backlog | Later hardened phase (aws-box Q96b; Issue# 1661 - tap, Issue# 1665 - tap): TAP's code only from the image. Phase 1 runs a checkout ([`req-tap-aws-runtime`](#the-staging-runtime)) |
 | req-tap-aws-boot-record | [Booting A Customer Record](#booting-a-customer-record) | Proposed | A required `boot_record` variable: a git commit and sha256, a private repo's token named beside it; fetched, verified, bind-mounted; not hermetic |
 | req-tap-aws-secrets | [Secrets From Secrets Manager, In Memory Only](#secrets-from-secrets-manager-in-memory-only) | Proposed | The record's `secrets` section points at Secrets Manager; values live only in TAP's memory; a scoped container-credentials endpoint |
-| req-tap-aws-runtime | [The Production Runtime](#the-production-runtime) | Proposed | A production definition of the reference compose under one systemd unit; digest-only, no build, no dev volumes, durable Postgres |
+| req-tap-aws-runtime | [The Staging Runtime](#the-staging-runtime) | Proposed | A staging definition of the reference compose under one systemd unit; images by digest, no build, durable Postgres; TAP's code from a checkout on the data volume, venv and cache as stamped named volumes |
+| req-tap-aws-staging | [Working On The Staging Box](#working-on-the-staging-box) | Proposed | People and agents sign in over the declared channel and change code, restart, commit, push and update packages; GitHub credentials and reconciling with `main` are the operator's |
 | req-tap-aws-declaration | [The Box Declaration](#the-box-declaration) | Proposed | The environment repository's variables, rendered to one JSON document, JSON-Schema-validated, every choice explicit; the box refuses to serve without it |
 | req-tap-aws-data-volume | [The Data Volume](#the-data-volume) | Proposed | Fixed layout on a separate encrypted EBS volume; refuse to start on the root volume |
 | req-tap-aws-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity minted by the initializer |
@@ -166,7 +249,7 @@ The instance carries:
   resolved to an image id at plan time and recorded in the plan, at a recorded release version
   ([`req-tap-aws-os-update`](#updating-the-host)).
 - **A container engine** (`docker` and `containerd` from the distribution's repositories) and the
-  Docker Compose plugin, installed by the playbook ([`req-tap-aws-runtime`](#the-production-runtime)).
+  Docker Compose plugin, installed by the playbook ([`req-tap-aws-runtime`](#the-staging-runtime)).
 - **Packages the stock image may leave out and the box needs**, installed by the playbook:
   `amazon-ssm-agent` where the `ssm` channel is declared, the EC2 Instance Connect package for its
   short-lived keys, `screen` (Session Manager logging on Linux), and the CloudWatch agent. Which of
@@ -274,8 +357,9 @@ playbook in the deploy repository, run two ways (ruled 2026-12-03):
 
 - **First boot, locally.** User-data runs `ansible-pull` against the pinned commit, before any access
   channel exists. The playbook validates the declaration, prepares the data volume, installs the
-  engine, Compose, `aws-secrets-source` and the host tools, pulls the images, fetches and verifies the
-  boot record, and starts the stack ([`req-tap-aws-first-boot`](#first-boot-mints-everything)).
+  engine, Compose and the host tools, pulls the images, clones the tap checkout onto the data volume
+  ([`req-tap-aws-runtime`](#the-staging-runtime)), fetches and verifies the boot record, and starts the
+  stack ([`req-tap-aws-first-boot`](#first-boot-mints-everything)).
 - **Every later change, pushed by the pipeline.** The CLI runs `ansible-playbook` from the pipeline's
   runner over the declared channel ([`req-tap-aws-access`](#declared-access-channels)): the same
   playbook, at a new pinned commit, with the play for the operation asked for. Ansible is idempotent,
@@ -459,16 +543,25 @@ The usage instructions state that as the customer's obligation for a private reg
 ----
 RID: `req-tap-aws-image-only`
 
-Status: `Proposed`
+Status: `Backlog`
 
-TAP code runs on the box only inside containers: the release's app image (`tap-web` by digest, with
+**Later hardened phase, not phase 1 (aws-box Q96b, 2026-12-04).** Phase 1 is a staging box whose TAP
+code is a git checkout bind-mounted into the app image ([Phase 1 Is Staging](#phase-1-is-staging),
+[`req-tap-aws-runtime`](#the-staging-runtime)), so the property this requirement names, that the image
+is the only TAP artifact, does not hold there and is not claimed. It returns with the hardened
+product-image phase, whose parked pieces are Issue# 1661 - tap (a declared writable package layer) and
+Issue# 1665 - tap (baking from a record with no plugins). What phase 1 keeps of it: TAP runs only inside
+containers, never in the host's own Python ([`req-tap-aws-staging-2`](#working-on-the-staging-box)), every
+image is named by digest ([`req-tap-aws-runtime-6`](#the-staging-runtime)), and the record's plugins are
+pinned by commit (below). The text that follows is the hardened phase's.
+
+TAP code runs on the box only inside containers: the release's app image (`tap-web` by digest,
 unmodified), `tap-db`,
 `tap-nginx` ([`req-tap-aws-tls-edge`](#the-tls-edge-tap-nginx)), and the plugins the customer's boot
 record installs into the app container at boot
-([`req-tap-aws-boot-record`](#booting-a-customer-record)). The playbook never runs `pip`, `uv` or a
-plugin install of TAP on the host, and the host has no Python environment holding TAP. Its only host
-Python is Ansible's own and the pinned `aws-secrets-source` path the app container mounts
-([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+([`req-tap-aws-boot-record`](#booting-a-customer-record)), into the declared writable package layer
+of Issue# 1661 - tap. The playbook never runs `pip`, `uv` or a plugin install of TAP on the host, and
+the host has no Python environment holding TAP. Its only host Python is Ansible's own.
 
 **The box is not hermetic (ruled 2026-12-02).** A customer arrives with their own boot record, which
 they may write with an assistant's help, and the box boots it, pulling its plugins from the internet
@@ -497,8 +590,8 @@ measurement, not assumed.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-aws-image-only-1 | No Host TAP | Proposed | The host's file system contains no TAP or plugin Python distribution outside the container engine's image store and the app container's writable package path. | A scan of a configured box |
-| req-tap-aws-image-only-2 | Digest Or Refuse | Proposed | The runtime refuses to start a TAP container referenced by tag only; every image reference on the box is `name@sha256:…`. | |
+| req-tap-aws-image-only-1 | No Host TAP | Backlog | The host's file system contains no TAP or plugin Python distribution outside the container engine's image store and the app container's writable package layer. | Later hardened phase (Issue# 1661 - tap); phase 1 holds the weaker `req-tap-aws-staging-2` |
+| req-tap-aws-image-only-2 | Digest Or Refuse | Backlog | The runtime refuses to start a TAP container referenced by tag only; every image reference on the box is `name@sha256:…`. | Backlog with its requirement; phase 1 holds the same rule through `req-tap-aws-runtime-6` |
 
 ### Booting A Customer Record
 ----
@@ -541,8 +634,8 @@ verifies and re-boots TAP on it, never picked up at start and never by replacing
 `TAP_BOOT_FROM` ([`req-boot-bootstrap-command`](spec-tap-boot-bootstrap.md)) is not used on the box;
 it remains the road for hosts without this machinery.
 
-Pre-boot installs the record's plugins at their pinned commits into the app container's one writable
-venv path ([`req-tap-aws-runtime`](#the-production-runtime)), resolving any private-repo credential
+Pre-boot installs the record's plugins at their pinned commits into the venv volume at every start, as
+on a development stack ([`req-tap-aws-runtime`](#the-staging-runtime)), resolving any private-repo credential
 from the record's `secrets` section first ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 The record's plugin sources (the git hosts and the package index) are egress the box needs
 ([`req-tap-aws-network`](#ingress-and-egress)).
@@ -611,9 +704,13 @@ sourced values this way rather than reading `data` from the file; the build audi
 **The provider is installed, never baked (ruled 2026-12-03).** `aws-secrets-source` (released through
 the wheel lane as `aws-secrets-source-vX.Y.Z`, allow-listed by name in core) is bootstrap-tier
 ([`req-tap-plugin-depres-bootstrap`](spec-tap-plugin-dependency-resolution.md)): it must be present before
-anything needs a secret, including stage-0's fetch of a private record. So the playbook installs it
-before boot, at the version the deploy release pins and checked against its hashes, into the app
-container's writable package path. It does not come through the record's plugin list, which installs
+anything needs a secret, including stage-0's fetch of a private record. On the phase 1 staging box it
+installs through the existing bootstrap hook in `docker/entrypoint.sh` (`TAP_SECRET_SOURCE_DISTS`, run
+ahead of pre-boot), which the runtime definition feeds the hash-locked requirements file the deploy
+release pins, installed with `--require-hashes`, into the venv volume (aws-box Q96d). A container that
+runs stage-0's fetch before the stack's first start needs the same install first; that it uses the same
+pinned file and hash check is the requirement, and how the fetch container gets it is settled in the
+build. It does not come through the record's plugin list, which installs
 only after the record is fetched. It is never added to `tap-web`, and there is no AWS-only image, so
 core ships no cloud SDK. Unlike the record's plugin dependencies, which resolve from the index without
 hashes ([`req-tap-aws-boot-record`](#booting-a-customer-record)), this package is hash-locked, because
@@ -648,24 +745,55 @@ next restart, with no record change; pointing an entry at a different secret is 
 | req-tap-aws-secrets-3 | Scoped Role Only | Proposed | Under `imds.containers: denied`, the only AWS identity available inside `web` is the app secrets role, which can call nothing but `GetSecretValue` on the prefix, and an IMDS token request fails; under `allowed`, `TAP-Status` reports that the boundary is not in force. | |
 | req-tap-aws-secrets-4 | Rotation At Restart | Proposed | After a secret's value changes in Secrets Manager, the next restart uses the new value with no record change. | |
 | req-tap-aws-secrets-5 | Every Consumer In Memory | Proposed | Each secret consumer resolves a sourced value through the seam; a pointer envelope with empty `data` works for collectors, emitters, auth providers and install credentials. | The consumer audit |
-| req-tap-aws-secrets-6 | Provider Installed Pinned, Never Baked | Proposed | No image the box runs contains `aws-secrets-source`; the writable package path holds exactly the version the deploy release pins, and an install whose hash differs is refused. | |
+| req-tap-aws-secrets-6 | Provider Installed Pinned, Never Baked | Proposed | No image the box runs contains `aws-secrets-source`; the venv volume holds exactly the version the deploy release's hash-locked requirements file pins, installed through the entrypoint's bootstrap hook with `--require-hashes`, and an install whose hash differs is refused before pre-boot. | Phase 1 staging (aws-box Q96d); the hardened phase's writable package layer is Issue# 1661 - tap |
 
-### The Production Runtime
+### The Staging Runtime
 ----
 RID: `req-tap-aws-runtime`
 
 Status: `Proposed`
 
-The development `docker-compose.yml` is never run on the box. It mounts a writable venv volume over
-`/app/.venv`, has build sections, bind-mounts the source tree, and runs Postgres with `fsync=off`,
-`synchronous_commit=off` and `full_page_writes=off` (`docker-compose.yml:45-95`). Each is right for
-development and wrong for a box holding a customer's data
-([`req-tap-serving-durability`](spec-tap-serving.md#durability-tuning-is-confined-to-disposable-databases),
-[`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images)).
+Phase 1 runs a **staging** runtime ([Phase 1 Is Staging](#phase-1-is-staging), aws-box Q96d,
+2026-12-04): production-grade in its server, its database and its edge, and changeable in its code and
+packages, the way a development stack is.
+
+The development `docker-compose.yml` itself is never run on the box. Two things in it stay off the box
+because they are wrong for a box holding a customer's data: its build sections, and Postgres with
+`fsync=off`, `synchronous_commit=off` and `full_page_writes=off` (`docker-compose.yml:45-95`,
+[`req-tap-serving-durability`](spec-tap-serving.md#durability-tuning-is-confined-to-disposable-databases)).
+Two others come onto it deliberately, because they are what lets people change a staging box: the source
+tree bind-mounted into `web`, and the writable venv and uv cache volumes with their image-stamped seed
+([`req-dev-multisession-volumes-one-image`](spec-dev-multisession.md#the-cache-and-venv-belong-to-one-image)).
+The hardened shape that drops those two, the image's own environment with a read-only root
+([`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images)), is
+the later phase, and [`req-tap-aws-runtime-1`](#the-staging-runtime) waits for it in Backlog.
+
+**TAP's code is a checkout on the data volume.** First boot clones tap at the release tag of the core
+version the declared release names into `src/tap/` on the data volume
+([`req-tap-aws-data-volume`](#the-data-volume)). tap is a public repository, so this clone needs no
+credential; pushing back is the operator's credential, never the box's. The runtime definition bind-mounts
+the checkout read-write at
+`/app` in every app container, as the development compose mounts a worktree. The image supplies the
+runtime: the interpreter, the pinned FIPS provider, the system libraries and the wheel seed. The checkout
+supplies TAP's code and its `uv.lock`. From then on the checkout belongs to the people who work on the
+box ([`req-tap-aws-staging`](#working-on-the-staging-box)): the playbook does not converge it, drift
+does not report edits in it, and only an update moves it
+([`req-tap-aws-app-update`](#updating-tap-on-the-box)).
+
+**The venv and the uv cache are writable named volumes**, mounted at `/app/.venv` and at the image's
+`UV_CACHE_DIR`, and kept by the entrypoint exactly as on a development stack: the stamp check empties
+both when the image changes, an empty cache is seeded from the image's verified wheel seed, `uv sync`
+brings the venv to the checkout's lock, the bootstrap secret source installs through its hook
+([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), and pre-boot installs the
+record's plugins ([`req-tap-aws-boot-record`](#booting-a-customer-record)), at every start. They are
+named volumes on the root volume, not part of the data volume's state: everything in them is rebuilt
+from the image, the checkout and the record at the next start. A person who changes the lock and
+restarts gets the new packages; one who runs a plain `uv sync` by hand prunes the record's plugins until
+the next start reinstalls them.
 
 The reference compose in `rampart-20x-playground-tap` (`deploy/compose.yml`) is the right starting
 shape: two services by digest, an `installation` volume, and the initializer's re-key of the bootstrap
-password. The box runs a short **production definition** of that shape, which differs from it in these
+password. The box runs a short **staging definition** of that shape, which differs from it in these
 named ways and no others:
 
 | Reference compose (as built) | Box runtime (new) |
@@ -673,10 +801,12 @@ named ways and no others:
 | `POSTGRES_PASSWORD: bootstrap-replaced-at-first-start`, a constant in a public file | A random bootstrap password generated on the box at first boot ([`req-tap-aws-first-boot`](#first-boot-mints-everything)) |
 | `TAP_SERVE_PROFILE: development` | `production` ([`req-tap-serving-delta`](spec-tap-serving.md#the-devprod-delta-is-enumerated)) |
 | `/app/logs` on a 64 MB tmpfs | `/app/logs` on the data volume, because file logs and boot run records belong in a backup ([`req-tap-backup-logs`](spec-tap-backup.md#file-logs)) |
-| Port published on loopback for a laptop | gunicorn reachable only from the TLS edge; Postgres published nowhere |
-| Named volumes in the engine's store | Bind mounts into the data volume's fixed layout ([`req-tap-aws-data-volume`](#the-data-volume)) |
+| Port published on loopback for a laptop | gunicorn reachable only from the TLS edge, the containers at fixed addresses on the declared app subnet (aws-box Q87); Postgres published nowhere |
+| Named volumes in the engine's store | Installation state in bind mounts into the data volume's fixed layout ([`req-tap-aws-data-volume`](#the-data-volume)); only the venv and uv cache stay named volumes |
+| TAP's code from the image's `/app` | The checkout at `src/tap/` on the data volume, bind-mounted read-write at `/app` (phase 1) |
+| No venv or cache volume | Writable `venv` and `uv_cache` named volumes, with the image-stamped seed (phase 1) |
 | No restart policy | Restart on failure for every service, and the whole stack under one systemd unit ordered after the data volume's mount and the engine |
-| Writable root | Read-only root on `web`, with the writable paths named (`req-tap-bake-immutable-env-1`): `/run/tap-gunicorn` stays a tmpfs as it is today, and one venv path holds the plugins the record installs at boot ([`req-tap-aws-boot-record`](#booting-a-customer-record)) |
+| Writable root | `web`'s root is not made read-only in phase 1: it writes to the checkout, the venv and the cache. `/run/tap-gunicorn` stays a tmpfs as it is today. The read-only root (`req-tap-bake-immutable-env-1`) arrives with the hardened phase; the edge already runs read-only ([`req-tap-aws-tls-edge`](#the-tls-edge-tap-nginx)) |
 | No logging section | The declared log driver ([`req-tap-aws-logs`](#structured-logs-leave-the-box) (deferred, Issue# 1521 - tap)) |
 | `max_connections=162`, `max_locks_per_transaction=512` as literals | The shipped `tap-db` configuration, unchanged; no lock-table override after `tap#1348` ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)) |
 
@@ -779,14 +909,74 @@ the crypto inventory records it as out of boundary for that reason.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-aws-runtime-1 | No Development Shape | Proposed | The box's runtime definition has no build step, no volume at `/app/.venv`, no bind mount of source, and no `fsync`, `synchronous_commit` or `full_page_writes` override. | Enforced by a test over the shipped runtime files |
+| req-tap-aws-runtime-1 | No Development Shape | Backlog | The box's runtime definition has no build step, no volume at `/app/.venv`, no bind mount of source, and no `fsync`, `synchronous_commit` or `full_page_writes` override. | Later hardened phase (aws-box Q96b; Issue# 1661 - tap, Issue# 1665 - tap). Phase 1 is staging and keeps the source mount and venv volume on purpose; `-9` holds what survives |
 | req-tap-aws-runtime-2 | Production Profile | Proposed | `web` runs with `TAP_SERVE_PROFILE=production` and `DEBUG=false`. | |
 | req-tap-aws-runtime-3 | Survives Reboot | Proposed | After a reboot, the stack is serving again with no operator action and the same grid id. | |
 | req-tap-aws-runtime-4 | Clean Stop | Proposed | A host shutdown stops `web` before `db`, and Postgres logs a clean shutdown. | |
 | req-tap-aws-runtime-5 | Database Unpublished | Proposed | No port of `db` is reachable from outside the engine's network namespace. | |
 | req-tap-aws-runtime-6 | Compose Pinned And Offline | Proposed | The box carries one Compose plugin version, checked against its published checksum at install and listed in the host SBOM; every service sets `pull_policy: never` and an image by digest. | Enforced by a test over the shipped runtime files |
 | req-tap-aws-runtime-7 | App Containers Move Together | Proposed | Every container that runs TAP's code carries the app role label and the same release digest, and no play stops or starts an app container by service name or leaves one running while another is stopped, except that the queue-running containers start at stage 3 of the staged queue start. | A test over the runtime definition and the runbooks; holds unchanged after `tap#632` |
+| req-tap-aws-runtime-9 | Staging Shape | Proposed | The box's runtime definition has no build step and no `fsync`, `synchronous_commit` or `full_page_writes` override; its only source mount is the checkout at `src/tap/` on the data volume, at `/app`; and its only named volumes are the venv at `/app/.venv` and the uv cache at the image's `UV_CACHE_DIR`. | Phase 1 (aws-box Q96d). Enforced by a test over the shipped runtime files |
+| req-tap-aws-runtime-10 | Checkout At The Declared Release | Proposed | After first boot, `src/tap/` is a git checkout whose `HEAD` is the commit the declared release's core tag names, and the update journal records that commit. | |
+| req-tap-aws-runtime-11 | Volumes Follow The Image | Proposed | On the box, starting `web` on a new image digest empties and re-seeds the venv and uv cache volumes by the development stack's stamp rules, and pre-boot reinstalls the record's plugins before TAP serves. | `req-dev-multisession-volumes-one-image` on the box |
 | req-tap-aws-runtime-8 | Queue Starts In Stages | Proposed | Until stage 3 is fired, no scheduler tick and no `default`-queue job runs, even with jobs pending, while a collector self-test completes on the `preflight` queue; on a development host stage 3 fires in the entrypoint, before boot, with no host action; on the box a `--collections defer` boot runs the preflight and fires no collection, and `--collections only` after stage 3 fires them. | Seed a pending job before start. Core mechanism built (tap#1488); the box's proof is the proving run |
+
+### Working On The Staging Box
+----
+RID: `req-tap-aws-staging`
+
+Status: `Proposed`
+
+A phase 1 box is a staging server that people work on (aws-box Q96, 2026-12-04). A person reaches it
+over the declared access channel ([`req-tap-aws-access`](#declared-access-channels)) and gets a normal
+git checkout of tap to work in ([`req-tap-aws-runtime`](#the-staging-runtime)). In that session they, or
+an agent they run there, may:
+
+- read and edit TAP's code in the checkout;
+- restart the stack through its systemd unit, which is how an edit takes effect, since gunicorn runs
+  the production serve profile and does not reload;
+- change TAP's dependencies in the checkout's `pyproject.toml` and `uv.lock`, which the next start's
+  sync applies to the venv volume;
+- commit, and push fixes to GitHub to be reviewed and merged like any other change.
+
+**The operator's responsibility (addendum, 2026-12-04).** What the box provides is the checkout and the
+access to it. Everything about how that work travels is the operator's, the same as on any developer's
+machine, and TAP builds nothing for it:
+
+- **GitHub credentials.** How a person or agent on the box authenticates to GitHub to fetch and push
+  is up to them. No credential for it is in the declaration, the record or the Terraform module.
+- **Keeping local changes visible against `main`.** Whether the box's changes are committed, pushed,
+  or opened as pull requests, and how anyone else learns of them, is up to the people working there.
+- **Reconciling with `main`.** Rebasing, merging or dropping local work before or after an update is the
+  operator's decision.
+
+The one guarantee the deployment makes about that work is that an update never discards it silently
+([`req-tap-aws-app-update-15`](#updating-tap-on-the-box)).
+
+**What does not change.** The box's declared shape (the declaration, the record, the release, the
+network, the roles) still changes only through the pipeline
+([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). A person on the box who edits the kept boot record
+has changed nothing the box will run, because its digest is re-checked at every start
+([`req-tap-aws-boot-record-2`](#booting-a-customer-record)); an edit to the kept declaration, a file the
+playbook owns, is reported by the next drift run ([`req-tap-aws-pipeline-4`](#driven-by-a-pipeline)).
+TAP still runs only inside containers. The
+production-grade parts listed in [Phase 1 Is Staging](#phase-1-is-staging) are not relaxed for a person
+on the box.
+
+A person's shell carries root on the host, so an agent run there reaches whatever that person can,
+including a running container's memory. That is the accepted residual of a staging box, and it is why
+the session is logged ([`req-tap-aws-access-4`](#declared-access-channels)). TAP itself grants the agent
+nothing ([`req-ai-readonly-v0`](spec-ai-integration.md)).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-aws-staging-1 | Change, Restart, Serve | Proposed | A person in a session over the declared channel edits a file in the checkout, restarts the stack through its systemd unit, and the box serves the change, with the grid id unchanged and readiness passing. | |
+| req-tap-aws-staging-2 | No Host Install | Proposed | The host's own Python environments hold no TAP or plugin distribution; TAP's code on the host is the checkout on the data volume, and its installed packages are in the venv volume, used only inside the app containers. | The phase 1 form of `req-tap-aws-image-only-1` |
+| req-tap-aws-staging-3 | Packages Update At Start | Proposed | A dependency change committed to the checkout's `uv.lock` is installed in the venv volume at the next start, and the record's plugins are installed again by pre-boot before TAP serves. | |
+| req-tap-aws-staging-4 | Commit And Push Possible | Proposed | In a session on the box, `git commit` in the checkout succeeds, and with a GitHub credential the operator supplies, `git push` to a branch succeeds over outbound 443. | The credential is the operator's, never the deployment's |
+| req-tap-aws-staging-5 | Declared Shape Not Changed By Hand | Proposed | Editing the kept boot record on the box and restarting makes the start refuse, naming the digest mismatch; editing the kept declaration makes the next drift run fail, naming it; and editing a file in the checkout does neither. | Builds on `req-tap-aws-boot-record-2` and `req-tap-aws-pipeline-4` |
 
 ### The Box Declaration
 ----
@@ -880,6 +1070,7 @@ The data volume is a separate EBS volume, encrypted with the installation's KMS 
 | `logs/` | File logs and boot run records | `/app/logs` |
 | `tls/` | Certificates, keys and ACME account state | the TLS edge |
 | `box/backups/` | The nightly dumps and their `.digest` files, kept to the declared count ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) | host tools only; no container mounts it |
+| `src/tap/` | The git checkout of tap that the app containers run (phase 1, staging) | `/app` in every app container, read-write ([`req-tap-aws-runtime`](#the-staging-runtime)) |
 | `staging/` | Scratch space for host tools | host tools only |
 | `box/` | The declaration copy, the verified boot record (`box/boot/`), the dumps (`box/backups/`), the running release, the update journal | host tools; `box/boot/<id>.boot.json` bind-mounted read-only into the app containers |
 
@@ -896,7 +1087,7 @@ also refuses when the volume's grid id differs from one the declaration names is
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-data-volume-1 | Not On Root | Proposed | With the data volume detached, the stack does not start, and the box logs that `/var/lib/tap` is not a separate mount. | |
-| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store. | |
+| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store; the venv and uv cache, which every start rebuilds from the image, the checkout and the record, are the only named volumes. | Phase 1 staging adds the checkout row and the two volumes |
 | req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume encrypted with the installation's KMS key and refuses a customer-supplied unencrypted volume. | |
 
 ### First Boot Mints Everything
@@ -918,9 +1109,12 @@ the update journal on the data volume:
 1. **Validate the declaration.** Undeclared or invalid: stop here.
 2. **Prepare the data volume.** Format it only when it carries no filesystem at all; a volume with a
    filesystem but no TAP layout is refused, never formatted.
-3. **Install the host's pieces**: the engine, Compose, `aws-secrets-source`, the host tools and the
-   agents for the declared channels, each pinned by the deploy release; and pull the release's images
-   by digest from the declared registry.
+3. **Install the host's pieces**: the engine, Compose, the host tools and the agents for the declared
+   channels, each pinned by the deploy release; pull the release's images by digest from the declared
+   registry; and clone tap at the declared release's core tag into `src/tap/` on the data volume
+   ([`req-tap-aws-runtime`](#the-staging-runtime)). `aws-secrets-source` is not a host piece: it
+   installs into the venv volume through the entrypoint's bootstrap hook, pinned and hash-checked
+   ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 4. **Start the scoped container-credentials service**
    ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), so a private record's token
    can be resolved in memory by the fetch that follows.
@@ -1093,8 +1287,10 @@ SSH session tunnelled through it: it carries encrypted bytes. So the `ssm` chann
 automation is narrower: Session Manager records each session's start, end and principal, and the play's
 own output is kept in the pipeline run's log. No transcript of the SSH payload is promised.
 
-**A shell for a person** is break-glass only: a separate role or Teleport role, assumed through a
-logged path the customer controls (for example MFA and a ticket). On an `ssm` box it is a **native**
+**A shell for a person** uses a separate role or Teleport role, assumed through a logged path the
+customer controls (for example MFA and a ticket). On a phase 1 staging box it is the ordinary way people
+work on the box, not only break-glass: they sign in, change the checkout, run an agent, restart the
+stack and push fixes ([`req-tap-aws-staging`](#working-on-the-staging-box)). On an `ssm` box it is a **native**
 Session Manager shell (not SSH), whose transcript Session Manager does record, to CloudWatch Logs with
 KMS session encryption. A deployment that needs audited interactive sessions beyond that uses the
 `teleport` channel, which records sessions. An `ssh` session's authentication lands in the journal,
@@ -1129,7 +1325,7 @@ tags and its installation's resources:
 | **Instance profile** | SSM core where the `ssm` channel is declared; write to its own log groups; `kms:GenerateDataKey`/`Decrypt` on the declared key where `kms: customer`; ECR pull on the release's repositories when `image_registry` is ECR, or `GetSecretValue` on the one registry-credential name otherwise; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record | `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` or any backup API, IAM, `GetSecretValue` on anything else |
 | **Pipeline plan role** | Read everything the module manages, for `plan` and `drift`; trusted only by the declared OIDC subject | Any write |
 | **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; `ssm:StartSession` with `AWS-StartSSHSession` and `ec2-instance-connect:SendSSHPublicKey` on instances tagged with this installation; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
-| **Break-glass role** | Start a session to the box over a declared channel, which carries `sudo`; assumed only through a separate, logged path the customer controls | Anything else; it is not used for routine operation |
+| **Break-glass role** | Start a session to the box over a declared channel, which carries `sudo`; assumed only through a separate, logged path the customer controls. On a phase 1 staging box it is also the role people use to work on the box ([`req-tap-aws-staging`](#working-on-the-staging-box)) | Anything else; outside staging it is not used for routine operation |
 | **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write |
 | **Restore-test profile** | The scratch box's instance profile ([`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
 
@@ -1500,7 +1696,7 @@ RID: `req-tap-aws-health-metrics`
 
 Status: `Backlog`
 
-Deferred 2026-12-03 to Issue# 1524 - tap. Host probes publish the `manage.py health` verdict and host and Postgres metrics to CloudWatch, with a shipped alarm set. In the first pass the image's `HEALTHCHECK` runs the readiness set ([`req-tap-aws-runtime`](#the-production-runtime)) and the pipeline checks health over the declared channel.
+Deferred 2026-12-03 to Issue# 1524 - tap. Host probes publish the `manage.py health` verdict and host and Postgres metrics to CloudWatch, with a shipped alarm set. In the first pass the image's `HEALTHCHECK` runs the readiness set ([`req-tap-aws-runtime`](#the-staging-runtime)) and the pipeline checks health over the declared channel.
 
 #### Acceptance Criteria
 
@@ -1536,7 +1732,7 @@ the data volume on a declared cadence, timed after the dump, into a vault with V
 installation's KMS key. A snapshot is point-in-time for the whole volume, so it carries Postgres's data
 directory, the file store, plugin data, the installation's identity and the latest dump, all at once:
 the live database crash-consistent, and the dump application-consistent. Postgres with `fsync` on (which
-[`req-tap-aws-runtime`](#the-production-runtime) guarantees) recovers from a crash-consistent copy the
+[`req-tap-aws-runtime`](#the-staging-runtime) guarantees) recovers from a crash-consistent copy the
 way it recovers from a power cut. AWS Backup offers application-consistent snapshots only for Windows
 VSS; on Linux the dump is what supplies application consistency, which is why the two are scheduled
 together. Snapshots are taken by AWS Backup's own role, which neither the instance nor the pipeline can
@@ -1722,6 +1918,17 @@ Updating TAP is replacing its `web` container in place; the host is only where i
 patched on its own ([`req-tap-aws-os-update`](#updating-the-host)). Replacing the instance is not an
 update road ([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)). Ruled 2026-12-01.
 
+**On a phase 1 staging box the checkout moves with the release.** The app containers run the checkout
+on the data volume ([`req-tap-aws-runtime`](#the-staging-runtime)), so an update that changes the core
+version also moves the checkout to the target release's core tag, and a rollback returns it to the
+commit it ran before. People may have changed that checkout
+([`req-tap-aws-staging`](#working-on-the-staging-box)), so before step 3 the run checks it: when the
+checkout has uncommitted changes, untracked files, or commits not contained in the target release, the
+update **stops** before any state changes, names what it found, and changes nothing. It never discards
+local work on its own, by reset, checkout, stash or clean. What happens next is the operator's decision:
+they commit, push, move or drop the work, and run the update again (aws-box Q96 addendum, 2026-12-04). A
+boot-record-only bump does not move the checkout, and is not stopped by local changes.
+
 New images always come from the declared registry by digest
 ([`req-tap-aws-registry`](#images-from-a-declared-registry)); a box that cannot reach a public registry
 uses the customer's mirror. The same holds for `db` updates. The run:
@@ -1798,6 +2005,8 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-aws-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
 | req-tap-aws-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
 | req-tap-aws-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record again with its plugins reinstalled at the exact versions recorded at the last good boot, with the same image digests throughout. | |
+| req-tap-aws-app-update-15 | Local Changes Stop The Update | Proposed | On a box whose checkout has an uncommitted change, an untracked file, or a commit not contained in the target release, `deploy update-tap` to a new core version stops before any state changes, names each, and leaves the checkout byte-for-byte as it was; no update run resets, stashes, cleans or checks out over local work. | Phase 1 staging (aws-box Q96 addendum); seed one case of each |
+| req-tap-aws-app-update-16 | Checkout Moves With The Release | Proposed | A successful update on a clean checkout leaves `HEAD` at the target release's core tag, and a rollback leaves it at the commit it ran before the update. | Phase 1 staging |
 | req-tap-aws-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
 
 ### Updating The Database Container
@@ -1859,7 +2068,7 @@ The box uses that property directly, through the `TAP-UpdateHost` operation (`de
 - **Reboots** are declared, `updates.reboot`: `if-needed` (the play reboots when a kernel or core
   library changed) or `never` (updates wait as installed-pending-reboot and the box reports it until a
   reboot in a later window). The stack comes back on its own
-  ([`req-tap-aws-runtime-3`](#the-production-runtime)). Each reboot is downtime on a single box and the
+  ([`req-tap-aws-runtime-3`](#the-staging-runtime)). Each reboot is downtime on a single box and the
   usage instructions say so.
 - **Kernel live patching** is a declared option where the release offers it (AL2023 does, at no charge,
   patching each kernel for three months on a best-effort basis); a reboot onto a newer kernel is still
@@ -2172,7 +2381,7 @@ HA tier would have to unpick. The contract is the interface between TAP's artifa
 
 | Part | The contract | On the box | In the HA tier (Future) |
 | --- | --- | --- | --- |
-| Artifacts | Images by digest, named by a signed release manifest | Pulled from the declared registry | Pulled from the buyer's registry |
+| Artifacts | Images by digest, named by a signed release manifest | Pulled from the declared registry; in phase 1 (staging) TAP's code is a checkout at the release's core tag, which people may change | Pulled from the buyer's registry |
 | Choices | The declaration schema (the host-independent fields) | The environment repository's variables, rendered by the playbook | The same variables, read by the stack's Terraform |
 | Initializer | One per installation, under the advisory lock in the maintenance database | `web`'s start | A one-off task per release (`tap#1017`) |
 | State paths | `TAP_INSTALLATION_DIR`, `TAP_SECRETS_ROOT`, `TAP_FILES_ROOT`, `TAP_PLUGIN_DATA_ROOT`, `/app/logs` | Data volume | EFS, and the platform secret store for identity and secrets |
@@ -2197,11 +2406,12 @@ the box that would contradict a row is a change to this requirement.
 
 | Phase | Delivers | Requirements |
 | --- | --- | --- |
-| 1 | **X1**: on stock AL2027 in the GovCloud sandbox, one `terraform apply` and the first-boot Ansible run reach a signed-in first admin: nothing reachable on port 22 from outside; the first admin signs in through the record's identity provider (Okta first) on the declared hostname over a trusted certificate, with no step after boot; a credential-free collector collects a small source, the result shows, and identity and result survive a reboot; no secret in Terraform state, user-data or the pipeline's logs | `-shape`, `-provision`, `-host-config`, `-registry`, `-image-only`, `-boot-record`, `-secrets`, `-runtime`, `-declaration`, `-data-volume`, `-first-boot`, `-first-admin`, `-idp`, `-access` (`ssm`), `-iam`, `-imds`, `-kms`, `-tls` (`terraform-alb`), `-tls-edge`, `-network`, `-postgres` |
+| 1 | **X1**, on a staging box ([Phase 1 Is Staging](#phase-1-is-staging)): on stock AL2027 in the GovCloud sandbox, one `terraform apply` and the first-boot Ansible run reach a signed-in first admin: nothing reachable on port 22 from outside; the first admin signs in through the record's identity provider (Okta first) on the declared hostname over a trusted certificate, with no step after boot; a credential-free collector collects a small source, the result shows, and identity and result survive a reboot; no secret in Terraform state, user-data or the pipeline's logs | `-shape`, `-provision`, `-host-config`, `-registry`, `-boot-record`, `-secrets`, `-runtime` (staging), `-staging`, `-declaration`, `-data-volume`, `-first-boot`, `-first-admin`, `-idp`, `-access` (`ssm`), `-iam`, `-imds`, `-kms`, `-tls` (`terraform-alb`), `-tls-edge`, `-network`, `-postgres` |
 | 2 | **X2**: one GitHub Actions run, authenticated by OIDC with no stored AWS key, applies the sandbox deployment and then updates TAP on the box over its declared channel, with no laptop step; the three repositories and the deploy repository's own CI | `-pipeline`, `-repos`, `-app-update` |
 | 3 | Recoverable: the dump and locked snapshots, retention and copies | `-backup`, `-backup-retention`, `-failure-model` |
 | 4 | Updatable: release manifest, `db` update, host updates, Postgres major; AL2023 alongside AL2027 in the matrix | `-release`, `-db-update`, `-os-update`, `-pg-major` |
 | 5 | The rest: the `ssh` and `teleport` channels (Teleport built from its documentation and proved in the field), the Jenkinsfile, the other TLS modes, FIPS hosts, cost tables | the rest |
+| Later (hardened) | The read-only product-image shape, after phase 1's staging box (aws-box Q96b): the declared writable package layer (Issue# 1661 - tap), baking from a record with no plugins (Issue# 1665 - tap), and the box running the image's own environment with a read-only root. The likelier production path, the managed-service shape toward ECS and RDS (Issue# 1516 - tap, Issue# 1613 - tap), may come first | `-image-only`, `-runtime-1`, [`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images) on the box |
 | Backlog | Deferred 2026-12-03, each with its own issue under the housekeeping epic: structured logs (Issue# 1521 - tap), renewal watching (Issue# 1522 - tap), SIEM ingestion (Issue# 1523 - tap), health metrics and alarms (Issue# 1524 - tap), restore testing (Issue# 1525 - tap), instance replacement (Issue# 1526 - tap), the boundary document (Issue# 1527 - tap), per-plugin egress and strict egress (Issue# 1528 - tap) | `-logs`, `-tls-renewal`, `-siem`, `-health-metrics`, `-restore-test`, `-replacement`, `-boundary`, `-network-2`, `-network-3` |
 
 ## Development
@@ -2388,7 +2598,8 @@ negligible apart from bridge NAT is treated as a hypothesis to measure (D11), no
 | [`req-tap-health-nongoals`](spec-tap-health-v0.md#v0-non-goals) | Worker liveness, or `req-tap-serving-process-failure`, for "serving but not collecting" | **Dependency.** Deferred there; the box cannot see that failure without it |
 | [`req-tap-plugin-manifest-capability-declaration`](../tap_plugins/specs/spec-tap-plugin-manifest-v0.md#capability-declaration-binaries-and-network) | Plugin network destinations | **Dependency.** Backlog there; critical path for strict egress here |
 | [`req-tap-serving-proxy`](spec-tap-serving.md#deployment-behind-a-proxy) | Trusted-proxy settings derived from one fact | **Dependency.** Proposed there; `tap#503` names the duplicated fact |
-| `rampart-20x-playground-tap` `deploy/compose.yml` | Not a conflict with canon; the box differs from it in the named rows of [`req-tap-aws-runtime`](#the-production-runtime) | **Divergence by design** |
+| [`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images) | Phase 1 runs a venv volume, a source bind mount and installs at start, on a box holding a customer's data | **Deferred by ruling.** That requirement governs a product image; phase 1 runs no product image, and the hardened phase that does is later (aws-box Q96b; Issue# 1661 - tap, Issue# 1665 - tap). Its development half (`-4`) is what the box reuses |
+| `rampart-20x-playground-tap` `deploy/compose.yml` | Not a conflict with canon; the box differs from it in the named rows of [`req-tap-aws-runtime`](#the-staging-runtime) | **Divergence by design** |
 
 ## Future
 
@@ -2412,6 +2623,16 @@ checks it inherits, recorded here so they are not rediscovered:
   replacement (`tap#634`, `tap#545`), which reopens the question
   [`req-tap-health-exposure`](spec-tap-health-v0.md#tiered-exposure-and-projections) closed for
   single hosts.
+
+**The hardened product-image phase.** After phase 1's staging box, the box can run a product image's
+own environment with a read-only root and nothing installed at start
+([`req-tap-bake-immutable-env`](spec-tap-baked-instance.md#the-deployed-environment-is-the-images)),
+with the record's plugins and the bootstrap secret source in a declared writable package layer
+(Issue# 1661 - tap) and baking possible from a record with no plugins (Issue# 1665 - tap). Its
+requirements are kept in Backlog: [`req-tap-aws-image-only`](#the-image-is-the-only-tap-artifact) and
+[`req-tap-aws-runtime-1`](#the-staging-runtime). Whether it is built before the managed-service shape
+(RDS, Issue# 1516 - tap; the container deploy beyond one box, Issue# 1613 - tap) is George's call; the
+ruling expects the managed-service shape to ship first (aws-box Q96).
 
 **Amazon Linux succession.** AL2023's standard support ends 2027-06-30. A box moves between major
 releases by instance replacement ([`req-tap-aws-replacement`](#replacing-the-instance) (deferred, Issue# 1526 - tap)), the one case
@@ -2455,3 +2676,4 @@ at all.
 | D16 | Whether strict egress is the default the module presents | Deferred 2026-12-03 with strict egress (Issue# 1528 - tap) | |
 | D17 | Whether the box refuses a data volume whose grid id differs from one the declaration names | Yes, once the declaration can carry the grid id; it stops a box attaching another installation's volume by mistake | Without it, a wrong attachment serves someone else's installation under this hostname |
 | D18 | Spec name and home, now that there is no AMI | Ruled 2026-12-03 (Q52): renamed to `spec-tap-deploy-aws.md` with `req-tap-aws-*` in one mechanical PR (Issue# 1515 - tap), after the AMI-era `spec-tap-deploy-ami.md` and `req-tap-ami-*` | Renaming mid-build breaks claims and fragments in flight; keeping it leaves a name that says AMI on a deployment that builds none |
+| D19 | What phase 1's box is | Ruled 2026-12-04 (aws-box Q96, Q96b to Q96d, and its addendum): a staging box, production-grade at the edge, network, sign-in and data, with TAP's code a checkout people and agents on the box may change, restart, commit, push and update packages in ([Phase 1 Is Staging](#phase-1-is-staging)). The package layer (Issue# 1661 - tap) and base product image (Issue# 1665 - tap) are parked for a later hardened phase, whose requirements move to Backlog; the network-side hardening stays as built. GitHub credentials, keeping local changes visible against `main`, and reconciling with it are the operator's; the one guarantee is that an update never silently discards local changes (`req-tap-aws-app-update-15`) | Ruled | — |
