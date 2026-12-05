@@ -535,6 +535,7 @@ class TestAllauthSettings:
             "display_name": "example.com",
             "allowed_domains": ["example.com"],
             "server_url": "https://accounts.google.com",
+            "scopes": ["openid", "email", "profile"],
             "domain_source": "hd",
         }
         out = build_socialaccount_providers([google, _raw()])

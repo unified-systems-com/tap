@@ -1212,6 +1212,9 @@ boot (ruled 2026-12-03). The boot record's `auth` section declares one `openid_c
 stock OpenID Connect app, configured, not TAP code (Issue# 1513 - tap). Its entry names:
 
 - `server_url`, the IdP's issuer, required, with no default;
+- `scopes`, the scopes the sign-in asks for, required, with `openid` and no default
+  (`req-tap-auth-google-oidc-13`). Okta releases its reserved `groups` claim only when `groups` is
+  requested; a custom token claim (the sandbox's `tap-groups`) is not tied to a scope;
 - `domain_source` (`hd` or `email`), required whenever `allowed_domains` is set, with `email_verified`
   mandatory either way;
 - `groups_claim`, the claim that carries group membership, required whenever `required_groups` or

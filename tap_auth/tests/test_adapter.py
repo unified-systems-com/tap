@@ -33,6 +33,7 @@ def _provider_raw(**over) -> dict:
         "display_name": "example.com (Google)",
         "allowed_domains": ["example.com"],
         "server_url": "https://accounts.google.com",
+        "scopes": ["openid", "email", "profile"],
         "domain_source": "hd",
     }
     raw.update(over)
