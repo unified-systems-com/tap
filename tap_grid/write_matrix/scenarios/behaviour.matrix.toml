@@ -1,0 +1,164 @@
+family = "behaviour"
+area = "A"
+description = "Types with behaviour of their own: a persistence hook the type overrides, or a save receiver connected for it. Such code runs inside the operation and may read the grid, so it must see what the unbuffered pipeline would have written by then, and its own operation is never buffered. A receiver on the batch-event model would miss a bulk insert, so a batch that would reach one runs unbuffered and says so. A receiver on the spine model or on a type's history model runs inside that type's operations, so those operations are written at once (req-grid-service-batch-setbased rule 16). Each behaviour here records what it could read; the two engines must record the same."
+
+[[scenarios]]
+id = "A-18"
+name = "a type with a post_save receiver, written among plain types"
+likelihood = "common"
+why = "Core's run types carry save receivers, and a plugin may connect one to any of its types; mixed batches are normal."
+must_hold = "At each of its saves the receiver reads every earlier operation's event, history row and window, and its own operation's history row; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+behaviours = [{ kind = "receiver", on = "grid_fixtures__node", signal = "post_save" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h1", type = "grid_fixtures__hub", props = { name = "h1" }, collected = { start = "2026-11-01T10:00:00+00:00", end = "2026-11-01T10:05:00+00:00" } },
+    { verb = "create_node", id = "h2", type = "grid_fixtures__hub", props = { name = "h2" } },
+    { verb = "create_node", id = "n1", type = "grid_fixtures__node", props = { name = "n1" } },
+    { verb = "create_node", id = "h3", type = "grid_fixtures__hub", props = { name = "h3" } },
+    { verb = "create_node", id = "n2", type = "grid_fixtures__node", props = { name = "n2" } },
+    { verb = "create_edge", id = "e", from = "n1", to = "h1" },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "h1", props = { name = "h1" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+    { verb = "patch_node", id = "h2", props = { kind = "moved" } },
+    { verb = "patch_node", id = "n1", props = { kind = "moved" } },
+    { verb = "patch_node", id = "n2", props = { name = "n2" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create", "create", "link"] },
+  { success = true, ops = ["observe", "update", "update", "observe"] },
+]
+
+[[scenarios]]
+id = "A-19"
+name = "a type that overrides a hook, whose hook reads what earlier operations wrote"
+likelihood = "common"
+why = "Types with a whole-record check (a duplicate-name rule, a configuration that finds its own edge) override validate or clean and read the grid from it."
+must_hold = "The hook reads every earlier operation's event, history row and stored window; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+behaviours = [{ kind = "hook", on = "grid_fixtures__hub", hook = "clean" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "n1", type = "grid_fixtures__node", props = { name = "n1" } },
+    { verb = "create_node", id = "n2", type = "grid_fixtures__node", props = { name = "n2" } },
+    { verb = "create_node", id = "h1", type = "grid_fixtures__hub", props = { name = "h1" } },
+    { verb = "create_node", id = "n3", type = "grid_fixtures__node", props = { name = "n3" } },
+    { verb = "patch_node", id = "n1", props = { kind = "seen" } },
+    { verb = "create_node", id = "h2", type = "grid_fixtures__hub", props = { name = "h2" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "n2", props = { name = "n2" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+    { verb = "patch_node", id = "n3", props = { kind = "seen" } },
+    { verb = "patch_node", id = "h1", props = { kind = "seen" } },
+    { verb = "patch_node", id = "h2", props = { name = "h2" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create", "create", "update", "create"] },
+  { success = true, ops = ["observe", "update", "update", "observe"] },
+]
+
+[[scenarios]]
+id = "A-20"
+name = "a type with a pre_save receiver, as core's run types have"
+likelihood = "common"
+why = "The two run checks tap_cares connects are pre_save receivers on every run type, so every run row written through a batch takes this path."
+must_hold = "The receiver runs before its row is written and reads what the unbuffered pipeline had written by then; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18", "req-grid-service-batch-setbased-21"]
+behaviours = [{ kind = "receiver", on = "grid_fixtures__hub", signal = "pre_save" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "n1", type = "grid_fixtures__node", props = { name = "n1" } },
+    { verb = "create_node", id = "h1", type = "grid_fixtures__hub", props = { name = "h1" } },
+    { verb = "create_node", id = "n2", type = "grid_fixtures__node", props = { name = "n2" } },
+    { verb = "patch_node", id = "h1", props = { kind = "running" } },
+    { verb = "patch_node", id = "h1", props = { kind = "complete" } },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "create", "update", "update"] }]
+
+[[scenarios]]
+id = "A-21"
+name = "a receiver connected to the batch-event model"
+likelihood = "occasional"
+why = "No core code connects one today; an audit or export plugin could, and a bulk insert would never reach it."
+must_hold = "The batch runs unbuffered and says so with the receiver's name; the receiver runs once per event, at its operation; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-21", "req-grid-service-batch-setbased-18"]
+behaviours = [{ kind = "receiver", on = "batch_event", signal = "post_save" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "b" },
+    { verb = "patch_node", id = "b", props = { name = "b" } },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "link", "observe"] }]
+
+[[scenarios]]
+id = "A-22"
+name = "a receiver-bearing type, a repeated target and a delete in one batch"
+likelihood = "occasional"
+why = "Each flush rule is common alone; a batch that trips three of them is what a real mixed collector run looks like on a bad day."
+must_hold = "Every flush lands in operation order and the receiver's readings match; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+behaviours = [{ kind = "receiver", on = "grid_fixtures__node", signal = "post_save" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "old", type = "grid_fixtures__hub", props = { name = "old" } },
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h", kind = "up" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "h2", type = "grid_fixtures__hub", props = { name = "h2" } },
+    { verb = "patch_node", id = "h", props = { kind = "up" } },
+    { verb = "create_node", id = "n", type = "grid_fixtures__node", props = { name = "n" } },
+    { verb = "patch_node", id = "h", props = { kind = "down" } },
+    { verb = "delete_node", id = "old" },
+    { verb = "patch_node", id = "n", props = { kind = "late" } },
+    { verb = "create_edge", id = "e", from = "n", to = "h2" },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create"] },
+  { success = true, ops = ["create", "observe", "create", "update", "delete", "update", "link"] },
+]
+
+[[scenarios]]
+id = "A-23"
+name = "a receiver connected to the history model of a type in the batch"
+likelihood = "rare"
+why = "A receiver on a history model is unusual; it matters because a bulk insert of history rows sends no signal."
+must_hold = "The type's operations are written at once, never buffered, so the receiver runs once per history row at the row's own operation; the batch's engine_reason is unchanged; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-21", "req-grid-service-batch-setbased-18"]
+behaviours = [{ kind = "receiver", on = "history:grid_fixtures__node", signal = "post_save" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "patch_node", id = "a", props = { kind = "down" } },
+    { verb = "patch_node", id = "b", props = { name = "b" } },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "create", "update", "observe"] }]
+
+[[scenarios]]
+id = "A-54"
+name = "a receiver connected to the spine model"
+likelihood = "rare"
+why = "Core connects one of its own to the spine, which the engine accounts for by name; another, from a plugin, would run inside every operation of every type."
+must_hold = "Every operation saves a spine row, so no type's operations are buffered; the receiver reads what the unbuffered pipeline had written at each spine save; results, readings and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-21", "req-grid-service-batch-setbased-18"]
+behaviours = [{ kind = "receiver", on = "spine", signal = "post_save" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "h", type = "grid_fixtures__hub", props = { name = "h" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_edge", id = "e", from = "a", to = "h" },
+    { verb = "patch_node", id = "a", props = { kind = "down" } },
+    { verb = "patch_node", id = "h", props = { name = "h" } },
+  ] },
+]
+expect = [{ success = true, ops = ["create", "create", "link", "update", "observe"] }]

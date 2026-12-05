@@ -194,6 +194,7 @@ whatever stage it runs in.
 | WOG entry shape | `req-wog-entry-shape` | Per-commit (`pytest`) | CI-guarded | `tap.guards.wog_entry_shape` (via `tap/tests/test_guards.py`) |
 | Workflow jobs run repo Python on the repo's interpreter | `req-dev-localexec-runner-interpreter` | Per-commit (`pytest`) | CI-guarded | `tap.guards.workflow_runner_python` (via `tap/tests/test_guards.py`) |
 | Workflow least privilege (token boundary) | `req-cicd-runner-least-privilege` | Per-commit (`pytest`) | CI-guarded | `tap.guards.workflow_least_privilege` (via `tap/tests/test_guards.py`) |
+| Write-path scenario matrix (the write matrix) | `req-grid-service-batch-matrix` | Per-commit (`pytest`; in the fast lane) | CI-guarded | `tap_grid/write_matrix/` scenarios run by `tap_grid/tests/test_write_matrix.py` through the public `write_batch` and `grift_import` surfaces, each once under `TAP_GRID_WRITE_ENGINE=per_row` and once under `auto` from the same starting grid — three things compared: what every call reported, what every hook and receiver could read, and the rows left in every table, generated ids and write-time timestamps excepted; the reference run held to a hand-authored expectation and to a reference model that must agree with it at load; two-writer schedules ordered by a row lock (`test_write_matrix_concurrency.py`); the parallel-import and cancel scenarios held as data, each an expected failure until its requirement's surface exists (`tap_cares/tests/test_write_matrix_pending.py`) |
 
 <!-- END GENERATED MAP -->
 

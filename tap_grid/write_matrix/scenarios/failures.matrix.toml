@@ -1,0 +1,222 @@
+family = "failures"
+area = "A"
+description = "A batch that fails, by where it fails: validation at an operation, a missing or stale target, the insert of a batch event or a history row, the bulk statement alone, and the pre-commit consistency phase. A write still in a buffer could be the one the unbuffered pipeline would have failed on first, so the buffer is written before a failure is reported, and a failed bulk statement is retried row by row in operation order (req-grid-service-batch-setbased rule 16). Whatever fails, nothing of the batch stays."
+
+[[scenarios]]
+id = "A-24"
+name = "a validation failure in the middle of a batch, then the corrected batch"
+likelihood = "common"
+why = "One malformed record in a collector's batch is the most frequent failure there is, and the collector's next run sends the fix."
+must_hold = "The results end at the failing operation, nothing of the batch stays, and the corrected batch commits; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "bad", type = "grid_fixtures__node", props = { kind = "nameless" } },
+    { verb = "create_node", id = "never", type = "grid_fixtures__node", props = { name = "never" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "bad", type = "grid_fixtures__node", props = { name = "good", kind = "named" } },
+  ] },
+]
+expect = [
+  { success = false, ops = ["create", "create", "fail:validation_error"] },
+  { success = true, ops = ["create", "create", "create"] },
+]
+
+[[scenarios]]
+id = "A-25"
+name = "a validation failure at the first operation, and one at the last"
+likelihood = "common"
+why = "The same malformed record, at the two ends of the buffer: nothing pending, and everything pending."
+must_hold = "At the first operation nothing was buffered; at the last, the whole buffer is written before the failure is reported and then rolled back; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "bad1", type = "grid_fixtures__node", props = { kind = "nameless" } },
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "b" },
+    { verb = "patch_node", id = "b", props = { name = "" } },
+  ] },
+]
+expect = [
+  { success = false, ops = ["fail:validation_error"] },
+  { success = false, ops = ["create", "create", "link", "fail:validation_error"] },
+]
+
+[[scenarios]]
+id = "A-26"
+name = "a patch of an object that does not exist, after buffered writes"
+likelihood = "common"
+why = "A collector patches by an id it remembered from an earlier run, and the object has since been purged or never landed."
+must_hold = "The failure is not_found on that operation and nothing of the batch stays; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "patch_node", id = "ghost", props = { kind = "x" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "create", "fail:not_found"] }]
+
+[[scenarios]]
+id = "A-27"
+name = "an optimistic-concurrency conflict after buffered writes, then the retry with the right version"
+likelihood = "occasional"
+why = "Writers that engage entity_expected_version meet a conflict whenever another writer got there first; re-read and resubmit is the contract."
+must_hold = "The conflict is reported on its operation with nothing written; the retry commits; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "one" } },
+    { verb = "patch_node", id = "a", props = { kind = "two" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "patch_node", id = "a", props = { kind = "three" }, expected_version = 1 },
+  ] },
+  { batch = "b3", ops = [
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "patch_node", id = "a", props = { kind = "three" }, expected_version = 2 },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "update"] },
+  { success = false, ops = ["create", "fail:entity_version_conflict"] },
+  { success = true, ops = ["create", "update"] },
+]
+
+[[scenarios]]
+id = "A-28"
+name = "a pre-commit consistency check refuses the batch after every operation has landed"
+likelihood = "occasional"
+why = "Hotlinks and registered cross-row checks run once per batch, after the last operation; a batch that breaks one is refused whole."
+must_hold = "The buffer is written before the phase, the failure is attributed to the operation that touched the entity, every operation is reported, and nothing stays; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "consistency", entity = "b" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+    { verb = "create_edge", id = "e", from = "a", to = "c" },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+  ] },
+]
+expect = [
+  { success = false, ops = ["create", "fail:constraint_violation", "create", "link"] },
+  { success = true, ops = ["create", "create"] },
+]
+
+[[scenarios]]
+id = "A-29"
+name = "a batch whose bulk insert of events is refused while every single insert succeeds"
+likelihood = "rare"
+why = "A statement-level failure that no row causes (a size limit, a driver fault) is unusual, and per_row never meets it."
+must_hold = "The rows are written one at a time in operation order, the bulk failure is logged, and the batch succeeds as per_row does; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "event_insert", bulk_only = true }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "b" },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { name = "a" } },
+    { verb = "patch_node", id = "b", props = { kind = "x" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "link"] },
+  { success = true, ops = ["observe", "update"] },
+]
+
+[[scenarios]]
+id = "A-30"
+name = "the event of an early operation cannot be written, and a later operation fails validation"
+likelihood = "rare"
+why = "Two independent failures in one batch; the differential corpus names this shape because the buffer could report the wrong one."
+must_hold = "The batch reports the earlier failure, on its own operation, as per_row does; nothing stays; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "event_insert", entity = "b" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+    { verb = "create_node", id = "bad", type = "grid_fixtures__node", props = { kind = "nameless" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "fail:evidence_not_recorded"] }]
+
+[[scenarios]]
+id = "A-31"
+name = "the bulk insert is refused, every single insert succeeds, and a later operation fails validation"
+likelihood = "rare"
+why = "The recovered flush happens while an operation's failure is waiting to be reported; a recovery must not rescue it."
+must_hold = "The batch fails on the validation failure and nothing stays, as per_row; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "event_insert", bulk_only = true }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "bad", type = "grid_fixtures__node", props = { kind = "nameless" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "fail:validation_error"] }]
+
+[[scenarios]]
+id = "A-32"
+name = "a history row of an early operation cannot be written, and the event of a later one cannot either"
+likelihood = "rare"
+why = "Two record stores failing in one batch; the differential corpus names this shape because the buffers are written one after another."
+must_hold = "The batch reports the earliest failing operation, whichever buffer its write was in; nothing stays; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "history_insert", entity = "b" }, { at = "event_insert", entity = "d" }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+    { verb = "create_node", id = "d", type = "grid_fixtures__node", props = { name = "d" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "fail"] }]
+
+[[scenarios]]
+id = "A-33"
+name = "the history row of a changed patch cannot be written, after unchanged observations"
+likelihood = "rare"
+why = "A history store that refuses one row; the unchanged objects before it write no history and are only stamped."
+must_hold = "The failure is on the changed operation; the stamps and events before it are rolled back with it; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "history_insert", entity = "b", from_call = 1 }]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__hub", props = { name = "c" } },
+  ] },
+  { batch = "b2", ops = [
+    { verb = "patch_node", id = "a", props = { name = "a" } },
+    { verb = "patch_node", id = "c", props = { name = "c" } },
+    { verb = "patch_node", id = "b", props = { kind = "x" } },
+    { verb = "patch_node", id = "a", props = { kind = "never" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create"] },
+  { success = false, ops = ["observe", "observe", "fail"] },
+]
