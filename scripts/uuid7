@@ -10,7 +10,7 @@
 #   2. host python3 of ANY version, via an inline RFC 9562 UUIDv7 construction
 #      (same fallback scripts/spawn-session.sh inlines for TAP_GRID_ID — needed
 #      wherever an id must be minted BEFORE the container exists, e.g.
-#      scripts/stand-up.sh writing .env.local on a fresh clone)
+#      scripts/spawn-session.sh writing .env.local on a fresh clone)
 #   3. the dev container via scripts/dc (no host python3 at all — rare)
 
 set -euo pipefail

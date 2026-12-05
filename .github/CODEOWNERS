@@ -89,7 +89,6 @@
 /scripts/gate                            @notgeorge @criticalsec
 /scripts/gate-lean                       @notgeorge @criticalsec
 /scripts/promote-to-main.sh              @notgeorge @criticalsec
-/scripts/promote-all-sessions.sh         @notgeorge @criticalsec
 /scripts/sbom/trusted-signers.json       @notgeorge @criticalsec
 /scripts/sbom/trusted-signers.schema.json @notgeorge @criticalsec
 /scripts/sbom/select_input.py            @notgeorge @criticalsec

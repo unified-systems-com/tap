@@ -4,9 +4,10 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 6 |
-| excluded | 9 |
+| mapped | 7 |
+| excluded | 7 |
 | unbuilt | 4 |
+| retired | 1 |
 | unaccounted | 1 |
 | 0-ACID (payable) | 0 |
 
@@ -16,12 +17,10 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 
 | RID | Category | 0-ACID | Reason |
 | --- | --- | :---: | --- |
-| `req-dev-multisession-admin-bootstrap` | non-python |  | scripts/spawn-session.sh |
 | `req-dev-multisession-ci-gate` | non-python |  | .github/workflows/product-lines.yml |
 | `req-dev-multisession-compose-parameterized` | non-python |  | docker-compose.yml |
 | `req-dev-multisession-env-cascade` | non-python |  | scripts/dc |
 | `req-dev-multisession-port-registry` | non-python | ⚠ | scripts/spawn-session.sh |
-| `req-dev-multisession-promote-all-script` | non-python |  | scripts/promote-all-sessions.sh |
 | `req-dev-multisession-promote-script` | non-python |  | scripts/promote-to-main.sh |
 | `req-dev-multisession-push-workflow` | process |  | the branch-and-promote discipline developers follow; scripts automate steps, the rule is the requirement |
 | `req-dev-multisession-spawn-script` | non-python |  | scripts/spawn-session.sh |
@@ -30,6 +29,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
+| `req-dev-multisession-admin-bootstrap` | Implemented | Tested | — | `req-dev-multisession-admin-bootstrap-7` |
 | `req-dev-multisession-bind-loopback` | Proposed | Tested | — | `req-dev-multisession-bind-loopback-1`, `req-dev-multisession-bind-loopback-2` |
 | `req-dev-multisession-container-engine` | Implemented | Tested | — | `req-dev-multisession-container-engine-1`, `req-dev-multisession-container-engine-10`, `req-dev-multisession-container-engine-2`, `req-dev-multisession-container-engine-3`, `req-dev-multisession-container-engine-4`, `req-dev-multisession-container-engine-5`, `req-dev-multisession-container-engine-6`, `req-dev-multisession-container-engine-7`, `req-dev-multisession-container-engine-8`, `req-dev-multisession-container-engine-9` |
 | `req-dev-multisession-host-readiness` | Implemented | Tested | — | `req-dev-multisession-host-readiness-5` |

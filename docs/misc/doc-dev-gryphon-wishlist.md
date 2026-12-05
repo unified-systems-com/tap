@@ -871,4 +871,3 @@ Every spec, doc, and plan this wishlist references, with a one-line description 
 ### Related dev docs (style reference)
 
 - [`docs/misc/doc-dev-multisession-onboarding.md`](doc-dev-multisession-onboarding.md) — Onboarding a new multi-session dev environment. Style/frontmatter reference.
-- [`docs/misc/doc-dev-playwright-refresh.md`](doc-dev-playwright-refresh.md) — Playwright MCP refresh. Style/frontmatter reference.

@@ -36,7 +36,7 @@ The Playwright MCP server is stateless per call and remains shared across sessio
 | req-dev-multisession-promote-script | [Promote-to-Main Script](#promote-to-main-script) | Implemented | Per-session wrapper around the push-workflow discipline |
 | req-dev-multisession-pr-open-redirect | [Hand-Run PR Open Is Redirected](#hand-run-pr-open-is-redirected) | Implemented | A Claude Code PreToolUse hook refuses an agent's own `gh pr create` against this repository and sends it to the open-a-pr skill |
 | req-dev-multisession-session-author-scope | [Session Conventions Bind Session Accounts Only](#session-conventions-bind-session-accounts-only) | Implemented | The `[via]` title, the issue-link trailer and the promote marker apply to the maintainer's session accounts (by authenticated GitHub id); outside contributors never meet them |
-| req-dev-multisession-promote-all-script | [Promote-All-Sessions Script](#promote-all-sessions-script) | Implemented | Registry-driven orchestrator over the per-session script |
+| req-dev-multisession-promote-all-script | [Promote-All-Sessions Script](#promote-all-sessions-script) | Retired | Retired 2026-12-04 (owner ruling 2026-12-04, Q55b): from the direct-push era; promote-to-main opens a PR per session |
 | req-dev-multisession-promote-gate | [Promote-Path Validation Gate](#promote-path-validation-gate) | Implemented | Promote path runs the dev-validation gate (`scripts/gate`) and refuses to advance origin/main on red; reciprocal of req-dev-validation-promote-hook |
 | req-dev-multisession-ci-gate | [Full-Set CI Gate](#full-set-ci-gate) | Implemented | Promote also triggers + blocks on the server-side CI gate (option B: trigger + poll, keeps the atomic push); reciprocal of req-dev-validation-product-line-lanes-6. Bootstrap-skips until the workflow is on main |
 | req-dev-multisession-list-script | [List Script](#list-script) | Proposed | Phase 3 |
@@ -601,11 +601,15 @@ The script is the canonical implementation of the push workflow. Agents (Claude,
 ----
 RID: `req-dev-multisession-promote-all-script`
 
-Status: `Implemented`
+Status: `Retired`
 
-Trace: `non-python` — scripts/promote-all-sessions.sh
+> **Retired 2026-12-04 (owner ruling 2026-12-04, Q55b).** This orchestrator is from the
+> direct-push era, when each per-session promote pushed straight to `origin/main` and the next
+> session's pre-push merge folded that change in. `scripts/promote-to-main.sh` now opens a PR per
+> session (`req-dev-multisession-promote-script-4a`), so there is nothing left to sequence and the
+> script is deleted. The text below is kept as the record; nothing in it is to be built.
 
-`scripts/promote-all-sessions.sh` is the orchestrator companion to `scripts/promote-to-main.sh`. It reads the per-machine session registry at `$HOME/tap-sessions/.registry` and runs the per-session promote script in each session worktree, in registry order.
+`scripts/promote-all-sessions.sh` was the orchestrator companion to `scripts/promote-to-main.sh`. It reads the per-machine session registry at `$HOME/tap-sessions/.registry` and runs the per-session promote script in each session worktree, in registry order.
 
 Sequential is intentional: each per-session promote pushes its tip to `origin/main`, and the next session's pre-push merge then folds that change into its branch before its own push. Parallelism here would only create the non-fast-forward races the workflow already prevents.
 
@@ -615,13 +619,13 @@ A human running this script from any shell can promote every active session with
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-dev-multisession-promote-all-script-1 | Registry-driven session list | Implemented | Reads `$HOME/tap-sessions/.registry`, ignoring comment and empty lines, to determine which session worktrees to promote. | |
-| req-dev-multisession-promote-all-script-2 | Sequential execution | Implemented | Sessions are promoted one at a time, in registry order. The per-session script runs inside its own worktree (via subshell `cd`). | Each pre-push merge picks up earlier sessions' pushes. |
-| req-dev-multisession-promote-all-script-3 | Stop on first failure by default | Implemented | A failed per-session promote aborts the orchestrator with a non-zero exit. `--keep-going` flips the default and runs every remaining session, exiting non-zero only if any failed. | |
-| req-dev-multisession-promote-all-script-4 | Missing worktree skip | Implemented | A registry row whose worktree directory is absent is skipped with a warning (not failed). | The row is stale; the operator should `despawn` it to clean up. |
-| req-dev-multisession-promote-all-script-5 | Pre-feature-branch skip | Implemented | A worktree without `scripts/promote-to-main.sh` is skipped with a warning. | Lets older session branches coexist while the convention rolls out. |
-| req-dev-multisession-promote-all-script-6 | Summary output | Implemented | Prints ok / failed / skipped session names at the end so the operator sees what landed at a glance. | |
-| req-dev-multisession-promote-all-script-7 | Dry-run mode | Implemented | `--dry-run` forwards `--dry-run` to each per-session invocation. | |
+| req-dev-multisession-promote-all-script-1 | Registry-driven session list | Retired | Reads `$HOME/tap-sessions/.registry`, ignoring comment and empty lines, to determine which session worktrees to promote. | |
+| req-dev-multisession-promote-all-script-2 | Sequential execution | Retired | Sessions are promoted one at a time, in registry order. The per-session script runs inside its own worktree (via subshell `cd`). | Each pre-push merge picks up earlier sessions' pushes. |
+| req-dev-multisession-promote-all-script-3 | Stop on first failure by default | Retired | A failed per-session promote aborts the orchestrator with a non-zero exit. `--keep-going` flips the default and runs every remaining session, exiting non-zero only if any failed. | |
+| req-dev-multisession-promote-all-script-4 | Missing worktree skip | Retired | A registry row whose worktree directory is absent is skipped with a warning (not failed). | The row is stale; the operator should `despawn` it to clean up. |
+| req-dev-multisession-promote-all-script-5 | Pre-feature-branch skip | Retired | A worktree without `scripts/promote-to-main.sh` is skipped with a warning. | Lets older session branches coexist while the convention rolls out. |
+| req-dev-multisession-promote-all-script-6 | Summary output | Retired | Prints ok / failed / skipped session names at the end so the operator sees what landed at a glance. | |
+| req-dev-multisession-promote-all-script-7 | Dry-run mode | Retired | `--dry-run` forwards `--dry-run` to each per-session invocation. | |
 
 ### Promote-Path Validation Gate
 ----
@@ -633,7 +637,7 @@ Advancing `origin/main` from a session branch MUST be gated on a passing validat
 
 This is the reciprocal of `req-dev-validation-promote-hook` in [spec-dev-validation.md](spec-dev-validation.md). The division is deliberate and MUST be kept consistent: this requirement owns the obligation *on the promote workflow* (when in the four-step sequence the gate runs, and that red blocks the push); the validation spec owns the *gate contract itself* (what the gate asserts, the cold-boot cycle, real-backend fidelity, the known-broken manifest). Neither spec restates the other's substance.
 
-`scripts/promote-to-main.sh` and, transitively, `scripts/promote-all-sessions.sh` are the canonical enforcement points; the documented manual fallback sequence carries the same obligation. The gate runs after the pre-push merge so it validates the exact tree that will become `origin/main`. **Implemented:** `promote-to-main.sh` Step 2.5 runs the full pytest lane (`scripts/test`) then the cold-boot gate (`scripts/gate`) after the pre-push merge and before the atomic dual-refspec push; either red calls `fail` and aborts before any ref advances. The gate requires the session's stack to be up (it runs inside the compose image); `--dry-run` skips it (no push to gate).
+`scripts/promote-to-main.sh` is the canonical enforcement point (the all-sessions orchestrator is retired: owner ruling 2026-12-04, Q55b); the documented manual fallback sequence carries the same obligation. The gate runs after the pre-push merge so it validates the exact tree that will become `origin/main`. **Implemented:** `promote-to-main.sh` Step 2.5 runs the full pytest lane (`scripts/test`) then the cold-boot gate (`scripts/gate`) after the pre-push merge and before the atomic dual-refspec push; either red calls `fail` and aborts before any ref advances. The gate requires the session's stack to be up (it runs inside the compose image); `--dry-run` skips it (no push to gate).
 
 #### Acceptance Criteria
 
@@ -641,7 +645,7 @@ This is the reciprocal of `req-dev-validation-promote-hook` in [spec-dev-validat
 | --- | --- | :---: | --- | --- |
 | req-dev-multisession-promote-gate-1 | Gate after merge, before push | Implemented | The validation gate runs after the pre-push merge and before the atomic dual-refspec push, against the merged tree. | `promote-to-main.sh` Step 2.5. Validates exactly what becomes `origin/main`. |
 | req-dev-multisession-promote-gate-2 | Red blocks the push | Implemented | A failing gate aborts the promote with a non-zero exit; `origin/main` is not advanced and the session branch is not force-published past it. | `scripts/gate` non-zero → `fail` before Step 3. |
-| req-dev-multisession-promote-gate-3 | Scripts and fallback covered | Implemented | `scripts/promote-to-main.sh`, the all-sessions orchestrator, and the documented manual sequence all carry the gate obligation. | Orchestrator calls the per-session script (transitive). |
+| req-dev-multisession-promote-gate-3 | Scripts and fallback covered | Implemented | `scripts/promote-to-main.sh` and the documented manual sequence both carry the gate obligation. | The all-sessions orchestrator is retired (owner ruling 2026-12-04, Q55b). |
 | req-dev-multisession-promote-gate-4 | Reciprocal consistency | Implemented | This requirement and `req-dev-validation-promote-hook` cross-reference and stay consistent; neither restates the other's substance. | Prevents cross-spec drift. |
 
 ### Full-Set CI Gate
@@ -674,8 +678,6 @@ Implemented as Step 2.6 of `scripts/promote-to-main.sh`: after the local gate is
 RID: `req-dev-multisession-admin-bootstrap`
 
 Status: `Implemented`
-
-Trace: `non-python` — scripts/spawn-session.sh
 
 The spawn script must create a Django admin superuser in each new session's database, unattended, without prompting. This is a sub-feature of [Spawn Script](#spawn-script) but specified separately because the credential resolution model has its own design surface.
 
@@ -711,7 +713,7 @@ SESSION_NAME=<session>
 GENERATED_AT=<ISO-8601>
 ```
 
-`.dev-credentials` is gitignored (a `.dev-credentials` rule is added to `.gitignore` alongside `.env.local`).
+`.dev-credentials` is gitignored (a `.dev-credentials` rule is added to `.gitignore` alongside `.env.local`), and it is owner-only: spawn writes it to a `mktemp` file, `chmod 600`s it, and moves it into place, so the password is never on disk at a wider mode and a re-spawn replaces an older, wider-mode copy (owner ruling 2026-12-04, Q56b; the same temp-file + chmod 600 + mv shape as the dev passkey record).
 
 #### Superuser creation
 
@@ -760,6 +762,7 @@ The Keychain branch (#3 above) is wrapped in a Darwin check. Linux / Windows dev
 | req-dev-multisession-admin-bootstrap-4 | Echoed once at spawn | Proposed | Spawn output names the username, password, email, URL, and credentials-file path. | Password-era; superseded by `req-tap-auth-passkey-dev-bootstrap`. |
 | req-dev-multisession-admin-bootstrap-5 | Keychain optional | Proposed | Spawn succeeds on a machine with no `tap-dev-default` Keychain entry by falling through to random generation. | Password-era; superseded by `req-tap-auth-passkey-dev-bootstrap`. |
 | req-dev-multisession-admin-bootstrap-6 | Despawn cleans up | Proposed | After despawn, `.dev-credentials` is gone (worktree removed). Keychain entry remains unless `--purge-keychain`. | |
+| req-dev-multisession-admin-bootstrap-7 | Credentials file is owner-only | Implemented | `.dev-credentials` is written through a temp file made mode 0600 before the password reaches it, then moved into place; the file is 0600 after spawn even under a permissive umask or when an older copy was wider. | Owner ruling 2026-12-04, Q56b. `tap/tests/test_spawn_dev_credentials_mode.py` runs the script's own block. |
 
 ### List Script
 ----

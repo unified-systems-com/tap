@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from tap.guards.base import REPO_ROOT
+from tap.guards.base import REPO_ROOT, defined_requirement_rids
 from tap.guards.dockerignore import _tree_paths, lint_dockerignore
 
 REASONS = {"req-cicd-image-context-reason-1"}
+# The committed file is checked against the live register, as the guard does.
+REGISTER = {rid for rid in defined_requirement_rids() if rid.startswith("req-cicd-image-context-reason-")}
 PATHS = ["tap/tests/fixtures/sbom/merge/sbom.cdx.json", "tap/tests/fixtures/sbom/README.md", "Dockerfile"]
 GOOD = (
     "# Fixture SBOMs name vulnerable software on purpose.\n"
@@ -81,10 +83,19 @@ def test_pattern_matching_follows_docker(pattern, path, expected):
 @pytest.mark.spec("req-cicd-image-context-1")
 def test_committed_file_conforms_and_excludes_the_probe_sbom():
     text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
-    assert lint_dockerignore(text, REASONS, _tree_paths()) == []
+    assert lint_dockerignore(text, REGISTER, _tree_paths()) == []
     first_block = text.split("\n\n")[0].splitlines()
     assert first_block[-2] == "# spec: req-cicd-image-context-reason-1"
     assert first_block[-1] == "tap/tests/fixtures/sbom/"
+
+
+@pytest.mark.spec("req-cicd-image-context-3")
+def test_committed_file_keeps_scripts_out_but_codespace_env_in():
+    """Reason 2 (owner ruling 2026-12-04, Q56a): only the script the image runs itself rides along."""
+    text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
+    block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-2" in b)
+    assert block[-2:] == ["scripts/", "!scripts/codespace-env"]
+    assert "/app/scripts/codespace-env" in (REPO_ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
 
 
 @pytest.mark.spec("req-cicd-image-context-5")

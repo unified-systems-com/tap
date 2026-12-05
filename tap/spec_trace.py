@@ -982,7 +982,7 @@ def contradicted_dispositions(repo_root: Path, evidence: dict[str, Evidence] | N
 def bucket_of(requirement: Requirement, evidence: Evidence) -> str:
     """The one accounting bucket this requirement lands in — disjoint and total.
 
-    TAP-IMPLEMENTS: req-tap-traceability-accounting@b78032196490/87dd8028e43c (derivation) — the
+    TAP-IMPLEMENTS: req-tap-traceability-accounting@56f6e61848a7/87dd8028e43c (derivation) — the
         one derivation of the bucket; the ratchet's measure and the report both call this.
 
     A derivation, never a judgment call: doctrine and disputed derive from status, mapped
@@ -1059,8 +1059,8 @@ ACCOUNTING_END = "<!-- END GENERATED ACCOUNTING -->"
 def render_accounting_markdown(repo_root: Path) -> str:
     """The full-corpus accounting — every requirement in one bucket, with a denominator.
 
-    TAP-IMPLEMENTS: req-tap-traceability-accounting@b78032196490/0033de2873af (surface) — the
-        derive-on-demand progress bar (guards --accounting, the burndown dashboard); the
+    TAP-IMPLEMENTS: req-tap-traceability-accounting@56f6e61848a7/0033de2873af (surface) — the
+        derive-on-demand progress bar (manage.py guards --accounting); the
         COMMITTED surface is the per-spec fragments, drift-tested by fragment_drift.
 
     The complement of the evidence report: that one is read for contradictions, this one
@@ -1338,7 +1338,7 @@ def render_traceability_fragments(repo_root: Path) -> dict[str, str]:
     evidence rows. Fragment filenames must be unique across the corpus — a stem
     collision fails loudly rather than silently merging two specs into one file.
 
-    TAP-IMPLEMENTS: req-tap-traceability-fragments@edf45c6952fa/d1cfb276509e (derivation) —
+    TAP-IMPLEMENTS: req-tap-traceability-fragments@1300152d6153/d1cfb276509e (derivation) —
         the one renderer of every per-spec fragment; one corpus pass, one-to-one
         spec-to-file, no aggregate rendered anywhere in the committed form.
     """
@@ -1419,7 +1419,7 @@ def sync_traceability_fragments(repo_root: Path) -> tuple[list[str], list[str]]:
     (their spec was deleted or renamed) are removed; strangers at UNMANAGED names are
     left alone but reported by the drift guard, not here.
 
-    TAP-IMPLEMENTS: req-tap-traceability-fragments@edf45c6952fa/bbc388d42f68 (surface) —
+    TAP-IMPLEMENTS: req-tap-traceability-fragments@1300152d6153/bbc388d42f68 (surface) —
         the writer behind both guards sync flags: minimal, idempotent, orphan-removing.
     """
     fragments = render_traceability_fragments(repo_root)
@@ -1470,7 +1470,7 @@ def fragment_drift(repo_root: Path) -> list[str]:
     the rendered content, and nothing else generated lives in the directory. Empty
     list == in sync.
 
-    TAP-IMPLEMENTS: req-tap-traceability-fragments@edf45c6952fa/edf67d99d6ea (enforcement) —
+    TAP-IMPLEMENTS: req-tap-traceability-fragments@1300152d6153/edf67d99d6ea (enforcement) —
         stale, missing, and orphan fragments all land here; the drift test reds the
         gate until the sync runs on the merged tree.
     """

@@ -544,7 +544,7 @@ contradictions, the other for progress.
   report says in as many words that a grandfathered entry is debt, not license.
 - **The committed surface is per-spec fragments, never a monolithic report**
   (`req-tap-traceability-fragments`): the corpus-wide render with headline totals derives on
-  demand (`guards --accounting`, the burndown dashboard) and is not committed anywhere.
+  demand (`manage.py guards --accounting`) and is not committed anywhere.
 - Plugins corpus: the same machinery ships in the core wheel and each plugin repo drains its own
   count against its own specs (the two-mains model). Sequenced after core proves the model.
 
@@ -555,7 +555,7 @@ contradictions, the other for progress.
 | req-tap-traceability-accounting-1 | Every requirement, one bucket | Implemented | The accounting assigns each corpus requirement exactly one of: mapped, excluded, doctrine, disputed, unbuilt, retired, Unaccounted. | Disjoint and total, derived not judged. |
 | req-tap-traceability-accounting-4 | Done is enforced at the flip | Implemented | A requirement moving to `Implemented` with neither evidence nor a `Trace:` exclusion becomes a new Unaccounted entry and fails the ratchet. | The DoD as a standing gate, not a triage artifact. |
 | req-tap-traceability-accounting-2 | Unaccounted ratchets to zero | Implemented | The Unaccounted set is baselined; an entry leaving the set cannot return, and a new requirement without a disposition fails. | Fail-closed for new, grandfathered for old. |
-| req-tap-traceability-accounting-3 | Progress is visible | Implemented | Per-spec accounting is committed as drift-tested fragments (`specs/traceability/`); the corpus-wide table with sub-counts derives on demand (`guards --accounting`, the burndown dashboard). | The consumer that keeps triage honest; committed form per `req-tap-traceability-fragments`. |
+| req-tap-traceability-accounting-3 | Progress is visible | Implemented | Per-spec accounting is committed as drift-tested fragments (`specs/traceability/`); the corpus-wide table with sub-counts derives on demand (`manage.py guards --accounting`). | The consumer that keeps triage honest; committed form per `req-tap-traceability-fragments`. |
 
 ---
 
@@ -578,8 +578,7 @@ disjoint specs → disjoint files → clean merges; a committed total is rewritt
 and is therefore a guaranteed same-line conflict between ANY two concurrent branches. A fragment
 conflict means two sessions triaged the SAME spec — a true overlap git should surface. Corpus-wide
 renders (headline totals, the full ledger and evidence tables) derive on demand: `guards
---accounting` / `--evidence` stdout, the Requirement Burndown Dashboard issue, and the drift
-guard at check time.
+--accounting` / `--evidence` stdout and the drift guard at check time.
 
 #### Implementation
 
@@ -757,8 +756,7 @@ merge conflict between any two concurrent triage branches (`req-tap-traceability
 
 Per-spec accounting rows and the Exclusions Ledger live in the committed fragments at
 `specs/traceability/<spec>.md` (synced by `manage.py guards --sync-accounting`); the corpus-wide
-report with headline totals derives on demand via `manage.py guards --accounting`, and the
-Requirement Burndown Dashboard issue republishes it after each landing. No aggregate is
+report with headline totals derives on demand via `manage.py guards --accounting`. No aggregate is
 committed (`req-tap-traceability-fragments`).
 
 ## Relationship To Other Specs

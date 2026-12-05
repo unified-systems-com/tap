@@ -182,4 +182,3 @@ Tabulator tables under `/administrivia/…`.
 ## References
 
 - [`tap_web/specs/spec-web-time-display.md`](../../specs/spec-web-time-display.md) — the local-time convention this skill was built to verify.
-- [`spec-dev-playwright-refresh.md`](../../../specs/spec-dev-playwright-refresh.md) — related browser-driving notes.

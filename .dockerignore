@@ -1,3 +1,9 @@
 # Fixture SBOMs name deliberately vulnerable software (log4j-core 2.14.1, PyJWT 2.13.0); a scan of the image would report them.
 # spec: req-cicd-image-context-reason-1
 tap/tests/fixtures/sbom/
+
+# scripts/ is host-side developer tooling: every lane and stack that runs it bind-mounts the checkout over /app.
+# The one exception is scripts/codespace-env, which docker/entrypoint.sh runs from the image as /app/scripts/codespace-env.
+# spec: req-cicd-image-context-reason-2
+scripts/
+!scripts/codespace-env
