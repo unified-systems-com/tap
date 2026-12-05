@@ -729,6 +729,9 @@ class ActionJob(BaseModel, RunMixin):
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap_cares": "action_job"}
     INTERNAL_ONLY: ClassVar[bool] = True
     HAS_DEADLINE: ClassVar[bool] = True
+    # The count the run's context raises through `RunHandle.add` before each mutation
+    # (req-tap-cares-action-context-4): a committed, checked write, refused once the run is closed.
+    RUN_COUNTS: ClassVar[tuple[str, ...]] = ("effects_recorded",)
 
     INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
         {"nodes": [{"type": "action"}], "edges": [{"type": "HAS_ACTION_JOB"}]},

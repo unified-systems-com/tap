@@ -178,7 +178,7 @@ def mark_ready() -> None:
 def _apply(tool: Tool, app_label: str) -> Tool:
     """Add a tool to the registry, refusing a malformed or forbidden declaration.
 
-    TAP-IMPLEMENTS: req-tap-ai-read-only@5910744bd320/496ab11596fd (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-read-only@57c0c13ce54b/496ab11596fd (enforcement) —
         every tool enters through here, so a write-class tool is refused at start-up in this one place.
 
     Raises:
@@ -366,7 +366,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@077ccfcc3f20/fb66b071be56 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@1408ac0683ea/fb66b071be56 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 

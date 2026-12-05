@@ -548,7 +548,8 @@ def _finalize_fire_triggered(
     summary: str,
     caller_context: CallerContext,
 ) -> None:
-    """Stage 2 TRIGGERED transition: status patch + TRIGGERED_JOB edge.
+    """Stage 2 TRIGGERED transition: status patch + the trigger edge of the run's kind
+    (TRIGGERED_JOB, TRIGGERED_EMISSION or TRIGGERED_ACTION).
 
     Wrapped in one transaction so the status and the edge cannot diverge.
     """
@@ -562,12 +563,24 @@ def _finalize_fire_triggered(
             raise SchedulerError(
                 f"TRIGGERED patch failed for fire {fire.entity_id}: " f"{[(e.code, e.message) for e in result.errors]}"
             )
-        from tap_cares.models import EmissionJob
+        from tap_cares.models import ActionJob, CollectionJob, EmissionJob
 
+        # Each kind of run is matched explicitly: nothing falls through to the collector's edge.
+        if isinstance(job, CollectionJob):
+            edge_type = "TRIGGERED_JOB"
+        elif isinstance(job, EmissionJob):
+            edge_type = "TRIGGERED_EMISSION"
+        elif isinstance(job, ActionJob):
+            edge_type = "TRIGGERED_ACTION"
+        else:
+            raise SchedulerError(
+                f"fire {fire.entity_id} triggered a {type(job).__name__}, which is no collection, emission or "
+                "action job; no trigger edge names it"
+            )
         _create_edge_internal(  # TAP-AUTHZ-COV: bound tap_cares.scheduler via _scheduler_ctx, carried into the fire's batch by _fire_ctx; grid.write re-checked at the write backstop
             from_entity=fire.entity,
             to_entity=job.entity,
-            edge_type="TRIGGERED_EMISSION" if isinstance(job, EmissionJob) else "TRIGGERED_JOB",
+            edge_type=edge_type,
             caller_context=caller_context,
         )
 
@@ -684,13 +697,11 @@ def evaluate_tick(
 
                     job = run_emission(component, dry_run=False, run_configuration=configuration, caller_context=ctx)
                 elif isinstance(component, Action):
-                    # The action's entry point, run_action, is not built yet
-                    # (req-tap-cares-action-entry, Issue# 1629 - tap). Until it is, a due schedule on
-                    # an action's configuration fails its fire and says why; it starts nothing.
-                    raise NotImplementedError(
-                        "this schedule's configuration configures an action, and no run path for actions "
-                        "is built yet (req-tap-cares-action-schedule)"
-                    )
+                    # The scheduler's program actor is the run's requester (req-tap-cares-action-job-4);
+                    # the run itself executes as the action actor.
+                    from tap_cares.services import run_action
+
+                    job = run_action(component, run_configuration=configuration, caller_context=ctx)
                 else:
                     raise TypeError(
                         f"a schedule's configuration configures a {type(component).__name__}, "

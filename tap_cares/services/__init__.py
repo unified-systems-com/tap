@@ -92,6 +92,8 @@ __all__ = [
     # Emitter ops (defined in services/emission.py, re-exported below)
     "run_emission",
     "arm_emitter",
+    # Action ops (defined in services/action.py, re-exported below)
+    "run_action",
     # Scheduler ops (defined in services/scheduler.py, re-exported below)
     "create_schedule",
     "set_schedule_enabled",
@@ -883,6 +885,7 @@ def fire_collector_and_await(
 # from one place and callers use `from tap_cares.services import evaluate_tick`. Imported at
 # the bottom, after the collector ops above are defined, so scheduler.py's own lazy
 # `run_collection` import resolves against a fully-initialized package.
+from tap_cares.services.action import run_action  # noqa: E402
 from tap_cares.services.emission import arm_emitter, run_emission  # noqa: E402
 from tap_cares.services.run_configuration import (  # noqa: E402
     create_run_configuration,

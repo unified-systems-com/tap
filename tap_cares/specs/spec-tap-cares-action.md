@@ -310,7 +310,7 @@ Status: `Proposed`
 
 **Reads go through the grid's own read path.** An action reads with Gryphon and the Search service as the action actor. The context adds no read API.
 
-**Every mutation is announced before it is made.** `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` all begin the same way: in one short transaction of their own they lock the job row, refuse with `RunClosed` if the job is no longer `running`, and add one to `effects_recorded`. Only then is the mutation made. This is the emitter's record-before-send rule applied to every kind of effect, and it gives the run one attribution mechanism whatever it writes:
+**Every mutation is announced before it is made.** `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` all begin the same way: in one short transaction of their own they lock the job row, refuse with `RunNotRunning` if the job is no longer `running`, and add one to `effects_recorded`. Only then is the mutation made. This is the emitter's record-before-send rule applied to every kind of effect, and it gives the run one attribution mechanism whatever it writes:
 
 - a run that stored a file and died before submitting any batch has `effects_recorded > 0`, so its abandonment is known to have left something behind and its clean-up hook is dispatched (`req-tap-cares-action-deadline`);
 - a mutation already announced when the mop-up abandons the run is allowed to finish, and is counted; one announced afterwards is refused;
@@ -328,7 +328,7 @@ Status: `Proposed`
 | req-tap-cares-action-context-2 | Rejected Batch Aborts | Proposed | A batch GRIFT rejects raises from `ctx.submit_grift` by default and writes nothing; the run closes `failed`. | The collector's default. |
 | req-tap-cares-action-context-3 | Core Holds The Report | Proposed | Core reads nothing about the run off the action instance; a run that raises still seals a report holding what `ctx.report` recorded. | |
 | req-tap-cares-action-context-4 | Effects Announced First | Proposed | A run that stores one file through `ctx.files` and submits no batch ends with `effects_recorded = 1`; the count is committed before the file operation starts, so a run killed during the operation still shows it. | |
-| req-tap-cares-action-context-5 | Closed Run Refuses Every Context Mutation | Proposed | After a run is closed from outside, `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` raise `RunClosed` and change nothing; a call that announced its effect before the close completes. | |
+| req-tap-cares-action-context-5 | Closed Run Refuses Every Context Mutation | Proposed | After a run is closed from outside, `ctx.submit_grift`, each `ctx.files` call and `ctx.record_effect` raise `RunNotRunning` and change nothing; a call that announced its effect before the close completes. | |
 | req-tap-cares-action-context-6 | File Batches Carry Identity | Proposed | The batch written by a `ctx.files` call carries `metadata.action` and `metadata.run_configuration`; a direct grid write inside `act` lands on the lifecycle batch, which carries them too. | |
 
 ## What An Action Writes
