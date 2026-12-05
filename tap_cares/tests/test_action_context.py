@@ -14,7 +14,7 @@ import uuid
 from typing import Any, cast
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 
 from tap_auth.actors import acting_as
 from tap_cares import run_lifecycle
@@ -188,6 +188,66 @@ class TestEffects:
         assert job.recorded_effects() is True
 
     @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_an_effect_announced_inside_the_actions_own_transaction_rolls_back_with_it(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """What happens today, pinned; not something the criterion promises.
+
+        Inside a transaction the action opened, the announcement is a savepoint: it is not committed
+        when `record_effect` returns, and it rolls back with the action's transaction. A mutation
+        made outside the database between the two then stands with nothing on the job to show it.
+        """
+        seen: list[int] = []
+        made: list[str] = []
+
+        class Undo(Exception):
+            pass
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            try:
+                with transaction.atomic():
+                    ctx.record_effect("outbound_request", "POST /things")
+                    seen.append(_committed_effects(str(ctx.job_entity_id)))
+                    made.append("POST /things")  # the mutation: outside the database, so it is not undone
+                    raise Undo
+            except Undo:
+                pass
+            seen.append(_committed_effects(str(ctx.job_entity_id)))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        run_action_job.func(*held_enqueue[0])  # as a worker runs it: outside the admission transaction
+        job.refresh_from_db()
+        assert made == ["POST /things"]
+        assert seen == [0, 0], "uncommitted while the action's transaction was open, and gone once it rolled back"
+        assert (job.status, job.conclusion, job.effects_recorded) == ("complete", "complete", 0)
+        assert job.recorded_effects() is False
+
+    @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_an_announced_effect_is_logged_with_the_runs_envelope_values_masked(
+        self, world: kit.ActionWorld, caplog: pytest.LogCaptureFixture
+    ):
+        """`kind` and `reference` are the action's own words; the record itself carries them scrubbed."""
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            token, url = action.config.secret_data["token"], action.config.secret_data["base_url"]
+            ctx.record_effect("outbound_request", f"POST {url}/things?token={token}")
+            ctx.record_effect(f"call with {token}")
+
+        kit.BODIES["tested"] = body
+        with caplog.at_level("DEBUG"):
+            job = world.run(world.configure("tested", secret="main"))
+        assert (job.status, job.effects_recorded) == ("complete", 2), job.failure
+        announced = [r for r in caplog.records if "[f682]" in r.getMessage()]
+        assert len(announced) == 2 and "POST " in announced[0].getMessage()
+        # The handlers' formatter would mask the finished line; the record is scrubbed before that.
+        logged = caplog.text + "".join(f"{r.getMessage()} {r.args!r}" for r in caplog.records)
+        assert kit.TOKEN not in logged and "destination.invalid" not in logged
+        assert kit.TOKEN not in str(job.report) + job.failure
+
+    @pytest.mark.spec("req-tap-cares-action-context-4")
     def test_record_effect_needs_a_kind(self, world: kit.ActionWorld):
         raised: list[str] = []
 
@@ -233,6 +293,45 @@ class TestEffects:
         assert (job.effects_recorded, job.results_written) == (2, 1)
         assert list(result.objects.values_list("name", flat=True)) == ["early"] and not note.objects.exists()
         assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
+
+    @pytest.mark.spec("req-tap-cares-action-context-5")
+    def test_a_run_closed_between_the_announcement_and_the_import_refuses_the_import(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        """The abandon boundary inside one `submit_grift`: announced, then closed, then the import.
+
+        The import takes the job's row lock, finds the run closed and is refused whole; the
+        announced count stands. Pinned as built: the criterion's last clause ("a call that announced
+        its effect before the close completes") says otherwise, and its amendment is not yet ruled.
+        """
+        result, note, _run = action_types
+        refused: list[str] = []
+        produced: list[Any] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            announce = ctx._announce
+
+            def announce_then_close() -> None:
+                announce()
+                assert run_lifecycle.abandon(
+                    ActionJob, ctx.job_entity_id, "deadline_exceeded", "test: closed after the announcement"
+                )
+
+            ctx._announce = announce_then_close
+            try:
+                ctx.submit_grift(kit.doc(kit.result_node("late"), kit.note_node("late")))
+            except RunNotRunning as exc:
+                refused.append(str(exc))
+            produced.extend(ctx.produced_batches)
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert len(refused) == 1 and "its result batch was refused whole" in refused[0]
+        assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
+        assert (job.effects_recorded, job.results_written) == (1, 0)
+        assert not result.objects.exists() and not note.objects.exists() and produced == []
+        assert not Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id).exists()
 
 
 # ---------------------------------------------------------------------------

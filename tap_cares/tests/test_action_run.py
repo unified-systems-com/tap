@@ -173,6 +173,89 @@ class TestEntry:
         assert ActionJob.objects.count() == 1 and len(kit.ACTED) == 1
         assert world.run(config, manual_run=True, idempotency_key="k-2").entity_id != first.entity_id
 
+    @pytest.mark.spec("req-tap-cares-action-entry-5")
+    @pytest.mark.parametrize("winner", ["finished", "still_running"])
+    def test_a_start_that_loses_the_idempotency_race_returns_the_winner(
+        self, world: kit.ActionWorld, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, winner: str
+    ):
+        """Two overlapping starts can both miss the lookup made before the admission transaction.
+
+        The loser's insert then meets `action_job_idempotency_per_configuration`, its whole admission
+        rolls back, and it returns the run the winner opened. With the winner still running the
+        loser is at the overlap limit, so the insert that fails is its refused record's; with the
+        winner finished it is `open_run`'s.
+        """
+        from tap_cares.services import action as entry
+
+        if winner == "still_running":
+            request.getfixturevalue("held_enqueue")
+        config = world.configure("conf")
+        first = world.run(config, manual_run=True, idempotency_key="k-1")
+        assert first.status == ("running" if winner == "still_running" else "complete")
+        batches, acted = _lifecycle_batches().count(), list(kit.ACTED)
+        lookups: list[str] = []
+        real = entry._job_for_key
+
+        def miss_once(run_configuration_id: Any, idempotency_key: str) -> Any:
+            lookups.append(idempotency_key)
+            return None if len(lookups) == 1 else real(run_configuration_id, idempotency_key)
+
+        monkeypatch.setattr(entry, "_job_for_key", miss_once)
+        second = world.run(config, manual_run=True, idempotency_key="k-1")
+        assert lookups == ["k-1", "k-1"], "the lookup before admission missed; the one after the refused insert did not"
+        assert second.entity_id == first.entity_id
+        assert ActionJob.all_objects.count() == 1 and kit.ACTED == acted
+        assert Edge.all_objects.filter(edge_type="HAS_ACTION_JOB").count() == 1
+        assert _lifecycle_batches().count() == batches, "the loser's lifecycle batch rolled back with its job"
+
+    @pytest.mark.spec("req-tap-cares-action-entry-3")
+    def test_the_job_edge_write_raises_and_never_returns_a_failure(self, world: kit.ActionWorld):
+        """`_create_edge_internal` returns the `Edge` or raises; there is no result for `run_action` to check."""
+        from tap_grid.caller_context import CallerContext
+        from tap_grid.exceptions import EdgePropertyValidationError, InvalidEdgeError
+        from tap_grid.services import _create_edge_internal
+
+        job = world.run(world.configure("conf"))
+        action, actor = world.actions["conf"], kit.action_actor()
+        with (
+            acting_as(actor, batch_name="a backwards edge", batch_description="HAS_ACTION_JOB from the job."),
+            pytest.raises((InvalidEdgeError, EdgePropertyValidationError)),
+        ):
+            # Backwards: the topology allows HAS_ACTION_JOB from an Action to an ActionJob only.
+            _create_edge_internal(
+                from_entity=job.entity,
+                to_entity=action.entity,
+                edge_type="HAS_ACTION_JOB",
+                caller_context=CallerContext(user=actor),
+            )
+        assert Edge.all_objects.filter(edge_type="HAS_ACTION_JOB").count() == 1
+
+    @pytest.mark.spec("req-tap-cares-action-entry-3")
+    @pytest.mark.parametrize("at_the_limit", [False, True], ids=["admitted", "refused_at_the_limit"])
+    def test_a_start_whose_job_edge_is_refused_leaves_neither_job_nor_task(
+        self,
+        world: kit.ActionWorld,
+        monkeypatch: pytest.MonkeyPatch,
+        held_enqueue: list[tuple[str, ...]],
+        at_the_limit: bool,
+    ):
+        from tap_grid.exceptions import EdgePropertyValidationError
+
+        config = world.configure("conf")
+        if at_the_limit:
+            world.hold(config)
+        jobs, batches = ActionJob.all_objects.count(), Batch.objects.count()
+
+        def refuse(**kwargs: Any) -> Any:
+            raise EdgePropertyValidationError("the pipeline refused the edge")
+
+        monkeypatch.setattr("tap_cares.services.action._create_edge_internal", refuse)
+        with pytest.raises(EdgePropertyValidationError, match="the pipeline refused the edge"):
+            world.run(config)
+        assert ActionJob.all_objects.count() == jobs and Batch.objects.count() == batches
+        assert not Edge.all_objects.filter(edge_type="HAS_ACTION_JOB").exists()
+        assert held_enqueue == [] and kit.CONSTRUCTED == []
+
     def test_a_self_test_only_run_is_refused_for_an_action_with_no_self_test(self, world: kit.ActionWorld):
         with pytest.raises(ValueError, match="NO_SELF_TEST"):
             world.run(world.configure("conf"), self_test_only=True)
@@ -367,6 +450,42 @@ class TestPhases:
         assert kit.TOKEN not in str(job.self_test) + str(job.report) + job.failure and kit.ACTED == []
 
     @pytest.mark.spec("req-tap-cares-action-execution-3")
+    def test_a_self_test_that_returns_a_failed_check_has_its_envelope_values_masked(
+        self, world: kit.ActionWorld, caplog: pytest.LogCaptureFixture
+    ):
+        """A failed result the hook returns is scrubbed as one it raises is: with the run's envelope data.
+
+        The token is a value the process masker knows. `base_url` is one its kind's schema marks not
+        secret, so only the run's own resolved values mask it, as they do in the exception text and
+        in the sealed report.
+        """
+        from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
+
+        def leak(config: Any) -> Any:
+            token, url = config.secret_data["token"], config.secret_data["base_url"]
+            return CollectorSelfTestResult.from_checks(
+                [
+                    check_fail(
+                        "AUTH",
+                        f"401 from {url} for token {token}",
+                        readiness_status=CollectorReadinessStatus.MISCONFIGURED,
+                        context={"sent": token, "to": [url], token: "the token as a key"},
+                    )
+                ],
+                summary=f"the destination {url} refused token {token}",
+            )
+
+        kit.SELF_TESTS["tested"] = leak
+        with caplog.at_level("DEBUG"):
+            job = world.run(world.configure("tested", secret="main"))
+        assert (job.status, job.conclusion_reason) == ("failed", "not_ready")
+        assert job.self_test["runnable"] is False and job.self_test["checks"][0]["code"] == "AUTH"
+        for kept in (str(job.self_test), str(job.report), job.failure, caplog.text):
+            assert kit.TOKEN not in kept, kept
+            assert "destination.invalid" not in kept, kept
+        assert "401 from" in job.self_test["checks"][0]["message"] and kit.ACTED == []
+
+    @pytest.mark.spec("req-tap-cares-action-execution-3")
     def test_a_self_test_only_run_calls_no_act(self, world: kit.ActionWorld):
         job = world.run(world.configure("tested", secret="main"), self_test_only=True)
         assert (job.status, job.conclusion, job.run_mode) == ("complete", "complete", "self_test_only")
@@ -557,3 +676,62 @@ class TestScheduledStart:
         refused = cast("ActionJob", ActionJob.objects.exclude(entity_id=held.entity_id).get())
         assert refused.refusal_reason == "overlap_refused"
         assert not Edge.objects.filter(edge_type="TRIGGERED_ACTION").exists() and kit.ACTED == []
+
+    @pytest.mark.spec("req-tap-cares-action-capabilities-1")
+    @pytest.mark.spec("req-tap-cares-action-capabilities-2")
+    def test_an_operator_who_may_schedule_but_not_run_schedules_an_action_and_cannot_start_one(
+        self, world: kit.ActionWorld
+    ):
+        """Creating an action's schedule is `cares.manage_schedules`; a start by hand is `cares.run_actions`.
+
+        The scheduler holds the one `cares.run_actions` a scheduled run needs, and is its requester.
+        """
+        from tap_auth.actors import SCHEDULER, get_builtin_actor
+        from tap_cares.services import create_schedule
+
+        operator = _operator("cares.manage_schedules")
+        config = world.configure("conf")
+        with acting_as(operator):
+            with pytest.raises(CapabilityDenied) as denied:
+                run_action(world.actions["conf"], run_configuration=config, manual_run=True)
+            create_schedule(name="every minute", cron_expression="* * * * *", run_configuration=config)
+        assert "cares.run_actions" in str(denied.value)
+        assert not ActionJob.all_objects.exists()
+        scheduler = get_builtin_actor(SCHEDULER)
+        with acting_as(scheduler):
+            _tick()
+        job = ActionJob.objects.get()
+        assert (job.status, job.manual_run, job.requested_by) == ("complete", False, scheduler.pk)
+        assert job.requested_by != operator.pk
+        with acting_as(operator), pytest.raises(CapabilityDenied):
+            run_action(world.actions["conf"], run_configuration=config, manual_run=True)
+        assert ActionJob.all_objects.count() == 1
+
+    @pytest.mark.spec("req-tap-cares-action-capabilities-1")
+    @pytest.mark.spec("req-tap-cares-action-capabilities-2")
+    def test_an_operator_who_may_only_toggle_enables_an_actions_schedule_and_cannot_start_one(
+        self, world: kit.ActionWorld
+    ):
+        from tap_auth.actors import SCHEDULER, get_builtin_actor
+        from tap_cares.services import create_schedule, set_schedule_enabled
+
+        config = world.configure("conf")
+        schedule = create_schedule(
+            name="every minute", cron_expression="* * * * *", run_configuration=config, enabled=False
+        )
+        scheduler = get_builtin_actor(SCHEDULER)
+        with acting_as(scheduler):
+            _tick()
+        assert not ActionJob.all_objects.exists(), "a disabled schedule starts nothing"
+        with acting_as(_operator("cares.manage_schedules")), pytest.raises(CapabilityDenied) as denied:
+            set_schedule_enabled(schedule, True)
+        assert "cares.toggle_schedules" in str(denied.value)
+        toggler = _operator("cares.toggle_schedules")
+        with acting_as(toggler):
+            set_schedule_enabled(schedule, True)
+            with pytest.raises(CapabilityDenied):
+                run_action(world.actions["conf"], run_configuration=config, manual_run=True)
+        with acting_as(scheduler):
+            _tick()
+        job = ActionJob.objects.get()
+        assert (job.status, job.requested_by) == ("complete", scheduler.pk)

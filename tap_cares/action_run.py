@@ -105,6 +105,32 @@ def _persist_declaration(job_id: str) -> Callable[[list[dict[str, str]]], None]:
     return write
 
 
+def _scrubbed(node: Any, extra: list[Any]) -> Any:
+    """JSON-shaped `node` with every string scrubbed, mapping keys included, and `extra` masked too.
+
+    `extra` is the envelope data the run resolved: the values `safe_exception_text` and the seal
+    mask in what a run keeps. Each string is scrubbed on its own, so a masked value never changes
+    the document's shape. Two keys that scrub to the same text both stay, the later ones numbered.
+    """
+    from tap.secret_masker import scrub_text
+
+    if isinstance(node, str):
+        return scrub_text(node, extra)
+    if isinstance(node, list):
+        return [_scrubbed(item, extra) for item in node]
+    if isinstance(node, dict):
+        out: dict[Any, Any] = {}
+        for key, value in node.items():
+            name = base = _scrubbed(key, extra)
+            number = 1
+            while name in out:
+                number += 1
+                name = f"{base} #{number}"
+            out[name] = _scrubbed(value, extra)
+        return out
+    return node
+
+
 # ---------------------------------------------------------------------------
 # The action context (req-tap-cares-action-context)
 # ---------------------------------------------------------------------------
@@ -171,14 +197,23 @@ class ActionContext(RunContext):
         mutation still shows that it left something behind. On a run closed from outside it raises
         `tap_cares.runs.RunNotRunning` and counts nothing; do not make the mutation then. `kind`
         says what sort of mutation it is and `reference` what it touches; both are the action's own
-        words and are written to the log, not to the job.
+        words and are written to the log, not to the job. They are scrubbed before they are logged,
+        with the run's resolved envelope values masked, so the log record itself never carries one.
         """
+        from tap.secret_masker import scrub_text
+
         if not isinstance(kind, str) or not kind:
             raise ValueError("record_effect needs a kind: what sort of mutation is about to be made")
         if not isinstance(reference, str):
             raise ValueError(f"record_effect's reference is a string; got {type(reference).__name__}")
         self._announce()
-        logger.info("[f682] action job %s: effect announced (%s) %s", self.job_entity_id, kind, reference)
+        extra = self.report.redact_values
+        logger.info(
+            "[f682] action job %s: effect announced (%s) %s",
+            self.job_entity_id,
+            scrub_text(kind, extra),
+            scrub_text(reference, extra),
+        )
 
     # -- GRIFT -------------------------------------------------------------------
 
@@ -481,9 +516,10 @@ def _self_test_passes(cls: Any, registry: str, run: RunHandle, config: ActionCon
     """Run phase 3 and record it; False when the run was closed because the action is not runnable.
 
     An action that declares `NO_SELF_TEST` has no self-test and its run goes on. An exception from
-    the hook is a failed check, stored as scrubbed text (req-tap-cares-secrets-masker-5).
+    the hook is a failed check, stored as scrubbed text (req-tap-cares-secrets-masker-5). A result
+    the hook returns is scrubbed with the same values: the process masker's and the run's envelope data.
     """
-    from tap.secret_masker import mask, safe_exception_text
+    from tap.secret_masker import safe_exception_text, scrub_text
     from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
     from tap_cares.registry import action_has_self_test
 
@@ -511,10 +547,11 @@ def _self_test_passes(cls: Any, registry: str, run: RunHandle, config: ActionCon
         )
     result = result.with_collector_registry(registry).with_checked_at(datetime.now(UTC))
     # The result's text is the action's; scrub it as stored, like any text a run keeps.
-    _patch(job_id, {"self_test": json.loads(mask(json.dumps(result.to_dict(), default=str)))})
+    extra = [config.secret_data]
+    _patch(job_id, {"self_test": _scrubbed(json.loads(json.dumps(result.to_dict(), default=str)), extra)})
     if result.runnable:
         return True
-    failure = mask(f"self-test {result.status.value}: {result.summary}")
+    failure = scrub_text(f"self-test {result.status.value}: {result.summary}", extra)
     _close_core(
         run,
         RunStatus.FAILED.value,
