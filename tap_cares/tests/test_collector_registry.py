@@ -175,7 +175,7 @@ class TestCollectorBase:
         Cls = _make_collector_class()
         cfg = _make_config()
         inst = Cls(cfg)
-        assert inst.run(CollectionContext(cfg, collector_class=Cls, registry_key="")) is None
+        assert inst.run(CollectionContext(cfg, collector_class=Cls, registry_key="", run=None)) is None
 
 
 # ---------------------------------------------------------------------------

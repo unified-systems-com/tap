@@ -928,6 +928,8 @@ def _run_collection_job(
         config,
         collector_class=cls,
         registry_key=collector.collector_registry,
+        # The job every landed batch's rows are counted on (`results_written`, owner ruling Q78a).
+        run=run,
         # Core's own reading of the configuration, not part of what the plugin is handed.
         import_workers=snapshot.import_workers if snapshot is not None else None,
         on_declare=_persist_declaration(collection_job_entity_id),

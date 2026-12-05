@@ -20,6 +20,7 @@ from tap_cares.run_report import RunReport
 if TYPE_CHECKING:
     from tap_cares.collectors.config import CollectorConfig
     from tap_cares.parallel_import import GriftBatchOutcomes
+    from tap_cares.run_lifecycle import RunHandle
 
 # Call-site tokens (minted via scripts/log-site-id; unique within this file).
 _SITE_GRIFT_REJECTED = "4613"
@@ -98,6 +99,7 @@ class CollectionContext(RunContext):
         *,
         collector_class: type,
         registry_key: str,
+        run: RunHandle | None,
         import_workers: int | None = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -108,6 +110,11 @@ class CollectionContext(RunContext):
             on_progress=on_progress,
         )
         self.config = config
+        # The run whose `results_written` every batch this context lands raises, inside the batch's
+        # own transaction (owner ruling 2026-12-05, Q78a): the `CollectionJob` the runner opened.
+        # Stated by every caller; None only for a context with no job row behind it (a test's bare
+        # context), which counts nothing.
+        self._run = run
         # The run configuration's declared import workers, read by core at run start. It is not on
         # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
         self._import_workers = import_workers
@@ -235,6 +242,9 @@ class CollectionContext(RunContext):
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
                 document,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+                # Each landed batch raises the job's `results_written` by its rows in the batch's own
+                # transaction, so the count commits with it (Q78a); a test's bare context has no job.
+                on_landing=self._run.count_landing if self._run is not None else None,
             )
 
         # Only a batch that landed is claimed: a batch the import executed and rolled back keeps an

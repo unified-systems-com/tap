@@ -26,7 +26,7 @@ class _Collector(CollectorBase):
 
 
 def _make() -> CollectionContext:
-    return CollectionContext(fake_config(), collector_class=_Collector, registry_key="")
+    return CollectionContext(fake_config(), collector_class=_Collector, registry_key="", run=None)
 
 
 class _Issue:

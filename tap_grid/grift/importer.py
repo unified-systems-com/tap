@@ -1,6 +1,6 @@
 """GRIFT v0 importer — Grid Interchange Format.
 
-TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/cbfd2e58f38f (derivation) — this
+TAP-IMPLEMENTS: req-grid-import-grift-scope@24f7ce8e15a8/1efbfecb4d99 (derivation) — this
     module IS the GRIFT importer the requirement scopes.
 
 Parses, validates, and imports a GRIFT document into the local TAP grid.
@@ -16,7 +16,7 @@ import json
 import logging
 import math
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -35,7 +35,13 @@ from tap_grid.grift.refs import resolve_refs, substitute_ids
 from tap_grid.grift.upgrade import FORMATS_READ, upgrade_document
 from tap_grid.models import BaseModel, Entity
 from tap_grid.natural_key import AmbiguousIdentity, Keyless, identity_lock_key, key_values, normalized_key_values
-from tap_grid.service_types import EdgeIdentityLookup, EdgeIdentityResolution, IdentityLookup, WriteOperation
+from tap_grid.service_types import (
+    WRITE_CHANGED,
+    EdgeIdentityLookup,
+    EdgeIdentityResolution,
+    IdentityLookup,
+    WriteOperation,
+)
 from tap_grid.services import (
     existing_entity_ids,
     find_by_natural_key,
@@ -198,6 +204,23 @@ class GriftImportedBatch:
     # batch that failed: its events rolled back with it.
     authority: list[dict[str, Any]] = None  # type: ignore[assignment]
     edges_proposed: int = 0
+    # What the batch's node and edge writes did, by the write pipeline's own outcome: a create, a
+    # replace that changed the object, and (the rest of `nodes_imported` / `edges_imported`) a
+    # replace that re-observed it unchanged (req-grid-history-reobservation rule 7). Zero for a
+    # batch that did not commit. A run's `results_written` is the sum of `rows_written` over the
+    # batches it landed (spec-tap-cares-run.md, owner ruling 2026-12-05 Q78a, Q79b).
+    nodes_created: int = 0
+    nodes_updated: int = 0
+    edges_created: int = 0
+    edges_updated: int = 0
+    # The nodes and edges the batch removed: the deleted, retired and purged counts above plus the
+    # entities a force re-import swept. Zero for a batch that did not commit (Q79b).
+    rows_removed: int = 0
+
+    @property
+    def rows_written(self) -> int:
+        """The nodes and edges this batch created, changed or removed; an unchanged re-observation is not one."""
+        return self.nodes_created + self.nodes_updated + self.edges_created + self.edges_updated + self.rows_removed
 
     @property
     def landed(self) -> bool:
@@ -2973,8 +2996,13 @@ def _execute_grift_batch(
     refs: dict[str, str] | None = None,
     read_boundary: datetime | None = None,
     version_upgrades: dict[str, dict[str, int]] | None = None,
+    on_landing: Callable[[str, int], None] | None = None,
 ) -> tuple[GriftImportedBatch, list[GriftIssue]]:
     """Import one GRIFT batch atomically. Returns (batch_summary, issues).
+
+    ``on_landing`` (see :func:`grift_import`) is called with the batch's entity id and its
+    ``rows_written`` as the last act inside the batch's transaction, so what it writes commits with
+    the batch or not at all; if it raises, the batch rolls back and fails.
 
     ``read_boundary`` is when the run that submitted the document opened, derived by
     ``grift_import`` from the caller's bound batch and never from the document; ``None`` when no
@@ -2984,7 +3012,7 @@ def _execute_grift_batch(
     transaction each ref node is resolved through ``resolve_identity`` and a found row's
     id replaces the provisional one everywhere the batch names it (gate slice 2).
 
-    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/933ce5ca045c (derivation) — each
+    TAP-IMPLEMENTS: req-grid-import-grift-batch@320946903a46/9053fc493f91 (derivation) — each
         batch executes as its own import unit here.
     """
     from tap_grid.models import Batch
@@ -2997,6 +3025,10 @@ def _execute_grift_batch(
     skips: list[dict[str, Any]] = []
     nodes_imported = 0
     edges_imported = 0
+    nodes_created = 0
+    nodes_updated = 0
+    edges_created = 0
+    edges_updated = 0
     edges_skipped = 0
     edges_deleted = 0
     nodes_deleted = 0
@@ -3013,6 +3045,22 @@ def _execute_grift_batch(
     authority: list[dict[str, Any]] = []
     edges_proposed = 0
     committed = False
+
+    def _removed() -> int:
+        """The nodes and edges this batch removed: deleted, retired, purged, or swept by a force re-import.
+
+        Each counter rises only after its removal succeeded, and a target already gone is a skip,
+        not a removal (owner ruling 2026-12-05, Q79b).
+        """
+        return (
+            nodes_deleted
+            + edges_deleted
+            + nodes_retired
+            + edges_retired
+            + nodes_purged
+            + edges_purged
+            + len(swept_entities)
+        )
 
     batch_entity = batch_container["batch_entity"]
     batch_node = batch_container["batch_node"]
@@ -3525,10 +3573,18 @@ def _execute_grift_batch(
                 # of the real per-op error.
                 for op_result, meta in zip(batch_result.results, op_meta, strict=False):
                     if op_result.success:
+                        # A create always writes a row; a replace writes one only when the pipeline
+                        # says it changed the object, not when it re-observed it unchanged.
+                        created = op_result.operation in ("create_node", "create_edge")
+                        updated = not created and op_result.state == WRITE_CHANGED
                         if meta["kind"] == "node":
                             nodes_imported += 1
+                            nodes_created += created
+                            nodes_updated += updated
                         elif meta["kind"] == "edge":
                             edges_imported += 1
+                            edges_created += created
+                            edges_updated += updated
                         elif meta["kind"] == "retire_edge":
                             edges_retired += 1
                         elif meta["kind"] == "retire_node":
@@ -3753,6 +3809,13 @@ def _execute_grift_batch(
                 edges_proposed = sum(claim["proposed"] for claim in authority)
 
             close_batch(batch)
+            # The caller's record of what landed, in the batch's own transaction: it commits with
+            # the batch, and a failure in it rolls the batch back (a run's `results_written`).
+            if on_landing is not None:
+                on_landing(
+                    str(batch_entity_id),
+                    nodes_created + nodes_updated + edges_created + edges_updated + _removed(),
+                )
         # Set only once the transaction has committed: a failure at commit (a deferred constraint)
         # raises out of the block above and leaves this False, so its records are not reported.
         committed = True
@@ -3840,6 +3903,12 @@ def _execute_grift_batch(
         nodes_purged = 0
         edges_retired = 0
         nodes_retired = 0
+        # Nothing of the batch was written, so it created, changed and removed nothing. The swept
+        # list keeps its report of what the sweep found; it removed none of it.
+        nodes_created = 0
+        nodes_updated = 0
+        edges_created = 0
+        edges_updated = 0
 
     return (
         GriftImportedBatch(
@@ -3867,6 +3936,11 @@ def _execute_grift_batch(
             skips=skips,
             authority=authority,
             edges_proposed=edges_proposed,
+            nodes_created=nodes_created,
+            nodes_updated=nodes_updated,
+            edges_created=edges_created,
+            edges_updated=edges_updated,
+            rows_removed=_removed() if committed else 0,
         ),
         issues,
     )
@@ -5411,12 +5485,18 @@ def grift_import(
     force_batches: list[str] | set[str] | None = None,
     sweep_strict: bool = False,
     purge: bool = False,
+    on_landing: Callable[[str, int], None] | None = None,
 ) -> GriftImportResult:
     """Authorize, then import a GRIFT v0 document (req-tap-auth-service-boundary).
 
     A document's ``src: derived`` dimension values survive only inside
     :func:`collector_derivation_scope` (req-grid-dimension-reference-6); every other import resets a
     derived value to declared.
+
+    ``on_landing(batch_entity_id, rows_written)``, when given, is called once for each batch as the
+    last act inside that batch's transaction, so whatever it writes commits with the batch or not
+    at all; if it raises, the batch rolls back and fails. A run counts its ``results_written``
+    through it (spec-tap-cares-run.md, owner ruling 2026-12-05 Q78a).
 
     GRIFT import requires `grid.import_grift`; a force-reimport `purge`
     additionally requires `grid.purge` (and DEBUG, enforced downstream). `actor`
@@ -5444,6 +5524,7 @@ def grift_import(
             sweep_strict=sweep_strict,
             purge=purge,
             read_boundary=_producing_run_opened(_active),
+            on_landing=on_landing,
         )
 
 
@@ -5482,6 +5563,7 @@ def _grift_import_impl(
     sweep_strict: bool = False,
     purge: bool = False,
     read_boundary: datetime | None = None,
+    on_landing: Callable[[str, int], None] | None = None,
 ) -> GriftImportResult:
     """Import a GRIFT v0 document into the local TAP grid.
 
@@ -5621,6 +5703,7 @@ def _grift_import_impl(
             sweep_strict=sweep_strict,
             purge=purge,
             read_boundary=read_boundary,
+            on_landing=on_landing,
         )
 
 
@@ -5661,6 +5744,7 @@ def _grift_import_parsed(
     sweep_strict: bool,
     purge: bool,
     read_boundary: datetime | None,
+    on_landing: Callable[[str, int], None] | None,
 ) -> GriftImportResult:
     """The import proper, on a parsed document (see :func:`_grift_import_impl`)."""
     # Extract grift_version before full validation (best effort).
@@ -5804,6 +5888,7 @@ def _grift_import_parsed(
             refs=preflight.resolved_refs.get(batch_container["batch_entity"]["entity_id"], {}),
             read_boundary=read_boundary,
             version_upgrades=upgrade.upgraded,
+            on_landing=on_landing,
         )
         imported_batches.append(summary)
         exec_issues.extend(batch_issues)

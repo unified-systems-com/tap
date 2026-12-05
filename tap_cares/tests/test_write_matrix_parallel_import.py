@@ -53,7 +53,7 @@ def test_the_built_scenarios_are_ones_this_runner_can_stage() -> None:
 
 def _context(workers: int | None, config: Any = None) -> CollectionContext:
     return CollectionContext(
-        config or fake_config(), collector_class=_Parallel, registry_key="", import_workers=workers
+        config or fake_config(), collector_class=_Parallel, registry_key="", run=None, import_workers=workers
     )
 
 
