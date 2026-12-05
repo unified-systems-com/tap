@@ -28,7 +28,7 @@ def forwards(apps: Any, schema_editor: Any) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("tap_cares", "0009_run_configuration_version_3"),
+        ("tap_cares", "0010_run_versions_recorded"),
     ]
 
     # The version step rewrites one catalog value, and says so for the upgrade harness

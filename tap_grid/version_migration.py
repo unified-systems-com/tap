@@ -430,6 +430,7 @@ def apply_version(
     type_slug: str,
     *,
     to_version: int,
+    carried_by: str = "",
 ) -> MigrationReport:
     """Carry every stored row of ``type_slug`` from version ``to_version - 1`` to ``to_version``.
 
@@ -447,6 +448,14 @@ def apply_version(
     A type the grid holds no rows of, in a database that has never catalogued it, is left alone:
     its first registration records the version its class declares. A type already at
     ``to_version`` or beyond is left alone too, so a migration can be run again.
+
+    ``carried_by`` names an earlier migration that already converted the rows' values to
+    ``to_version`` with its own statements and never recorded the version (rule 18's data half,
+    done without this adapter). The step's function is then not run: the rows are no longer
+    version ``to_version - 1`` records, and the function would refuse or change them. What that
+    migration did not do is done here: each row's FLIP map is carried by the step's declaration
+    (rule 31), and the applied version is recorded. The checks before any change still run, and
+    a grid at another version than ``to_version - 1`` is refused or left alone exactly as above.
     """
     from tap_auth.capabilities import WRITE_CAPABILITY
     from tap_auth.enforcement import authorized
@@ -510,7 +519,9 @@ def apply_version(
             "through an ordinary batch and migrate again; retirement by id is allowed while the versions disagree"
             for found in violations
         )
-        discard = _history_plan(target, link, to_version, using, problems)
+        # A version carried earlier has had its column changes too: there is no retyped history
+        # value left to plan for, and the history table is at its final shape.
+        discard = [] if carried_by else _history_plan(target, link, to_version, using, problems)
         if problems:
             raise VersionMigrationRefused(
                 f"The migration of {type_slug!r} from {where} is refused and nothing was changed:\n  "
@@ -520,7 +531,7 @@ def apply_version(
         if held:
             actor = _actor()
             with authorized(CallerContext(user=actor), WRITE_CAPABILITY, operation="apply_version"):
-                _carry_rows(target, link, to_version, using, actor, report)
+                _carry_rows(target, link, to_version, using, actor, report, run_step=not carried_by)
         # History outlives the rows it describes, so a declared discard is applied whether or not
         # the type holds a live row: a value left behind would fail the column change that follows.
         for name, new_type in discard:
@@ -531,6 +542,8 @@ def apply_version(
             )
         model_version.set_applied_version(type_slug, to_version, using=using)
         report.applied = True
+        if carried_by:
+            report.note = f"the rows' values were carried by {carried_by}; the version and the FLIP maps are recorded here"
         _settle_deferred_checks(schema_editor, using)
     logger.info(
         "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s",
@@ -637,9 +650,20 @@ def _has_field(model: Any, name: str) -> bool:
 
 
 def _carry_rows(
-    target: _Target, step: version_links.Step, to_version: int, using: str, actor: Any, report: MigrationReport
+    target: _Target,
+    step: version_links.Step,
+    to_version: int,
+    using: str,
+    actor: Any,
+    report: MigrationReport,
+    *,
+    run_step: bool = True,
 ) -> None:
-    """Every row of the type through the step: retired rows with live ones (rule 30)."""
+    """Every row of the type through the step: retired rows with live ones (rule 30).
+
+    With ``run_step`` false the rows' values were converted earlier (``apply_version``'s
+    ``carried_by``): the step's function is not called, and only the FLIP map moves.
+    """
     from tap_grid.batch import close_batch, record_batch_event
     from tap_grid.models import BatchEventType, Entity
     from tap_grid.write_guard import below_pipeline_write
@@ -656,7 +680,7 @@ def _carry_rows(
         report.rows += 1
         before = _record(target, row, fields)
         try:
-            after = step.upgrade(dict(before))
+            after = step.upgrade(dict(before)) if run_step else dict(before)
         except version_links.RecordRefused as refusal:
             refused.append(f"{row.entity_id}: {refusal}")
             continue
