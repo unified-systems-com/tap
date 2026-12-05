@@ -9,7 +9,8 @@ section's Reason Register, so this guard parses the file and fails on:
 * a `# spec:` line naming a RID that is not a row of the Reason Register
   (`req-cicd-image-context-reason-<n>`);
 * a `#` on a pattern line (Docker reads it as part of the pattern, not as a comment);
-* a pattern that matches no path of the tree (a stale line).
+* a pattern that matches no path of the tree (a stale line), unless `.gitignore` ignores the same
+  pattern: that names untracked local state, which a clean checkout never holds.
 
 A block is one or more comment lines, then the patterns they explain, then a blank line
 (`req-cicd-image-context-3`). The pattern matcher follows Docker's own rules closely enough for the
@@ -63,10 +64,27 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("^" + "".join(out) + "(?:/.*)?$")
 
 
-def lint_dockerignore(text: str, reasons: set[str], paths: Iterable[str]) -> list[str]:
+def _normalized(pattern: str) -> str:
+    """A pattern's comparable form: no leading `!`, `/` or `**/`, and no trailing `/`."""
+    pattern = pattern.lstrip("!").lstrip("/").rstrip("/")
+    return pattern.removeprefix("**/")
+
+
+def gitignore_patterns(text: str) -> frozenset[str]:
+    """The ignore (not re-include) patterns of a `.gitignore` text, normalized for comparison."""
+    return frozenset(
+        _normalized(line.strip())
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith(("#", "!"))
+    )
+
+
+def lint_dockerignore(
+    text: str, reasons: set[str], paths: Iterable[str], local_state: frozenset[str] = frozenset()
+) -> list[str]:
     """Return one message per defect in a `.dockerignore` text; an empty list means it conforms.
 
-    TAP-IMPLEMENTS: req-cicd-image-context@634a87edbeb7/de10a7d209d6 (enforcement) — the one predicate
+    TAP-IMPLEMENTS: req-cicd-image-context@634a87edbeb7/f195b7bbe3a2 (enforcement) — the one predicate
         deciding whether a `.dockerignore` line has its reason and spec line, names a Reason Register
         row, carries no trailing `#`, and matches a path of the tree.
 
@@ -74,6 +92,9 @@ def lint_dockerignore(text: str, reasons: set[str], paths: Iterable[str]) -> lis
         text: The file's contents.
         reasons: The RIDs of the Reason Register's rows.
         paths: Repository-relative `/`-separated paths a pattern may match.
+        local_state: The repository's `.gitignore` patterns (`gitignore_patterns`). A `.dockerignore`
+            pattern that git also ignores names local state that is never tracked, so a clean checkout
+            has nothing for it to match; the stale-line check skips it (`req-cicd-image-context-reason-3`).
     """
     defects: list[str] = []
     path_list = list(paths)
@@ -130,6 +151,8 @@ def lint_dockerignore(text: str, reasons: set[str], paths: Iterable[str]) -> lis
         line = raw.strip()
         if not line or line.startswith("#") or "#" in line:
             continue
+        if not line.startswith("!") and _normalized(line) in local_state:
+            continue
         regex = _pattern_regex(line)
         if not any(regex.match(p) for p in path_list):
             defects.append(f"line {number}: pattern {line!r} matches no path of the tree (a stale line)")
@@ -160,7 +183,8 @@ class DockerignoreGuard(Guard):
     def check(self) -> None:
         reasons = {rid for rid in defined_requirement_rids() if _REASON_RID.match(rid)}
         text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
-        defects = lint_dockerignore(text, reasons, _tree_paths())
+        local_state = gitignore_patterns((REPO_ROOT / ".gitignore").read_text(encoding="utf-8"))
+        defects = lint_dockerignore(text, reasons, _tree_paths(), local_state)
         assert not defects, (  # nosec B101
             ".dockerignore breaks req-cicd-image-context-3/-4:\n  "
             + "\n  ".join(defects)

@@ -7,3 +7,18 @@ tap/tests/fixtures/sbom/
 # spec: req-cicd-image-context-reason-2
 scripts/*
 !scripts/codespace-env
+
+# Secrets and per-worktree local state: untracked, so a CI build never has them, but a local build copies whatever is on disk.
+# Each pattern is also in .gitignore; none is something the Dockerfile or docker/ reads from the context.
+# spec: req-cicd-image-context-reason-3
+.dev-credentials
+.dev-credentials.*
+.env.local
+.env.*.local
+.codespace-secret-key
+.codespace-secret-key.*
+tap_secrets/
+**/*.secret.json
+.bug-reports/
+.drive-browser/
+logs/

@@ -40,6 +40,8 @@ media/
 .dev-credentials.*
 # Bug reports being drafted, fetched issues, the observed-values file and consent records (scripts/bug-report, scripts/bug-fix-intake).
 .bug-reports/
+# Screenshots and fetched pages from scripts/drive-browser, the only directory it writes to.
+.drive-browser/
 # Runtime logs (visible, not dotfile-hidden): the per-spawn standup transcript
 # (spawn-session.sh; req-boot-obs-spawn-presentation) and future runtime logs.
 logs/

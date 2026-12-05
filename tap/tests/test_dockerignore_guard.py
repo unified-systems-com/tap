@@ -9,11 +9,12 @@ from __future__ import annotations
 import pytest
 
 from tap.guards.base import REPO_ROOT, defined_requirement_rids
-from tap.guards.dockerignore import _tree_paths, lint_dockerignore
+from tap.guards.dockerignore import _normalized, _tree_paths, gitignore_patterns, lint_dockerignore
 
 REASONS = {"req-cicd-image-context-reason-1"}
 # The committed file is checked against the live register, as the guard does.
 REGISTER = {rid for rid in defined_requirement_rids() if rid.startswith("req-cicd-image-context-reason-")}
+LOCAL_STATE = gitignore_patterns((REPO_ROOT / ".gitignore").read_text(encoding="utf-8"))
 PATHS = ["tap/tests/fixtures/sbom/merge/sbom.cdx.json", "tap/tests/fixtures/sbom/README.md", "Dockerfile"]
 GOOD = (
     "# Fixture SBOMs name vulnerable software on purpose.\n"
@@ -83,7 +84,7 @@ def test_pattern_matching_follows_docker(pattern, path, expected):
 @pytest.mark.spec("req-cicd-image-context-1")
 def test_committed_file_conforms_and_excludes_the_probe_sbom():
     text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
-    assert lint_dockerignore(text, REGISTER, _tree_paths()) == []
+    assert lint_dockerignore(text, REGISTER, _tree_paths(), LOCAL_STATE) == []
     first_block = text.split("\n\n")[0].splitlines()
     assert first_block[-2] == "# spec: req-cicd-image-context-reason-1"
     assert first_block[-1] == "tap/tests/fixtures/sbom/"
@@ -96,6 +97,27 @@ def test_committed_file_keeps_scripts_out_but_codespace_env_in():
     block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-2" in b)
     assert block[-2:] == ["scripts/*", "!scripts/codespace-env"]
     assert "/app/scripts/codespace-env" in (REPO_ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.spec("req-cicd-image-context-4")
+def test_a_gitignored_pattern_is_not_stale_on_a_clean_checkout():
+    """Local state (reason 3) is untracked, so a clean checkout has nothing for it to match."""
+    text = GOOD + "\n# Session credentials.\n# spec: req-cicd-image-context-reason-1\n.dev-credentials\nlogs/\n"
+    assert any("matches no path" in d for d in lint_dockerignore(text, REASONS, PATHS))
+    local = gitignore_patterns("# local\n.dev-credentials\n/logs/\n!keep\n")
+    assert lint_dockerignore(text, REASONS, PATHS, local) == []
+    # A re-include is never exempt: it must name something that exists.
+    assert gitignore_patterns("!keep\n") == frozenset()
+
+
+@pytest.mark.spec("req-cicd-image-context-3")
+def test_committed_local_state_block_is_all_gitignored():
+    """Reason 3 (owner ruling 2026-12-05, Q59a): every pattern is local state git also ignores."""
+    text = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
+    block = next(b.splitlines() for b in text.split("\n\n") if "# spec: req-cicd-image-context-reason-3" in b)
+    patterns = [line for line in block if line and not line.startswith("#")]
+    assert {".dev-credentials", ".env.local", "tap_secrets/", "logs/", ".codespace-secret-key"} <= set(patterns)
+    assert [p for p in patterns if _normalized(p) not in LOCAL_STATE] == []
 
 
 @pytest.mark.spec("req-cicd-image-context-5")
