@@ -41,6 +41,7 @@ from django.db import transaction
 from django.tasks import task
 
 from tap_cares import run_progress
+from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.run_report import abandoned_report
 from tap_cares.runs import (
     FAILURE_ABANDONED,
@@ -385,7 +386,15 @@ def _refusal(run: Any, cls: type[Any]) -> str:
 
 @task()
 def run_abort_cleanup(model_label: str, run_id: str) -> None:
-    """Claim, check and run one abort clean-up; record its outcome. Never retried once started."""
+    """Claim, check and run one abort clean-up; record its outcome. Never retried once started.
+
+    Whatever escapes reaches the queue scrubbed with the envelope the hook was given, as its own
+    class (`tap_cares.queue_boundary`).
+    """
+    at_queue_boundary(lambda boundary: _run_abort_cleanup(boundary, model_label, run_id))
+
+
+def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -> None:
     from tap.secret_masker import safe_exception_text
     from tap_auth.actors import acting_as
 
@@ -407,6 +416,7 @@ def run_abort_cleanup(model_label: str, run_id: str) -> None:
         row = model.objects.get(entity_id=run_id)
         try:
             instance, secret_data = _construct(kind, cls, row)
+            boundary.redact(secret_data)
         except Exception as exc:
             failure = safe_exception_text(exc, [secret_data])
             _patch_run(

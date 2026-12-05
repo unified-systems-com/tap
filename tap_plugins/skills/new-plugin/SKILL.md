@@ -2,15 +2,21 @@
 name: new-plugin
 description: Build a new TAP plugin FROM ITS SPEC — standalone repository, package-mode dist `<slug>-tap`, manifest, models, edges, GRIFT, in-package ci record and tests, CI wiring. Refuses to start without a spec; runs create-plugin-spec first when none exists.
 disable-model-invocation: true
-allowed-tools: Read Write Edit Bash(git *) Bash(gh *) Bash(mkdir *) Bash(mv *) Bash(cp *) Bash(ls *) Glob Grep Skill AskUserQuestion
+allowed-tools: Read Write Edit Glob Grep Skill AskUserQuestion
 argument-hint: <slug> [<path-to-spec>]
+metadata:
+  tap-audience: development
 ---
 
 # Build a New TAP Plugin
 
 > **Skill source-of-truth.** Canonical location: `tap_plugins/skills/new-plugin/SKILL.md`; `.claude/skills/new-plugin`
 > is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. Sibling skills: `create-plugin-spec`
-> (the spec, always first), `add-model`, `add-edge`, `add-page`, `add-panel`.
+> (the spec, always first), `add-model`, `add-edge`, `add-page`, `add-panel`. The canon is
+> `tap_plugins/specs/spec-tap-plugin-architecture.md`; where this skill and the spec disagree, the spec wins and this
+> skill is the bug. It pre-approves no shell command: files are written with `Write`/`Edit`, a `mv` or `cp`
+> prompts, and every `git` and `gh` command (repository creation, push, release) prompts, because each one is an
+> outward act (owner ruling 2026-12-04, Q57b/Q58e).
 
 A TAP plugin is an **installable Python package in its own repository**: a wheel-buildable dist with a
 `tap.plugins` entry point, installed by a boot record from a git source or an index. There is no monorepo
@@ -481,7 +487,7 @@ tag `v0.1.0` and a published GitHub Release. The Release is also what starts the
 workflows (`release-sbom.yml`). This is the one release cut by hand, because release-please has no
 baseline to propose from until it exists:
 
-```bash
+```bash prompts
 git fetch origin
 gh release create v0.1.0 --target "$(git rev-parse origin/main)" --title v0.1.0 --notes "Initial release."
 ```

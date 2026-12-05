@@ -1,11 +1,15 @@
 ---
 name: add-edge
 description: Add a new TAP edge type to a plugin. Use when introducing a new relationship between entity types (e.g. HAS_EVIDENCE from finding to evidence).
-allowed-tools: Read Write Edit Bash(scripts/dc *) Bash(grep *) Bash(find *) Bash(ls *) Glob Grep
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/uuid7 *)
 argument-hint: <plugin_slug> <EDGE_SLUG>
+metadata:
+  tap-audience: development
 ---
 
 # Add a New Edge Type
+
+> **Skill source-of-truth.** Canonical location: `tap_grid/skills/add-edge/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_grid/specs/spec-grid-edge.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 You are introducing a new edge type that connects two entity types in the TAP graph. The edge becomes a first-class type that GRIFT can seed, the service layer can create/replace/delete, and queries (gryphon, hotlink) can traverse.
 
@@ -184,7 +188,7 @@ The manifest key on the left **must** equal the edge file's `slug`. Any mismatch
 Validate the manifest and edge files:
 
 ```bash
-scripts/dc exec web uv run python manage.py validate_plugin <plugin> --level structure
+scripts/dc exec -T web uv run --no-sync python manage.py validate_plugin <plugin> --level structure
 ```
 
 Then smoke-test creating an edge of the new type via the service layer (Django shell or a test):
@@ -267,13 +271,13 @@ Place tests in `<plugin>/tests/test_<edge_slug>.py` or a more general edge-suite
 
 ```bash
 # Run the edge tests.
-scripts/dc exec web uv run pytest <plugin>/tests/test_<edge_slug>.py -v
+scripts/dc exec -T web uv run --no-sync pytest <plugin>/tests/test_<edge_slug>.py -v
 
 # Run the plugin manifest test.
-scripts/dc exec web uv run pytest <plugin>/tests/test_<plugin>_manifest.py -v
+scripts/dc exec -T web uv run --no-sync pytest <plugin>/tests/test_<plugin>_manifest.py -v
 
 # Re-import GRIFT if you added seed data.
-scripts/dc exec web uv run python manage.py import_plugin_grift <plugin>
+scripts/dc exec -T web uv run --no-sync python manage.py import_plugin_grift <plugin>
 ```
 
 Once green:

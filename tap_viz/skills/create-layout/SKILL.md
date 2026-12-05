@@ -1,11 +1,15 @@
 ---
 name: create-layout
 description: Write or change how a graph panel arranges its scene — a projection, a Layout entity, a layout_module (JavaScript), arrangements, nesting, sizing, ordering. Use before writing any JavaScript that positions Cytoscape nodes, before adding a projection to a page, and whenever a graph "needs to look different". It starts by asking whether the scene can be expressed as data on tap_viz's runtime, which it usually can.
-allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc *) Bash(scripts/uuid7 *) Bash(grep *) Bash(find *) Bash(ls *)
+allowed-tools: Read Write Edit Glob Grep
 argument-hint: <plugin_slug> <page_or_projection>
+metadata:
+  tap-audience: development
 ---
 
 # Create a Layout
+
+> **Skill source-of-truth.** Canonical location: `tap_viz/skills/create-layout/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_viz/specs/spec-viz-layouts.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. This skill pre-approves no shell command: the procedure is reading and writing data, and anything it runs prompts.
 
 You are changing how a TAP graph panel places its nodes. In TAP Viz a **layout** is a TAP-managed
 entity (`tap_viz.models.Layout`) that owns the scene work for one node group within an elevation. It

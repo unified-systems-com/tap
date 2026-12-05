@@ -398,7 +398,12 @@ def mask(text: str) -> str:
 
 def safe_exception_text(exc: BaseException, extra: Iterable[Any] = ()) -> str:
     """``TypeName: message`` for storing on a record, scrubbed, with `extra` values masked too."""
-    text = mask(f"{type(exc).__name__}: {exc}")
+    return scrub_text(f"{type(exc).__name__}: {exc}", extra)
+
+
+def scrub_text(text: str, extra: Iterable[Any] = ()) -> str:
+    """`text` masked by the process masker, with every string leaf of `extra` masked too, in every form."""
+    text = mask(text)
     for value in extra:
         for _, leaf in _leaves(value):
             for form in sorted(variants(leaf), key=len, reverse=True):

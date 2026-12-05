@@ -996,12 +996,12 @@ ships its schema, and its loader fails loud).
 
 The declaration's source is the environment repository: its tfvars are the declaration's fields, and
 the CLI renders them to the JSON document that the playbook hands to the box. The box runs the **last
-applied** declaration: a copy that it keeps on the data volume, written only by first boot and by a
-pipeline run that applies a change. At every start the box runs that copy and never reaches back to
+applied** declaration: a copy that it keeps on the data volume, written, in the supported workflow,
+only by first boot and by a pipeline run that applies a change. At every start the box runs that copy and never reaches back to
 git, so a reboot never picks up a change merged to the environment repository but not yet applied (a
 changed `hostname`, say, which would orphan every passkey). On a phase 1 staging box that is the limit
 of it: the everyday role holds host root, so nothing on the box stops that role editing the applied copy
-itself, and a start would run the edited copy. Staging detects such an edit (the next drift run fails,
+itself, and a start would run an edited copy that still passes the start's validation. Staging detects such an edit (the next drift run fails,
 naming it, [`req-tap-aws-staging-5`](#working-on-the-staging-box)) rather than preventing it; the
 hardened phase is where the copy becomes something the box's own operators cannot change. A box with no applied copy is **undeclared**: it starts no TAP
 container and waits ([`req-tap-aws-shape-4`](#one-box-one-installation)).

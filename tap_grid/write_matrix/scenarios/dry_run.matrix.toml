@@ -1,0 +1,101 @@
+family = "dry_run"
+area = "A"
+description = "A dry run executes the whole pipeline and rolls back. The buffer is written before the rollback, so a dry run meets any failure the flush would raise, and it must leave nothing behind (req-grid-service-batch-setbased rule 16; req-grid-service-batch-dryrun)."
+
+[[scenarios]]
+id = "A-34"
+name = "a dry run of a clean batch, then the same batch for real"
+likelihood = "common"
+why = "Validate-then-commit is how the editor surfaces and careful callers use the service layer."
+must_hold = "The dry run reports every operation and leaves no row, event or batch; the real run then commits; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", dry_run = true, ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__hub", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "b" },
+  ] },
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__hub", props = { name = "b" } },
+    { verb = "create_edge", id = "e", from = "a", to = "b" },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "link"] },
+  { success = true, ops = ["create", "create", "link"] },
+]
+
+[[scenarios]]
+id = "A-35"
+name = "a dry run over a loaded grid: observations, a change and a delete, all rolled back"
+likelihood = "common"
+why = "A dry run of a re-load is how a caller asks what a batch would change."
+must_hold = "The stamps, events, history row and tombstone the dry run wrote are all rolled back; the grid is as the first batch left it; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a", kind = "up" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "c", type = "grid_fixtures__node", props = { name = "c" } },
+  ] },
+  { batch = "b2", dry_run = true, ops = [
+    { verb = "patch_node", id = "a", props = { kind = "up" }, collected = { start = "2026-11-02T10:00:00+00:00", end = "2026-11-02T10:05:00+00:00" } },
+    { verb = "patch_node", id = "b", props = { kind = "changed" } },
+    { verb = "delete_node", id = "c" },
+    { verb = "create_node", id = "d", type = "grid_fixtures__node", props = { name = "d" } },
+  ] },
+]
+expect = [
+  { success = true, ops = ["create", "create", "create"] },
+  { success = true, ops = ["observe", "update", "delete", "create"] },
+]
+
+[[scenarios]]
+id = "A-36"
+name = "a dry run that meets a validation failure"
+likelihood = "common"
+why = "Finding the malformed record is what a dry run is for."
+must_hold = "The failure is reported on its operation exactly as a real run reports it, and nothing is left; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+steps = [
+  { batch = "b1", dry_run = true, ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "create_node", id = "bad", type = "grid_fixtures__node", props = { kind = "nameless" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "create", "fail:validation_error"] }]
+
+[[scenarios]]
+id = "A-37"
+name = "a dry run that a pre-commit consistency check refuses"
+likelihood = "occasional"
+why = "A dry run is the cheap way to find out a batch would break a hotlink or a cross-row rule."
+must_hold = "The consistency phase runs on a dry run after the buffer is written and attributes its failure the same way; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "consistency", entity = "a" }]
+steps = [
+  { batch = "b1", dry_run = true, ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+    { verb = "patch_node", id = "a", props = { kind = "later" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "create", "fail:constraint_violation"] }]
+
+[[scenarios]]
+id = "A-38"
+name = "a dry run whose last event cannot be written"
+likelihood = "rare"
+why = "An event-store failure during a dry run is rare; a buffer that skipped its flush on a dry run would hide it."
+must_hold = "The dry run is flushed before it rolls back and reports the failure on the operation whose event failed; results and rows equal per_row."
+covers = ["req-grid-service-batch-setbased-17", "req-grid-service-batch-setbased-18"]
+faults = [{ at = "event_insert", entity = "b" }]
+steps = [
+  { batch = "b1", dry_run = true, ops = [
+    { verb = "create_node", id = "a", type = "grid_fixtures__node", props = { name = "a" } },
+    { verb = "create_node", id = "b", type = "grid_fixtures__node", props = { name = "b" } },
+  ] },
+]
+expect = [{ success = false, ops = ["create", "fail:evidence_not_recorded"] }]

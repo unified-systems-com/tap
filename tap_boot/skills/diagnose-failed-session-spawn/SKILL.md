@@ -1,13 +1,15 @@
 ---
 name: diagnose-failed-session-spawn
 description: Diagnose why a multi-session dev spawn (scripts/spawn-session.sh, or a scripts/gate-lean throwaway) failed to stand up — pinpoint the failing spawn step, name the root cause with the load-bearing log excerpt, and say what to fix. Use whenever a spawn aborts, boots UNHEALTHY, hangs, or the lean-boot gate goes RED.
-allowed-tools: Read Grep Glob Bash(scripts/dc *) Bash(docker *) Bash(docker compose *) Bash(git *) Bash(grep *) Bash(tail *) Bash(cat *) Bash(sed *) Bash(ls *) Bash(cut *)
-argument-hint: [session-name | compose-project | path-to-diag-log]  (default: infer the most recent failed spawn)
+allowed-tools: Read Grep Glob Bash(scripts/dc ps *) Bash(scripts/dc logs *)
+argument-hint: "[session-name | compose-project | path-to-diag-log]  (default: infer the most recent failed spawn)"
+metadata:
+  tap-audience: development
 ---
 
 # Diagnose a Failed Session Spawn
 
-> **Skill source-of-truth.** Canonical location: `tap_boot/skills/diagnose-failed-session-spawn/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical.
+> **Skill source-of-truth.** Canonical location: `tap_boot/skills/diagnose-failed-session-spawn/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-multisession-diagnose.md`; where this skill and the spec disagree, the spec wins and this skill is the bug. Only this stack's observation is pre-approved (`scripts/dc ps`/`logs`); every other command below — `docker logs` or `docker compose -p` against another stack, `docker ps`, a re-run of `boot`, a despawn — prompts.
 
 A spawn (`scripts/spawn-session.sh`) stands an instance up through a fixed ordered sequence; a `scripts/gate-lean` throwaway drives that same sequence with a lean, isolated venv. When one fails, the failure is almost always at a **specific step**, and the web container's logs name it. This skill is the standardized read of that sequence so we stop re-deriving it by hand each time. Produce a **verdict**: failing step → root cause → the log line that proves it → the fix → whether to nuke.
 
@@ -35,10 +37,15 @@ Identify the failed session's **compose project** (`tap_<name>`) and where its w
 
 **Read the boot record first** (req-boot-obs-record): `<worktree>/logs/boot/latest.boot-record.json` holds the last boot's structured outcome — phases, per-step status + durations, boot-variable provenance, and on abort the failing step + its failing self-test checks (e.g. the 401 that names a dead credential). A stale `"outcome": "running"` means the boot process was killed mid-run. The spawn transcript (`<worktree>/logs/spawn.log`) is the raw-output companion. Then:
 
-```
-docker compose -p tap_<name> ps          # container states + exit codes
-docker compose -p tap_<name> logs --tail 300 web
-docker compose -p tap_<name> logs --tail 80 db
+```bash
+# inside the failed session's worktree, scripts/dc targets its project:
+scripts/dc ps                            # container states + exit codes
+scripts/dc logs --tail 300 web
+scripts/dc logs --tail 80 db
+# from anywhere else, read the containers by name (docker is never pre-approved, Q57b):
+docker logs --tail 300 tap_<name>-web-1     # prompts
+docker logs --tail 80 tap_<name>-db-1       # prompts
+docker compose -p tap_<name> ps          # prompts
 ```
 
 Map the last successful line in the `web` log to the spawn step. The failure-prone steps, in order:
@@ -68,7 +75,7 @@ Match the `web` log against these signatures — most-common first:
 - **Migration drift / failure.** `makemigrations --check` would flag model drift; a `migrate` traceback names the failing migration/SQL. Fix: generate + commit the migration, or repair the bad one.
 - **Boot population abort.** `BootError` naming an unknown plugin/collector/bundle, or a seed bundle exception. Root cause is the profile referencing something the install set / registry doesn't provide, or bad GRIFT.
 - **Preflight offline lane: required secret missing / kind-mismatched.** Boot aborts in seconds with `required secret <scope>:<key> missing` (or `kind mismatch`) before any seed — the boot record's `abort.missing_secrets` carries ref/kind/note/problem. A PROVISIONING gap, not a code fault: the profile declares a secret this host has not been given (or the envelope's `kind` field disagrees with the declaration). Fix = drive `/provision-secrets` (enumerate → mint → place → restart web → re-boot). Remember the loader is load-once: a freshly placed envelope needs `scripts/dc restart web` before it is visible.
-- **Fire-collector external-credential failure.** A `fire-collector` step FAILED with an auth-shaped summary (e.g. github_core's `GitHub API unreachable or PAT auth failed`) while the container log is otherwise clean. Note Step 6 runs via `scripts/dc exec` from the *host*, so its output lands in the spawn terminal and the captured transcript at `<worktree>/logs/spawn.log` (req-boot-obs-spawn-presentation), not `logs web` — read that transcript first; re-running `scripts/dc exec -T web uv run python manage.py boot --profile <id>` is the fallback when no transcript exists. Then split credential-dead vs target-moved: probe the collector's own self-test path in a shell (resolve the secret, hit the provider's cheapest authed endpoint, e.g. GitHub `/rate_limit`, printing only status + token prefix/length — never the token). 401 ⇒ the stored credential is revoked/expired/rotated; 200 + per-resource 404 ⇒ the secret's target list (org/repo) is stale. Fix = drive `/provision-secrets` (rotate path; `manage-secret` if the kind/consumer wiring itself is wrong) — and remember `~/tap-secrets` is shared host state: the fix (and the breakage) applies to every session at once.
+- **Fire-collector external-credential failure.** A `fire-collector` step FAILED with an auth-shaped summary (e.g. github_core's `GitHub API unreachable or PAT auth failed`) while the container log is otherwise clean. Note Step 6 runs via `scripts/dc exec` from the *host*, so its output lands in the spawn terminal and the captured transcript at `<worktree>/logs/spawn.log` (req-boot-obs-spawn-presentation), not `logs web` — read that transcript first; re-running `scripts/dc exec -T web uv run --no-sync python manage.py boot --profile <id>` (prompts) is the fallback when no transcript exists. Then split credential-dead vs target-moved: probe the collector's own self-test path in a shell (resolve the secret, hit the provider's cheapest authed endpoint, e.g. GitHub `/rate_limit`, printing only status + token prefix/length — never the token). 401 ⇒ the stored credential is revoked/expired/rotated; 200 + per-resource 404 ⇒ the secret's target list (org/repo) is stale. Fix = drive `/provision-secrets` (rotate path; `manage-secret` if the kind/consumer wiring itself is wrong) — and remember `~/tap-secrets` is shared host state: the fix (and the breakage) applies to every session at once.
 - **Health red.** Read the probe JSON: `docker compose -p tap_<name> exec -T web uv run python manage.py health --json`. `tap_cache` missing ⇒ createcachetable ordering; a secrets probe ⇒ a required secret absent under `TAP_SECRETS_ROOT`; db/queue ⇒ backend down.
 - **Infra, not app.** Port collision (Step 4): another stack holds the band — `docker ps --format '{{.Names}} {{.Ports}}' | grep <port>`. DB unhealthy: read `logs db`. Stale volume from a prior aborted run: a `_venv` / `_postgres_data` volume for the project lingering (`docker volume ls | grep tap_<name>`).
 

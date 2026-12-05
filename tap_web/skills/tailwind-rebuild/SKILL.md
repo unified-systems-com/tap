@@ -1,11 +1,15 @@
 ---
 name: tailwind-rebuild
 description: Rebuild tap_web/static/tap_web/css/tailwind.css from templates after editing Tailwind utility classes. Invoke whenever a template edit changes which utility class strings are present in any `class="..."` attribute under tap_web/templates, tap_viz/templates, or any plugin's templates (in-tree plugins/, a _dev-plugins/ checkout, or a wheel-installed tap_plugin package in the venv). Idempotent and fast.
-allowed-tools: Read Bash(scripts/dc *) Bash(grep *)
+allowed-tools: Read Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/dc up -d web)
 argument-hint: (none)
+metadata:
+  tap-audience: development
 ---
 
 # Rebuild Tailwind CSS
+
+> **Skill source-of-truth.** Canonical location: `tap_web/skills/tailwind-rebuild/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_web/specs/spec-web-tailwind-pipeline.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 You are regenerating the compiled Tailwind stylesheet after a template edit that changed which utility classes are present. The compiled CSS at `tap_web/static/tap_web/css/tailwind.css` is committed to git — it is the production artifact and the source of truth for what utility-class rules exist at runtime. If you edit a template to add a new utility class and don't run this skill, the compiled CSS stays stale and the class will silently no-op in the browser (the "class attribute is set, computed style ignores it" symptom).
 
@@ -48,10 +52,14 @@ The tailwindcss CLI binary is NOT carried in the web image — deliberately, so 
 Step 1 — run the orchestrated install + build:
 
 ```bash
-scripts/dc exec web /app/docker/install-tailwindcss.sh && scripts/dc exec web /app/docker/tailwind-build
+scripts/dc exec -T web uv run --no-sync /app/docker/install-tailwindcss.sh && scripts/dc exec -T web uv run --no-sync /app/docker/tailwind-build
 ```
 
-If the web container isn't currently up, run `scripts/dc up -d web` first.
+If the web container isn't currently up, start it first:
+
+```bash
+scripts/dc up -d web
+```
 
 Step 2 — verify the class you added (or one of them) is in the compiled output. Pick a representative class from your template diff and grep the compiled CSS:
 

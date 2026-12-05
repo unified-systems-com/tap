@@ -59,6 +59,7 @@ from tap_cares.models import (
     CollectionJobRunMode,
     Collector,
 )
+from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.registry import get_collector
 from tap_cares.run_context import CollectionContext
 from tap_cares.run_lifecycle import RunHandle
@@ -342,7 +343,20 @@ def run_collector(
     worker. We capture `task_result.id` on the enqueue side instead
     (see `tap_cares.services.run_collection`). Restore `takes_context=True`
     once upstream gains support.
+
+    Whatever escapes reaches the queue scrubbed with the run's redact values, as its own class
+    (`tap_cares.queue_boundary`).
     """
+    at_queue_boundary(
+        lambda boundary: _run_collector(
+            boundary, collector_entity_id, collection_job_entity_id, lifecycle_batch_entity_id
+        )
+    )
+
+
+def _run_collector(
+    boundary: QueueBoundary, collector_entity_id: str, collection_job_entity_id: str, lifecycle_batch_entity_id: str
+) -> None:
     # Verify the payload's batch id BEFORE it scopes a single write. The seal
     # checks the same binding on the way out, but a check only at the end would
     # refuse to close a foreign batch after this body had already written the
@@ -377,6 +391,7 @@ def run_collector(
             if started is not None:
                 # The run kickoff opened (`open_run`, req-tap-cares-run-helper), closed here.
                 with started.run:
+                    boundary.watch(started.run)
                     _run_collection_job(
                         collector_entity_id, collection_job_entity_id, started, scoped_batch_id=scoped_batch_id
                     )

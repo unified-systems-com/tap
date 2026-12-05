@@ -3,9 +3,13 @@ name: close-out-pr
 description: Close out a pull request the way this repo requires — watch its checks, read the AI review yourself, answer every finding in writing, then merge. Use whenever finishing a PR in tap or any plugin repo, including PRs opened by a subagent, and after every push to one. NOT for opening a PR (that is the ordinary flow) and not for reviewing someone else's code.
 allowed-tools: Read Grep Glob
 argument-hint: <pr-number>
+metadata:
+  tap-audience: development
 ---
 
 # Close out a pull request
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/close-out-pr/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-cicd-ai-review.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 A PR is not finished when its checks go green. It is finished when someone has
 **read the AI review and answered every finding in writing**, and the required
@@ -96,12 +100,12 @@ not a boundary.
 `Glob`: three tools that do not themselves execute, write, or reach the network. Every
 command in this procedure, including `scripts/pr-review-triage`, is run by the operator.
 
-What the host does with that request is a separate question, and not one this repository
-can answer. `allowed-tools` may be a strict per-skill allowlist that revokes everything
-else, or it may only decide what runs without a further prompt, leaving whatever the
-enclosing session already holds. If Bash is globally permitted where this skill loads,
-Bash is still there. Assume that, and rely on the rule that does not depend on it:
-**everything that writes is the operator's.**
+What the host does with that request is settled by the Claude Code docs, not left open:
+`allowed-tools` only pre-approves the listed tools for the turn that invokes the skill, and
+never restricts (https://code.claude.com/docs/en/permissions). Whatever the enclosing
+session already holds, it still holds; if Bash is globally permitted where this skill
+loads, Bash is still there. So rely on the rule, not the grant: **everything that writes
+is the operator's.**
 
 That is the end of a long road: `gh api *`, `gh pr *`, `git push *`, `python3 -c *`,
 `scripts/dc *`, `gh pr comment|issue create *`, `git add|commit *`, `git log|status|diff *`,

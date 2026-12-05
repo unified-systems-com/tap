@@ -1,11 +1,15 @@
 ---
 name: gryphon-defect-response
-description: What to do the moment you hit a Gryphon defect — a wrong result, a silently dropped clause, a crash — anywhere: a plugin build, a vendor page, a demo. The standing procedure is FIX IT ON THE FLY, not log it and route around it. A DEFECT you fix on the fly without asking, via gryphon-fix-bug. A MISSING CAPABILITY you do NOT build unilaterally — you stop and tell the user, because it changes what the language is. Use BEFORE gryphon-fix-bug or build-gryphon-capability; this is the first response and it decides which road you are on.
-allowed-tools: Read Grep Glob Bash(scripts/dc *) Bash(scripts/*) Bash(grep *) Bash(git *)
+description: "What to do the moment you hit a Gryphon defect — a wrong result, a silently dropped clause, a crash — anywhere: a plugin build, a vendor page, a demo. The standing procedure is FIX IT ON THE FLY, not log it and route around it. A DEFECT you fix on the fly without asking, via gryphon-fix-bug. A MISSING CAPABILITY you do NOT build unilaterally — you stop and tell the user, because it changes what the language is. Use BEFORE gryphon-fix-bug or build-gryphon-capability; this is the first response and it decides which road you are on."
+allowed-tools: Read Grep Glob Bash(scripts/dc exec -T web uv run --no-sync *)
 argument-hint: <a one-line description of what Gryphon did wrong>
+metadata:
+  tap-audience: development
 ---
 
 # You hit a Gryphon defect
+
+> **Skill source-of-truth.** Canonical location: `tap_grid/skills/gryphon-defect-response/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_grid/specs/spec-grid-traversal-language.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 **Ruled 2026-09-23 by George: we fix Gryphon on the fly.** The work stops being "ship the
 feature despite Gryphon" and becomes "fix Gryphon, then ship the feature".
@@ -63,7 +67,9 @@ record. This is the durable artifact when the fix lands later or elsewhere.
 The playground is a boot profile away. `core_ci` and `soak` install
 `gryphon_playground`; `soak` is reserved for the fuzz campaign, so a dedicated session is:
 
-    scripts/spawn-session.sh <name> cli core_ci
+```bash
+scripts/spawn-session.sh <name> cli core_ci     # prompts: spawning is always the human's yes
+```
 
 Then route — and the two roads are NOT symmetric:
 
@@ -118,6 +124,11 @@ Gridkin scenarios in the `gryphon_playground` plugin, plus a case in
 **Reproduce the failure as a test and watch it fail before you fix anything.** A scenario that
 has never failed is not evidence. After fixing, revert the fix and confirm the test goes red
 again — if it stays green, the test is vacuous and you have locked nothing.
+
+```bash
+scripts/dc exec -T web uv run --no-sync pytest tap_grid/tests/test_gryphon.py -k <case> -q
+scripts/dc exec -T web uv run --no-sync pytest --pyargs tap_plugin.gryphon_playground.tests.test_gridkin -k <scenario> -q
+```
 
 Never route around a failing case by reshaping callers.
 

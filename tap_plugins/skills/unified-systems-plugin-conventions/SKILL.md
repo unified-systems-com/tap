@@ -2,18 +2,22 @@
 name: unified-systems-plugin-conventions
 description: The unified-systems-com organisation's OWN plumbing for a plugin repository — AI-review shims, plugin-ci caller, Codacy/Sonar configs, licence, DCO, ruleset expectations, naming, release. Run by new-plugin only when the plugin targets unified-systems-com; every other owner never sees it.
 argument-hint: <slug>
+metadata:
+  tap-audience: development
 ---
 
 # unified-systems-com Plugin Repository Conventions
+
+> **Skill source-of-truth.** Canonical location: `tap_plugins/skills/unified-systems-plugin-conventions/SKILL.md`;
+> `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is
+> `specs/spec-cicd-ai-review.md` for the review shims and `tap_plugins/specs/spec-tap-plugin-architecture.md` for the
+> repository shape; where this skill and a spec disagree, the spec wins and this skill is the bug. Run from a TAP core
+> checkout with the plugin checked out under `_dev-plugins/<slug>/` (`spawn-session.sh … --dev-plugins <slug>`).
 
 > **This skill is organisation-specific.** TAP itself assumes none of it. `new-plugin` and
 > `create-plugin-spec` are owner-neutral and invoke this skill only when the author answered
 > "unified-systems-com" to *where does the plugin live*. Another organisation writes its own
 > equivalent; this file is the worked example.
->
-> Canonical location: `tap_plugins/skills/unified-systems-plugin-conventions/SKILL.md`; `.claude/skills/…`
-> is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. Run from a TAP core checkout with the
-> plugin checked out under `_dev-plugins/<slug>/` (`spawn-session.sh … --dev-plugins <slug>`).
 
 ## Best practices for TAP
 

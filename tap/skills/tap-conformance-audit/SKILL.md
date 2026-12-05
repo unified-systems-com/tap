@@ -3,9 +3,13 @@ name: tap-conformance-audit
 description: Hunt origin/main of tap and its plugins for anything weird that has been built — hidden ID maps, one-off or bespoke builds, hardcoded values, copy-shaped residue, workarounds that outlived their fix — and report each with file:line, the method that found it, and the TAP-native fix. Reports, never fixes; the operator fetches each repo, prepares the origin/main checkouts and spawns the reviewers before it runs. Ends with a required pass that PROPOSES updates to this skill from what the run met. Use for "audit for anything weird", "conformance sweep", "is anything bespoke/hardcoded", or before a release or demo.
 allowed-tools: Read Grep Glob
 argument-hint: "[repo or slice, default: all]"
+metadata:
+  tap-audience: development
 ---
 
 # TAP conformance audit
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/tap-conformance-audit/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `AGENTS.md` § Best practices for TAP and the module specs each finding cites, starting with `tap_plugins/specs/spec-tap-plugin-architecture.md` (what a project may carry); where this skill and a spec disagree, the spec wins and this skill is the bug.
 
 The standard, in the owner's words (George, 2026-09-24): **"no hidden ID maps or any
 one-off / bespoke builds or hardcoded things (unless it's for a uuid which we plan to
@@ -94,9 +98,10 @@ auditing whatever checkout happens to be on disk. The `ran` method is available 
 things the operator or session actually ran; with this grant alone, findings are `read`,
 `grepped` or `inferred`.
 
-Do not read the grant as a sandbox. Whether a host treats `allowed-tools` as a revoking
-allowlist or only as a prompt-skipping hint is client behaviour this repository does not
-control; the rule that holds either way is the stance above: report, never change.
+Do not read the grant as a sandbox. `allowed-tools` only pre-approves and never restricts
+(Claude Code permissions reference, https://code.claude.com/docs/en/permissions): the
+session's other tools are still there under its own settings. The rule that holds is the
+stance above: report, never change.
 
 ## What counts as "weird"
 

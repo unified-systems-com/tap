@@ -3,9 +3,13 @@ name: code-profile
 description: Measure how big TAP is — running code excluding tests, per module (tap_grid, tap_viz, tap_web, tap_cares, tap_boot, …), with test, migration, template, spec and docs lines beside it — from git at any commit, deterministically. Use for "how much code is there", "how big has the app become", numbers for a presentation or discussion, test-to-code ratios, the largest files, or tracking size change between two commits or releases. NOT for coverage (that is the gryphon coverage ratchet) and not for a quality review.
 allowed-tools: Read Grep Glob Bash(scripts/code-profile *)
 argument-hint: "[--rev <ref>] [--compare <ref>] [--json] [--top N]"
+metadata:
+  tap-audience: development
 ---
 
 # Code profile
+
+> **Skill source-of-truth.** Canonical location: `tap/skills/code-profile/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-code-profile.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
 `scripts/code-profile` answers "how much running code is there, excluding tests?" the same way every
 time. It reads git (`git ls-tree -r <rev>` + `git cat-file --batch`), never the disk, so untracked

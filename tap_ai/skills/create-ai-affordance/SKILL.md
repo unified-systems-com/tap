@@ -3,6 +3,8 @@ name: create-ai-affordance
 description: Create an AI affordance — a capability an agent can use, today a read tool in tap_ai's registry reached through `manage.py agent_tools` and, once listed, `/mcp`. Starts from written user questions, decides whether a new tool is needed at all, wraps the owning service behind a capability with described schemas, typed errors, a projection, bounds and one audit record per call, declares the tool in the app that owns the service and registers it from that app's own `ready()`, then specs, tests, documents and ships it. Use when someone asks for "an AI tool for X", "let agents see Y", "an MCP tool", or "an affordance over <subsystem>". NOT for reading a grid with the existing tools (read-the-grid), NOT for write tools (phase 1 is read only), and NOT for the MCP plugin itself.
 allowed-tools: Read Write Edit Grep Glob
 argument-hint: <subsystem or question the affordance answers>
+metadata:
+  tap-audience: development
 ---
 
 # Create an AI affordance
