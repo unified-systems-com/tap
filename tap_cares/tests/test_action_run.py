@@ -188,7 +188,8 @@ class TestEntry:
     def test_an_action_with_two_configurations_runs_only_the_one_named(self, world: kit.ActionWorld):
         from tap_cares.run_record import RunConfigurationSelectionError
 
-        one, _two = world.configure("conf", name="one"), world.configure("conf", name="two")
+        one = world.configure("conf", name="one")
+        world.configure("conf", name="two")
         with pytest.raises(RunConfigurationSelectionError, match="name the one to run"):
             run_action(world.actions["conf"])
         assert run_action(world.actions["conf"], run_configuration=one).run_configuration_id == one.entity_id
