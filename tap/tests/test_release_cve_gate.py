@@ -6,8 +6,9 @@ block on both, but an operator needs to know which — and which CVE. Treating a
 as a clean bill of health is the presence-is-not-correctness failure this whole gate exists to
 prevent (tap#526).
 
-`publish-release-tags.yml` runs only on a `v*` tag push, so PR CI cannot exercise the gate; the
-classifier is therefore a unit with its own tests rather than shell buried in a workflow.
+`publish-release-tags.yml` runs only on a release commit's push to main, so PR CI cannot exercise
+the gate; the classifier is therefore a unit with its own tests rather than shell buried in a
+workflow.
 """
 
 from __future__ import annotations

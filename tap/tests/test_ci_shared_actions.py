@@ -774,8 +774,12 @@ def test_setup_repo_python_derives_the_version_from_pyproject() -> None:
         ("plugin-nightly.yml", "migration-triggers"),
         ("product-lines.yml", "pins"),
         ("product-lines.yml", "pr-title"),
+        # scripts/release_cve_gate.py on the release PR's candidate images (tap#1683).
+        ("product-lines.yml", "release-pr-cve"),
         ("product-lines.yml", "rids"),
         ("product-lines.yml", "setup"),
+        # scripts/release_candidate.py, the release commit's version and notes (tap#1683).
+        ("publish-release-tags.yml", "release-commit"),
     ]
 
 
@@ -834,6 +838,12 @@ SCANS = {
 }
 
 
+#: The one scan of an image nobody published: the release PR's candidate, built in the job from the
+#: PR's own tree and loaded locally (tap#1683). Nothing is pulled, so there is no digest to verify;
+#: the scan reads exactly the tag the build step loaded.
+LOCAL_BUILD_SCANS = {("product-lines.yml", "release-pr-cve")}
+
+
 def test_every_image_scan_reads_the_digest_the_action_verified() -> None:
     found = set()
     for path in sorted(WORKFLOWS.glob("*.yml")):
@@ -841,6 +851,12 @@ def test_every_image_scan_reads_the_digest_the_action_verified() -> None:
             steps = job.get("steps") or []
             scans = [i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith(".github/actions/trivy-image-scan")]
             if not scans:
+                continue
+            if (path.name, job_id) in LOCAL_BUILD_SCANS:
+                build = next(s for s in steps if str(s.get("uses", "")).startswith("docker/build-push-action@"))
+                assert build["with"]["load"] is True and build["with"]["push"] is False
+                assert all(steps[i]["with"]["image-ref"] == build["with"]["tags"] for i in scans)
+                assert not any(str(s.get("uses", "")).endswith("/ci-release-images") for s in steps)
                 continue
             found.add((path.name, job_id))
             resolve = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).endswith("/ci-release-images"))
@@ -1010,6 +1026,23 @@ def test_previous_release_with_no_listed_tag_nearby_is_the_nearest_tag(tmp_path:
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
     assert "stepped over" not in done.stdout
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-4")
+def test_previous_release_from_an_untagged_release_merge_is_the_release_before_it(tmp_path: Path) -> None:
+    """Tagged last (tap#1683): the release gate checks out the release-please merge, which has no tag
+    while it is gated. The lookup reads HEAD^'s history, so it needs nothing the release creates."""
+    repo = _tagged_history(tmp_path, ["v0.6.3", "v0.6.4"])
+    _git(repo, "checkout", "-q", "-b", "release-please--branches--main--components--tap")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "chore(main): release 0.6.5")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #1 (chore(main): release 0.6.5)", "-")
+    assert _git(repo, "tag", "--points-at", "HEAD") == "", "the candidate must be untagged, as it is while gated"
+    action_dir = _listing(tmp_path, "v0.6.0 x/y#1\n")
+    env = _skip_env(tmp_path, "previous-release", action_dir)
+    done = _run(_body("ci-release-images"), repo, {"git": _real_git_but_ls_remote()}, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text() == f"tag=v0.6.4\ncommit={_PEELED}\n"
 
 
 @pytest.mark.spec("req-boot-upgrade-parity-10")

@@ -149,11 +149,15 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
     DeclaredSurface(
         surface="Release CVE gate (a version tag requires no fixable High/Critical)",
         rid="req-cicd-base-image-lifecycle-2",
-        cadence="Per-release-tag (`publish-release-tags.yml` `release-cve-scan`, before the version tag is created)",
+        cadence=(
+            "Per-release (`publish-release-tags.yml` `release-cve-scan`, before the version tag is created) and per "
+            "release-PR update (`product-lines.yml` `release-pr-cve`, through `gate`)"
+        ),
         status="CI-guarded (fail-closed at release)",
         enforced_by=(
-            "Pinned Trivy (`--severity HIGH,CRITICAL --ignore-unfixed`, `.trivyignore` from the tagged "
-            "commit) in a job with no write scope; `limit-severities-for-sarif` is required for the severity "
+            "Pinned Trivy (`--severity HIGH,CRITICAL --ignore-unfixed`, `.trivyignore` from the release "
+            "commit) in a job with no write scope; the same scan of images built from the release-please PR's "
+            "tree on every update of it, required by `gate` there (`req-boot-release-tagged-last-5`); `limit-severities-for-sarif` is required for the severity "
             "scope to reach SARIF at all (tap#824), held for every severity-scoped SARIF scan by "
             "`tap/tests/test_trivy_sarif_severity.py`; `scripts/release_cve_gate.py` splits findings from a "
             "scan that never ran, both blocking; `tap/tests/test_release_cve_gate.py`. The tip scan "
@@ -163,13 +167,26 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
     DeclaredSurface(
         surface="Release attestation gate (a version tag requires verified attestations)",
         rid="req-cicd-sbom-4",
-        cadence="Per-release-tag (`publish-release-tags.yml` `retag`, before the version tag is created)",
+        cadence="Per-release (`publish-release-tags.yml` `retag`, before the version tag is created)",
         status="CI-guarded (fail-closed at release)",
         enforced_by=(
             "`.github/workflows/publish-release-tags.yml` verifies provenance on the index digest and "
             "both SBOM predicates on every per-arch child, refusing the promotion on MISSING or NOT "
             "OBSERVABLE; `tap/tests/test_release_gates.py` asserts the ordering and executes the gate "
-            "body against stubs (tag-push workflows cannot be exercised by PR CI — tap#525)."
+            "body against stubs (release-commit workflows cannot be exercised by PR CI — tap#525)."
+        ),
+    ),
+    DeclaredSurface(
+        surface="Release tagged last (a version's tag and GitHub release exist only after every release gate passed)",
+        rid="req-boot-release-tagged-last-2",
+        cadence="Per-release (`publish-release-tags.yml` `publish-release`, after `retag`)",
+        status="CI-guarded (fail-closed at release)",
+        enforced_by=(
+            "`.github/workflows/publish-release-tags.yml`: `release-commit` refuses anything but an untagged "
+            "release-please merge, `publish-release` needs every gate job and alone holds `contents: write`; "
+            "`release-please-config.json` `skip-github-release` keeps release-please from tagging first; "
+            "`tap/tests/test_release_tag_last.py` asserts the order and runs both jobs' bodies against stubs "
+            "(tap#1683)."
         ),
     ),
     DeclaredSurface(
@@ -389,18 +406,19 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         surface="Release candidate passes core_ci (a version tag requires the core_ci line, cold-boot, from-zero and upgrade lanes)",
         rid="req-dev-validation-product-line-lanes-11",
         cadence=(
-            "Per-release-tag (`publish-release-tags.yml` `core-ci-line`, `core-ci-cold-boot`, `core-ci-from-zero` and "
+            "Per-release (`publish-release-tags.yml` `core-ci-line`, `core-ci-cold-boot`, `core-ci-from-zero` and "
             "`core-ci-upgrade`, before `candidate` and `retag`)"
         ),
         status=(
-            "CI-guarded (fail-closed at release) — the same `core-ci.yml` definition every PR runs, on the tag's "
-            "commit; a tap release gates on core only, never on a product or a plugin union (tap#638)"
+            "CI-guarded (fail-closed at release) — the same `core-ci.yml` definition every PR runs, on the "
+            "release commit, untagged while it is gated; a tap release gates on core only, never on a product or "
+            "a plugin union (tap#638)"
         ),
         enforced_by=(
             "`.github/workflows/core-ci.yml` (one definition, `lane` input; unknown lane fails in `lane-check`); "
-            "`tap/tests/test_product_lines_gate.py` asserts the release calls all four lanes on `github.ref`, the "
-            "upgrade from `previous-release`, and that `candidate`/`retag` need them (tag-push workflows cannot run "
-            "on PR CI)"
+            "`tap/tests/test_product_lines_gate.py` asserts the release calls all four lanes on the commit "
+            "`release-commit` resolved, the upgrade from `previous-release`, and that `candidate`/`retag` need them "
+            "(release-commit workflows cannot run on PR CI)"
         ),
     ),
     DeclaredSurface(
