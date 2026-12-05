@@ -122,6 +122,98 @@ def test_every_problem_is_named_at_once(isolated_handlers: None) -> None:
 
 
 @pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_dangling_local_ref_is_refused_at_registration(isolated_handlers: None) -> None:
+    """#1699 review, round 2: a ``$ref`` to a missing ``$defs`` target is refused when registering."""
+
+    class DanglingRef(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["port"],
+            "properties": {"port": {"$ref": "#/$defs/missing"}},
+            "$defs": {"port": {"type": "integer"}},
+        }
+
+    with pytest.raises(
+        ProtocolHandlerError, match=r"\$ref that does not resolve at /properties/port: '#/\$defs/missing'"
+    ):
+        register_protocol_handler("dangling", DanglingRef, scope="example_plugin", description="d")
+    assert "dangling" not in protocol_handler_registry
+
+    class ResolvingRef(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            **DanglingRef.PROTOCOL_CONFIG_SCHEMA,
+            "properties": {"port": {"$ref": "#/$defs/port"}},
+        }
+
+    register_protocol_handler("resolving", ResolvingRef, scope="example_plugin", description="d")
+    assert protocol_config_errors("resolving", {"port": 514}) == []
+    assert protocol_config_errors("resolving", {"port": "514"}) != []
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_malformed_supervision_is_named_with_every_other_defect(isolated_handlers: None) -> None:
+    """#1699 review, round 2: a non-mapping or non-string supervision is a problem, not an AttributeError."""
+
+    class NoneSupervision(SyslogishHandler):
+        LISTEN = ListenDeclaration(mechanism=LISTEN_OWN_PROCESS, supervision=None)  # type: ignore[arg-type]
+        LABELS = frozenset({"Bad-Label"})
+
+    with pytest.raises(ProtocolHandlerError) as excinfo:
+        register_protocol_handler("nonesup", NoneSupervision, scope="example_plugin", description="d")
+    message = str(excinfo.value)
+    assert "supervision must be a mapping, not NoneType" in message
+    assert "LABELS entries do not match" in message
+
+    class NumberSupervision(SyslogishHandler):
+        LISTEN = ListenDeclaration(
+            mechanism=LISTEN_OWN_PROCESS,
+            supervision={"start": 1, "restart": "on exit", "stop": "with the stack", "liveness": "heartbeat"},  # type: ignore[dict-item]
+        )
+        LABELS = frozenset({"Bad-Label"})
+
+    with pytest.raises(ProtocolHandlerError) as excinfo:
+        register_protocol_handler("numsup", NumberSupervision, scope="example_plugin", description="d")
+    message = str(excinfo.value)
+    assert "own_process listener must declare supervision ['start']" in message
+    assert "LABELS entries do not match" in message
+
+    class ListSupervision(SyslogishHandler):
+        LISTEN = ListenDeclaration(mechanism=LISTEN_WEB_SERVICE, supervision=["start"])  # type: ignore[arg-type]
+
+    with pytest.raises(ProtocolHandlerError, match="supervision must be a mapping, not list"):
+        register_protocol_handler("listsup", ListSupervision, scope="example_plugin", description="d")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_literal_with_a_default_key_is_not_a_default(isolated_handlers: None) -> None:
+    """#1699 review, round 2: ``enum`` and ``const`` literals are data; a ``default`` key in one is allowed."""
+
+    class LiteralDefault(SyslogishHandler):
+        LIMITS_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["mode", "shape"],
+            "properties": {
+                "mode": {"const": {"default": "literal"}},
+                "shape": {"enum": [{"default": 1}, {"default": 2}]},
+            },
+        }
+
+    register_protocol_handler("literal", LiteralDefault, scope="example_plugin", description="d")
+    assert limits_errors("literal", {"mode": {"default": "literal"}, "shape": {"default": 2}}) == []
+
+    class RealDefault(SyslogishHandler):
+        LIMITS_SCHEMA = {
+            **LiteralDefault.LIMITS_SCHEMA,
+            "properties": {**LiteralDefault.LIMITS_SCHEMA["properties"], "mode": {"const": 1, "default": 1}},
+        }
+
+    with pytest.raises(ProtocolHandlerError, match=r"carry no default; found at \['/properties/mode'\]"):
+        register_protocol_handler("realdefault", RealDefault, scope="example_plugin", description="d")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
 def test_labels_outside_the_label_pattern_are_refused(isolated_handlers: None) -> None:
     class BadLabels(SyslogishHandler):
         LABELS = frozenset({"OK", "fine"})
@@ -250,7 +342,14 @@ def test_an_undeclared_body_over_the_limit_is_refused_after_limit_plus_one_bytes
 
 
 @pytest.mark.spec("req-tap-cares-receiver-limits-11")
-def test_an_understated_length_reads_no_more_than_limit_plus_one() -> None:
+def test_a_stream_longer_than_its_declared_length_returns_at_most_limit_plus_one() -> None:
+    """A synthetic ``wsgi.input`` that yields more than its ``Content-Length``: the reader takes no more
+    than ``max_body_bytes + 1`` bytes from it and refuses.
+
+    This shows the bound on bytes returned to the application by the stream it is given, nothing
+    about HTTP framing: gunicorn's own body reader stops exposing bytes at ``Content-Length`` and
+    may buffer up to it on its side (#1699 review, round 2).
+    """
     environ, stream = _environ(b"x" * 1000, content_length="5")
     with pytest.raises(BodyTooLarge):
         read_body(environ, max_body_bytes=10)

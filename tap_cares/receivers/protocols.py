@@ -32,6 +32,13 @@ from django.core.exceptions import ImproperlyConfigured
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError
 
+# The metaschema registry jsonschema's own validators resolve against, so a reference resolves here
+# exactly when it would on first use.
+from jsonschema.validators import SPECIFICATIONS
+from referencing import Resource
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
+
 from tap.registry import Registry, validate_scoped_token
 
 #: The label rule of ``req-tap-cares-receiver-context``: a handler's registered name and every
@@ -70,19 +77,28 @@ class ListenDeclaration:
     supervision: Mapping[str, str] = field(default_factory=dict)
 
     def problems(self) -> list[str]:
-        """Every way this declaration breaks the contract; empty when it holds."""
+        """Every way this declaration breaks the contract; empty when it holds.
+
+        A malformed ``supervision`` (``None``, a list, any non-mapping) is reported as a problem, never
+        raised, so registration's one refusal still names every other defect (#1699 review, round 2).
+        """
+        if not isinstance(self.supervision, Mapping):
+            return [f"LISTEN: supervision must be a mapping, not {type(self.supervision).__name__}"]
         if self.mechanism == LISTEN_WEB_SERVICE:
             return ["LISTEN: a web_service listener declares no supervision"] if self.supervision else []
         if self.mechanism == LISTEN_OWN_PROCESS:
+            # A description is a non-empty string; a number is not one, though it stringifies non-empty.
             missing = sorted(
-                k for k in OWN_PROCESS_SUPERVISION_KEYS if not str(self.supervision.get(k, "") or "").strip()
+                k
+                for k in OWN_PROCESS_SUPERVISION_KEYS
+                if not (isinstance(self.supervision.get(k), str) and self.supervision[k].strip())
             )
-            extra = sorted(set(self.supervision) - OWN_PROCESS_SUPERVISION_KEYS)
+            extra = sorted(repr(k) for k in set(self.supervision) - OWN_PROCESS_SUPERVISION_KEYS)
             out = []
             if missing:
                 out.append(f"LISTEN: an own_process listener must declare supervision {missing}")
             if extra:
-                out.append(f"LISTEN: unknown supervision keys {extra}")
+                out.append(f"LISTEN: unknown supervision keys [{', '.join(extra)}]")
             return out
         return [f"LISTEN: mechanism {self.mechanism!r} is not one of {[LISTEN_WEB_SERVICE, LISTEN_OWN_PROCESS]}"]
 
@@ -121,18 +137,65 @@ protocol_handler_registry: Registry[ProtocolHandlerRegistration] = Registry(
 )
 
 
-def _walk_schema(node: Any) -> Iterator[tuple[str, Any]]:
-    """Yield (json-pointer, sub-node) for every object in a schema, the root included."""
-    stack: list[tuple[str, Any]] = [("", node)]
+#: Keywords whose value is instance data, not a schema: the walk does not descend into them, so a
+#: literal object with a key named ``default`` or ``$ref`` is not read as a schema annotation.
+_LITERAL_KEYWORDS: Final = frozenset({"enum", "const", "examples"})
+
+#: Keywords whose value maps names to schemas: the map's own keys are property or definition names,
+#: not keywords, and each of its values is a schema.
+_SCHEMA_MAP_KEYWORDS: Final = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+
+
+def _walk_schema(node: Any) -> Iterator[tuple[str, dict[str, Any], tuple[dict[str, Any], ...]]]:
+    """Yield every schema object in a schema, the root included, with its path and its ``$id`` scopes.
+
+    Each item is (json-pointer, schema object, the schema objects from the root down to it, itself
+    included, that carry an ``$id``). Only schema positions are yielded: the walk does not descend into
+    the literal values of ``enum``, ``const`` or ``examples``, and the keys of a name map such as
+    ``properties`` are names, not keywords (#1699 review, round 2).
+    """
+    stack: list[tuple[str, Any, bool, tuple[dict[str, Any], ...]]] = [("", node, False, ())]
     while stack:
-        path, value = stack.pop()
+        path, value, is_name_map, scopes = stack.pop()
         if isinstance(value, dict):
-            yield path or "/", value
+            if is_name_map:
+                for key, sub in value.items():
+                    stack.append((f"{path}/{key}", sub, False, scopes))
+                continue
+            own = (*scopes, value) if isinstance(value.get("$id"), str) else scopes
+            yield path or "/", value, own
             for key, sub in value.items():
-                stack.append((f"{path}/{key}", sub))
+                if key in _LITERAL_KEYWORDS:
+                    continue
+                stack.append((f"{path}/{key}", sub, key in _SCHEMA_MAP_KEYWORDS, own))
         elif isinstance(value, list):
             for index, sub in enumerate(value):
-                stack.append((f"{path}/{index}", sub))
+                stack.append((f"{path}/{index}", sub, False, scopes))
+
+
+def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
+    """Every ``$ref`` in ``schema`` that does not resolve, so a dangling one is refused at registration.
+
+    Resolves each reference as validation would, against the schema itself and the JSON Schema
+    metaschemas, within the ``$id`` scopes enclosing it; nothing is fetched. Without this a schema
+    with a dangling local ``$ref`` passes the metaschema check and raises on first use (#1699 review,
+    round 2).
+    """
+    root = Resource.from_contents(schema, default_specification=DRAFT202012)
+    out = []
+    for path, node, scopes in _walk_schema(schema):
+        ref = node.get("$ref")
+        if not isinstance(ref, str):
+            continue
+        resolver = SPECIFICATIONS.resolver_with_root(root)
+        for scope in scopes:
+            if scope is not schema:
+                resolver = resolver.in_subresource(Resource.from_contents(scope, default_specification=DRAFT202012))
+        try:
+            resolver.lookup(ref)
+        except Unresolvable as exc:
+            out.append(f"{attr} has a $ref that does not resolve at {path}: {ref!r} ({type(exc).__name__})")
+    return sorted(out)
 
 
 def _schema_problems(attr: str, schema: Any) -> list[str]:
@@ -144,7 +207,7 @@ def _schema_problems(attr: str, schema: Any) -> list[str]:
         return [
             f"{attr} is not valid JSON Schema at {'/'.join(str(p) for p in exc.absolute_path) or '/'}: {exc.message}"
         ]
-    return []
+    return _ref_problems(attr, schema)
 
 
 def limits_schema_problems(schema: dict[str, Any]) -> list[str]:
@@ -171,7 +234,7 @@ def limits_schema_problems(schema: dict[str, Any]) -> list[str]:
     # key it admits is optional: every limit must be named under properties instead.
     if "patternProperties" in schema:
         out.append("LIMITS_SCHEMA must name every limit under properties, not patternProperties")
-    defaults = sorted(path for path, node in _walk_schema(schema) if "default" in node)
+    defaults = sorted(path for path, node, _scopes in _walk_schema(schema) if "default" in node)
     if defaults:
         out.append(f"LIMITS_SCHEMA must carry no default; found at {defaults}")
     return out
@@ -225,7 +288,7 @@ def register_protocol_handler(name: str, cls: type[ProtocolHandler], *, scope: s
     ``name`` that does not match the label pattern or is already registered, a malformed ``scope``,
     and an empty ``description``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@53b000fde31a/be7954325813 (enforcement) — the one way a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@8c530018f5cb/be7954325813 (enforcement) — the one way a
         handler, core's or a plugin's, enters the protocol-handler registry, refused unless it
         declares the whole contract.
 
