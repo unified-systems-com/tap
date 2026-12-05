@@ -5,7 +5,9 @@ It listens by mounting on TAP's existing web service: gunicorn with sync workers
 
 Its one limit is ``max_body_bytes``, required and with no default (``req-tap-cares-receiver-limits``).
 :func:`read_body` refuses a body over it: a declared ``Content-Length`` over the limit before
-anything is read, and otherwise after reading at most ``max_body_bytes + 1`` bytes. The handler
+anything is read, and otherwise after taking at most ``max_body_bytes + 1`` bytes from
+``wsgi.input``. That bounds the bytes returned to the application, not what the server buffers
+below it (#1699 review, round 2). The handler
 sets no time bound of its own: a slow or stalled client is bounded by the serving layer's existing
 worker timeout (``req-tap-serving-budgets``, budget 2). A read deadline, a disconnect signal,
 admission and leases are Backlog, owner ruling 2026-12-05, Q70: "working first, lock down later".
@@ -105,13 +107,18 @@ def read_body(environ: Mapping[str, Any], *, max_body_bytes: int) -> bytes:
     """Read the request body, refusing one longer than ``max_body_bytes``.
 
     A declared ``Content-Length`` over the limit is refused before anything is read. Otherwise at
-    most ``max_body_bytes + 1`` bytes are read from ``wsgi.input``, and a body that fills them is
-    refused: nothing past the limit plus one byte is ever read, whatever the client sends. Short
-    reads are read through to that bound or EOF. The unread rest of a refused body is never parsed
-    as a next request: the sync worker closes every connection after its response.
+    most ``max_body_bytes + 1`` bytes are requested from ``wsgi.input``, and a body that fills them
+    is refused. The bound is on the bytes the application asks the stream for; what the server
+    reads or buffers below ``wsgi.input`` is the server's (gunicorn 27.0.1's length reader may
+    read ahead up to the declared ``Content-Length``, which is within the limit by then). Short
+    reads are read through to that bound or EOF. The unread rest of a refused body is left on the
+    connection; the pinned gunicorn's sync worker calls ``force_close()`` on every response
+    (``gunicorn/workers/sync.py``, ``handle_request``, in 27.0.1), so it is not read as a next
+    request there. That is the pinned server's behaviour, not a guarantee this function makes
+    (#1699 review, round 2).
 
     TAP-IMPLEMENTS: req-tap-cares-receiver-limits@870697d400d8/56193113f7f1 (enforcement) — the https
-        handler's body-size limit: 413 over max_body_bytes, never reading past it plus one byte.
+        handler's body-size limit: 413 over max_body_bytes, never taking more than it plus one byte from wsgi.input.
 
     Raises:
         BodyTooLarge: the body is, or declares itself, longer than ``max_body_bytes`` (answer 413).
