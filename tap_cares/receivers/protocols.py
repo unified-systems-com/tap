@@ -225,7 +225,7 @@ def register_protocol_handler(name: str, cls: type[ProtocolHandler], *, scope: s
     ``name`` that does not match the label pattern or is already registered, a malformed ``scope``,
     and an empty ``description``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@21660320c29a/be7954325813 (enforcement) — the one way a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@53b000fde31a/be7954325813 (enforcement) — the one way a
         handler, core's or a plugin's, enters the protocol-handler registry, refused unless it
         declares the whole contract.
 

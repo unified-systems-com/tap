@@ -19,6 +19,7 @@
         "display_name": "example.com (Google)",
         "description": "Google Workspace through the OIDC provider type: issuer https://accounts.google.com, domain_source hd, so allowed_domains enforces the returned hd claim; allowed_emails pins login to the named operator even though the whole domain is otherwise eligible. NOTE: the provider id doubles as the secret key — client credentials resolve from the auth:<id> secret, so renaming this id means renaming the secret alongside it.",
         "server_url": "https://accounts.google.com",
+        "scopes": ["openid", "email", "profile"],
         "domain_source": "hd",
         "allowed_domains": ["example.com"],
         "allowed_emails": ["operator@example.com"],

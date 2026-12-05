@@ -66,6 +66,7 @@ def _cfg(**over) -> ProviderConfig:
         "display_name": "example.com (Google)",
         "allowed_domains": ["example.com"],
         "server_url": "https://accounts.google.com",
+        "scopes": ["openid", "email", "profile"],
         "domain_source": "hd",
     }
     raw.update(over)
@@ -219,6 +220,7 @@ class TestOpenIdConnectValidate:
             "display_name": "P",
             "allowed_domains": ["x.com"],
             "server_url": "https://idp.x.com",
+            "scopes": ["openid", "email", "profile"],
         }
         if source is not None:
             raw["domain_source"] = source
@@ -313,7 +315,11 @@ class TestAllauthWiring:
         provider = OpenIdConnectProvider()
         cfg = _cfg(server_url="https://acme.okta.com", domain_source="email")
         entry = provider.build_allauth_settings(cfg, provider.resolve_secrets(cfg))
-        assert entry["settings"] == {"server_url": "https://acme.okta.com", "oauth_pkce_enabled": True}
+        assert entry["settings"] == {
+            "server_url": "https://acme.okta.com",
+            "oauth_pkce_enabled": True,
+            "scope": ["openid", "email", "profile"],
+        }
 
     @pytest.mark.spec("req-tap-auth-google-oidc-10")
     def test_build_refuses_without_server_url(self, tmp_path, settings):
@@ -336,6 +342,7 @@ class TestAllauthWiring:
             "display_name": "example.com",
             "allowed_domains": ["example.com"],
             "server_url": "https://accounts.google.com",
+            "scopes": ["openid", "email", "profile"],
             "domain_source": "hd",
         }
         out = build_socialaccount_providers([raw])
@@ -350,6 +357,7 @@ class TestAllauthWiring:
             "display_name": "P",
             "allowed_domains": ["x.com"],
             "server_url": "https://idp.x.com",
+            "scopes": ["openid", "email", "profile"],
             "domain_source": "email",
         }
         with pytest.raises(ProviderError):
@@ -364,6 +372,7 @@ class TestAllauthWiring:
             "critical_for_boot": False,
             "allowed_domains": ["x.com"],
             "server_url": "https://idp.x.com",
+            "scopes": ["openid", "email", "profile"],
             "domain_source": "email",
         }
         assert build_socialaccount_providers([raw]) == {}

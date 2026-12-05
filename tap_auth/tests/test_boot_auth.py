@@ -46,6 +46,7 @@ def _provider(**over) -> dict:
         "description": "test provider",
         "allowed_domains": ["example.com"],
         "server_url": "https://accounts.google.com",
+        "scopes": ["openid", "email", "profile"],
         "domain_source": "hd",
     }
     p.update(over)

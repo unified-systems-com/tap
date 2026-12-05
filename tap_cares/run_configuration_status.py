@@ -384,22 +384,13 @@ def state_of(configuration: RunConfiguration) -> ConfigurationState:
 def blocker_of(configuration: RunConfiguration) -> AdmissionRefusal | None:
     """The run a start of `configuration` would be refused behind now, or None (req-tap-cares-runconfig-web-3).
 
-    Advisory and lock-free: the same judgement `run_collection` and `run_emission` make under their
-    admission locks (`tap_cares.run_record.judge_admission`), read as the rows stand.
-
-    An action has no admission yet (`run_action` is not built), so nothing can start one and no
-    `ActionJob` can occupy a slot. While that holds the answer for an action is None, read from the
-    `ActionJob` rows themselves; the moment a running `ActionJob` of the action exists, this refuses
-    to judge rather than apply a collector's or an emitter's rule to it.
+    Advisory and lock-free: the same judgement `run_collection`, `run_emission` and `run_action`
+    make under their admission locks (`tap_cares.run_record.judge_admission`), read as the rows
+    stand. Each kind is counted by its own occupancy predicate, chosen there.
     """
     from tap_cares.models import Action, Collector, Emitter
     from tap_cares.run_configuration_consistency import component_of
-    from tap_cares.run_record import (
-        RunConfigurationSelectionError,
-        configurations_of,
-        judge_admission,
-        occupying_statuses,
-    )
+    from tap_cares.run_record import RunConfigurationSelectionError, judge_admission
 
     component = component_of(configuration)
     if component is None:
@@ -411,17 +402,7 @@ def blocker_of(configuration: RunConfiguration) -> AdmissionRefusal | None:
     if component.entity_type == EMITTER:
         return judge_admission(Emitter.objects.get(entity_id=component.entity_id), configuration)
     if component.entity_type == ACTION:
-        action = Action.objects.get(entity_id=component.entity_id)
-        siblings = [c.entity_id for c in configurations_of(action)]
-        occupied = ActionJob.objects.filter(
-            run_configuration_id__in=siblings, status__in=occupying_statuses()
-        ).exists()
-        if occupied:
-            raise NotImplementedError(
-                f"{component.registry_key} has a running ActionJob, and admission for actions is not built; "
-                "whether a start would be refused cannot be judged here (req-tap-cares-runconfig-action)"
-            )
-        return None
+        return judge_admission(Action.objects.get(entity_id=component.entity_id), configuration)
     raise ValueError(
         f"run configuration {configuration.entity_id} CONFIGURES a {component.entity_type}, which is not a "
         "collector, an emitter or an action"
@@ -521,20 +502,11 @@ def active_runs_of(schedule: Any) -> int:
     Walks Schedule -HAS_FIRED-> ScheduleFire -TRIGGERED_JOB-> CollectionJob (or -TRIGGERED_EMISSION->
     EmissionJob, or -TRIGGERED_ACTION-> ActionJob) and counts the runs that occupy capacity by the
     same occupancy predicates admission reads (req-tap-cares-runconfig-concurrency-6): a non-terminal
-    collection job, and a running emission or one abandoned for its deadline whose task still runs
-    (req-tap-cares-run-mopup-4). The scheduler's overlap check and the pages both read this one count.
-
-    An action's runs are counted from `ActionJob` rows a `TRIGGERED_ACTION` edge reaches that are
-    non-terminal and not a self-test. No scheduler path writes that edge yet, so the count is zero
-    until `run_action` and its dispatch are built; that build owns the action's full occupancy
-    predicate (a job abandoned for its deadline whose task still runs) and replaces this read.
+    collection job, and a running emission or action, or one abandoned for its deadline whose task
+    still runs (req-tap-cares-run-mopup-4, req-tap-cares-action-deadline). The scheduler's overlap
+    check and the pages both read this one count.
     """
-    from tap_cares.run_record import (
-        SELF_TEST_ONLY,
-        live_emission_jobs,
-        occupying_collection_jobs,
-        occupying_statuses,
-    )
+    from tap_cares.run_record import live_action_jobs, live_emission_jobs, occupying_collection_jobs
     from tap_grid.models import Edge
 
     fire_ids = Edge.objects.filter(  # type: ignore[misc]  # django-stubs types the manager as the history one
@@ -548,9 +520,5 @@ def active_runs_of(schedule: Any) -> int:
     )
     collections = occupying_collection_jobs().filter(entity_id__in=ids).count()
     emissions = live_emission_jobs().filter(entity_id__in=ids).count()
-    actions = (
-        ActionJob.objects.filter(entity_id__in=ids, status__in=occupying_statuses())  # type: ignore[misc]
-        .exclude(run_mode=SELF_TEST_ONLY)
-        .count()
-    )
+    actions = live_action_jobs().filter(entity_id__in=ids).count()
     return int(collections) + int(emissions) + int(actions)
