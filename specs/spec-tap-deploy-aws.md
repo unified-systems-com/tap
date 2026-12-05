@@ -959,7 +959,7 @@ The one guarantee the deployment makes about that work is that an update never d
 ([`req-tap-aws-app-update-15`](#updating-tap-on-the-box)).
 
 **What does not change.** The box's declared shape (the declaration, the record, the release, the
-network, the roles) still changes only through the pipeline
+network, the roles) is still changed, in the supported workflow, only through the pipeline
 ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). A person on the box who edits the kept boot record
 has changed nothing the box will run, because its digest is re-checked at every start
 ([`req-tap-aws-boot-record-2`](#booting-a-customer-record)); an edit to the kept declaration, a file the
@@ -981,7 +981,7 @@ nothing ([`req-ai-readonly-v0`](spec-ai-integration.md)).
 | req-tap-aws-staging-2 | No Host Install | Proposed | The host's own Python environments hold no TAP or plugin distribution; TAP's code on the host is the checkout on the data volume, and its installed packages are in the venv volume, used only inside the app containers. | The phase 1 form of `req-tap-aws-image-only-1` |
 | req-tap-aws-staging-3 | Packages Update At Start | Proposed | A dependency change committed to the checkout's `uv.lock` is installed in the venv volume at the next start, and the record's plugins are installed again by pre-boot before TAP serves. | |
 | req-tap-aws-staging-4 | Commit And Push Possible | Proposed | In a session on the box, `git commit` in the checkout succeeds, and with a GitHub credential the operator supplies, `git push` to a branch succeeds over outbound 443. | The credential is the operator's, never the deployment's |
-| req-tap-aws-staging-5 | Declared Shape Not Changed By Hand | Proposed | Editing the kept boot record on the box and restarting makes the start refuse, naming the digest mismatch; a start reads the declaration only from the last applied copy, never from a file a person can edit, so a hand edit to the declaration is never used and the next drift run fails naming it; and editing a file in the checkout does neither. | Builds on `req-tap-aws-boot-record-2`, `req-tap-aws-declaration-6` and `req-tap-aws-pipeline-4` |
+| req-tap-aws-staging-5 | Declared Shape Not Changed By Hand | Proposed | Editing the kept boot record on the box and restarting makes the start refuse, naming the digest mismatch; a start reads the declaration only from the last applied copy the pipeline wrote, never from the environment repository's working files; on a staging box the everyday role holds host root, so nothing on the box can stop that role changing the copy (a boundary staging gives up, stated in Phase 1 Is Staging), and the next drift run fails naming any change to it; and editing a file in the checkout does neither. | Builds on `req-tap-aws-boot-record-2`, `req-tap-aws-declaration-6` and `req-tap-aws-pipeline-4` |
 
 ### The Box Declaration
 ----
@@ -998,8 +998,12 @@ The declaration's source is the environment repository: its tfvars are the decla
 the CLI renders them to the JSON document that the playbook hands to the box. The box runs the **last
 applied** declaration: a copy that it keeps on the data volume, written only by first boot and by a
 pipeline run that applies a change. At every start the box runs that copy and never reaches back to
-git, so a reboot cannot apply a change that skipped review and validation (a changed `hostname`, say,
-which would orphan every passkey). A box with no applied copy is **undeclared**: it starts no TAP
+git, so a reboot never picks up a change merged to the environment repository but not yet applied (a
+changed `hostname`, say, which would orphan every passkey). On a phase 1 staging box that is the limit
+of it: the everyday role holds host root, so nothing on the box stops that role editing the applied copy
+itself, and a start would run the edited copy. Staging detects such an edit (the next drift run fails,
+naming it, [`req-tap-aws-staging-5`](#working-on-the-staging-box)) rather than preventing it; the
+hardened phase is where the copy becomes something the box's own operators cannot change. A box with no applied copy is **undeclared**: it starts no TAP
 container and waits ([`req-tap-aws-shape-4`](#one-box-one-installation)).
 
 The declaration holds choices, never secret values. It names where each secret lives. Its schema
@@ -2010,8 +2014,8 @@ multi-host initializer concerns do not arise here; they belong to the HA tier.
 | req-tap-aws-app-update-9 | Rollback Survives A Kill | Proposed | Killing the run after the volume is replaced and before the previous release passes its gate, then re-running it, completes the rollback without retrying the update, guided by the pipeline's journal artifact, and the volume's journal afterwards records the failed update and the rollback. | |
 | req-tap-aws-app-update-12 | Journal Trusted Off The Box | Proposed | With the root-volume mirror edited on the box to claim `rollback-complete`, a re-run that the pipeline's journal artifact shows as mid-rollback stops and asks a human, naming both records, rather than trusting the box. | |
 | req-tap-aws-app-update-13 | Record Bump Rolls Back Whole | Proposed | A boot-record-only bump whose new plugin set fails the gate is rolled back, and the box runs the previous record again with its plugins reinstalled at the exact versions recorded at the last good boot, with the same image digests throughout. | |
-| req-tap-aws-app-update-15 | Local Changes Stop The Update | Proposed | On a box whose checkout has an uncommitted change, an untracked file, or a commit not contained in the target release, `deploy update-tap` to a new core version stops before any state changes, names each, and leaves the checkout byte-for-byte as it was; no update run resets, stashes, cleans or checks out over local work. The check runs again at the moment the checkout moves, after downtime has begun: work that appeared since the first check stops the update there, and the stack is brought back on the commit it ran, with that work untouched. | Phase 1 staging (aws-box Q96 addendum); seed one case of each, including one made during the update; PR 1668 review |
-| req-tap-aws-app-update-16 | Checkout Moves With The Release | Proposed | A successful update on a clean checkout leaves `HEAD` at the target release's core tag, and a rollback leaves it at the commit it ran before the update. | Phase 1 staging |
+| req-tap-aws-app-update-15 | Local Changes Stop The Update | Proposed | On a box whose checkout has an uncommitted change, an untracked file, or a commit not contained in the target release, `deploy update-tap` to a new core version stops before any state changes, names each, and leaves the checkout byte-for-byte as it was; no update run resets, stashes, cleans or checks out over local work. The check runs again at the moment the checkout moves, after downtime has begun: work that appeared since the first check, a new local commit included, stops the update there, and the stack is started again on the checkout exactly as the operator left it; the update never moves, resets or rewrites it. | Phase 1 staging (aws-box Q96 addendum); seed one case of each, including one made during the update; PR 1668 review |
+| req-tap-aws-app-update-16 | Checkout Moves With The Release | Proposed | A successful update on a clean checkout leaves `HEAD` equal to the full core commit the target release pins (`req-tap-aws-runtime-10`), never a tag resolved again at update time, and a rollback leaves it at the commit it ran before the update. | Phase 1 staging |
 | req-tap-aws-app-update-14 | Volume Restore Stays In Terraform | Proposed | After a rollback that restored the data volume from the step-4 snapshot, the next `terraform plan` proposes no destroy or replace, and the restored volume and its attachment are resources in state. | |
 
 ### Updating The Database Container
