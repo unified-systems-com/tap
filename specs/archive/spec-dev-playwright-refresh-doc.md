@@ -1,5 +1,14 @@
 # Doc-Spec — Playwright MCP Refresh
 
+> # RETIRED (2026-12-04) — kept for posterity, NOT the contract, NOT a plan of record.
+> # ARCHIVED (2026-12-04): moved to `specs/archive/`, which every scanner excludes.
+>
+> Retired by owner ruling 2026-12-04, Q55c, with the feature it documented: the script
+> `scripts/refresh-playwright.sh` and the doc `docs/misc/doc-dev-playwright-refresh.md` are both
+> deleted, and the feature spec is archived alongside this file
+> (`specs/archive/spec-dev-playwright-refresh.md`). Every requirement below is `Retired` (each was
+> still `Proposed` when it was retired).
+
 ## Philosophy
 
 When an attached Claude Code session notices that the Playwright MCP server has wedged, it needs a single procedural surface that tells it — without escalating to a human — exactly which script to run, how to interpret the output, and how to hand back to a clean session. This doc-spec owns `docs/misc/doc-dev-playwright-refresh.md`, the canonical procedure, and tracks its alignment with the underlying script defined in [spec-dev-playwright-refresh.md](spec-dev-playwright-refresh.md).
@@ -19,16 +28,16 @@ The doc is LLM-first because the primary consumer is an attached Claude session 
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-dev-playwright-refresh-doc-exists | [Doc Exists at Canonical Path](#doc-exists-at-canonical-path) | Proposed | `docs/misc/doc-dev-playwright-refresh.md` |
-| req-dev-playwright-refresh-doc-procedure | [Procedure Reflects Current Behavior](#procedure-reflects-current-behavior) | Proposed | Steps match the script |
-| req-dev-playwright-refresh-doc-frontmatter | [Frontmatter Per spec-docs](#frontmatter-per-spec-docs) | Proposed | Conforms to `req-docs-frontmatter` |
-| req-dev-playwright-refresh-doc-llm-runnable | [LLM-Runnable Steps](#llm-runnable-steps) | Proposed | No interactive prompts; tool calls only |
+| req-dev-playwright-refresh-doc-exists | [Doc Exists at Canonical Path](#doc-exists-at-canonical-path) | Retired | `docs/misc/doc-dev-playwright-refresh.md` |
+| req-dev-playwright-refresh-doc-procedure | [Procedure Reflects Current Behavior](#procedure-reflects-current-behavior) | Retired | Steps match the script |
+| req-dev-playwright-refresh-doc-frontmatter | [Frontmatter Per spec-docs](#frontmatter-per-spec-docs) | Retired | Conforms to `req-docs-frontmatter` |
+| req-dev-playwright-refresh-doc-llm-runnable | [LLM-Runnable Steps](#llm-runnable-steps) | Retired | No interactive prompts; tool calls only |
 
 ### Doc Exists at Canonical Path
 ----
 RID: `req-dev-playwright-refresh-doc-exists`
 
-Status: `Proposed`
+Status: `Retired`
 
 The doc lives at `docs/misc/doc-dev-playwright-refresh.md`. The path is canonical; cross-references in other specs and CLAUDE.md link here.
 
@@ -36,14 +45,14 @@ The doc lives at `docs/misc/doc-dev-playwright-refresh.md`. The path is canonica
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-dev-playwright-refresh-doc-exists-1 | File present | Proposed | `docs/misc/doc-dev-playwright-refresh.md` exists in the repo. | |
-| req-dev-playwright-refresh-doc-exists-2 | Cross-references resolve | Proposed | Every link to the doc from other specs/docs/CLAUDE.md resolves. | |
+| req-dev-playwright-refresh-doc-exists-1 | File present | Retired | `docs/misc/doc-dev-playwright-refresh.md` exists in the repo. | |
+| req-dev-playwright-refresh-doc-exists-2 | Cross-references resolve | Retired | Every link to the doc from other specs/docs/CLAUDE.md resolves. | |
 
 ### Procedure Reflects Current Behavior
 ----
 RID: `req-dev-playwright-refresh-doc-procedure`
 
-Status: `Proposed`
+Status: `Retired`
 
 The doc's procedural steps must match what `scripts/refresh-playwright.sh` actually does, as defined in [spec-dev-playwright-refresh.md](spec-dev-playwright-refresh.md):
 
@@ -56,17 +65,17 @@ The doc's procedural steps must match what `scripts/refresh-playwright.sh` actua
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-dev-playwright-refresh-doc-procedure-1 | Command name correct | Proposed | Doc invokes `scripts/refresh-playwright.sh` exactly. | |
-| req-dev-playwright-refresh-doc-procedure-2 | Symptoms match spec | Proposed | Symptom list aligns with the spec's "When to refresh" notes. | |
-| req-dev-playwright-refresh-doc-procedure-3 | Restart step explicit | Proposed | Doc tells the reader the script alone is not enough — Claude Code must restart. | |
+| req-dev-playwright-refresh-doc-procedure-1 | Command name correct | Retired | Doc invokes `scripts/refresh-playwright.sh` exactly. | |
+| req-dev-playwright-refresh-doc-procedure-2 | Symptoms match spec | Retired | Symptom list aligns with the spec's "When to refresh" notes. | |
+| req-dev-playwright-refresh-doc-procedure-3 | Restart step explicit | Retired | Doc tells the reader the script alone is not enough — Claude Code must restart. | |
 
 ### Frontmatter Per spec-docs
 ----
 RID: `req-dev-playwright-refresh-doc-frontmatter`
 
-Status: `Proposed`
+Status: `Retired`
 
-The doc carries the YAML frontmatter pattern defined in [req-docs-frontmatter](spec-docs.md#frontmatter-schema):
+The doc carries the YAML frontmatter pattern defined in [req-docs-frontmatter](../spec-docs.md#frontmatter-schema):
 
 - Required: `spec` (this file), `audience` (must include `llm`).
 - Recommended: `covers` ([spec-dev-playwright-refresh.md](spec-dev-playwright-refresh.md) and the relevant RIDs), `update-triggers`.
@@ -76,15 +85,15 @@ The doc carries the YAML frontmatter pattern defined in [req-docs-frontmatter](s
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-dev-playwright-refresh-doc-frontmatter-1 | Required fields present | Proposed | `spec`, `audience` populated correctly. | |
-| req-dev-playwright-refresh-doc-frontmatter-2 | LLM in audience | Proposed | `audience` includes `llm`. | |
-| req-dev-playwright-refresh-doc-frontmatter-3 | Update triggers populated | Proposed | `update-triggers:` lists the concrete change areas this doc depends on. | |
+| req-dev-playwright-refresh-doc-frontmatter-1 | Required fields present | Retired | `spec`, `audience` populated correctly. | |
+| req-dev-playwright-refresh-doc-frontmatter-2 | LLM in audience | Retired | `audience` includes `llm`. | |
+| req-dev-playwright-refresh-doc-frontmatter-3 | Update triggers populated | Retired | `update-triggers:` lists the concrete change areas this doc depends on. | |
 
 ### LLM-Runnable Steps
 ----
 RID: `req-dev-playwright-refresh-doc-llm-runnable`
 
-Status: `Proposed`
+Status: `Retired`
 
 The doc must be runnable by an attached Claude session without human intervention up to the relaunch step:
 
@@ -96,8 +105,8 @@ The doc must be runnable by an attached Claude session without human interventio
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-dev-playwright-refresh-doc-llm-runnable-1 | Copy-pasteable commands | Proposed | Every step is a single shell line runnable via the `Bash` tool. | |
-| req-dev-playwright-refresh-doc-llm-runnable-2 | Human-handoff flagged | Proposed | The relaunch step is clearly marked as requiring human or outer-harness action. | |
+| req-dev-playwright-refresh-doc-llm-runnable-1 | Copy-pasteable commands | Retired | Every step is a single shell line runnable via the `Bash` tool. | |
+| req-dev-playwright-refresh-doc-llm-runnable-2 | Human-handoff flagged | Retired | The relaunch step is clearly marked as requiring human or outer-harness action. | |
 
 ## Re-evaluation Triggers
 
@@ -116,7 +125,7 @@ The doc must be reviewed (and updated if needed) when any of the following chang
 The doc directly references:
 
 - [spec-dev-playwright-refresh.md](spec-dev-playwright-refresh.md) — the script's behavior and acceptance criteria.
-- [spec-docs.md](spec-docs.md) — frontmatter and conventions.
+- [spec-docs.md](../spec-docs.md) — frontmatter and conventions.
 
 ## Status Vocabulary
 

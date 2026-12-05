@@ -5,7 +5,7 @@
 
 [project]
 name = "tap"
-version = "0.6.6"
+version = "0.6.7"
 description = "The Analogy Platform - a graph-based systems mastery platform"
 readme = "README.md"
 # SPDX identifier (PEP 639). The authoritative text is the LICENSE file at the repo
@@ -265,7 +265,6 @@ target-version = "py314"
 ".githooks/precommit_secret_scan.py" = "py312"
 "docker/seed_manifest.py" = "py312"
 "scripts/release_cve_gate.py" = "py312"
-"scripts/rewrite_synthetic_uuids.py" = "py312"
 "scripts/sbom/declared_cdx.py" = "py312"
 "scripts/sbom/sarif_locate.py" = "py312"
 "tap/__init__.py" = "py312"

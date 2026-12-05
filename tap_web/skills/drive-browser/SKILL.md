@@ -9,7 +9,7 @@ metadata:
 
 # Drive the TAP web app in a browser
 
-> **Skill source-of-truth.** Canonical location: `tap_web/skills/drive-browser/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `specs/spec-dev-playwright-refresh.md`, and `tap_web/specs/spec-web-time-display.md` for the local-time proof; where this skill and a spec disagree, the spec wins and this skill is the bug.
+> **Skill source-of-truth.** Canonical location: `tap_web/skills/drive-browser/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_web/specs/spec-web-time-display.md` (the local-time proof this skill was built for; the older playwright-refresh spec is retired and archived); where this skill and a spec disagree, the spec wins and this skill is the bug.
 
 You are verifying a web change **as a browser meets it** — after the JavaScript
 runs. A plain HTTP fetch of a TAP page only proves the server-rendered HTML; it cannot see
@@ -179,5 +179,4 @@ Tabulator tables under `/administrivia/…`.
 ## References
 
 - [`tap_web/specs/spec-web-time-display.md`](../../specs/spec-web-time-display.md) — the local-time convention this skill was built to verify.
-- [`spec-dev-playwright-refresh.md`](../../../specs/spec-dev-playwright-refresh.md) — related browser-driving notes.
 - [`scripts/drive-browser`](../../../scripts/drive-browser) — the wrapper and its limits.
