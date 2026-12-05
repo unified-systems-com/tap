@@ -21,7 +21,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.db import models, transaction
+from django.db import DEFAULT_DB_ALIAS, models, router, transaction
 from django.db.models.signals import post_save, pre_save
 
 logger = logging.getLogger(__name__)
@@ -295,8 +295,6 @@ class WriteBuffer:
             return False
         if not getattr(row, "_tap_recorder_insert", False):
             return False
-        from django.db import DEFAULT_DB_ALIAS, router
-
         return bool(router.db_for_write(type(row), instance=row) == DEFAULT_DB_ALIAS)
 
     def add_history(self, row: Any) -> None:
@@ -405,7 +403,9 @@ def _write_in_bulk(pending: list[tuple[int, str, str, Any]], stamp_writer: Stamp
             by_model.setdefault(type(payload), []).append(payload)
     for model, rows in by_model.items():
         per_statement = max(1, MAX_BIND_PARAMETERS // len(model._meta.concrete_fields))
-        model._default_manager.bulk_create(rows, batch_size=per_statement)
+        # On the database the rows were admitted for (`takes_history`), named, so that a router
+        # asked again without a row cannot send them outside the batch's transaction.
+        model._default_manager.using(DEFAULT_DB_ALIAS).bulk_create(rows, batch_size=per_statement)
 
 
 def _write_one(kind: str, payload: Any, stamp_writer: StampWriter) -> None:
@@ -413,7 +413,7 @@ def _write_one(kind: str, payload: Any, stamp_writer: StampWriter) -> None:
         payload.save(force_insert=True)
     elif kind == "history":
         # Past the buffer: the stock insert, as the recorder would have issued it.
-        models.Model.save(payload, force_insert=True)
+        models.Model.save(payload, force_insert=True, using=DEFAULT_DB_ALIAS)
     else:
         entity_id, observed_by, when, start, end = payload
         stamp_writer([entity_id], observed_by, when, start, end)

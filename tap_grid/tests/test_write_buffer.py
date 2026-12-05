@@ -258,6 +258,29 @@ def test_only_the_recorders_plain_insert_of_the_operations_type_waits() -> None:
         transaction.set_rollback(True)
 
 
+def test_buffered_history_rows_are_inserted_on_the_database_they_were_admitted_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A router that answers differently without a row cannot move the bulk insert elsewhere."""
+    from django.db import router
+
+    asked: list[bool] = []
+
+    class _Fickle:
+        def db_for_write(self, model: Any, **hints: Any) -> str | None:
+            if model is not PgNode.history.model:
+                return None
+            asked.append("instance" in hints)
+            return "default" if "instance" in hints else "elsewhere"
+
+    monkeypatch.setattr(router, "routers", [_Fickle()])
+    before = PgNode.history.model.objects.using("default").count()
+    result = _run([_create(i, f"n{i}") for i in range(3)])
+    assert result.success, result.errors
+    assert PgNode.history.model.objects.using("default").count() == before + 3
+    assert asked and all(asked), "the router is only ever asked with the row in hand"
+
+
 def test_nothing_is_taken_between_a_flush_and_the_next_operations_writes() -> None:
     assert _run([_create(1, "a")]).success
     history = PgNode.history.model
