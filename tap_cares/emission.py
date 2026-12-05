@@ -42,6 +42,7 @@ from django.tasks import task
 
 from tap_cares import run_progress
 from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunConfiguration
+from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.run_context import RunContext
 from tap_cares.run_lifecycle import RunHandle
 from tap_cares.run_report import (
@@ -678,7 +679,19 @@ def _emitter_scope(job_entity_id: str, batch_id: str | None) -> Iterator[None]:
 
 @task()
 def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_batch_entity_id: str = "") -> None:
-    """Execute one emitter run as the `tap_cares.emitter` program actor (req-tap-cares-v0-emitter-11)."""
+    """Execute one emitter run as the `tap_cares.emitter` program actor (req-tap-cares-v0-emitter-11).
+
+    Whatever escapes reaches the queue scrubbed with the run's redact values, as its own class
+    (`tap_cares.queue_boundary`).
+    """
+    at_queue_boundary(
+        lambda boundary: _run_emitter(boundary, emitter_entity_id, emission_job_entity_id, lifecycle_batch_entity_id)
+    )
+
+
+def _run_emitter(
+    boundary: QueueBoundary, emitter_entity_id: str, emission_job_entity_id: str, lifecycle_batch_entity_id: str
+) -> None:
     scoped = (
         lifecycle_batch_entity_id
         if is_emission_lifecycle_batch(lifecycle_batch_entity_id, emission_job_entity_id)
@@ -696,6 +709,7 @@ def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_b
             if claimed is not None:
                 # The run kickoff opened (`open_run`, req-tap-cares-run-helper), closed here.
                 with emission_run(emission_job_entity_id) as run:
+                    boundary.watch(run)
                     _run_emission_job(emitter_entity_id, emission_job_entity_id, run, *claimed)
         finally:
             seal_emission_batch(scoped or "", emission_job_entity_id)

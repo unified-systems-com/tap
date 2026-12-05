@@ -534,7 +534,13 @@ and to the encoded forms a library prints.
   live handler without the formatter (one a library adds) gets it at boot, around its own, and is
   named; one added after boot is named by a system check, as a warning. A run record stores exception text only through
   `safe_exception_text`, and a task body hands the queue a scrubbed exception `from None`, since the
-  queue stores the text in its own table.
+  queue stores the text in its own table and the worker keeps the exception. Every CARES run task
+  (collector, emitter, abort clean-up) runs inside one queue boundary
+  (`tap_cares.queue_boundary.at_queue_boundary`): whatever escapes it, of any class, an interrupt or
+  a shutdown included, is re-raised unchanged when nothing in its message, notes or chain is masked,
+  and otherwise as an exception of the same class (or its nearest base that can be built) whose
+  text is scrubbed by the masker and the run's redact values, raised from None. Nothing is swallowed,
+  so a worker still stops as it was told to.
 - **Not covered**, by design and documented for plugin authors (`manage-secret`): a value
   transformed before it is printed (hashed, signed, truncated, split other than by line), a run-time
   credential with no issuer prefix that is not passed to `mask_value`, a non-string secret, and
@@ -554,6 +560,7 @@ and to the encoded forms a library prints.
 | req-tap-cares-secrets-masker-7 | Live Handlers Scrubbed | In Development | At boot, every live log handler, on the root or a named logger, whose formatter is not the scrubbing formatter gets one around its own (its format kept) and is named in the boot log; a handler without it after boot is named in a `tap_cares.W002` system check, a warning that does not stop the boot. | Owner rulings 2026-11-28: cares-config Q15d (warn) and Q17a (scrub at boot, keep the warning for a later handler). |
 | req-tap-cares-secrets-masker-8 | Runtime Output Scanned In CI | In Development | The `core_ci` line runs gitleaks, in the gate profile, over what the booted instance wrote (the web container's log, and a dump of its run records and task-queue tables, `tap_cares` and `steady_queue`), after the test lane, and fails on a finding. | Q15c. The tree scan (`secret-scan`) and this scan share one pinned install (`.github/actions/install-gitleaks`). |
 | req-tap-cares-secrets-masker-9 | Labelled Masks | In Development | A mask names the kind and field of the value it hid, `runtime` for a value passed to `mask_value`, or the credential shape's name, and never any part of the value; overlapping matches become one mask. | Q15e. |
+| req-tap-cares-secrets-masker-10 | Queue Failure Text Masked Whatever The Class | Implemented | Failure text the task queue records for a run (the failure row and the exception its worker keeps) is masked with the run's redact values and the masker, whatever the exception's class; a non-`Exception` such as `KeyboardInterrupt` or `SystemExit` still reaches the worker as its own class, and one with nothing to mask is re-raised unchanged. | `tap_cares/tests/test_queue_boundary.py`; `test_scheduler_fault_matrix.py` I11 on emitter, collector and clean-up tasks. |
 
 ## Consumer-Defined Secret Kinds
 ----

@@ -18,6 +18,8 @@ by writing the script, not a new class:
     {"wait": "<gate name>"}                     # block until the test opens the gate (concurrency)
     {"answer_previous": "delivered", "status": 200}  # a late answer to the last proceeding attempt
     {"secret_in_error": true}                   # raise an error that echoes the envelope's token
+    {"secret_in_interrupt": "KeyboardInterrupt"}  # the same, from a non-Exception (or "SystemExit")
+    {"abort_interrupt": true}                   # not run: the clean-up hook is interrupted, echoing the token
 
 `emitter_world()` registers the scripted emitters, reconciles their nodes, loads envelopes, and
 returns a handle with helpers to create, arm, edit and run configurations. Tests under
@@ -176,6 +178,10 @@ class ScriptedBase(EmitterBase):
                     raise TimeoutError(f"gate {step['wait']} was never opened")
             elif "secret_in_error" in step:
                 raise RuntimeError(f"destination said: bad token {self.config.secret_data.get('token')}")
+            elif "secret_in_interrupt" in step:
+                interrupts = {"KeyboardInterrupt": KeyboardInterrupt, "SystemExit": SystemExit}
+                exc_class = interrupts[step["secret_in_interrupt"]]
+                raise exc_class(f"stopped while holding {self.config.secret_data.get('token')}")
             elif "raise" in step:
                 exc_type = {
                     "RuntimeError": RuntimeError,
@@ -195,6 +201,8 @@ class ScriptedBase(EmitterBase):
                 "configuration": str(self.config.run_configuration_entity_id),
             }
         )
+        if any("abort_interrupt" in step for step in self.script()):
+            raise KeyboardInterrupt(f"clean-up stopped while holding {self.config.secret_data.get('token')}")
 
 
 class SelfTestingScript:
