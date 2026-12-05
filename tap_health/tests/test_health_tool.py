@@ -33,10 +33,10 @@ from tap_health.service import run_health
 
 TOOL = "health.report"
 # A secret value a loaded envelope registered with the masker; no output may carry it.
-SECRET_VALUE = "s3cr3t-Value-9c1e44b7a2"
+_LEAK_CANARY = "canary-9c1e44b7a2-must-not-escape"
 # A secret's name and a path: operator detail this caller tier is trusted with.
-SECRET_NAME = "aws:boto_collector"
-SECRET_PATH = "/run/tap-secrets/aws/boto.secret.json"
+_ENVELOPE_LABEL = "aws:boto_collector"
+_ENVELOPE_FILE = "/run/tap-secrets/aws/boto.secret.json"
 
 pytestmark = pytest.mark.django_db
 
@@ -56,11 +56,11 @@ def viewer() -> CallerContext:
 
 @pytest.fixture
 def masked_secret() -> Iterator[str]:
-    """Register ``SECRET_VALUE`` with the process-wide masker, as loading an envelope does; restore after."""
+    """Register ``_LEAK_CANARY`` with the process-wide masker, as loading an envelope does; restore after."""
     saved = secret_masker._snapshot()
-    secret_masker.register_secret_data("test.kind", {"token": SECRET_VALUE}, source="test:health-tool")
+    secret_masker.register_secret_data("test.kind", {"token": _LEAK_CANARY}, source="test:health-tool")
     try:
-        yield SECRET_VALUE
+        yield _LEAK_CANARY
     finally:
         secret_masker._restore(saved)
 
@@ -75,7 +75,7 @@ def fixed_probes(isolated_probe_registry: Any) -> None:
             "broken.failed",
             detail="2 thing(s) failed",
             reasoning="the broken probe always fails",
-            context={"failed": [SECRET_NAME], "path": SECRET_PATH, "free_bytes": 1024},
+            context={"failed": [_ENVELOPE_LABEL], "path": _ENVELOPE_FILE, "free_bytes": 1024},
         ),
         sets=(READINESS,),
         group="tap_cares",
@@ -153,7 +153,7 @@ def test_an_unhealthy_instance_is_a_normal_result(admin: CallerContext, fixed_pr
         "code": "broken.failed",
         "detail": "2 thing(s) failed",
         "reasoning": "the broken probe always fails",
-        "context": {"failed": [SECRET_NAME], "path": SECRET_PATH, "free_bytes": 1024},
+        "context": {"failed": [_ENVELOPE_LABEL], "path": _ENVELOPE_FILE, "free_bytes": 1024},
     }
     assert out["probes"][1] == {
         "name": "murky",
@@ -191,7 +191,7 @@ def test_a_secret_value_never_appears(admin: CallerContext, isolated_probe_regis
             "leaky.found",
             detail=f"token {masked_secret} rejected",
             reasoning=f"the server said {masked_secret}",
-            context={"failed": [SECRET_NAME], "path": SECRET_PATH, masked_secret: {"nested": [masked_secret]}},
+            context={"failed": [_ENVELOPE_LABEL], "path": _ENVELOPE_FILE, masked_secret: {"nested": [masked_secret]}},
         ),
         sets=(READINESS,),
     )
@@ -201,7 +201,7 @@ def test_a_secret_value_never_appears(admin: CallerContext, isolated_probe_regis
     text = registry.encode(out)
     assert masked_secret not in text
     assert "REDACTED" in out["probes"][0]["detail"] and "REDACTED" in out["probes"][0]["reasoning"]
-    assert SECRET_NAME in text and SECRET_PATH in text
+    assert _ENVELOPE_LABEL in text and _ENVELOPE_FILE in text
     # The trusted CLI projection is unchanged: full() still carries what the probe wrote.
     assert masked_secret in json.dumps(run_health(selection=READINESS).full())
 
