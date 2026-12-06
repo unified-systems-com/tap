@@ -9,6 +9,7 @@ import io
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -373,3 +374,97 @@ def test_short_reads_do_not_slip_a_body_past_the_limit() -> None:
     assert stream.bytes_read == 11
     stream = _ShortReadInput(b"x" * 10)
     assert read_body({"wsgi.input": stream}, max_body_bytes=10) == b"x" * 10
+
+
+class _Chunk(bytes):
+    """A chunk that records how it was cut, so the test sees what the reader kept of it."""
+
+    cuts: list[slice] = []
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, slice):
+            _Chunk.cuts.append(key)
+        return bytes(self)[key]
+
+
+class _OverlongInput:
+    """A ``wsgi.input`` that returns more than it is asked for, every time (tap#1718, point 7)."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.asked: list[int] = []
+
+    def read(self, size: int = -1) -> bytes:
+        self.asked.append(size)
+        return _Chunk(b"y" * self.size)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-limits-11")
+def test_an_over_long_chunk_is_cut_to_the_bound_before_it_is_kept() -> None:
+    _Chunk.cuts = []
+    stream = _OverlongInput(5000)
+    with pytest.raises(BodyTooLarge):
+        read_body({"wsgi.input": stream}, max_body_bytes=10)
+    assert stream.asked == [11]
+    assert _Chunk.cuts == [slice(None, 11)]  # nothing past max_body_bytes + 1 was held
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_ref_whose_target_is_not_a_schema_is_refused(isolated_handlers: None) -> None:
+    """tap#1718, point 1: a JSON Pointer into a non-schema value resolves, but is not a schema."""
+
+    class PointsIntoData(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["port"],
+            "properties": {"port": {"$ref": "#/required"}},
+        }
+
+    with pytest.raises(ProtocolHandlerError, match=r"\$ref whose target is not a schema at /properties/port"):
+        register_protocol_handler("intodata", PointsIntoData, scope="example_plugin", description="d")
+
+    class PointsToBoolean(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["port"],
+            "properties": {"port": {"$ref": "#/$defs/anything"}},
+            "$defs": {"anything": True},
+        }
+
+    register_protocol_handler("tobool", PointsToBoolean, scope="example_plugin", description="d")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_only_known_schema_keywords_are_walked(isolated_handlers: None) -> None:
+    """tap#1718, point 2: a custom annotation keyword holding plain data is not read as a schema."""
+
+    class CustomAnnotation(SyslogishHandler):
+        LIMITS_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["max_messages_per_window"],
+            "properties": {
+                "max_messages_per_window": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "x-operator-note": {"default": 10, "$ref": "#/nowhere"},
+                }
+            },
+        }
+
+    register_protocol_handler("annotated", CustomAnnotation, scope="example_plugin", description="d")
+
+    class NestedDefault(SyslogishHandler):
+        LIMITS_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["max_messages_per_window"],
+            "properties": {
+                "max_messages_per_window": {"allOf": [{"type": "integer", "default": 1}]},
+            },
+        }
+
+    with pytest.raises(ProtocolHandlerError, match=r"carry no default; found at \['/properties/max_messages_per_window/allOf/0'\]"):
+        register_protocol_handler("nested", NestedDefault, scope="example_plugin", description="d")

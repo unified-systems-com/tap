@@ -447,7 +447,10 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
 RUN_CONFIGURATION_KEY = "run_configuration"
 COLLECTOR_KEY = "collector"
 ACTION_KEY = "action"
-RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY, ACTION_KEY)
+RECEIVER_KEY = "receiver"
+RECEPTION_KEY = "reception"
+# A reception's batches carry `metadata.receiver` and `metadata.reception` (req-tap-cares-receiver-context).
+RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY, ACTION_KEY, RECEIVER_KEY, RECEPTION_KEY)
 
 
 class ReservedBatchKeyError(ValueError):

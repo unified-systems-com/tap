@@ -175,7 +175,7 @@ Answers the #1711 review (Codex 1): a scope check that admits a tool on one capa
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-ai-tool-capabilities-1 | Whole Set Gates The Call | Proposed | `grid.history.timeline` declares `grid.read_history` and `grid.read`; a caller holding `grid.read_history` alone does not see it in `list`, and its call is refused before the tool runs; a caller holding both sees and runs it. | #1711 review, Codex 1. Owner ruling 2026-12-05, Q72a. |
-| req-tap-ai-tool-capabilities-2 | No Capability Outside The Set | Proposed | For every registered tool, a test runs it as a caller holding every capability and records each capability `tap_auth.policy` authorizes during the call; every one is in the tool's declared set. | #1711 review, Codex 1. Replaces a per-operation check (owner direction 2026-12-05). |
+| req-tap-ai-tool-capabilities-2 | No Capability Outside The Set | Proposed | For every registered tool, a test runs it as a caller holding every capability and records each capability `tap_auth.policy` authorizes during the call; every one is in the tool's declared set. | #1711 review, Codex 1. Replaces a per-operation check (owner direction 2026-12-05). A tool that dispatches to several implementations (`grid.search.run` to each registered search runner) is exercised once per dispatch path, so every path's capabilities are inside the declared set (tap#1718, point 3). |
 
 ---
 

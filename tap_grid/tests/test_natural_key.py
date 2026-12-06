@@ -126,7 +126,8 @@ class TestEveryCoreTypeHasDeclared:
         # ruling 2026-11-25); its id is assigned, not derived.
         # action: keyed on action_registry, the emitter's rule for the third component kind
         # (req-tap-cares-action-node-3); its id is assigned, not derived.
-        assert keyed == {"page", "panel", "collector", "emitter", "action"}, (
+        # receiver: keyed on receiver_registry, the same rule for the fourth (req-tap-cares-receiver-node).
+        assert keyed == {"page", "panel", "collector", "emitter", "action", "receiver"}, (
             f"Expected only page and panel to be keyed in core; got {sorted(keyed)}. "
             "If a new core type is genuinely observed rather than authored, update "
             "this test deliberately and say why in the commit."

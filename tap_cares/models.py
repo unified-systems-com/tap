@@ -824,6 +824,212 @@ class ActionJob(BaseModel, RunMixin):
         return self.effects_recorded > 0
 
 
+class Receiver(BaseModel):
+    """An on-grid tap_cares receiver: a listening endpoint (req-tap-cares-receiver-node).
+
+    Materialized only by `reconcile_receiver_nodes()` from what `register_receiver` recorded at
+    `ready()`, written as the shared receiver actor. Its id is assigned at create, never derived;
+    reconcile finds it by its unique `receiver_registry`. The activation binding and the observed
+    health are not here yet: they land with activation (`req-tap-cares-receiver-activation`).
+
+    Spec: tap_cares/specs/spec-tap-cares-receiver.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "receiver"
+    ENTITY_NAME: ClassVar[str] = "Receiver"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "A registered endpoint that receives data over a declared protocol, authenticates the sender, and "
+        "writes what it received to the grid. A request that writes leaves a Reception Job."
+    )
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("receiver_registry",)
+    # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "receiver"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+
+    OUTBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "reception_job"}], "edges": [{"type": "HAS_RECEPTION_JOB"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "receiver_registry": {"type": "string", "minLength": 3},
+        "protocol": {"type": "string", "minLength": 1},
+        "protocol_config": {"type": "object"},
+        "authenticator": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "receiver_version": {"type": "integer", "minimum": 1},
+        "actor_username": {"type": "string", "minLength": 1},
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = [
+        "name",
+        "receiver_registry",
+        "protocol",
+        "protocol_config",
+        "authenticator",
+        "role",
+        "receiver_version",
+        "actor_username",
+    ]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
+    }
+
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    receiver_registry = models.CharField(max_length=512, unique=True)
+    protocol = models.CharField(max_length=64)
+    # As declared; the handler's schema admits no secret in it.
+    protocol_config = models.JSONField()
+    # A core authenticator's name, or the dotted path of the receiver's own class.
+    authenticator = models.CharField(max_length=512)
+    # The declared role: the ceiling once locked down (req-tap-cares-receiver-lockdown), not enforced yet.
+    role = models.CharField(max_length=255)
+    receiver_version = models.PositiveIntegerField()
+    # The program actor its bookkeeping runs as, and every request whose authenticator yields no TAP user.
+    actor_username = models.CharField(max_length=150)
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_receiver"
+
+    def get_name(self) -> str:
+        return self.name or ""
+
+    def __str__(self) -> str:
+        return self.name
+
+    def validate(self) -> None:
+        """The scope:key format on `receiver_registry`, through the registry's own token check."""
+        value = self.receiver_registry or ""
+        if ":" not in value:
+            raise ValidationError({"receiver_registry": ["Must use scope:key format; short keys are not allowed."]})
+        scope_part, key_part = value.rsplit(":", 1)
+        try:
+            _validate_collector_token(scope_part)
+            _validate_collector_token(key_part)
+        except InvalidCollectorRegistryKeyError as exc:
+            raise ValidationError({"receiver_registry": [str(exc)]}) from exc
+
+
+class HandlerOutcome(models.TextChoices):
+    """How a receiver's `handle` ended (req-tap-cares-receiver-record). Empty while it runs."""
+
+    OK = "ok", "Ok"
+    ERROR = "error", "Error"
+
+
+class ReceptionJob(BaseModel, RunMixin):
+    """The run of one receiver request that wrote to the grid (req-tap-cares-receiver-record).
+
+    Opened lazily by the request's first `ctx.submit_grift`, through `open_run`, as its own owner
+    (req-tap-cares-run-node-7), and closed when the handler returns or raises, never at the
+    response's `close()`. Its lifecycle is written by the shared `tap_cares.receiver` actor on a
+    lifecycle batch of its own; the request's grid writes are the bound caller's. A request that
+    writes nothing has no job, only its log records.
+
+    `recorded_effects` is the run convention's default: `results_written`, the rows its committed
+    batches landed (owner ruling 2026-12-05, Q78a). A receiver has no `on_abort` hook, so a
+    reception is never given an abort clean-up.
+
+    Spec: tap_cares/specs/spec-tap-cares-receiver.md, spec-tap-cares-run.md
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "reception_job"
+    SELF_OWNING: ClassVar[bool] = True
+    ENTITY_NAME: ClassVar[str] = "Reception Job"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "One request to a receiver that wrote to the grid: the receiver code that handled it, who sent it, "
+        "the batches it committed or had rejected, and how its handler ended."
+    )
+    NATURAL_KEY: ClassVar[Keyless] = KEYLESS
+    NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "reception_job"}
+    INTERNAL_ONLY: ClassVar[bool] = True
+
+    INBOUND_EDGES: ClassVar[list[dict[str, Any]]] = [
+        {"nodes": [{"type": "receiver"}], "edges": [{"type": "HAS_RECEPTION_JOB"}]},
+    ]
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_CRUD_SCHEMA,
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "receiver_registry": {"type": "string", "maxLength": 512},
+        "receiver_version": {"type": ["integer", "null"], "minimum": 1},
+        "source_hash": {"type": "string", "maxLength": 64},
+        "plugin_slug": {"type": "string", "maxLength": 255},
+        "plugin_release": {"type": "string", "maxLength": 64},
+        "plugin_commit": {"type": "string", "maxLength": 64},
+        "run_configuration_id": {"type": ["string", "null"], "format": "uuid"},
+        "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
+        "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
+        "correlation_id": {"type": "string", "maxLength": 64},
+        "principal_kind": {"type": "string", "enum": ["tap_user", "external"]},
+        "caller": {"type": "string", "maxLength": 255},
+        "caller_id": {"type": ["integer", "null"], "minimum": 1},
+        "delegator": {"type": "string", "maxLength": 255},
+        "client": {"type": "string", "maxLength": 255},
+        "external_principal": {"type": "string", "maxLength": 255},
+        "handler_outcome": {"type": "string", "enum": ["", *(o.value for o in HandlerOutcome)]},
+        "batches_committed": {"type": "array", "items": {"type": "string"}},
+        "batches_rejected": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"batch": {"type": "string"}, "reason": {"type": "string"}},
+                "required": ["batch", "reason"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = ["name", "receiver_registry", "correlation_id", "principal_kind"]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        **RUN_FIELD_VALIDATION_SCHEMA,
+        "principal_kind": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["principal_kind"]},
+        "handler_outcome": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["handler_outcome"]},
+    }
+
+    name = models.CharField(max_length=255, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    receiver_registry = models.CharField(max_length=512, db_index=True)
+    # The receiver code that handled the request (req-tap-cares-receiver-record).
+    receiver_version = models.PositiveIntegerField(null=True, blank=True)
+    source_hash = models.CharField(max_length=64, blank=True, default="")
+    plugin_slug = models.CharField(max_length=255, blank=True, default="")
+    plugin_release = models.CharField(max_length=64, blank=True, default="")
+    plugin_commit = models.CharField(max_length=64, blank=True, default="")
+    # The configuration revision the activation bound: plain ids, as on the other jobs. Empty until
+    # activation binds one (req-tap-cares-receiver-activation).
+    run_configuration_id = models.UUIDField(null=True, blank=True, db_index=True)
+    run_configuration_history_id = models.BigIntegerField(null=True, blank=True)
+    run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
+    # The request's correlation id, shared with its started and finished log records.
+    correlation_id = models.CharField(max_length=64, db_index=True)
+    # Who sent it, as its authenticator reported (identities, never credentials).
+    principal_kind = models.CharField(max_length=16)
+    caller = models.CharField(max_length=255, blank=True, default="")
+    caller_id = models.BigIntegerField(null=True, blank=True)
+    delegator = models.CharField(max_length=255, blank=True, default="")
+    client = models.CharField(max_length=255, blank=True, default="")
+    external_principal = models.CharField(max_length=255, blank=True, default="")
+    # How `handle` ended, written at the close (req-tap-cares-receiver-record).
+    handler_outcome = models.CharField(max_length=16, blank=True, default="")
+    # The batches the request committed, by id, and the ones rejected, each with its reason.
+    batches_committed = models.JSONField(default=list, blank=True)
+    batches_rejected = models.JSONField(default=list, blank=True)
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_reception_job"
+
+    def get_name(self) -> str:
+        return self.name or (f"Reception {self.entity_id}" if self.entity_id else "Reception")
+
+    def __str__(self) -> str:
+        return self.get_name()
+
+
 class Schedule(BaseModel):
     """An on-grid recurring policy that says "run this collector when cron matches."
 

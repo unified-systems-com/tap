@@ -137,12 +137,32 @@ protocol_handler_registry: Registry[ProtocolHandlerRegistration] = Registry(
 )
 
 
-#: Keywords whose value is instance data, not a schema: the walk does not descend into them, so a
-#: literal object with a key named ``default`` or ``$ref`` is not read as a schema annotation.
-_LITERAL_KEYWORDS: Final = frozenset({"enum", "const", "examples"})
+#: The Draft 2020-12 keywords whose value is one schema (core, applicator, unevaluated and content
+#: vocabularies). The walk descends only into known schema positions, an allowlist: a custom
+#: annotation keyword may hold plain data, and a key such as ``default`` or ``$ref`` inside it is not
+#: a schema annotation (tap#1718, point 2).
+_SCHEMA_KEYWORDS: Final = frozenset(
+    {
+        "additionalProperties",
+        "propertyNames",
+        "items",
+        "contains",
+        "if",
+        "then",
+        "else",
+        "not",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contentSchema",
+    }
+)
+
+#: Keywords whose value is an array of schemas.
+_SCHEMA_ARRAY_KEYWORDS: Final = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
 
 #: Keywords whose value maps names to schemas: the map's own keys are property or definition names,
-#: not keywords, and each of its values is a schema.
+#: not keywords, and each of its values is a schema. ``definitions`` is the pre-2019 spelling of
+#: ``$defs``, which ``$ref`` still resolves into.
 _SCHEMA_MAP_KEYWORDS: Final = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
 
 
@@ -150,31 +170,29 @@ def _walk_schema(node: Any) -> Iterator[tuple[str, dict[str, Any], tuple[dict[st
     """Yield every schema object in a schema, the root included, with its path and its ``$id`` scopes.
 
     Each item is (json-pointer, schema object, the schema objects from the root down to it, itself
-    included, that carry an ``$id``). Only schema positions are yielded: the walk does not descend into
-    the literal values of ``enum``, ``const`` or ``examples``, and the keys of a name map such as
-    ``properties`` are names, not keywords (#1699 review, round 2).
+    included, that carry an ``$id``). Only schema positions are yielded: the walk descends only under
+    the 2020-12 keywords whose value is a schema, an array of schemas or a name map of schemas, so
+    the literal values of ``enum``, ``const``, ``examples``, ``default`` or a custom annotation keyword
+    are never read as schemas (#1699 review, round 2; tap#1718, point 2).
     """
-    stack: list[tuple[str, Any, bool, tuple[dict[str, Any], ...]]] = [("", node, False, ())]
+    stack: list[tuple[str, Any, tuple[dict[str, Any], ...]]] = [("", node, ())]
     while stack:
-        path, value, is_name_map, scopes = stack.pop()
-        if isinstance(value, dict):
-            if is_name_map:
-                for key, sub in value.items():
-                    stack.append((f"{path}/{key}", sub, False, scopes))
-                continue
-            own = (*scopes, value) if isinstance(value.get("$id"), str) else scopes
-            yield path or "/", value, own
-            for key, sub in value.items():
-                if key in _LITERAL_KEYWORDS:
-                    continue
-                stack.append((f"{path}/{key}", sub, key in _SCHEMA_MAP_KEYWORDS, own))
-        elif isinstance(value, list):
-            for index, sub in enumerate(value):
-                stack.append((f"{path}/{index}", sub, False, scopes))
+        path, value, scopes = stack.pop()
+        if not isinstance(value, dict):
+            continue  # a boolean schema has no keywords
+        own = (*scopes, value) if isinstance(value.get("$id"), str) else scopes
+        yield path or "/", value, own
+        for key, sub in value.items():
+            if key in _SCHEMA_KEYWORDS:
+                stack.append((f"{path}/{key}", sub, own))
+            elif key in _SCHEMA_ARRAY_KEYWORDS and isinstance(sub, list):
+                stack.extend((f"{path}/{key}/{i}", item, own) for i, item in enumerate(sub))
+            elif key in _SCHEMA_MAP_KEYWORDS and isinstance(sub, dict):
+                stack.extend((f"{path}/{key}/{name}", item, own) for name, item in sub.items())
 
 
 def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
-    """Every ``$ref`` in ``schema`` that does not resolve, so a dangling one is refused at registration.
+    """Every ``$ref`` in ``schema`` that does not resolve to a schema, so a dangling one is refused at registration.
 
     Resolves each reference as validation would, against the schema itself and the JSON Schema
     metaschemas, within the ``$id`` scopes enclosing it; nothing is fetched. Without this a schema
@@ -192,9 +210,17 @@ def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
             if scope is not schema:
                 resolver = resolver.in_subresource(Resource.from_contents(scope, default_specification=DRAFT202012))
         try:
-            resolver.lookup(ref)
+            resolved = resolver.lookup(ref)
         except Unresolvable as exc:
             out.append(f"{attr} has a $ref that does not resolve at {path}: {ref!r} ({type(exc).__name__})")
+            continue
+        # A reference may resolve to a value that is not a schema (a JSON Pointer into an `enum`
+        # list, say); a schema is an object or a boolean (tap#1718, point 1).
+        if not isinstance(resolved.contents, (dict, bool)):
+            out.append(
+                f"{attr} has a $ref whose target is not a schema at {path}: {ref!r} "
+                f"resolves to a {type(resolved.contents).__name__}"
+            )
     return sorted(out)
 
 
@@ -288,7 +314,7 @@ def register_protocol_handler(name: str, cls: type[ProtocolHandler], *, scope: s
     ``name`` that does not match the label pattern or is already registered, a malformed ``scope``,
     and an empty ``description``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@8c530018f5cb/be7954325813 (enforcement) — the one way a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@11710f2c03bf/be7954325813 (enforcement) — the one way a
         handler, core's or a plugin's, enters the protocol-handler registry, refused unless it
         declares the whole contract.
 
