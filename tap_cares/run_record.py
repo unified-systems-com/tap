@@ -258,6 +258,10 @@ def source_hash(cls: type) -> str:
 # ---------------------------------------------------------------------------
 
 OVERLAP_REFUSED = "overlap_refused"
+#: A run refused because the instance's import workers are all in use, or it sets none
+#: (req-tap-cares-collector-parallel rule 20). Distinct from an overlap: no run of this
+#: configuration or component need be live (maintainer ruling, make-it-fast Q181a, 2026-12-05).
+IMPORT_WORKERS_REFUSED = "import_workers_refused"
 
 
 def occupying_statuses() -> tuple[str, ...]:
@@ -360,10 +364,22 @@ def task_still_executing(job: Any) -> bool:
 class AdmissionRefusal:
     """Why a start was refused at the limit, naming the run that holds it (-concurrency-7)."""
 
-    blocking_job_id: uuid.UUID
-    rule: str  # "within", "across" or "cap"
+    #: The run that holds the limit. None only under "import_workers", when no live run holds a
+    #: worker: the instance sets no total, or the run alone asks for more than the total.
+    blocking_job_id: uuid.UUID | None
+    rule: str  # "within", "across", "cap" or "import_workers"
+    #: For "import_workers": what was asked, what is held and what the instance allows.
+    detail: str = ""
+
+    @property
+    def reason(self) -> str:
+        """The refusal reason the job records: the import workers', or an overlap's."""
+        return IMPORT_WORKERS_REFUSED if self.rule == IMPORT_WORKERS_RULE else OVERLAP_REFUSED
 
     def summary(self) -> str:
+        if self.rule == IMPORT_WORKERS_RULE:
+            blocked = f"; blocked by job {self.blocking_job_id}" if self.blocking_job_id else ""
+            return f"Refused ({IMPORT_WORKERS_REFUSED}): {self.detail}{blocked}"
         what = {
             "within": "another run of this configuration is live and the collector forbids overlap within it",
             "across": "a run of another of this collector's configurations is live and it forbids overlap across them",
@@ -437,6 +453,121 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
         first = across.first()
         if first is not None:
             return AdmissionRefusal(first, "across")
+    return admit_import_workers(fresh, declaration)
+
+
+#: The admission rule for in-run import workers (req-tap-cares-collector-parallel rule 20).
+IMPORT_WORKERS_RULE = "import_workers"
+
+
+def pool_workers(import_workers: int | None) -> int:
+    """How many worker processes a declared `import_workers` starts: none for one, which is inline."""
+    return int(import_workers) if import_workers is not None and import_workers > 1 else 0
+
+
+def held_import_workers(*, besides: uuid.UUID | None = None) -> list[tuple[uuid.UUID, int]]:
+    """Each live collection run that holds import workers, oldest first, with how many.
+
+    A run that has started is counted at the revision it pinned; one still queued, which has
+    pinned none, at its configuration as it stands. `besides` leaves one run out: the run
+    being judged at its own start.
+    """
+    from tap_cares.models import RunConfiguration
+
+    occupying = occupying_collection_jobs().exclude(run_configuration_id=None)
+    if besides is not None:
+        occupying = occupying.exclude(entity_id=besides)
+    live = list(
+        occupying.order_by("enqueued_at").values_list(
+            "entity_id", "run_configuration_id", "run_configuration_history_id"
+        )
+    )
+    if not live:
+        return []
+    # django-stubs resolves the manager against the BaseModel spine, not the typed table's columns.
+    current = dict(
+        cast("Any", RunConfiguration)
+        .all_objects.filter(entity_id__in={c for _j, c, _h in live})
+        .values_list("entity_id", "import_workers")
+    )
+    pinned = dict(
+        RunConfiguration.history.model.objects.filter(history_id__in={h for _j, _c, h in live if h}).values_list(
+            "history_id", "import_workers"
+        )
+    )
+    held = [(job, pool_workers(pinned[h] if h in pinned else current.get(c))) for job, c, h in live]
+    return [(job, workers) for job, workers in held if workers]
+
+
+def admit_import_workers(configuration: RunConfiguration, declaration: Any) -> AdmissionRefusal | None:
+    """Count a run's declared import workers against the instance's total (rule 20, Q175a).
+
+    The total is one required instance setting with no default (`tap.serving.import_workers_total`):
+    the import workers every live run may hold together. A run that declares one worker imports in
+    its own process and asks for nothing. A run that would take the total past the setting is
+    refused, and so is any run asking for workers on an instance that sets no total. Under
+    `check_admission` the count is serialised by one row claim, so of two starts that together
+    overdraw the total exactly one is admitted.
+    """
+    wanted = pool_workers(configuration.import_workers) if getattr(declaration, "parallel_import", False) else 0
+    return _judge_import_workers(wanted)
+
+
+def readmit_import_workers(job_id: uuid.UUID, import_workers: int | None) -> AdmissionRefusal | None:
+    """Judge a run's import workers again as it starts, at the revision it pins (rule 20).
+
+    The start is the authoritative moment. Admission at kickoff judged the configuration as it
+    stood then; the run uses the revision it pins when its task starts, which may declare more,
+    and the instance's total may have changed. So the total must hold here, with every other
+    live run counted and this one counted at what it is about to use. It is called inside a
+    transaction, and refuses to judge outside one: the count is taken under the same claim as
+    admission's, and a claim taken outside a transaction holds nothing.
+    """
+    from django.db import transaction
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError(
+            "readmit_import_workers judges under a claim held to the end of the caller's transaction; "
+            "call it inside transaction.atomic(), with the write that publishes the run's pin"
+        )
+    return _judge_import_workers(pool_workers(import_workers), besides=job_id)
+
+
+def _judge_import_workers(wanted: int, *, besides: uuid.UUID | None = None) -> AdmissionRefusal | None:
+    from django.db import transaction
+
+    from tap import serving
+
+    if not wanted:
+        return None
+    if transaction.get_connection().in_atomic_block:
+        from tap_grid.identity_lock import claim_identity_keys
+
+        # Namespaced, so it cannot name a grid identity; held to the end of the admission transaction.
+        claim_identity_keys(["tap_cares.admission.import_workers"])
+    total = serving.import_workers_total()
+    if total is None:
+        return AdmissionRefusal(
+            None,
+            IMPORT_WORKERS_RULE,
+            f"this configuration declares import_workers = {wanted} and this instance sets no "
+            f"{serving.IMPORT_WORKERS_TOTAL_ENV}, which has no default",
+        )
+    # The database must have the connections the total asks for; a budget it does not honour
+    # admits nothing (Q185a). Read here, where workers are counted, so a run is not queued
+    # against a database that was never given the connections.
+    short = serving.import_workers_database_shortfall()
+    if short:
+        return AdmissionRefusal(None, IMPORT_WORKERS_RULE, short)
+    held = held_import_workers(besides=besides)
+    in_use = sum(workers for _job, workers in held)
+    if in_use + wanted > total:
+        return AdmissionRefusal(
+            held[0][0] if held else None,
+            IMPORT_WORKERS_RULE,
+            f"this configuration declares import_workers = {wanted}, live runs hold {in_use}, and this "
+            f"instance's {serving.IMPORT_WORKERS_TOTAL_ENV} is {total}",
+        )
     return None
 
 

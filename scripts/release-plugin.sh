@@ -179,6 +179,11 @@ CURRENT_BRANCH="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD)"
 [[ "$CURRENT_BRANCH" != "HEAD" ]] || fail "Plugin checkout is on a detached HEAD — check out a branch before releasing."
 # gh runs inside the plugin checkout so it resolves the plugin repo, not the harness.
 ghp() { (cd "$REPO_DIR" && gh "$@"); }
+# Checked here, before anything is committed, pushed or tagged: every road through this script ends
+# in `gh release create`, so a missing gh found after the tag push would leave a published tag with no
+# Release, which a re-run cannot repair (it refuses an existing tag).
+command -v gh >/dev/null 2>&1 \
+  || fail "gh CLI is required (the release PR and the GitHub Release are both gh calls). Install it before releasing; nothing was changed."
 
 assert_fresh_against_origin "preconditions"
 
@@ -400,15 +405,15 @@ else
   if git -C "$REPO_DIR" ls-remote --exit-code --heads origin "$RELEASE_BRANCH" >/dev/null 2>&1; then
     fail "Branch $RELEASE_BRANCH already exists on origin — a previous release attempt left it behind. Inspect and delete it first."
   fi
-  # ABSTRACTION POINT (deliberate, tap#394): this is the ONE forge-specific step
-  # in the release road. Everything else — the manifest write, the commit, the
-  # immutable tag, the boot-profile bumps — is plain git and works against any
-  # remote: GitLab, Gitea, a bare repo on a private host. When a plugin needs to
-  # release somewhere that is not GitHub, the change is here and nowhere else:
-  # push `release/$TAG` and stop, leaving the merge to whatever forge is in play
-  # (a `--no-pr` flag), or dispatch to a per-forge helper. Not built now because
-  # every plugin today lives on github.com; kept in one place so it stays cheap.
-  command -v gh >/dev/null 2>&1 || fail "gh CLI is required for the PR-based release path."
+  # FORGE STEP 1 of 2 (tap#394): the release PR. The release road has TWO forge-specific
+  # steps, both `ghp` calls: this landing, and publishing the Release object after the
+  # tag push (step 2, below; req-dev-workspace-release-8). Everything else — the manifest
+  # write, the commit, the immutable tag — is plain git and works against any remote:
+  # GitLab, Gitea, a bare repo on a private host. A plugin that releases somewhere other
+  # than github.com changes both: here, push `release/$TAG` and leave the merge to that
+  # forge (a `--no-pr` flag) or dispatch to a per-forge helper; below, publish that
+  # forge's release object for the tag, or the nightly that reads it stays on a stale
+  # release. Not built now because every plugin today lives on github.com.
 
   bold "Release PR: $RELEASE_BRANCH → $CURRENT_BRANCH ($AHEAD commit(s))"
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -470,9 +475,18 @@ info "tagged $TAG @ ${RELEASE_SHA:0:8}"
 # tags had reached v0.9.1, and booting a record below core's compatibility floor
 # (owner ruling 2026-12-05, Q77). --verify-tag refuses unless the tag just pushed is
 # on the remote, so the Release can never name a commit the gates did not certify.
-command -v gh >/dev/null 2>&1 || fail "gh CLI is required to publish the GitHub Release for $TAG."
-dry ghp release create "$TAG" --verify-tag --latest --title "$TAG" \
-  --notes "Release $SLUG $TAG, cut by scripts/release-plugin.sh (req-dev-workspace-release)."
+# FORGE STEP 2 of 2 (see step 1 at the release PR). gh was checked in Step 0a, before
+# the tag existed. If publishing fails now (permissions, an API error), the tag is
+# already public and a re-run refuses it, so the exact command that finishes THIS
+# release is printed and the run fails: the tag is never left silently without its Release.
+RELEASE_NOTES="Release $SLUG $TAG, cut by scripts/release-plugin.sh (req-dev-workspace-release)."
+if ! dry ghp release create "$TAG" --verify-tag --latest --title "$TAG" --notes "$RELEASE_NOTES"; then
+  printf "\033[31m    ERROR: tag %s is pushed, but publishing its GitHub Release failed. The tag is immutable,\n" "$TAG" >&2
+  printf "    so do not re-run this release; finish it with exactly this, once the cause is fixed:\033[0m\n" >&2
+  printf "      (cd %q && gh release create %q --verify-tag --latest --title %q --notes %q)\n" \
+    "$REPO_DIR_ABS" "$TAG" "$TAG" "$RELEASE_NOTES" >&2
+  exit 1
+fi
 info "published GitHub Release $TAG (latest)"
 
 bold "Done: $SLUG $TAG"

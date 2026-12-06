@@ -108,8 +108,11 @@ class GriftBatchOutcomes(Sequence[GriftBatchOutcome]):
         return iter(self._outcomes)
 
     def __repr__(self) -> str:
+        # Each document by position, disposition and batch id: this is what an error's note
+        # carries when the outcomes cannot ride on it as an attribute, so it must name the batches.
         stop = f", stopped early: {self.stop_reason}" if self.stopped_early else ""
-        return f"<GriftBatchOutcomes {[o.disposition for o in self._outcomes]}{stop}>"
+        listed = ", ".join(f"{o.index}: {o.disposition} {o.batch_entity_id}" for o in self._outcomes)
+        return f"<GriftBatchOutcomes [{listed}]{stop}>"
 
     @property
     def all_landed(self) -> bool:
@@ -170,8 +173,10 @@ def _attach(raised: BaseException, outcomes: GriftBatchOutcomes) -> None:
     """
     try:
         raised.submit_grift_batches_outcomes = outcomes  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001 - whatever the type does on assignment, the original error must escape
-        with contextlib.suppress(Exception):
+    except BaseException:  # noqa: BLE001 - whatever the type does on assignment, the original error must escape
+        # BaseException, not Exception: a hook that raises a KeyboardInterrupt or a SystemExit of
+        # its own would otherwise leave in place of the error being annotated (PR# 1694 - tap, Codex).
+        with contextlib.suppress(BaseException):
             raised.add_note(f"submit_grift_batches had these outcomes when this was raised: {outcomes!r}")
 
 
@@ -188,6 +193,23 @@ def submit(context: Any, documents: Iterable[Any], *, on_rejection: str, danglin
             "(Issue# 1588 - tap); import_workers = 1 imports the phase in the run's own process"
         )
     return _inline(context, documents, on_rejection=on_rejection, dangling_edge_mode=dangling_edge_mode)
+
+
+def _outcome(index: int, batch_id: str, result: Any, outcomes: list[GriftBatchOutcome], stop_reason: str) -> GriftBatchOutcome:
+    """The outcome an import's own result gives its document.
+
+    A result that names neither an error, an imported batch nor a skipped one is a defect in the
+    importer. Its error carries the outcomes of the documents before it, like any other error of
+    an import (PR# 1694 - tap, Grok).
+    """
+    try:
+        disposition = disposition_of(result)
+    except RuntimeError as raised:
+        _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=stop_reason or STOP_IMPORT))
+        raise
+    return GriftBatchOutcome(
+        index=index, disposition=disposition, batch_entity_id=batch_id, result=result, errors=tuple(result.errors)
+    )
 
 
 def _inline(
@@ -219,6 +241,11 @@ def _inline(
         except ParallelImportRefused as refused:
             refused.outcomes = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_MALFORMED)
             raise
+        except BaseException as raised:
+            # Not a refusal: reading the document itself raised (a mapping of the component's own).
+            # It carries the outcomes of the documents before it, like every other way out.
+            _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_MALFORMED))
+            raise
         try:
             result = context.import_grift(parsed, dangling_edge_mode=dangling_edge_mode)
         except BaseException as raised:
@@ -227,17 +254,8 @@ def _inline(
             # whether its batch landed cannot be told from an exception, and core does not guess.
             _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_IMPORT))
             raise
-        disposition = disposition_of(result)
-        outcomes.append(
-            GriftBatchOutcome(
-                index=index,
-                disposition=disposition,
-                batch_entity_id=batch_id,
-                result=result,
-                errors=tuple(result.errors),
-            )
-        )
-        if disposition == REJECTED and on_rejection == "abort":
+        outcomes.append(_outcome(index, batch_id, result, outcomes, STOP_IMPORT))
+        if outcomes[-1].disposition == REJECTED and on_rejection == "abort":
             context.reject_grift(
                 result, outcomes=GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_REJECTION)
             )

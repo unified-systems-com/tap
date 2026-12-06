@@ -490,7 +490,7 @@ WITHHELD = "withheld: {n} instruction-shaped line(s); the findings carry the exc
 def read_as_data(text: str) -> tuple[str, Stripped, list[Finding]]:
     """An existing issue read during investigation: sanitised, with its instruction-shaped lines flagged.
 
-    TAP-IMPLEMENTS: req-dev-bugreport-investigate@bf6e683be7fd/b5805aa4411b (enforcement) — the one intake every issue body read by submit-a-bug passes.
+    TAP-IMPLEMENTS: req-dev-bugreport-investigate@456dea75f43c/b5805aa4411b (enforcement) — the one intake every issue body read by submit-a-bug passes.
     """
     clean, stripped = sanitize(text)
     return clean, stripped, instruction_findings(clean)
