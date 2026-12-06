@@ -240,7 +240,7 @@ class TestInspection:
         config = world.configure("conf")
         held = world.hold(config)
         world.run(config)
-        refused = ActionJob.objects.exclude(entity_id=held.entity_id).get()
+        refused: Any = ActionJob.objects.exclude(entity_id=held.entity_id).get()
         assert refused.refusal_reason == "overlap_refused"
         [run] = inspect_runs(run_id=refused.entity_id)
         assert (run.run_configuration_history_id, run.run_configuration_version) == (None, None)
