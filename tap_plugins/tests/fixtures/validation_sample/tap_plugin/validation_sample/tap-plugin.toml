@@ -7,6 +7,10 @@ description = "Minimal self-contained fixture plugin — the permanent target of
 
 [models]
 validation_sample__sample_node = "tap_plugin.validation_sample.models.sample_node.SampleNode"
+# The sample action's two types (req-tap-cares-action-sample): the result a run mints, keyed on
+# run_id, and the persistent node it maintains, marked with its run configuration's id.
+validation_sample__sample_greeting = "tap_plugin.validation_sample.models.sample_greeting.SampleGreeting"
+validation_sample__sample_standing_greeting = "tap_plugin.validation_sample.models.sample_standing_greeting.SampleStandingGreeting"
 
 [edges]
 SAMPLE_LINK__validation_sample = "edges/SAMPLE_LINK.edge.json"
