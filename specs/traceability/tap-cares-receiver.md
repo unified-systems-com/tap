@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 12 |
-| unbuilt | 5 |
+| mapped | 13 |
+| unbuilt | 4 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -23,4 +23,5 @@
 | `req-tap-cares-receiver-node` | Implemented | Verified | `register_receiver`, `reconcile_receiver_nodes` | `req-tap-cares-receiver-node-1`, `req-tap-cares-receiver-node-2`, `req-tap-cares-receiver-node-3`, `req-tap-cares-receiver-node-4`, `req-tap-cares-receiver-node-5` |
 | `req-tap-cares-receiver-protocol` | In Development | Verified | `register_protocol_handler` | `req-tap-cares-receiver-protocol-1`, `req-tap-cares-receiver-protocol-3`, `req-tap-cares-receiver-protocol-5`, `req-tap-cares-receiver-protocol-6`, `req-tap-cares-receiver-protocol-7`, `req-tap-cares-receiver-protocol-8` |
 | `req-tap-cares-receiver-record` | In Development | Verified | `ReceptionContext.submit_grift` | `req-tap-cares-receiver-record-1`, `req-tap-cares-receiver-record-10`, `req-tap-cares-receiver-record-11`, `req-tap-cares-receiver-record-12`, `req-tap-cares-receiver-record-13`, `req-tap-cares-receiver-record-14`, `req-tap-cares-receiver-record-15`, `req-tap-cares-receiver-record-2`, `req-tap-cares-receiver-record-3`, `req-tap-cares-receiver-record-4`, `req-tap-cares-receiver-record-5`, `req-tap-cares-receiver-record-6`, `req-tap-cares-receiver-record-7`, `req-tap-cares-receiver-record-8`, `req-tap-cares-receiver-record-9` |
+| `req-tap-cares-receiver-sample` | In Development | Verified | `SampleReceiver` | `req-tap-cares-receiver-sample-1`, `req-tap-cares-receiver-sample-2` |
 | `req-tap-cares-receiver-shape` | In Development | Tested | — | `req-tap-cares-receiver-shape-2`, `req-tap-cares-receiver-shape-3` |

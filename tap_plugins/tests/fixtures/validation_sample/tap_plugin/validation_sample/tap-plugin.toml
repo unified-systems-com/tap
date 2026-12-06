@@ -11,6 +11,8 @@ validation_sample__sample_node = "tap_plugin.validation_sample.models.sample_nod
 # run_id, and the persistent node it maintains, marked with its run configuration's id.
 validation_sample__sample_greeting = "tap_plugin.validation_sample.models.sample_greeting.SampleGreeting"
 validation_sample__sample_standing_greeting = "tap_plugin.validation_sample.models.sample_standing_greeting.SampleStandingGreeting"
+# The sample receiver's result (req-tap-cares-receiver-sample): one node per accepted request, keyed on run_id.
+validation_sample__sample_reception = "tap_plugin.validation_sample.models.sample_reception.SampleReception"
 
 [edges]
 SAMPLE_LINK__validation_sample = "edges/SAMPLE_LINK.edge.json"
@@ -24,3 +26,6 @@ dimension = "grift/dimension.grift.json"
 seed = "grift/seed.grift.json"
 # The sample collector's not-configurable run configuration (req-tap-cares-runconfig-not-configurable-1).
 run_configuration = "grift/run_configuration.grift.json"
+# The sample receiver's not-configurable run configuration: its body limit and the envelope it names
+# (req-tap-cares-receiver-sample, req-tap-cares-receiver-limits). It installs inactive.
+receiver_configuration = "grift/receiver_configuration.grift.json"
