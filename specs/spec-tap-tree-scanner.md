@@ -48,6 +48,7 @@ for "find and flag," adds no dependency, and runs pre-boot — the same reasonin
 | req-tap-tree-scanner-preboot | [Pre-Boot, Dependency-Free](#pre-boot-dependency-free) | Proposed | Stdlib `ast` only; runs pre-boot, registry-independent |
 | req-tap-tree-scanner-consolidation | [Consolidation Worklist](#consolidation-worklist) | Proposed | The current duplication, and the rule that migrations don't change what a scanner flags |
 | req-tap-tree-scanner-scope | [Scope Is Decided Below The Root](#scope-is-decided-below-the-root) | Implemented | Exclusion and skip predicates see the path from the scan root down; an absolute path is refused; an empty walk raises |
+| req-tap-tree-scanner-memo | [Derivations Are Reused Only On Identical Inputs](#derivations-are-reused-only-on-identical-inputs) | Implemented | The traceability derivations are kept once per process and reused only while every input file's bytes are unchanged |
 
 ---
 
@@ -209,6 +210,37 @@ Behaviour-preserving on a normal checkout (`req-tap-tree-scanner-consolidation-2
 | req-tap-tree-scanner-scope-2 | Exclusion still applies inside the root | Implemented | An excluded directory, `tests/` or `migrations/` *inside* a root is still skipped or out of scope. | |
 | req-tap-tree-scanner-scope-3 | Absolute paths refused | Implemented | `is_excluded_dir` and `default_out_of_scope` raise on an absolute path. | |
 | req-tap-tree-scanner-scope-4 | Empty walk raises | Implemented | A missing root, one with no scannable `.py`, or one where every examined file fails to parse, raises `EmptyScanRootError`; a root emptied only by `skip` does not. | All-parse-fail case added on review (Codex, #511). |
+
+---
+
+### Derivations Are Reused Only On Identical Inputs
+----
+RID: `req-tap-tree-scanner-memo`
+
+Status: `Implemented`
+
+A derivation over the tree that many guards share is computed once per process and reused, but only while every file it reads is byte-for-byte unchanged.
+
+#### Status Details
+Implemented 2026-12-06 for the guard-suite speed work (tap#1679). Measured before: one serial run of `tap/tests/test_guards.py` took 206 s. In it the spec corpus was parsed about 130 times (0.5 s each), and the whole first-party Python tree about 15 times (claims 6 s, spec markers 4 s, citations 6 s each).
+
+#### Implementation
+- **What is memoised.** `load_corpus`, `collect_claims`, `collect_spec_markers` and `collect_citations` in `tap/spec_trace.py`. Each keeps one slot, replaced whenever its arguments or its inputs change.
+- **The key is content.** `content_fingerprint` in `tap/source_scan.py` digests each input file's path and exact bytes. It never uses modification time, so an edit that keeps the size and lands within the clock's resolution still counts as a change.
+- **The inputs are the files the derivation reads.** The Python inputs come from the same walk `iter_parsed_sources` uses (`python_source_paths`). The corpus's inputs are `spec_files`, plus the existence of each `Trace: non-python` payload as the parse itself observed it, so a payload that changes during the parse is not held as clean.
+- **Refusals still run.** The input walk re-runs on every call, so a symlinked spec or an empty scan root raises on a call that would otherwise be a reuse.
+- **Held values are not exposed for mutation.** The list-returning derivations return a fresh list each call. The corpus is a frozen dataclass whose requirements are a read-only mapping.
+
+Behaviour-preserving (`req-tap-tree-scanner-consolidation-2`). On the live tree each memoised result equals a fresh parse, and the guard results are identical before and after.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-tree-scanner-memo-1 | Reused on identical inputs | Implemented | A repeat call with unchanged inputs returns the held result without re-parsing. | `tap/tests/test_spec_trace_memo.py` |
+| req-tap-tree-scanner-memo-2 | Any input change re-derives | Implemented | An edited, added or removed input file re-derives, including an edit that keeps the size and the modification time. A `Trace: non-python` payload appearing or vanishing re-derives the corpus. | |
+| req-tap-tree-scanner-memo-3 | Refusals are never skipped | Implemented | A symlinked spec or an emptied scan root raises even when a result is held. | |
+| req-tap-tree-scanner-memo-4 | Held results stay intact | Implemented | A caller cannot change what the next call returns: lists are fresh copies and the corpus's requirements are read-only. | |
 
 ---
 

@@ -23,7 +23,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | --- | --- | --- | --- | --- |
 | `req-tap-traceability-accounting` | Implemented | Implemented | `<module>`, `bucket_of`, `render_accounting_markdown` | — |
 | `req-tap-traceability-acid-floor` | Implemented | Implemented | `<module>` | — |
-| `req-tap-traceability-claim` | Implemented | Implemented | `<module>`, `collect_claims` | — |
+| `req-tap-traceability-claim` | Implemented | Implemented | `<module>`, `_collect_claims_uncached` | — |
 | `req-tap-traceability-code-staleness` | Implemented | Implemented | `<module>`, `code_hash_of` | — |
 | `req-tap-traceability-disposition` | Implemented | Verified | `<module>`, `_parse_disposition` | `req-tap-traceability-disposition-6` |
 | `req-tap-traceability-disputed` | Implemented | Implemented | `disputed` | — |
