@@ -480,3 +480,19 @@ def test_an_id_read_from_the_volume_is_logged_only_in_canonical_uuid_form() -> N
     assert _logged_id("01A248BD-C9A7-733E-82E5-5E31A4963099") == "01a248bd-c9a7-733e-82e5-5e31a4963099"
     assert _logged_id("x\n[i1a4] initializer: activated installation (forged)") == "<not a uuid>"
     assert _logged_id(None) == "<not a uuid>"
+
+
+def test_a_malformed_key_reference_is_refused_without_echoing_it() -> None:
+    """An operator may paste the key itself where a reference belongs: the refusal never shows it (PR 1751 review)."""
+    with pytest.raises(ii.IdentityError) as refused:
+        ii.parse_declaration({"identity": {"grid_id": "mint", "secret_key": {"secret": _LEAK_CANARY}}}, "x1")
+    assert _LEAK_CANARY not in str(refused.value) and "not a <scope>:<key> reference" in str(refused.value)
+
+
+def test_a_reference_that_matches_no_entry_is_refused_without_echoing_it() -> None:
+    """A pasted key can happen to fit the <scope>:<key> grammar, so an unmatched reference is not shown (PR 1761 review)."""
+    shaped = "tap.installation:" + _LEAK_CANARY.replace("canary-value", "canary_value")
+    assert ii._SECRET_REF.match(shaped), "the canary must take the reference grammar's shape, or this test is vacuous"
+    with pytest.raises(ii.IdentityError) as refused:
+        ii.parse_declaration(_record({"grid_id": "mint", "secret_key": {"secret": shaped}}, secrets=[]), "x1")
+    assert shaped not in str(refused.value) and "declares no such entry" in str(refused.value)
