@@ -167,20 +167,24 @@ def test_install_is_pinned_and_hash_checked() -> None:
 def test_a_failed_venv_is_cleared_before_the_uv_fallback() -> None:
     """A host python without ensurepip leaves a half-built venv (lib/python3.X, no pip). uv laid over
     it added a second lib/python3.Y and the check refused the result; seen 2026-12-06 on a Debian host
-    with python 3.13 (no python3-venv) and uv on 3.14. The fallback must start from an empty path."""
+    with python 3.13 (no python3-venv) and uv on 3.14. The fallback must start from an empty path —
+    and only one this run owns: the path is reserved with a bare `mkdir` (which fails if a concurrent
+    install created it first), and the fallback clears only the inside of that reserved directory."""
     text = WRAPPER.read_text(encoding="utf-8")
-    fallback = text.index("if ! scripts/py -m venv \"$VENV\"")
-    clear = text.index('rm -rf -- "$VENV"', fallback)
-    uv = text.index('uv venv --seed --no-project "$VENV"', fallback)
-    assert fallback < clear < uv
-    assert "--allow-existing" not in text
+    reserve = text.index('mkdir -- "$VENV" 2>/dev/null || die')
+    fallback = text.index('if ! scripts/py -m venv "$VENV"', reserve)
+    clear = text.index('find "$VENV" -mindepth 1 -delete', fallback)
+    uv = text.index('uv venv --seed --no-project --allow-existing "$VENV"', fallback)
+    assert reserve < fallback < clear < uv
+    assert 'rm -rf -- "$VENV"' not in text  # never removes the path itself, so never another run's tree
 
 
 def test_the_wrapper_finds_its_checkout_from_its_own_location() -> None:
     """Run from $HOME, a bare `cd "$(git rev-parse --show-toplevel)"` cd'd nowhere (the empty cd is a
-    no-op even under set -e) and `install` created the venv before its relative paths failed."""
+    no-op even under set -e) and `install` created the venv before its relative paths failed. The
+    checkout is the wrapper file's own (symlinks resolved), so checkout A's wrapper drives checkout A."""
     text = WRAPPER.read_text(encoding="utf-8")
-    assert 'git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel' in text
+    assert 'git -C "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" rev-parse --show-toplevel' in text
     assert '\ncd "$(git rev-parse --show-toplevel)"' not in text
 
 

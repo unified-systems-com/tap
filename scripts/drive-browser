@@ -36,7 +36,9 @@ set -euo pipefail
 # Resolve the checkout from where this script lives, not from the caller's directory: run from $HOME,
 # `git rev-parse` failed, the empty `cd ""` silently did nothing, and the relative paths below broke
 # after the venv was already created (seen 2026-12-06). A failed lookup now stops before any write.
-_top="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)" \
+# The checkout is the one the wrapper file itself belongs to (symlinks resolved), whatever the
+# caller's directory: checkout A's wrapper always drives checkout A's stack and .env.local.
+_top="$(git -C "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" rev-parse --show-toplevel)" \
   || { echo "drive-browser: cannot find the checkout this script belongs to" >&2; exit 2; }
 cd "$_top"
 
@@ -110,13 +112,16 @@ install() {
     # A host python without ensurepip (Debian without python3-venv) cannot make a venv with pip;
     # uv can, seeded with its own pinned pip, when it is installed.
     # A failed `-m venv` still leaves a half-built tree (lib/python3.X with no pip); uv laid over it
-    # adds a second lib/python3.Y and the check refuses it ("2 site-packages directories"). This
-    # branch only runs when $VENV did not exist, so what is there now is this run's own wreckage:
-    # clear it before falling back. ($VENV is never empty: it defaults at the top.)
+    # adds a second lib/python3.Y and the check refuses it ("2 site-packages directories"). So the
+    # fallback must start from an empty directory — but only one this run owns: `mkdir` (no -p) is
+    # the reservation, and it fails if another install created the path first, so a failing run
+    # never clears what a concurrent run built. ($VENV is never empty: it defaults at the top.)
+    [[ -n "$VENV" && "$VENV" != "/" ]] || die "refusing an empty or root venv path"
+    mkdir -p -- "$(dirname -- "$VENV")"
+    mkdir -- "$VENV" 2>/dev/null || die "$VENV appeared while installing (another install?): let it finish, then retry"
     if ! scripts/py -m venv "$VENV" 2>/dev/null; then
-      [[ -n "$VENV" && "$VENV" != "/" ]] || die "refusing to clear an empty or root venv path"
-      rm -rf -- "$VENV"
-      { command -v uv >/dev/null && uv venv --seed --no-project "$VENV"; } \
+      find "$VENV" -mindepth 1 -delete
+      { command -v uv >/dev/null && uv venv --seed --no-project --allow-existing "$VENV"; } \
         || die "cannot create $VENV: install python3-venv, or uv"
     fi
     "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
