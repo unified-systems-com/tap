@@ -587,6 +587,17 @@ who sets `TAP_IMPORT_WORKERS_TOTAL` in a session's `.env.local` (the Compose fil
 through) does not have to edit the literal: the workers fit inside the test lane's allowance,
 and the check above says when a total no longer does.
 
+Two processes read the total, and both must see the same value: the web process, which judges a
+run when it is kicked off, and the queue worker (`steady_queue`), which judges it again when it
+starts and starts the pool. In every shape this repository ships they are one container: the
+entrypoint of the `web` service starts the queue supervisor beside gunicorn
+(`docker/entrypoint.sh`), so the one `environment` entry on `web` in `docker-compose.yml`
+reaches both, and the CI and build overlays extend that same service. A deployment that runs
+the queue worker as a service of its own must pass the setting to that service too. If it does
+not, the worker reads no total, and every run that declares more than one import worker is
+admitted at kickoff and refused at start with `import_workers_refused`: it fails closed and
+says why, and no pool is started.
+
 There are two aliases today: `default` and `search_readonly` (`tap/settings.py:376`), the
 least-privilege role the Gryphon read path authenticates as.
 

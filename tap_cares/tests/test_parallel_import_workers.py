@@ -286,3 +286,37 @@ def test_a_worker_masks_what_the_runs_process_masks(room: None, contexts: Any) -
         assert _LEAK_CANARY not in pool.submit(secret_masker.mask, line).result()
     finally:
         pool.shutdown(wait=True)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-6")
+def test_a_worker_names_the_parents_databases_before_django_is_set_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app's startup hook that queried would otherwise reach the settings file's database (PR# 1715 - tap).
+
+    ``django.setup()`` runs every installed app's ``ready()``. The worker must already be pointed
+    at the parent's database by then; here ``setup`` is replaced by a hook that records the name
+    it would connect to.
+    """
+    import django
+    from django.conf import settings
+    from django.db import connections
+    from django.db.backends.signals import connection_created
+
+    from tap_cares import parallel_worker
+
+    seen: dict[str, str] = {}
+    # Restores the name this test process is using once the test ends.
+    monkeypatch.setitem(settings.DATABASES["default"], "NAME", settings.DATABASES["default"]["NAME"])
+    monkeypatch.setattr(django, "setup", lambda: seen.setdefault("at_setup", settings.DATABASES["default"]["NAME"]))
+    monkeypatch.setattr(connections, "close_all", lambda: None)
+    monkeypatch.setattr(connection_created, "connect", lambda *args, **kwargs: None)
+
+    parallel_worker.start_worker({"default": "the_parents_database"})
+
+    assert seen == {"at_setup": "the_parents_database"}
+
+
+def test_a_worker_refuses_an_alias_its_settings_do_not_define() -> None:
+    from tap_cares import parallel_worker
+
+    with pytest.raises(RuntimeError, match="no_such_alias"):
+        parallel_worker.name_the_parents_databases({"no_such_alias": "anything"})

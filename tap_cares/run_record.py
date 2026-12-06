@@ -519,9 +519,17 @@ def readmit_import_workers(job_id: uuid.UUID, import_workers: int | None) -> Adm
     The start is the authoritative moment. Admission at kickoff judged the configuration as it
     stood then; the run uses the revision it pins when its task starts, which may declare more,
     and the instance's total may have changed. So the total must hold here, with every other
-    live run counted and this one counted at what it is about to use. Call it inside a
-    transaction: the count is taken under the same claim as admission's.
+    live run counted and this one counted at what it is about to use. It is called inside a
+    transaction, and refuses to judge outside one: the count is taken under the same claim as
+    admission's, and a claim taken outside a transaction holds nothing.
     """
+    from django.db import transaction
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError(
+            "readmit_import_workers judges under a claim held to the end of the caller's transaction; "
+            "call it inside transaction.atomic(), with the write that publishes the run's pin"
+        )
     return _judge_import_workers(pool_workers(import_workers), besides=job_id)
 
 

@@ -64,7 +64,10 @@ STOP_MALFORMED = "malformed_document"
 #: The iterable itself raised while core asked it for the next document.
 STOP_ITERABLE = "iterable_error"
 #: The import of a document raised, which a rejection never does. Whether that document's
-#: batch landed is not known from here, so it gets no outcome.
+#: batch landed is not known from here, so it gets no outcome. Also where the call could not
+#: hand a document to its import at all: the run's context could not describe the run for a
+#: worker, the pool refused the document, or the call's own thread was interrupted. That
+#: document was never sent, and is `not_attempted`.
 STOP_IMPORT = "import_error"
 
 
@@ -326,6 +329,31 @@ def _outcome(index: int, batch_id: str, result: Any, outcomes: list[GriftBatchOu
     )
 
 
+def _take(document: Any, index: int) -> tuple[Any, str]:
+    """Core's own copy of a document it has just taken, and the id of the batch that copy carries.
+
+    The component's own object is copied: it may reuse it for the next document or change it from
+    a thread of its own, and the pool serialises what it is handed later, on another thread, after
+    the iterable has been advanced again. So the worker imports the document as it was when it was
+    yielded, and the outcome names the batch that copy carries (PR# 1715 - tap, Codex). A document
+    given as JSON text is parsed into an object nobody else holds, and needs no copy.
+
+    A document that is not one batch, and one that cannot be copied, are both refused as a
+    malformed call (:class:`ParallelImportRefused`), the second with the cause chained.
+    """
+    parsed, batch_id = single_batch_id(document, index)
+    if parsed is not document:
+        return parsed, batch_id
+    try:
+        copied = copy.deepcopy(document)
+    except Exception as failure:  # noqa: BLE001 - whatever a document's own copying raises, it is the document's
+        raise ParallelImportRefused(
+            f"documents[{index}] could not be copied for a worker "
+            f"({type(failure).__name__[:80]}); a document is plain data, or JSON text"
+        ) from failure
+    return single_batch_id(copied, index)
+
+
 def _pooled(
     context: Any, documents: Iterable[Any], *, workers: int, on_rejection: str, dangling_edge_mode: str
 ) -> GriftBatchOutcomes:
@@ -335,6 +363,24 @@ def _pooled(
     is in flight and the iterable is never read ahead (rule 2). Once the call has a reason to
     stop it takes no more, waits for what is in flight, and only then folds and returns or raises
     (rule 3). Nothing is accounted on the context until then, and then in input order (rule 4).
+
+    One way out. Everything between the first dispatch and the fold that can raise ends the
+    taking of documents and nothing else; the call then goes through the same wait and the same
+    fold whatever raised, so no exit leaves a document writing that the run has not accounted
+    (PR# 1715 - tap, Codex). What can raise there, and what each becomes:
+
+    - the iterable (``next``): the component's error, ``iterable_error``, at the position asked for;
+    - reading or copying the document (:func:`_take`): ``malformed_document`` at its position;
+    - describing the run for the worker (``import_descriptor``) or handing the document to the
+      pool (``submit``): ``import_error`` at its position, the document ``not_attempted``;
+    - a dead pool at ``submit``: ``worker_death``;
+    - waiting on, or reading, a document in flight (``wait``, ``result``): an import's own error
+      is kept as that document's; anything that strikes the call's own thread there, such as an
+      interrupt, is ``import_error`` at the position the call would have taken next.
+
+    An interrupt during the final wait is remembered and the wait resumes: the call does not
+    return while a document it dispatched is still writing. The first error to strike the
+    call's own steps is the one raised, with the outcomes attached.
     """
     from tap_cares import parallel_worker
 
@@ -352,8 +398,9 @@ def _pooled(
     #: first. It only stops the taking of documents: what the call reports is decided after the
     #: drain, by input order (below).
     stop_reason = ""
-    #: The error of the iterable or of a malformed document, which ends the call as itself, and
-    #: the position it struck: the document's own, or the one the iterable was asked for.
+    #: The error that ended the taking of documents and is not a document's import: the
+    #: iterable's, a malformed document's, or one that struck the call's own steps. It ends the
+    #: call as itself, at the position it struck.
     ended_by: BaseException | None = None
     ended_at, ended_reason = -1, ""
 
@@ -374,50 +421,68 @@ def _pooled(
                 if result.errors and on_rejection == "abort":
                     stop_reason = stop_reason or STOP_REJECTION
 
+    def end(raised: BaseException, at: int, reason: str) -> None:
+        """Stop taking documents because of ``raised``; the first such error is the one kept."""
+        nonlocal ended_by, ended_at, ended_reason, stop_reason
+        if ended_by is None:
+            ended_by, ended_at, ended_reason = raised, at, reason
+        stop_reason = stop_reason or reason
+
     index = -1
-    while not stop_reason:
-        if len(in_flight) >= workers:
-            settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
-            continue
-        try:
-            document = next(source)
-        except StopIteration:
-            break
-        except BaseException as raised:  # noqa: BLE001 - the component's own error, raised unchanged below
-            ended_by, ended_at, ended_reason, stop_reason = raised, index + 1, STOP_ITERABLE, STOP_ITERABLE
-            break
-        index += 1
-        try:
-            parsed, batch_id = single_batch_id(document, index)
-        except ParallelImportRefused as refused:
-            ended_by, ended_at, ended_reason, stop_reason = refused, index, STOP_MALFORMED, STOP_MALFORMED
-            break
-        if parsed is document:
-            # The component's own object, which it may reuse for the next document or change from
-            # a thread of its own. The pool serialises what it is handed later, on another thread,
-            # after the iterable has been advanced again. So core takes its own copy now, and
-            # reads the batch id from the copy: the worker imports the document as it was when it
-            # was yielded, and the outcome names the batch that copy carries (PR# 1715 - tap,
-            # Codex). A document given as JSON text was parsed into an object nobody else holds.
-            parsed, batch_id = single_batch_id(copy.deepcopy(document), index)
-        batch_ids[index] = batch_id
-        # The iterable may have fetched or built for a long time. Read what finished meanwhile
-        # before dispatching: a document taken after the call has a reason to stop is not sent.
-        settle(wait(in_flight, timeout=0).done)
-        if stop_reason:
-            not_attempted.add(index)
-            break
-        try:
-            # The descriptor is read for each document, where the document is dispatched, as one
-            # worker reads the run's stamp for each document it imports: an iterable that confirms
-            # the run's account or learns a value to mask while it builds documents stamps and
-            # masks the later ones the same at every worker count (rule 4).
-            descriptor = context.import_descriptor()
-            in_flight[pool.submit(parallel_worker.import_document, descriptor, parsed, dangling_edge_mode)] = index
-        except BrokenProcessPool as broken:
-            errors[index], stop_reason = broken, STOP_WORKER_DEATH
+    #: A document core has taken and named and has not yet dispatched or set aside.
+    taken: int | None = None
+    try:
+        while not stop_reason:
+            if len(in_flight) >= workers:
+                settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
+                continue
+            try:
+                document = next(source)
+            except StopIteration:
+                break
+            except BaseException as raised:  # noqa: BLE001 - the component's own error, raised unchanged below
+                end(raised, index + 1, STOP_ITERABLE)
+                break
+            index += 1
+            try:
+                parsed, batch_ids[index] = _take(document, index)
+            except BaseException as raised:  # noqa: BLE001 - a refusal, or what reading the document raised
+                end(raised, index, STOP_MALFORMED)
+                break
+            taken = index
+            # The iterable may have fetched or built for a long time. Read what finished meanwhile
+            # before dispatching: a document taken after the call has a reason to stop is not sent.
+            settle(wait(in_flight, timeout=0).done)
+            if stop_reason:
+                break
+            try:
+                # The descriptor is read for each document, where the document is dispatched, as
+                # one worker reads the run's stamp for each document it imports: an iterable that
+                # confirms the run's account or learns a value to mask while it builds documents
+                # stamps and masks the later ones the same at every worker count (rule 4).
+                descriptor = context.import_descriptor()
+                future = pool.submit(parallel_worker.import_document, descriptor, parsed, dangling_edge_mode)
+            except BrokenProcessPool as broken:
+                # The pool is dead: this document went to no worker, and what became of the ones
+                # that did is slice 3's to resolve. It gets no outcome, as before.
+                errors[index], stop_reason, taken = broken, stop_reason or STOP_WORKER_DEATH, None
+            except BaseException as raised:  # noqa: BLE001 - the context's or the pool's own error, raised unchanged below
+                end(raised, index, STOP_IMPORT)
+            else:
+                in_flight[future], taken = index, None
+    except BaseException as raised:  # noqa: BLE001 - whatever struck the call's own thread; the wait below still happens
+        end(raised, index if taken is not None else index + 1, STOP_IMPORT)
+    if taken is not None:
+        not_attempted.add(taken)
+
+    # The wait: nothing returns or raises while a document this call dispatched is in flight. An
+    # interrupt of this thread is kept, as the error to raise if nothing came before it, and the
+    # wait resumes. A worker's death ends every future of its pool, so the wait ends too.
     while in_flight:
-        settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
+        try:
+            settle(wait(in_flight, return_when=FIRST_COMPLETED).done)
+        except BaseException as raised:  # noqa: BLE001 - kept and raised after the wait
+            end(raised, index + 1, STOP_IMPORT)
     if any(isinstance(e, BrokenProcessPool) for e in errors.values()):
         # A pool one worker death broke is not reused: the run's next call starts a fresh one (Q148a).
         context.discard_import_pool()
@@ -440,7 +505,11 @@ def _pooled(
     rejected: list[Any] = []
     for position in sorted(batch_ids):
         if position in results:
-            result = context.account_grift(results[position])
+            try:
+                result = context.account_grift(results[position])
+            except BaseException as raised:  # noqa: BLE001 - the context's own error; it carries what was folded
+                _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=stop_reason or STOP_IMPORT))
+                raise
             outcome = _outcome(position, batch_ids[position], result, outcomes, stop_reason)
             outcomes.append(outcome)
             if outcome.disposition == REJECTED:
@@ -457,14 +526,13 @@ def _pooled(
     messages = [context.record_rejection(result) for result in rejected] if on_rejection == "abort" else []
     if stop_reason == STOP_REJECTION:
         raise GriftRejectedError(messages[0], outcomes=stopped)
-    if stop_reason == STOP_MALFORMED:
-        if not isinstance(ended_by, ParallelImportRefused):
-            raise RuntimeError("a malformed document ended the call with no refusal to raise")
-        ended_by.outcomes = stopped
-        raise ended_by
-    # The iterable's own error, else the error of the document that stopped the call.
-    error = ended_by if stop_reason == STOP_ITERABLE and ended_by is not None else errors[stop_at]
-    _attach(error, stopped)
+    # The error that ended the taking, where it is what stopped the call; else the error of the
+    # document that did.
+    error = ended_by if ended_by is not None and (stop_at, stop_reason) == (ended_at, ended_reason) else errors[stop_at]
+    if isinstance(error, ParallelImportRefused):
+        error.outcomes = stopped
+    else:
+        _attach(error, stopped)
     raise error
 
 
@@ -496,6 +564,11 @@ def _inline(
             parsed, batch_id = single_batch_id(document, index)
         except ParallelImportRefused as refused:
             refused.outcomes = GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_MALFORMED)
+            raise
+        except BaseException as raised:
+            # Not a refusal: reading the document itself raised (a mapping of the component's own).
+            # It carries the outcomes of the documents before it, like every other way out.
+            _attach(raised, GriftBatchOutcomes(outcomes, stopped_early=True, stop_reason=STOP_MALFORMED))
             raise
         try:
             result = context.import_grift(parsed, dangling_edge_mode=dangling_edge_mode)

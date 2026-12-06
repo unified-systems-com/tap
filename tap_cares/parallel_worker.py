@@ -40,21 +40,46 @@ def _check_the_client(sender: Any, connection: Any, **_: Any) -> None:
             cursor.execute("SET client_connection_check_interval = %s", [CLIENT_CONNECTION_CHECK_INTERVAL])
 
 
+def name_the_parents_databases(databases: dict[str, str]) -> None:
+    """Point each of this process's database aliases at the database the parent uses.
+
+    Before ``django.setup()``: setting Django up imports every installed app and runs its
+    ``AppConfig.ready()``, and a hook that queried there would otherwise reach the database the
+    settings file names, which under a test run or any re-pointed alias is not the parent's
+    (PR# 1715 - tap, Codex). Reading ``settings`` loads the settings module and nothing else; the
+    connection handler takes these same dictionaries when the first connection is asked for.
+    """
+    from django.conf import settings
+
+    unknown = sorted(alias for alias in databases if alias not in settings.DATABASES)
+    if unknown:
+        raise RuntimeError(
+            f"the parent names database alias(es) {', '.join(unknown)} that this worker's settings do not define; "
+            "a worker reads the same settings module as its parent"
+        )
+    for alias, name in databases.items():
+        settings.DATABASES[alias]["NAME"] = name
+
+
 def start_worker(databases: dict[str, str]) -> None:
-    """Run once in each worker process: set Django up, and connect where the parent is connected.
+    """Run once in each worker process: connect where the parent is connected, then set Django up.
 
     ``databases`` names the database each alias of the parent uses. A worker started by
     forkserver or spawn reads its settings afresh, and those name the database the settings file
-    names; the parent's may differ (a test database), so the parent says which.
+    names; the parent's may differ (a test database), so the parent says which, and the worker
+    takes the names before anything of Django or an installed app can open a connection.
     """
     import django
 
+    name_the_parents_databases(databases)
     django.setup()
 
     from django.db import connections
     from django.db.backends.signals import connection_created
 
-    # Close anything inherited before this process opens a connection of its own (rule 7).
+    # Close anything opened or inherited before this process imports a document (rule 7). The
+    # names are stated again on the handler: it holds the same dictionaries, and this keeps the
+    # worker right if a later Django copies them.
     connections.close_all()
     for alias, name in databases.items():
         connections.settings[alias]["NAME"] = name
