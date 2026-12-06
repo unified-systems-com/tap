@@ -210,6 +210,8 @@ def dependencies_digest(values: Mapping[str, Any]) -> str:
 #: piece ``served_code`` names may be read from the grid (a dispatch mapping, #1757 review).
 _SOURCE_HASHES: dict[str, str] = {}
 _HANDLER_IDENTITIES: dict[str, Any] = {}
+#: Each loaded authenticator class's code identity, by class: it decides who reaches the handler.
+_AUTHENTICATOR_IDENTITIES: dict[type, Any] = {}
 #: Each loaded receiver class's configuration declaration (its schema and its secret kinds): code too.
 _DECLARATIONS: dict[type, Any] = {}
 
@@ -230,6 +232,7 @@ def forget_code_identity() -> None:
     """
     _SOURCE_HASHES.clear()
     _HANDLER_IDENTITIES.clear()
+    _AUTHENTICATOR_IDENTITIES.clear()
     _DECLARATIONS.clear()
 
 
@@ -279,17 +282,39 @@ def handler_identity(protocol: str) -> Any:
     return _HANDLER_IDENTITIES[protocol]
 
 
-def served_code_digest(registration: ReceiverRegistration, config: ReceiverConfig) -> str:
-    """The served-code digest: the handler's identity and every piece ``served_code`` names for ``config``.
+def authenticator_identity(declared: Any) -> Any:
+    """The authenticator's code identity: served code of the receiver that names it (#1757 review).
 
-    The handler's identity is always bound, ``NO_SERVED_CODE`` or not. ``served_code`` is called on
-    every decision, so the digest follows whatever it reads (a stored dispatch mapping included) from
+    The authenticator decides who reaches the handler, and it may live outside the receiver's own
+    class (another module, another package, or a core authenticator named by string), so the
+    receiver's source hash alone does not cover it. A deploy that changes it stales the binding.
+    """
+    from tap_cares.receivers.authenticators import resolve_authenticator
+    from tap_cares.receivers.base import CodeIdentity
+
+    cls = resolve_authenticator(declared)
+    if cls not in _AUTHENTICATOR_IDENTITIES:
+        module = importlib.import_module(cls.__module__)  # nosemgrep — a resolved authenticator's own, loaded module
+        owner = getattr(module, "__package__", None) or cls.__module__
+        _AUTHENTICATOR_IDENTITIES[cls] = CodeIdentity(
+            owner=owner.split(".", 1)[0],
+            release=_release_of(cls.__module__),
+            source_hash=class_source_hash(cls),
+        )
+    return _AUTHENTICATOR_IDENTITIES[cls]
+
+
+def served_code_digest(registration: ReceiverRegistration, config: ReceiverConfig) -> str:
+    """The served-code digest: the handler's and authenticator's identities and every piece ``served_code`` names.
+
+    The handler's and the authenticator's identities are always bound, ``NO_SERVED_CODE`` or not.
+    ``served_code`` is called on every decision, so the digest follows whatever it reads (a stored dispatch mapping included) from
     the next request on; nothing about it is cached (#1757 review). Raises what ``served_code`` raises:
     activation refuses on it, and a serving decision treats it as stale.
     """
     from tap_cares.receivers.base import NO_SERVED_CODE
 
-    pieces = [handler_identity(registration.cls.PROTOCOL)]
+    pieces = [handler_identity(registration.cls.PROTOCOL), authenticator_identity(registration.cls.AUTHENTICATOR)]
     if getattr(registration.cls, "SERVED_CODE", None) is not NO_SERVED_CODE:
         pieces += list(registration.cls.served_code(config))  # type: ignore[attr-defined]
     unnamed = sorted(f"{p.owner} {p.release}".strip() for p in pieces if not p.source_hash)

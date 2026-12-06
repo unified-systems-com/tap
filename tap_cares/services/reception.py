@@ -79,7 +79,7 @@ def deactivate_receiver(
 def _switch(run_configuration_id: uuid.UUID | str, mode: str, caller_context: CallerContext | None) -> dict[str, Any]:
     """The one writer of the activation fields, behind the three gated verbs, on an audit batch of its own.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@3bc5abb6b747/1b5f0a1b1207 (enforcement) — the one writer of the
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@ab2046120248/1b5f0a1b1207 (enforcement) — the one writer of the
         activation fields: every check before the binding moves, in one write, audited on its own batch.
     """
     import getpass

@@ -609,6 +609,22 @@ def test_a_change_to_the_protocol_handler_stales_every_receiver_naming_it(
 
 
 @pytest.mark.spec("req-tap-cares-receiver-activation-8")
+def test_the_authenticators_code_is_bound_with_the_served_code(rcv: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An authenticator in another module than its receiver is served code: a deploy that changes only
+    the authenticator stales the binding, so the receiver stops serving until reload (#1757 review)."""
+    served = kit.activate(SERVED_KEY, max_body_bytes=LIMIT)
+    assert _post("/rcv-served").status_code == 200
+    authenticator_module = kit.HeaderAuthenticator.__module__
+    assert authenticator_module != ServedReceiver.__module__  # the receiver's own hash does not cover it
+    # A deploy that changed only the authenticator's module; the receiver and its configuration unchanged.
+    monkeypatch.setitem(activation._SOURCE_HASHES, authenticator_module, "f" * 64)
+    monkeypatch.setattr(activation, "_AUTHENTICATOR_IDENTITIES", {})  # the new process has not taken it yet
+    assert _post("/rcv-served").status_code == 302  # stale: treated as an unmounted path
+    _as_operator(reload_receiver, served)
+    assert _post("/rcv-served").status_code == 200  # reload binds the new authenticator code
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-8")
 def test_a_change_in_served_code_makes_the_receiver_stale_until_reload(rcv: None, tmp_path: Path) -> None:
     config = kit.activate(SERVED_KEY, max_body_bytes=LIMIT)
     assert _post("/rcv-served").status_code == 200

@@ -71,7 +71,7 @@ class ServingSnapshot:
 def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     """The receiver's serving decision from its run configuration and binding, with no side effect.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@3bc5abb6b747/8947f775e42f (derivation) — serving is the desired state
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@ab2046120248/8947f775e42f (derivation) — serving is the desired state
         active with a binding that is not stale, served from the bound history row, never the latest.
     """
     from tap_cares.models import RunConfigurationDesiredState
