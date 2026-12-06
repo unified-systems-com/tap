@@ -656,3 +656,29 @@ def test_an_oversize_body_with_a_known_credential_is_audited(settings: Any, capl
     assert Client().post(AGENT + "bearer", **form, **_bearer()).status_code == 413
     [audit] = _audits(caplog)
     assert audit["kind"] == "oauth_bearer" and audit["reason"] == "body_too_large" and audit["status"] == 413
+
+
+def test_a_form_token_on_a_session_and_signed_mount_never_falls_back_to_the_cookie(
+    human: Any, scheme: SignedRequestScheme, caplog: pytest.LogCaptureFixture
+) -> None:
+    """PR #1785 review round 4: a mount that takes the session must see a form-body token, bearer or not."""
+    from dataclasses import replace
+
+    route_credentials.register_mount_credentials(
+        "/api/plainapp/",
+        kinds=["session", "signed_request"],
+        is_serving=lambda: True,
+        signed_request=replace(scheme, key_secret="plainapp:hmac_key"),
+    )
+    client = Client()
+    client.force_login(human)
+    assert client.get("/api/plainapp/thing").json()["user"] == "human"
+    response = client.generic(
+        "GET",
+        "/api/plainapp/thing",
+        data=f"access_token={_LEAK_CANARY}",
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert response.status_code == 401
+    [audit] = _audits(caplog)
+    assert audit["kind"] == "oauth_bearer" and audit["reason"] == "kind_not_accepted"

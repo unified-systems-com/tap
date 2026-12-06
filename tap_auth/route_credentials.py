@@ -133,14 +133,17 @@ def token_outside_header(request: object, mount: MountCredentials | None) -> boo
     """Whether ``request`` carries ``access_token`` in its query, or in a form-encoded body (RFC 6750 §2.2-2.3).
 
     The query is always checked. A form-encoded body, the one body RFC 6750 defines a token field for, is
-    checked for any method, but only where a bearer token could be meant: under no registered mount, or
-    under one that accepts ``oauth_bearer``. A mount that does not accept bearer tokens never has its body
-    parsed here, so a signed-request mount's body is read first, and only, by its bounded verifier. Django
+    checked for any method, but only where a bearer token could be meant or a cookie could stand in for one:
+    under no registered mount, or under one that accepts ``oauth_bearer`` or ``session``. A signed-only
+    mount never has its body parsed here, and a signed request on any mount is recognised by its header
+    before any body is parsed, so its body is read first, and only, by its bounded verifier. Django
     bounds the parse by ``DATA_UPLOAD_MAX_MEMORY_SIZE`` and raises ``RequestDataTooBig`` above it.
     """
     if "access_token" in getattr(request, "GET", {}):
         return True
-    if mount is not None and "oauth_bearer" not in mount.kinds:
+    # Only a mount that accepts neither bearer tokens nor the session skips the body: there no token could
+    # be meant and no cookie could stand in for one, and its signed body is read first by its verifier.
+    if mount is not None and not ({"oauth_bearer", "session"} & mount.kinds):
         return False
     meta = getattr(request, "META", {})
     content_type = str(meta.get("CONTENT_TYPE", "")).split(";", 1)[0].strip().lower()
