@@ -671,11 +671,15 @@ def _core_close(
     )
 
 
-def _fail_misconfigured(run: RunHandle, collector_registry: str, exc: Exception) -> None:
-    """Close a run misconfigured: a phase-1 failure carrying RUN_CONFIGURATION_INVALID (-self-test-2)."""
+def _close_misconfigured(run: RunHandle, collector_registry: str, summary: str) -> None:
+    """Close a run misconfigured: a phase-1 failure carrying RUN_CONFIGURATION_INVALID (-self-test-2).
+
+    `summary` is already scrubbed (`_safe_summary`). Called only by the task's start, inside the
+    transaction that holds the job's row lock and has found the start unclaimed; the start raises
+    for the task once that transaction has committed.
+    """
     from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail
 
-    summary = f"misconfigured: {_safe_summary(exc)}"[:_SUMMARY_CAP]
     readiness = CollectorSelfTestResult.from_checks(
         [
             check_fail(
@@ -701,11 +705,10 @@ def _fail_misconfigured(run: RunHandle, collector_registry: str, exc: Exception)
         failure=summary,
         extra={"self_test": readiness.to_dict()},
     )
-    raise _MISCONFIGURED(summary) from None  # the summary is scrubbed; the original stays out of the chain
 
 
-def _fail_start(run: RunHandle, start_failure: str) -> None:
-    """Close a run that failed before its collector ran, and raise for the task."""
+def _close_failed_start(run: RunHandle, start_failure: str) -> None:
+    """Close a run that failed before its collector ran; the start raises for the task afterwards."""
     _core_close(
         run,
         RunStatus.FAILED.value,
@@ -718,17 +721,17 @@ def _fail_start(run: RunHandle, start_failure: str) -> None:
         ),
         failure=start_failure,
     )
-    raise CollectionFailed(start_failure) from None
 
 
-def _refuse_import_workers_at_start(run: RunHandle, refusal: Any) -> None:
+def _close_refused_import_workers(run: RunHandle, refusal: Any) -> str:
     """Close a run whose import workers no longer fit the instance's total as it starts (rule 20).
 
     Nothing is downgraded: a run that declared workers and cannot have them is closed, failed, with
-    the refusal reason, and no component code runs. The judgement itself is made in the task-start
-    transaction (`_start_collection_job`), with the write that publishes the run's pin.
+    the refusal reason, and no component code runs. The judgement and this close are one
+    transaction (`_start_collection_job`), under the job's row lock, so the run is closed only by
+    the delivery that would have started it. Returns the summary the start raises with.
     """
-    summary = refusal.summary()[:_SUMMARY_CAP]
+    summary: str = refusal.summary()[:_SUMMARY_CAP]
     blocked_by = str(refusal.blocking_job_id) if refusal.blocking_job_id else None
     _core_close(
         run,
@@ -750,8 +753,7 @@ def _refuse_import_workers_at_start(run: RunHandle, refusal: Any) -> None:
         failure=summary,
         extra={"refusal_reason": refusal.reason, "blocked_by_job_id": blocked_by},
     )
-    # Already recorded on the job, like a configuration refused at start: the start passes it on.
-    raise _MISCONFIGURED(summary) from None
+    return summary
 
 
 @dataclass(frozen=True, slots=True)
@@ -771,6 +773,16 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
     The run was opened at kickoff (`open_run` in `run_collection`); its handle here is attached, and
     every ending before the claim (a run that fails to start, a refused configuration) goes through
     that handle's conditional close.
+
+    One delivery starts the run, and only that delivery may end it from here
+    (req-tap-cares-run-collection-job-5). Everything before the transaction below only reads: what
+    this delivery found (a configuration it cannot read, a failure, a refusal) is kept and acted on
+    in that one transaction, under the job's row lock, after the lock has shown the run still
+    `running` and its start unclaimed. So each write a start can make sits behind the same check:
+    the close of a misconfigured run, of a run that failed to start, of a run refused its import
+    workers (each a status, the failure and refusal fields, the report and what the handle's close
+    adds), and the task-start write (the start time, the pin, the code identity). A delivery that
+    finds the start claimed writes none of them (Issue# 1747 - tap).
     """
     # Task start. Before the task-start write, resolve what this run is: the Collector node, its loaded
     # class, and the configuration revision it reads now (req-tap-cares-runconfig-delivery,
@@ -800,6 +812,7 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
     snapshot = None
     identity: dict[str, Any] = {}
     start_failure: str | None = None
+    misconfigured: str | None = None
     try:
         collector = Collector.objects.get(entity_id=collector_entity_id)
         try:
@@ -819,16 +832,14 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
             except Exception as refused:
                 # Core checks the configuration before any component code: a refusal ends the run
                 # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
-                _fail_misconfigured(run, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
-            identity = code_identity(cls, collector.collector_registry)
-    except _MISCONFIGURED:
-        raise  # TAP-SECRET-FLOW: core's own refusal, its text already scrubbed and raised from None
+                # Only the scrubbed summary is kept; the run is closed with it below, under the lock.
+                misconfigured = f"misconfigured: {_safe_summary(refused)}"[:_SUMMARY_CAP]  # TAP-SECRET-FLOW: only _safe_summary(refused) leaves the handler
+            if misconfigured is None:
+                identity = code_identity(cls, collector.collector_registry)
     except Exception as exc:
+        # A missing Collector node fails the job before phase 1; self_test never ran, so it is not
+        # written. Kept as text, so no later write can chain the original exception in.
         start_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
-    if start_failure is not None:
-        # A missing Collector node fails the job before phase 1; self_test never ran, so it is not written.
-        # Written outside the handler, so an error in the write cannot chain the original exception in.
-        _fail_start(run, start_failure)
 
     now = datetime.now(UTC)
     from django.db import transaction
@@ -836,6 +847,7 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
     from tap_cares.run_record import readmit_import_workers
 
     refusal = None
+    refusal_summary = ""
     with transaction.atomic():
         # The instance's import workers must have room for the run at the revision it is about to
         # pin: the start is the authoritative moment, not the kickoff
@@ -845,7 +857,12 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
         # delivery of its task that claims the start here: one that is judged and then turned
         # away has written nothing, and no edit can fall between the judgement and the pin
         # (PR# 1715 - tap, Codex and Grok). A self-test starts no worker and is not judged.
-        if snapshot is not None and job.run_mode != CollectionJobRunMode.SELF_TEST_ONLY:
+        if (
+            misconfigured is None
+            and start_failure is None
+            and snapshot is not None
+            and job.run_mode != CollectionJobRunMode.SELF_TEST_ONLY
+        ):
             try:
                 # Its own savepoint, so an error while judging leaves this transaction usable; the
                 # claim it takes is kept when the savepoint is released, to the end of the transaction.
@@ -869,18 +886,31 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
             # (req-tap-cares-run-collection-job, "One delivery starts the run"; Issue# 1747 - tap). Whether the execution
             # that claimed it is still alive is not judged here: a run whose task died is
             # abandoned by the mop-up, by age. Nothing was written in this transaction, and
-            # neither the failure nor the refusal read above is acted on: they are this
-            # delivery's, and this delivery is not the run.
+            # neither the misconfiguration, the failure nor the refusal read above is acted on:
+            # they are this delivery's, and this delivery is not the run.
             _refuse_second_delivery(collection_job_entity_id, locked.task_started_at)
             return None
-        if refusal is None and start_failure is None:
+        # This delivery holds the row lock on a run that is `running` and unstarted: it is the one
+        # that starts the run, so it is the one that may end it. Exactly one of the four writes
+        # follows, in this transaction: no other delivery can claim the start between the check
+        # above and the write (Codex on PR# 1752 - tap). A run closed here pins no revision.
+        if misconfigured is not None:
+            _close_misconfigured(run, collector.collector_registry, misconfigured)
+        elif start_failure is not None:
+            _close_failed_start(run, start_failure)
+        elif refusal is not None:
+            refusal_summary = _close_refused_import_workers(run, refusal)
+        else:
             _write_task_start(collection_job_entity_id, now, snapshot, identity)
+    # Raised for the task once the close has committed, from None: the texts are scrubbed and the
+    # original exception stays out of the chain.
+    if misconfigured is not None:
+        raise _MISCONFIGURED(misconfigured) from None
     if start_failure is not None:
-        _fail_start(run, start_failure)
+        raise CollectionFailed(start_failure) from None
     if refusal is not None:
-        # Closed outside the transaction that judged it, which wrote nothing: a run refused as it
-        # starts pins no revision.
-        _refuse_import_workers_at_start(run, refusal)
+        # Already recorded on the job, like a configuration refused at start: the start passes it on.
+        raise _MISCONFIGURED(refusal_summary) from None
     job.refresh_from_db()
     return _Started(run=run, job=job, collector=collector, cls=cls, snapshot=snapshot)
 

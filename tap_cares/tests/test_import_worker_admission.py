@@ -444,6 +444,202 @@ def test_a_delivery_that_reaches_the_claim_after_another_claimed_is_turned_away_
     assert len(_turned_away(caplog, job)) == 1
 
 
+def _in_another_worker(body: Any) -> Any:
+    """Run `body` to its end in a thread with its own database connection, as another worker has."""
+    import threading
+
+    from django.db import connection
+
+    outcome: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            outcome["returned"] = body()
+        except BaseException as exc:
+            outcome["raised"] = exc
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=work, name="another-worker")
+    thread.start()
+    thread.join()
+    if "raised" in outcome:
+        raise outcome["raised"]
+    return outcome["returned"]
+
+
+def _whole_row(job: uuid.UUID) -> dict[str, Any]:
+    """Every column of the job's row: a delivery turned away changes none of them."""
+    return cast("dict[str, Any]", CollectionJob.objects.filter(entity_id=job).values().get())
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
+def test_a_delivery_whose_configuration_is_refused_after_another_claimed_closes_nothing(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The winner claims between the loser's first read and the loser's refused configuration.
+
+    Codex on PR# 1752 - tap: the loser read `task_started_at` empty, then its `take_snapshot`
+    failed, and it closed the run misconfigured before any locked check, while the winner's
+    collector was running. Staged in order: the loser has read the job; another worker, on its
+    own connection, delivers the task and claims; then the loser's snapshot is refused.
+    """
+    import logging
+
+    from tap_cares import run_record
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+    real = run_record.take_snapshot
+    winner: list[Any] = []
+
+    def refused_after_another_claimed(*args: Any, **kwargs: Any) -> Any:
+        if winner:
+            return real(*args, **kwargs)  # the winner's own snapshot
+        winner.append(None)
+        winner[0] = _in_another_worker(lambda: _deliver(collector, job))
+        winner.append(_whole_row(job))
+        raise RuntimeError("the configuration cannot be read here")
+
+    monkeypatch.setattr(run_record, "take_snapshot", refused_after_another_claimed)
+    with caplog.at_level(logging.WARNING, logger="tap_cares.tasks"):
+        loser = _deliver(collector, job)
+
+    claimed, started = winner
+    assert claimed is not None and started["task_started_at"] is not None, "the other delivery claimed the start"
+    assert loser is None, "turned away: it neither runs nor raises a failure that is not the run's"
+    assert _whole_row(job) == started, "the winner's job is unchanged"
+    assert (started["status"], started["failure"], started["finished_at"]) == ("running", "", None)
+    assert run_record.held_import_workers() == [(job, 4)]
+    assert len(_turned_away(caplog, job)) == 1, [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
+@pytest.mark.parametrize(
+    ("total_as_the_loser_is_judged", "found"),
+    [("many", "a start failure"), ("2", "an admission refusal")],
+    ids=["start failure", "admission refusal"],
+)
+def test_a_delivery_judged_after_another_claimed_closes_nothing(
+    collector: Collector,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    total_as_the_loser_is_judged: str,
+    found: str,
+) -> None:
+    """The winner claims before the loser's judgement finds a failure or a refusal: the loser closes nothing.
+
+    Codex on PR# 1752 - tap: a delivery that left the claim's transaction with a start failure
+    or a refusal closed the run afterwards, outside that transaction. Staged in order, the
+    judgement real: another worker claims the start; then the instance's total changes, so the
+    loser's own judgement raises (a total that is not a count) or refuses (a total of 2 for a
+    run of 4). What the loser found is its own, and is dropped under the row lock.
+    """
+    import logging
+
+    from tap_cares import run_record
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+    real = run_record.readmit_import_workers
+    winner: list[Any] = []
+    judged: list[Any] = []
+
+    def judged_after_another_claimed(*args: Any, **kwargs: Any) -> Any:
+        if winner:
+            return real(*args, **kwargs)  # the winner's own judgement
+        winner.append(None)
+        winner[0] = _in_another_worker(lambda: _deliver(collector, job))
+        winner.append(_whole_row(job))
+        monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, total_as_the_loser_is_judged)
+        try:
+            judged.append(real(*args, **kwargs))
+        except Exception as exc:
+            judged.append(exc)
+            raise
+        return judged[0]
+
+    monkeypatch.setattr(run_record, "readmit_import_workers", judged_after_another_claimed)
+    with caplog.at_level(logging.WARNING, logger="tap_cares.tasks"):
+        loser = _deliver(collector, job)
+
+    claimed, started = winner
+    assert claimed is not None and started["task_started_at"] is not None, "the other delivery claimed the start"
+    assert len(judged) == 1 and judged[0] is not None, f"the loser's judgement found {found}"
+    assert isinstance(judged[0], Exception) == (found == "a start failure"), judged
+    assert loser is None
+    assert _whole_row(job) == started, "the winner's job is unchanged"
+    assert (started["status"], started["failure"], started["refusal_reason"]) == ("running", "", "")
+    assert len(_turned_away(caplog, job)) == 1, [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
+@pytest.mark.parametrize("ending", ["misconfigured", "start failure", "admission refusal"])
+def test_a_start_closes_the_run_only_under_the_lock_that_showed_it_unclaimed(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """Each close a start can make is written while the job's row lock is held and its start is unclaimed.
+
+    The interleaving Codex named (another delivery claims between the locked check and the
+    close) needs the row lock to be free at the close. So at the moment of each close another
+    worker, on its own connection, asks for the row lock without waiting: it is refused, and
+    the row it reads is still `running` and unstarted. No delivery can claim there.
+    """
+    from django.db import DatabaseError, transaction
+
+    from tap_cares import run_record, tasks
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+    if ending == "misconfigured":
+
+        def refused(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("the configuration cannot be read here")
+
+        monkeypatch.setattr(run_record, "take_snapshot", refused)
+    elif ending == "start failure":
+        monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "many")
+    else:
+        monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "2")
+    close = tasks._core_close
+    seen: list[Any] = []
+
+    def another_worker_asks_for_the_lock() -> Any:
+        before = _start_of(job)
+        try:
+            with transaction.atomic():
+                CollectionJob.objects.select_for_update(nowait=True).get(entity_id=job)
+        except DatabaseError as exc:
+            return before, type(exc).__name__
+        return before, "locked it"
+
+    def closed_under_the_lock(*args: Any, **kwargs: Any) -> Any:
+        seen.append(_in_another_worker(another_worker_asks_for_the_lock))
+        return close(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, "_core_close", closed_under_the_lock)
+    with pytest.raises(Exception) as raised:  # noqa: PT011 - the class differs by ending; the row is what is asserted
+        _deliver(collector, job)
+
+    assert seen == [(("running", None, None, None), "OperationalError")], (seen, raised.value)
+    row = CollectionJob.objects.get(entity_id=job)
+    assert (row.status, row.task_started_at, row.run_configuration_history_id) == ("failed", None, None)
+    expected = {
+        "misconfigured": ("misconfigured", ""),
+        "start failure": ("error", ""),
+        "admission refusal": ("import_workers_refused", "import_workers_refused"),
+    }[ending]
+    assert (row.failure_kind, row.refusal_reason) == expected, report_summary(row)
+    # The run is closed: a delivery that arrives now runs nothing and writes nothing.
+    closed = _whole_row(job)
+    monkeypatch.setattr(tasks, "_core_close", close)
+    assert _deliver(collector, job) is None
+    assert _whole_row(job) == closed
+
+
 @pytest.mark.spec("req-tap-cares-run-collection-job-5")
 def test_a_delivery_retried_before_any_claim_starts_the_run(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
     """A delivery that died before it claimed left `task_started_at` empty: the retry is a first delivery."""
