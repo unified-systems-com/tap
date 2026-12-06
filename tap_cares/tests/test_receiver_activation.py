@@ -141,7 +141,8 @@ class ServedReceiver(_Shared):
     def served_code(cls, config: Any) -> list[CodeIdentity]:
         from tap_cares.run_record import source_hash
 
-        module = importlib.import_module(SERVED["module"])
+        # The test's own temporary package, named by this module's SERVED dict; no request input.
+        module = importlib.import_module(SERVED["module"])  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
         return [CodeIdentity(owner="rcv_served", release=SERVED["release"], source_hash=source_hash(module.Piece))]
 
 
