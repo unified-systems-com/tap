@@ -89,7 +89,7 @@
               "type": "array",
               "minItems": 1,
               "uniqueItems": true,
-              "items": {"enum": ["tap_admin", "tap_viewer"]}
+              "items": {"enum": ["tap_admin", "tap_viewer", "tap_agent_reader"]}
             }
           },
           "scopes": {
@@ -176,7 +176,7 @@
         "type": "array",
         "minItems": 1,
         "uniqueItems": true,
-        "items": {"enum": ["tap_admin", "tap_viewer"]}
+        "items": {"enum": ["tap_admin", "tap_viewer", "tap_agent_reader"]}
       }
     },
     "local_password_enabled": {
