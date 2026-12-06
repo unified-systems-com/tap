@@ -326,23 +326,33 @@ _mint_key() {
   echo "codespace-env: no generator (openssl, /app/.venv/bin/python, scripts/py) produced a valid signing key" >&2
   return 1
 }
+# The key's path holds nothing or a plain regular file, or the run refuses it before reading or writing
+# it. `[[ -f ]]` and `cat` follow a symlink, so a symlink to a file with a valid-looking key would
+# otherwise be served as the key; `mv -f` onto a directory (or a symlink to one) moves the key INSIDE
+# it and succeeds, and onto a symlink to a file it replaces the link, not what the key file was meant
+# to be.
+_key_path_refused() {
+  if [[ -L "$key_file" ]] || { [[ -e "$key_file" ]] && [[ ! -f "$key_file" ]]; }; then
+    echo "codespace-env: $key_file is a symlink or not a regular file; refusing to read or write the signing key there" >&2
+    return 0
+  fi
+  return 1
+}
 # Mints the key unless a valid one is already stored. Called only with the key lock held, so the
 # check is made again here, after the lock: a run that waited for another's mint finds its key
 # and keeps it, and two first runs end with ONE key, not two that each served a different one.
 _ensure_key() {
   local stored="" key_tmp
+  _key_path_refused && return 1
   [[ -f "$key_file" ]] && stored="$(cat "$key_file")"
   _valid_key "$stored" && return 0
   # Minted to a temp file and renamed only once its content is a valid key: a
   # failed or interrupted mint never leaves a file the check above would trust.
   key_tmp="$(umask 077; mktemp "${key_file}.XXXXXX")"
   if ( umask 077; _mint_key > "$key_tmp" ) && _valid_key "$(cat "$key_tmp")"; then
-    # `mv -f` onto a directory (or a symlink to one) moves the key INSIDE it and succeeds, and onto a
-    # symlink to a file it replaces the link, not what the key file was meant to be: refuse anything at
-    # the key's path that is not a plain regular file.
-    if [[ -L "$key_file" ]] || { [[ -e "$key_file" ]] && [[ ! -f "$key_file" ]]; }; then
+    # Checked again just before the rename: the path may have changed while the key was minted.
+    if _key_path_refused; then
       rm -f "$key_tmp"
-      echo "codespace-env: $key_file is a symlink or not a regular file; refusing to write the signing key there" >&2
       return 1
     fi
     mv -f "$key_tmp" "$key_file"
@@ -355,21 +365,39 @@ _ensure_key() {
 
 # Runs _ensure_key holding an exclusive lock on "$key_file.lock", a file kept beside the key (and
 # ignored with it). flock is in the image and the Codespace devbox (busybox) and on Linux hosts, and
-# the kernel drops its lock when the holder exits, however it exits. Without flock, a directory is the
-# lock, and it never exists without its owner's PID inside: a run builds a private directory holding
-# its PID and renames it into place (one rename(2), atomic), and releases by renaming it away again.
-# So an interruption at any step leaves either no lock or a lock naming a PID; a lock whose PID is
-# gone, or one with no PID at all (only an older version or a hand could make that), is stale and is
-# broken. A trap releases the lock, and removes the private directory, when the run exits or is
-# interrupted. Neither path waits on a clock: a run waits exactly as long as the live holder it is
-# behind, and a holder that died is detected on the next poll.
+# the kernel drops its lock when the holder exits, however it exits.
+#
+# Without flock, a directory is the lock, and it never exists without its holder's entry inside: a run
+# builds a private directory holding one file named `holder.<PID>.<token>` (the token is the private
+# directory's own unique suffix, so two holdings never share a name, even when a PID is reused) and
+# renames the directory into place (one rename(2), atomic). It releases by removing its own entry and
+# then the directory, which `rmdir` removes only while it is empty.
+#
+# A lock whose holder's PID is gone, or that holds no holder entry at all, is stale. Breaking it never
+# moves or removes the lock's name: the breaker removes the ONE entry it observed (by its full name,
+# token included) and then `rmdir`s the directory. If any other run re-took the lock in between, the
+# directory now holds that run's entry under a different name: the breaker's `rm` finds nothing and its
+# `rmdir` fails on a non-empty directory, so a live lock is never broken, however many runs break the
+# same stale one at once. A lock with no holder entry is broken by removing every entry that is NOT a
+# holder entry (a stage a lost race left nested inside, or a hand's leftover), then the `rmdir`. A lock
+# left by an older version holds a file `pid` with its PID instead; it is held to the same test and
+# broken the same way, by its `pid` entry.
+#
+# A trap releases the lock, and removes the private directory, when the run exits or is interrupted.
+# Neither path waits on a clock: a run waits exactly as long as the live holder it is behind, and a
+# holder that died is detected on the next poll.
 _key_lock_stage=""
-# Removes the lock only while it names this run's PID, so it is safe to call at any point: before the
-# lock is taken, after a lost race, or twice.
+_key_lock_entry=""
+# Removes only this run's own entry, then the directory if that left it empty, so it is safe to call at
+# any point: before the lock is taken, after a lost race, or twice.
 _key_lock_release() {
-  local lockdir="${key_file}.lock.d" gone
-  if [[ -d "$lockdir" && ! -L "$lockdir" && "$(cat "$lockdir/pid" 2>/dev/null || true)" == "$$" ]]; then
-    gone="$(mktemp -d "${lockdir}.gone.XXXXXX")" && mv -- "$lockdir" "$gone/lock" && rm -rf -- "$gone"
+  local lockdir="${key_file}.lock.d"
+  if [[ -n "$_key_lock_entry" ]]; then
+    if [[ -d "$lockdir" && ! -L "$lockdir" ]]; then
+      rm -f -- "$lockdir/$_key_lock_entry"
+      rmdir -- "$lockdir" 2>/dev/null || true
+    fi
+    _key_lock_entry=""
   fi
   if [[ -n "$_key_lock_stage" ]]; then
     rm -rf -- "$_key_lock_stage"
@@ -377,24 +405,47 @@ _key_lock_release() {
   fi
   return 0
 }
-# Breaks the lock only if it still names the PID that was judged dead (or none): the lock is renamed
-# to a private name first, and if what was taken names a live PID after all (another run broke the
-# stale lock and took its own in between), it is renamed straight back when the name is still free.
-_key_lock_break() {
-  local lockdir="${key_file}.lock.d" judged="$1" taken now
-  taken="$(umask 077; mktemp -d "${lockdir}.stale.XXXXXX")" || return 1
-  if mv -- "$lockdir" "$taken/lock" 2>/dev/null; then
-    now="$(cat "$taken/lock/pid" 2>/dev/null || true)"
-    if [[ "$now" != "$judged" ]] && [[ "$now" =~ ^[0-9]+$ ]] && kill -0 "$now" 2>/dev/null; then
-      if [[ -e "$lockdir" || -L "$lockdir" ]] || ! mv -- "$taken/lock" "$lockdir" 2>/dev/null; then
-        echo "codespace-env: took a live key lock (pid $now) as stale and could not put it back" >&2
-      fi
+# Prints the lock's holder entry as it is now: `holder.<PID>.<token>`, `pid` for an older version's
+# lock, or nothing when the directory holds neither.
+_key_lock_observe() {
+  local lockdir="${key_file}.lock.d" e
+  for e in "$lockdir"/holder.*; do
+    if [[ -e "$e" || -L "$e" ]]; then
+      printf '%s\n' "${e##*/}"
+      return 0
     fi
+  done
+  if [[ -e "$lockdir/pid" || -L "$lockdir/pid" ]]; then
+    printf 'pid\n'
   fi
-  rm -rf -- "$taken"
+  return 0
+}
+# The PID an observed entry names (empty or not a number when it names none).
+_key_lock_pid() {
+  local rest
+  case "$1" in
+    holder.*) rest="${1#holder.}"; printf '%s\n' "${rest%%.*}" ;;
+    pid) cat -- "${key_file}.lock.d/pid" 2>/dev/null || true ;;
+  esac
+}
+# Breaks the lock held by the entry observed as stale ($1), or the holder-less lock when $1 is empty.
+# Succeeds only when the lock's name is free afterwards.
+_key_lock_break() {
+  local lockdir="${key_file}.lock.d" judged="$1" e
+  if [[ -n "$judged" ]]; then
+    rm -rf -- "${lockdir:?}/$judged"
+  else
+    for e in "$lockdir"/* "$lockdir"/.[!.]* "$lockdir"/..?*; do
+      case "${e##*/}" in holder.* | pid) continue ;; esac
+      if [[ -e "$e" || -L "$e" ]]; then
+        rm -rf -- "$e"
+      fi
+    done
+  fi
+  rmdir -- "$lockdir" 2>/dev/null || [[ ! -e "$lockdir" && ! -L "$lockdir" ]]
 }
 _with_key_lock() {
-  local lock="${key_file}.lock" lockdir="${key_file}.lock.d" holder
+  local lock="${key_file}.lock" lockdir="${key_file}.lock.d" holder holder_pid
   if command -v flock >/dev/null 2>&1; then
     (
       umask 077
@@ -409,26 +460,32 @@ _with_key_lock() {
   trap '_key_lock_release; exit 143' TERM
   trap '_key_lock_release; exit 129' HUP
   while :; do
-    # The PID is written before the directory is ever visible at the lock's name.
+    # The holder entry is written before the directory is ever visible at the lock's name, and named
+    # in _key_lock_entry before the rename, so the trap releases it whenever the rename landed.
     _key_lock_stage="$(umask 077; mktemp -d "${lockdir}.new.XXXXXX")" || return 1
-    printf '%s\n' "$$" > "$_key_lock_stage/pid" || return 1
+    _key_lock_entry="holder.$$.${_key_lock_stage##*.}"
+    : > "$_key_lock_stage/$_key_lock_entry" || return 1
     if [[ ! -e "$lockdir" && ! -L "$lockdir" ]] && mv -- "$_key_lock_stage" "$lockdir" 2>/dev/null \
-      && [[ "$(cat "$lockdir/pid" 2>/dev/null || true)" == "$$" ]]; then
+      && [[ -f "$lockdir/$_key_lock_entry" ]]; then
       _key_lock_stage=""
       break
     fi
     # Lost the race: `mv` onto a directory that appeared in between moves the stage INSIDE it, so the
-    # stage is removed under both names before the next try.
+    # stage is removed under both names before the next try, and the directory too if that leaves it
+    # empty (its holder released meanwhile).
     rm -rf -- "$lockdir/${_key_lock_stage##*/}" "$_key_lock_stage" 2>/dev/null || true
     _key_lock_stage=""
+    _key_lock_entry=""
     if [[ -L "$lockdir" ]] || { [[ -e "$lockdir" ]] && [[ ! -d "$lockdir" ]]; }; then
       echo "codespace-env: $lockdir is a symlink or not a directory; remove it and run again" >&2
       return 1
     fi
-    holder="$(cat "$lockdir/pid" 2>/dev/null || true)"
-    if [[ -d "$lockdir" ]] && { [[ ! "$holder" =~ ^[0-9]+$ ]] || ! kill -0 "$holder" 2>/dev/null; }; then
-      _key_lock_break "$holder"
-      continue
+    rmdir -- "$lockdir" 2>/dev/null || true
+    [[ -d "$lockdir" ]] || continue
+    holder="$(_key_lock_observe)"
+    holder_pid="$(_key_lock_pid "$holder")"
+    if [[ ! "$holder_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$holder_pid" 2>/dev/null; then
+      _key_lock_break "$holder" && continue
     fi
     sleep 1
   done
@@ -443,6 +500,7 @@ secret_line=""
 if [[ "$secret" == true ]]; then
   key_file=".codespace-secret-key"
   stored=""
+  _key_path_refused && exit 1
   [[ -f "$key_file" ]] && stored="$(cat "$key_file")"
   if ! _valid_key "$stored"; then
     _with_key_lock || exit 1

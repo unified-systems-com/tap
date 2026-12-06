@@ -87,7 +87,8 @@ cookie_curl() {
 # (run on the host's python, not the venv's) refuses unless the venv carries the marker `install` wrote
 # after its hash-checked pip install, and the pins, versions, RECORD hashes and .pth files still match it,
 # and bin/python still resolves to the interpreter (real path and sha256) and pyvenv.cfg that install
-# stamped, so the minted session below is never handed to a swapped interpreter. Only `install` stamps.
+# stamped, so the minted session below is not handed to an interpreter swapped before this check (a swap
+# between the check and the exec is outside what a check can see: venv_check.py). Only `install` stamps.
 require_venv() {
   [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
   scripts/py "$SKILL_DIR/venv_check.py" check "$VENV" "$SKILL_DIR/requirements.txt" \

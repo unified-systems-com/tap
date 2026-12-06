@@ -544,8 +544,11 @@ they can be checked:
   confined. `drive` also refuses a Playwright venv that is not the stamped, hash-checked install of
   `tap_web/skills/drive-browser/requirements.txt` (`venv_check.py`), so a leftover or hand-made venv
   never supplies the code it runs. The stamp also binds the interpreter: `bin/python`'s real path
-  (through every symlink), that file's sha256 and `pyvenv.cfg`'s sha256, checked before the session
-  is minted, so a swapped or re-pointed interpreter never receives it. Only `install` stamps, after its
+  (through every symlink), that file's sha256 and `pyvenv.cfg`'s sha256, checked immediately before
+  the session is minted, which `drive` then hands to `bin/python`, so an interpreter swapped or
+  re-pointed before that check is refused and never receives the session. The check is point-in-time:
+  a swap in the window between the check and the exec (the mint runs inside it) is outside what it can
+  see, a residual TOCTOU that only keeping others from writing the venv closes. Only `install` stamps, after its
   hash-checked pip install into a fresh venv; an upgraded base interpreter therefore needs a fresh
   install. What the stamp cannot stop is a deliberate forgery by whoever can write the venv.
 - **Operator and both** (Q57d) may pre-approve only `Read`, `Grep`, `Glob`, `scripts/dc ps|logs`, their

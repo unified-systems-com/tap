@@ -453,10 +453,10 @@ pass it, and anything it cannot resolve is allowed. Specified in [Hand-Run PR Op
 4. **Sync the primary worktree.** Once `origin/main` has advanced (the PR merged, or the exception's push landed), advance the local `main` ref in the primary worktree so it matches `origin/main`:
 
    ```
-   git -C /Users/george/tap-sessions/main pull --ff-only
+   git -C $HOME/tap-sessions/main pull --ff-only origin main
    ```
 
-   This step is load-bearing: `scripts/spawn-session.sh` runs `git worktree add <path> -b session/<name> main` to branch the new session from the local `main` ref. If that ref is stale, every newly-spawned session starts from old code. The post-push pull keeps it current. (The spawn script also runs its own `pull --ff-only` against `main` at Step 1.5 as a belt-and-suspenders guard — see `req-dev-multisession-push-workflow-6`.)
+   This step is load-bearing: `scripts/spawn-session.sh` runs `git worktree add <path> -b session/<name> main` to branch the new session from the local `main` ref. If that ref is stale, every newly-spawned session starts from old code. The post-landing pull keeps it current; a push of the session branch alone is not its trigger (`req-dev-multisession-push-workflow-4`). (The spawn script also runs its own `pull --ff-only` against `main` at Step 1.5 as a belt-and-suspenders guard — see `req-dev-multisession-push-workflow-6`.)
 
 #### The second road: a gated PR (bot-adjacent changes)
 
@@ -581,7 +581,7 @@ Trace: `non-python` — scripts/promote-to-main.sh
 1. Fetches `origin/main`.
 2. Performs the pre-push merge of `origin/main` into the session branch when the branch is behind. Skips when not behind to avoid a redundant empty merge commit.
 3. Pushes `session/<name>` and opens or updates the session's promote PR, which the server merges on a green `gate` (req-dev-multisession-promote-script-4a). This is the normal path. Only on the bootstrap/skip-hatch path does it instead push with `git push --atomic origin session/<name>:main session/<name>:session/<name>`, so `origin/main` and `origin/session/<name>` advance together without a PR (req-dev-multisession-push-workflow-3, req-dev-multisession-promote-script-4).
-4. Advances the local `main` ref via `git -C $HOME/tap-sessions/main pull --ff-only origin main` so the next spawn branches from current code (req-dev-multisession-push-workflow-4).
+4. Once `origin/main` contains the promoted commits (it sees the promote PR `MERGED`, or the bootstrap/skip-hatch push succeeded), advances the local `main` ref via `git -C $HOME/tap-sessions/main pull --ff-only origin main` so the next spawn branches from current code. Pushing the session branch alone does not trigger it, and when the script exits before the merge it does not sync; the operator runs the same pull once the merge lands (req-dev-multisession-push-workflow-4, req-dev-multisession-promote-script-5).
 
 The script is the canonical implementation of the push workflow. Agents (Claude, Codex, or otherwise) and humans alike SHOULD invoke it rather than re-typing the four commands; the script is part of the contract so both the action and its discoverability live in one place under version control.
 

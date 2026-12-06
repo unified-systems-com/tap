@@ -518,11 +518,11 @@ def test_without_flock_a_run_interrupted_holding_the_lock_releases_it(tmp_path: 
         ["bash", str(tree / "scripts" / "codespace-env"), "--output", str(tmp_path / "out.env"), "--force"],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
-    lock_pid = tree / ".codespace-secret-key.lock.d" / "pid"
+    lockdir = tree / ".codespace-secret-key.lock.d"
     deadline = time.monotonic() + 30
-    while not lock_pid.exists() and run.poll() is None and time.monotonic() < deadline:
+    while not list(lockdir.glob(f"holder.{run.pid}.*")) and run.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert lock_pid.read_text().strip() == str(run.pid), "the lock never appeared with the run's PID in it"
+    assert list(lockdir.glob(f"holder.{run.pid}.*")), "the lock never appeared with the run's PID in it"
     run.terminate()
     _out, err = run.communicate(timeout=60)
     assert run.returncode != 0, err
@@ -552,3 +552,68 @@ def test_the_key_is_never_moved_onto_a_directory_or_symlink(tmp_path: Path, shap
     if shape == "directory":
         assert list(key_file.iterdir()) == []
     assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "no-flock"])
+def test_a_symlink_to_a_valid_key_is_refused_not_served(tmp_path: Path, flock: bool) -> None:
+    """`[[ -f ]]` and `cat` follow a symlink: the path is refused before the key is ever read from it."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    target = tmp_path / "elsewhere-key"
+    planted = "A" * 86
+    target.write_text(planted + "\n")
+    (tree / ".codespace-secret-key").symlink_to(target)
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-link"))
+    env = {} if flock else {"PATH": _no_flock_bin(tmp_path)}
+    proc = _derive(tmp_path, str(ident), **env)
+    assert proc.returncode != 0, proc.stdout
+    assert "symlink or not a regular file" in proc.stderr, proc.stderr
+    assert target.read_text() == planted + "\n"
+    out = tmp_path / "out.env"
+    assert not out.exists() or planted not in out.read_text()
+
+
+def _lock_functions() -> str:
+    """The script's key and lock functions alone, so a test can call them in an order it chooses."""
+    text = (REPO / "scripts" / "codespace-env").read_text()
+    return text[text.index("_valid_key() {") : text.index('secret_line=""\n')]
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.parametrize("observed", ["dead-holder", "same-pid-older-token", "no-holder"])
+def test_breaking_a_stale_lock_never_breaks_one_retaken_in_between(tmp_path: Path, observed: str) -> None:
+    """Two runs read the same stale lock; the first breaks it and a live run re-takes it; then the second
+    breaks what it read. The live run's lock survives: the break removes only the entry it observed."""
+    script = _lock_functions() + r"""
+key_file="$TREE/.codespace-secret-key"
+lockdir="$key_file.lock.d"
+mkdir -p "$lockdir"
+case "$OBSERVED" in
+  dead-holder) : > "$lockdir/holder.$DEAD.aaaaaa" ;;
+  same-pid-older-token) : > "$lockdir/holder.$$.aaaaaa" ;;
+  no-holder) mkdir "$lockdir/$(basename "$key_file").lock.d.new.zzzzzz" ;;
+esac
+stale="$(_key_lock_observe)"
+second_read="$(_key_lock_observe)"
+[[ "$stale" == "$second_read" ]] || { echo "the two reads differ" >&2; exit 3; }
+_key_lock_break "$stale" || { echo "the first break left the lock" >&2; exit 3; }
+# A live run takes the lock before the second breaker acts on its stale read.
+stage="$(mktemp -d "$lockdir.new.XXXXXX")"
+: > "$stage/holder.$$.bbbbbb"
+mv -- "$stage" "$lockdir"
+if _key_lock_break "$stale"; then echo "BROKE"; else echo "HELD"; fi
+ls -A "$lockdir"
+"""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    proc = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the script's own functions, fixed argv  # nosec B603 B607  # noqa: S603
+        ["bash", "-c", "set -euo pipefail\n" + script],
+        env={"PATH": os.environ["PATH"], "TREE": str(tree), "DEAD": str(_dead_pid()), "OBSERVED": observed},
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    verdict, *left = proc.stdout.split()
+    assert verdict == "HELD"
+    assert len(left) == 1 and left[0].startswith("holder.") and left[0].endswith(".bbbbbb"), left
