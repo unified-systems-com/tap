@@ -263,7 +263,7 @@ class ActionContext(RunContext):
         `metadata.run_configuration` keys on every batch (one that sets a reserved key itself is
         refused, `ReservedBatchKeyError`, before anything is announced); the effect is announced;
         then the run's handle imports it, filling `run_id` on every node of a run-minted type,
-        refusing a node that names another run, and raising `results_written` by the nodes created
+        refusing a node that names another run, and raising `results_written` by the rows written
         (req-tap-cares-action-writes-1). Each batch that landed or was skipped is recorded on the
         context as produced.
 
