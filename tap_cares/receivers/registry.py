@@ -94,21 +94,29 @@ def _declared_choice(cls: type, method: str, marker_attr: str, marker: Any, labe
     return []
 
 
-def _configuration_problems(cls: type) -> list[str]:
-    """The configuration choice under req-tap-cares-runconfig-schema, unchanged.
+def receiver_declaration(cls: type) -> Any:
+    """The receiver's configuration declaration (``tap_cares.run_configuration.Declaration``).
 
     ``check_declaration`` also asks for the overlap declarations, which a receiver does not make (a
-    concurrency limit is Backlog), so it is run on a view of the class that supplies them.
+    concurrency limit is Backlog), so it is run on a view of the class that supplies them. Raises
+    ``ConfigurationDeclarationError`` as ``check_declaration`` does.
     """
-    from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
+    from tap_cares.run_configuration import check_declaration
 
     view = type(
         cls.__name__,
         (cls,),
         {"OVERLAP_WITHIN_CONFIGURATION": False, "OVERLAP_ACROSS_CONFIGURATIONS": False, "__module__": cls.__module__},
     )
+    return check_declaration(view)
+
+
+def _configuration_problems(cls: type) -> list[str]:
+    """The configuration choice under req-tap-cares-runconfig-schema, unchanged."""
+    from tap_cares.run_configuration import ConfigurationDeclarationError
+
     try:
-        check_declaration(view)
+        receiver_declaration(cls)
     except ConfigurationDeclarationError as exc:
         return [str(exc)]
     return []
@@ -134,7 +142,7 @@ def _role_problem(role: Any) -> str:
 def receiver_class_problems(cls: Any) -> list[str]:
     """Every reason registration refuses ``cls`` as a receiver, all at once (req-tap-cares-receiver-class-1..4).
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-class@59898dce7619/25d1553b4b0d (enforcement) — every declaration of the receiver
+    TAP-IMPLEMENTS: req-tap-cares-receiver-class@9b0cecf2c357/25d1553b4b0d (enforcement) — every declaration of the receiver
         class contract checked at registration, each missing or doubled choice named.
     """
     from tap_cares.emitters.base import NO_SELF_TEST
@@ -241,7 +249,7 @@ def register_receiver(key: str, cls: type[ReceiverBase], *, scope: str, name: st
     or is under another receiver's path or any reserved prefix (req-tap-cares-receiver-node-4). A
     receiver class is registered under one key only, because its path is its own.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-node@e8450b567d38/1ff500d908ca (enforcement) — the one way a receiver enters the
+    TAP-IMPLEMENTS: req-tap-cares-receiver-node@c4c3cb79d2b9/1ff500d908ca (enforcement) — the one way a receiver enters the
         receiver registry: validated, path-checked, and writing nothing to the grid.
     """
     from tap_cares.registry import kinds_holding
@@ -334,7 +342,7 @@ def reconcile_receiver_nodes() -> dict[str, int]:
     or version is patched; ``receiver_registry`` is identity and never patched. Idempotent. Never
     retires a row.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-node@e8450b567d38/eddb8cfd02aa (derivation) — the sole writer of Receiver rows,
+    TAP-IMPLEMENTS: req-tap-cares-receiver-node@c4c3cb79d2b9/5306a1808627 (derivation) — the sole writer of Receiver rows,
         converged from the registry as the shared receiver actor.
     """
     from tap_auth.actors import RECEIVER, acting_as, get_builtin_actor
@@ -391,6 +399,7 @@ def reconcile_receiver_nodes() -> dict[str, int]:
             else:
                 summary["unchanged"] += 1
         if not ops:
+            _observe_health()
             return summary
         labelled = replace(
             caller,
@@ -411,4 +420,13 @@ def reconcile_receiver_nodes() -> dict[str, int]:
             f"reconcile_receiver_nodes: batch of {len(ops)} op(s) failed "
             f"(batch errors={[(e.code, e.message) for e in result.errors]}; op errors={failed})"
         )
+    _observe_health()
     return summary
+
+
+def _observe_health() -> None:
+    """At reconcile, each registered receiver's observed health, written when it changed (req-tap-cares-receiver-activation)."""
+    from tap_cares.receivers.activation import refresh_health_quietly
+
+    for qualified_key in receiver_registry.keys():
+        refresh_health_quietly(receiver_registry.get(qualified_key))

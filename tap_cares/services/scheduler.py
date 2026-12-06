@@ -19,6 +19,7 @@ Spec: tap_cares/specs/spec-tap-cares-scheduler.md.
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +30,7 @@ from django.db.models import Q
 
 from tap_auth.capabilities import WRITE_CAPABILITY
 from tap_auth.enforcement import authorized, gates_per_operation, requires_capability
+from tap_auth.errors import CapabilityDenied
 from tap_cares.models import (
     RunConfiguration,
     Schedule,
@@ -250,12 +252,135 @@ def _active_run_count(schedule: Schedule) -> int:
     return active_runs_of(schedule)
 
 
+def _entity_id(value: Any, what: str) -> uuid.UUID:
+    """`value` as an entity id; a `SchedulerError` naming `what` when it is not one."""
+    try:
+        return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except ValueError:
+        raise SchedulerError(f"{value!r} is not a {what} entity id") from None
+
+
+def _requester(caller_context: CallerContext | None) -> Any:
+    """The user whose authority a schedule write is made on: the caller's own, or the ambient one."""
+    from tap_auth.enforcement import _resolve_caller_context
+
+    resolved = _resolve_caller_context({"caller_context": caller_context})
+    return resolved.user if resolved is not None else None
+
+
+def _as_requested(ctx: CallerContext, requested_by: Any, operation: str, description: str) -> CallerContext:
+    """`ctx` with the batch it mints saying who asked for the write (req-tap-cares-scheduler-command).
+
+    A schedule write is made as the scheduler program actor after the caller was authorized, so
+    an operator holding only a schedule capability needs no `grid.write`; the batch's actor is
+    therefore the scheduler. Who asked rides on that batch, as an arming's operator rides on its
+    audit batch: in the description, and under the reserved `schedule_write` metadata key, which
+    only core supplies. A write that joins a batch the caller bound adds nothing to it.
+    """
+    from tap_cares.run_record import SCHEDULE_WRITE_KEY
+
+    if requested_by is None:
+        return replace(ctx, batch_description=description)
+    username = getattr(requested_by, "username", None) or ""
+    record = {
+        "operation": operation,
+        "requested_by": username,
+        "requested_by_id": getattr(requested_by, "pk", None),
+        "at": datetime.now(UTC).isoformat(),
+    }
+    return replace(
+        ctx,
+        batch_description=f"{description} Requested by {username!r}.",
+        batch_metadata={**dict(ctx.batch_metadata or {}), SCHEDULE_WRITE_KEY: record},
+    )
+
+
+class ScheduleTargetRefused(CapabilityDenied):
+    """A schedule write by entity id, refused without saying whether the target exists.
+
+    One message per operation, whatever the target: it names both capabilities the operation can
+    need and no id (req-tap-cares-scheduler-command-4).
+    """
+
+    reason = "schedule_target_refused"
+
+    def __init__(self, operation: str, ordinary_capability: str) -> None:
+        from tap_cares.schedule_consistency import SCHEDULE_EMITTERS
+
+        super().__init__(
+            "the caller may not make this change to this target, or the target does not exist; "
+            f"{operation} needs {ordinary_capability}, or {SCHEDULE_EMITTERS} for an emitter's configuration"
+        )
+
+
+def _resolve_target(
+    caller_context: CallerContext | None,
+    model: type[Any],
+    entity_id: uuid.UUID,
+    *,
+    what: str,
+    ordinary_capability: str,
+    operation: str,
+) -> Any:
+    """The live `model` row `entity_id` names, for a caller who gave an id; or a refusal that tells them no more.
+
+    The row and the capability it needs are read as the scheduler program actor (a lookup, not a
+    decision), as the gate's own lookup is. What the caller is then told depends on what they
+    could learn anyway (req-tap-cares-scheduler-command-4):
+
+    - **Entitled to know what exists**: a caller holding `grid.read`, who can read every schedule
+      and configuration already, or holding both capabilities the operation can need, for whom
+      every target that exists is one they may change. They get the row (the gate then decides,
+      and names the capability if it refuses) or, for an id that names nothing, "no such".
+    - **Anyone else** gets the row only when they hold the capability that row needs. Otherwise
+      they get `ScheduleTargetRefused`, the same for a target they may not change and for an id
+      that names nothing, so neither can be told from the other.
+
+    No gate is loosened: a caller handed the row here is still authorized by `_schedule_gate`.
+    """
+    from tap_auth import policy
+    from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
+    from tap_auth.capabilities import READ_CAPABILITY
+    from tap_auth.enforcement import _resolve_caller_context
+    from tap_cares.schedule_consistency import SCHEDULE_EMITTERS, schedule_capability
+
+    scheduler = get_builtin_actor(SCHEDULER)
+    with acting_as(scheduler), authorized(CallerContext(user=scheduler), READ_CAPABILITY, operation=operation):
+        row = model.objects.filter(entity_id=entity_id).first()
+        required = (
+            schedule_capability(row if isinstance(row, Schedule) else entity_id, ordinary_capability)
+            if row is not None
+            else ordinary_capability
+        )
+    caller = _resolve_caller_context({"caller_context": caller_context})
+    entitled = policy.can(caller, READ_CAPABILITY) or (
+        policy.can(caller, ordinary_capability) and policy.can(caller, SCHEDULE_EMITTERS)
+    )
+    if row is not None and (entitled or policy.can(caller, required)):
+        return row
+    if row is None and entitled:
+        raise SchedulerError(f"no {what} has id {entity_id}")
+    # One denial is recorded, and it says no more than the refusal does. The denial log goes to
+    # the console, which is the operator's own terminal when a management command runs, so a
+    # record naming the capability this target needs, or the id, would tell the caller what the
+    # refusal withholds. The record names the operation and both capabilities it can need.
+    policy._log_denial(
+        caller,
+        f"{ordinary_capability} or {SCHEDULE_EMITTERS}",
+        operation,
+        what,
+        None,
+        ScheduleTargetRefused.reason,
+    )
+    raise ScheduleTargetRefused(operation, ordinary_capability)
+
+
 @gates_per_operation
 def create_schedule(
     *,
     name: str,
     cron_expression: str,
-    run_configuration: RunConfiguration,
+    run_configuration: RunConfiguration | uuid.UUID | str,
     description: str = "",
     enabled: bool = True,
     max_active_runs: int = 1,
@@ -265,16 +390,36 @@ def create_schedule(
 
     Gated on `cares.manage_schedules`, or `cares.schedule_emitters` when the configuration
     configures an emitter (req-tap-cares-runconfig-capabilities-3, req-tap-cares-v0-emitter-22).
+
+    `run_configuration` is the configuration or its entity id. A caller who gives an id is told
+    whether it exists only where they could learn that anyway (`_resolve_target`,
+    req-tap-cares-scheduler-command-4); to such a caller an id that names no live configuration
+    is a `SchedulerError`, and to any other it is the same `ScheduleTargetRefused` as a
+    configuration they may not schedule.
     """
-    with _schedule_gate(caller_context, run_configuration.entity_id, "cares.manage_schedules", "create_schedule"):
+    target: RunConfiguration = (
+        run_configuration
+        if isinstance(run_configuration, RunConfiguration)
+        else _resolve_target(
+            caller_context,
+            RunConfiguration,
+            _entity_id(run_configuration, "run configuration"),
+            what="run configuration",
+            ordinary_capability="cares.manage_schedules",
+            operation="create_schedule",
+        )
+    )
+    requested_by = _requester(caller_context)
+    with _schedule_gate(caller_context, target.entity_id, "cares.manage_schedules", "create_schedule"):
         return _create_schedule(
             name=name,
             cron_expression=cron_expression,
-            run_configuration=run_configuration,
+            run_configuration=target,
             description=description,
             enabled=enabled,
             max_active_runs=max_active_runs,
             caller_context=caller_context,
+            requested_by=requested_by,
         )
 
 
@@ -287,6 +432,7 @@ def _create_schedule(
     enabled: bool = True,
     max_active_runs: int = 1,
     caller_context: CallerContext | None = None,
+    requested_by: Any = None,
 ) -> Schedule:
     """Create a Schedule and its SCHEDULED_TARGET edge to one run configuration.
 
@@ -313,16 +459,21 @@ def _create_schedule(
     # batch: the node write mints it (or joins a batch the caller bound) and the edge
     # write joins it. The label rides on the context, so it names a minted batch and
     # is ignored by a joined one (req-grid-service-batch-label-required).
-    result = create_node(
-        "schedule",
-        payload,
-        caller_context=replace(
-            ctx,
-            batch_name=f"Create schedule: {name}",
-            batch_description=f"Scheduler: create schedule {name!r} ({cron_expression}) "
-            f"targeting run configuration {run_configuration.name!r}.",
-        ),
-    )
+    from tap_cares.run_record import BATCH_KEYS_OWNER
+    from tap_grid.caller_context import supplying_reserved_batch_metadata
+
+    with supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
+        result = create_node(
+            "schedule",
+            payload,
+            caller_context=_as_requested(
+                replace(ctx, batch_name=f"Create schedule: {name}"),
+                requested_by,
+                "create_schedule",
+                f"Scheduler: create schedule {name!r} ({cron_expression}) "
+                f"targeting run configuration {run_configuration.name!r}.",
+            ),
+        )
     if not result.success:
         raise SchedulerError(f"create_schedule failed: {[(e.code, e.message) for e in result.errors]}")
 
@@ -367,7 +518,7 @@ def _schedule_gate(caller_context: CallerContext | None, target: Any, collector_
 
 @gates_per_operation
 def set_schedule_enabled(
-    schedule: Schedule,
+    schedule: Schedule | uuid.UUID | str,
     enabled: bool,
     *,
     caller_context: CallerContext | None = None,
@@ -376,9 +527,25 @@ def set_schedule_enabled(
 
     Gated on `cares.toggle_schedules`, or `cares.schedule_emitters` when the schedule targets an
     emitter's configuration (req-tap-cares-v0-emitter-22).
+
+    `schedule` is the schedule or its entity id. A caller who gives an id is told whether it exists
+    only where they could learn that anyway (`_resolve_target`, req-tap-cares-scheduler-command-4).
     """
-    with _schedule_gate(caller_context, schedule, "cares.toggle_schedules", "set_schedule_enabled"):
-        return _set_schedule_enabled(schedule, enabled, caller_context=caller_context)
+    target: Schedule = (
+        schedule
+        if isinstance(schedule, Schedule)
+        else _resolve_target(
+            caller_context,
+            Schedule,
+            _entity_id(schedule, "schedule"),
+            what="schedule",
+            ordinary_capability="cares.toggle_schedules",
+            operation="set_schedule_enabled",
+        )
+    )
+    requested_by = _requester(caller_context)
+    with _schedule_gate(caller_context, target, "cares.toggle_schedules", "set_schedule_enabled"):
+        return _set_schedule_enabled(target, enabled, caller_context=caller_context, requested_by=requested_by)
 
 
 def _set_schedule_enabled(
@@ -386,6 +553,7 @@ def _set_schedule_enabled(
     enabled: bool,
     *,
     caller_context: CallerContext | None = None,
+    requested_by: Any = None,
 ) -> Schedule:
     """Toggle a schedule's `enabled` flag, updating `enabled_at` on transitions.
 
@@ -403,14 +571,18 @@ def _set_schedule_enabled(
     ctx = _scheduler_ctx(caller_context)
     transitioning = enabled and not schedule.enabled
 
-    with transaction.atomic():
+    from tap_cares.run_record import BATCH_KEYS_OWNER
+    from tap_grid.caller_context import supplying_reserved_batch_metadata
+
+    with transaction.atomic(), supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
         result = patch_node(
             schedule.entity_id,
             {"enabled": enabled},
-            caller_context=replace(
-                ctx,
-                batch_name=f"{'Enable' if enabled else 'Disable'} schedule: {schedule.name}",
-                batch_description=f"Scheduler: set schedule {schedule.name!r} enabled={enabled}.",
+            caller_context=_as_requested(
+                replace(ctx, batch_name=f"{'Enable' if enabled else 'Disable'} schedule: {schedule.name}"),
+                requested_by,
+                "enable_schedule" if enabled else "disable_schedule",
+                f"Scheduler: set schedule {schedule.name!r} enabled={enabled}.",
             ),
         )
         if not result.success:

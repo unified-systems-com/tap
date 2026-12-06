@@ -119,7 +119,7 @@ def read_body(environ: Mapping[str, Any], *, max_body_bytes: int) -> bytes:
     request there. That is the pinned server's behaviour, not a guarantee this function makes
     (#1699 review, round 2).
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-limits@b0bd1ed73f05/88e7394bb068 (enforcement) — the https
+    TAP-IMPLEMENTS: req-tap-cares-receiver-limits@d4d336642dab/88e7394bb068 (enforcement) — the https
         handler's body-size limit: 413 over max_body_bytes, never taking more than it plus one byte from wsgi.input.
 
     Raises:

@@ -710,3 +710,20 @@ class TestDeclaredDependencies:
         check = _check(validate_plugin(root), "declared-dependencies")
         assert check.status == "pass"
         assert any("not imported" in m.text for m in check.messages)
+
+
+class TestAutoPayload:
+    @pytest.mark.spec("req-tap-plugin-validate-runs-5")
+    def test_a_string_field_declared_a_uuid_is_given_one_and_other_strings_are_not(self):
+        """A run-minted type requires `run_id`, a UUID column: `"t"` would fail its create."""
+        import uuid
+
+        from tap_plugins.validate.service import _synthetic_value
+
+        value = _synthetic_value({"type": "string", "format": "uuid"})
+        assert str(uuid.UUID(value)) == value
+        assert str(uuid.UUID(_synthetic_value({"type": ["string", "null"], "format": "uuid"})))
+        assert _synthetic_value({"type": "string", "format": "uuid"}) != value, "generated, not a constant"
+        assert _synthetic_value({"type": "string", "minLength": 3}) == "ttt"
+        assert _synthetic_value({"type": "string", "format": "date-time"}) == "t"
+        assert _synthetic_value({"type": "string", "format": "uuid", "enum": ["a"]}) == "a"

@@ -86,16 +86,19 @@ def _pinned_revision(run: Any) -> tuple[int | None, int | None]:
     """The configuration revision `run` pinned: `(history_id, version)` as its job row holds them.
 
     A collection job, an emission job and an action job each record the revision they read at
-    worker start; each kind is read by name. Any other run type (a plugin's own run node) pins no
-    revision and reads as `(None, None)`, as does a job that never bound one.
+    worker start, and a reception job the revision its receiver's activation bound; each kind is
+    read by name. Any other run type (a plugin's own run node) pins no revision and reads as
+    `(None, None)`, as does a job that never bound one.
     """
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
 
     if isinstance(run, CollectionJob):
         return run.run_configuration_history_id, run.run_configuration_version
     if isinstance(run, EmissionJob):
         return run.run_configuration_history_id, run.run_configuration_version
     if isinstance(run, ActionJob):
+        return run.run_configuration_history_id, run.run_configuration_version
+    if isinstance(run, ReceptionJob):
         return run.run_configuration_history_id, run.run_configuration_version
     return None, None
 
@@ -118,10 +121,10 @@ def _select_by_run(run_id: uuid.UUID) -> list[Any]:
 def _select_by_job(job_id: uuid.UUID) -> list[Any]:
     """The job's own run first, then every other run it owns, oldest started first.
 
-    A job is a collection job, an emission job or an action job: each kind is looked up by name,
-    and an id that is none of the three is refused, never read as another kind's.
+    A job is a collection job, an emission job, an action job or a reception job: each kind is
+    looked up by name, and an id that is none of the four is refused, never read as another kind's.
     """
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
 
     job: Any = CollectionJob.objects.filter(entity_id=job_id).first()
     if job is None:
@@ -129,7 +132,9 @@ def _select_by_job(job_id: uuid.UUID) -> list[Any]:
     if job is None:
         job = ActionJob.objects.filter(entity_id=job_id).first()
     if job is None:
-        raise ServiceNotFoundError(f"no collection, emission or action job has id {job_id}")
+        job = ReceptionJob.objects.filter(entity_id=job_id).first()
+    if job is None:
+        raise ServiceNotFoundError(f"no collection, emission, action or reception job has id {job_id}")
     owned: list[Any] = []
     for model in _run_types():
         owned.extend(model.objects.filter(owner_job_id=job_id).exclude(entity_id=job_id))
@@ -181,15 +186,15 @@ def inspect_runs(
 ) -> list[RunInspection]:
     """The selected runs' stored reports, pinned revisions and the nodes each minted (req-tap-ai-run-inspect).
 
-    TAP-IMPLEMENTS: req-tap-ai-run-inspect@eafa95c68baf/16b767fb5709 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-run-inspect@0bb06d363ee7/16b767fb5709 (derivation) —
         the one gated read: selection by run, job or configuration, the report as stored, minted nodes by run_id.
 
     Exactly one selector:
 
     - `run_id`: the run of any type carrying `RunMixin` with that id (a `CollectionJob`, an
-      `EmissionJob`, an `ActionJob` or a plugin's run node);
-    - `job_id`: that collection, emission or action job's own run, then every other run whose
-      `owner_job_id` names it;
+      `EmissionJob`, an `ActionJob`, a `ReceptionJob` or a plugin's run node);
+    - `job_id`: that collection, emission, action or reception job's own run, then every other run
+      whose `owner_job_id` names it;
     - `run_configuration_id` with `count`: that many of the configuration's most recent jobs,
       newest first. `count` is required with it and has no default.
 

@@ -203,6 +203,46 @@ def test_a_ref_to_a_schema_position_is_accepted(isolated_handlers: None) -> None
 
 
 @pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_boolean_schema_inside_a_nested_resource_is_accepted(isolated_handlers: None) -> None:
+    """#1741 review, round 3: a `$ref` within a nested `$id` resource to that resource's own boolean `$defs` entry."""
+
+    class NestedBoolean(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["port"],
+            "properties": {
+                "port": {"type": "integer"},
+                "extra": {
+                    "$id": "https://tap.example/nested-extra.schema.json",
+                    "$defs": {"never": False},
+                    "$ref": "#/$defs/never",
+                },
+            },
+        }
+
+    register_protocol_handler("nested_bool", NestedBoolean, scope="example_plugin", description="d")
+    assert protocol_config_errors("nested_bool", {"port": 514}) == []
+    assert protocol_config_errors("nested_bool", {"port": 514, "extra": 1}) != []
+
+    class NestedDataBoolean(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "properties": {
+                "extra": {
+                    "$id": "https://tap.example/nested-data.schema.json",
+                    "$defs": {"listed": {"enum": [False]}},
+                    "$ref": "#/$defs/listed/enum/0",
+                },
+            },
+        }
+
+    # A boolean inside an `enum` list of the nested resource is data, not a schema: still refused.
+    with pytest.raises(ProtocolHandlerError, match="boolean target is not at a schema position"):
+        register_protocol_handler("nested_data", NestedDataBoolean, scope="example_plugin", description="d")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
 def test_a_malformed_supervision_is_named_with_every_other_defect(isolated_handlers: None) -> None:
     """#1699 review, round 2: a non-mapping or non-string supervision is a problem, not an AttributeError."""
 

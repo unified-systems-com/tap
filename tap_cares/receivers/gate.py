@@ -105,7 +105,7 @@ def _gate_answered_view(request: HttpRequest) -> HttpResponse:  # pragma: no cov
 class ReceiverGateMiddleware:
     """The one core gate on receiver paths.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-gate@c38cd1ee6047/1dc7cbfb9cdf (enforcement) — every request to a registered
+    TAP-IMPLEMENTS: req-tap-cares-receiver-gate@f5a6885acb4b/6f7723b4331e (enforcement) — every request to a registered
         receiver passes one gate, in one order, under one serving snapshot taken at its entry.
     """
 
@@ -189,7 +189,7 @@ class ReceiverGateMiddleware:
 
         from tap_auth.actors import RECEIVER, acting_as, get_builtin_actor
         from tap_auth.errors import AuthzError
-        from tap_cares.receivers.authenticators import is_session, resolve_authenticator
+        from tap_cares.receivers.authenticators import resolve_authenticator
         from tap_cares.receivers.base import InboundRequest
         from tap_cares.receivers.https import BodyTooLarge, read_body
 
@@ -209,8 +209,10 @@ class ReceiverGateMiddleware:
         record.in_bytes = len(body)
 
         # Step 3: authenticate. Cookies are handed only to the session authenticator; for every other
-        # one the session user is replaced, never evaluated, so the session store is not read.
-        session = is_session(cls.AUTHENTICATOR)
+        # one the session user is replaced, never evaluated, so the session store is not read. Whether
+        # the receiver authenticates by session is the snapshot's, taken at step 1, as the route's and
+        # the login wall's are (#1741 review, round 3).
+        session = snapshot.session_authenticator
         headers = {k.lower(): str(v) for k, v in request.headers.items()}
         if not session:
             headers.pop("cookie", None)
@@ -278,8 +280,10 @@ class ReceiverGateMiddleware:
             # The answer outcome is decided before the job closes: a handler that returned without
             # answering is a handler error, on the job as on the finished record (#1741 review).
             no_answer = raised is None and not ctx.denied and ctx.answer_given is None
-            # The job closes when the handler returns or raises, before any byte is sent.
-            ctx.close_job(handler_raised=raised, no_answer=no_answer)
+            # The job closes when the handler returns or raises, before any byte is sent. A denial the
+            # handler caught and answered is still a denial: the job is never `complete` after one
+            # (#1741 review, round 3).
+            ctx.close_job(handler_raised=raised, no_answer=no_answer, denied=ctx.denied)
 
         if ctx.denied:
             record.outcome = rc.OUTCOME_DENIED

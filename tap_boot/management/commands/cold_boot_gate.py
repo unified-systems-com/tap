@@ -1,10 +1,10 @@
 """`manage.py cold_boot_gate` — the Phase-1 development-validation gate.
 
-TAP-IMPLEMENTS: req-dev-validation-smoke-gate@8ff78435ea13/4345bbf3ebf8 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-smoke-gate@c474e4228294/ba073956f7a0 (derivation) — the
     single gate artifact every invoker (dev, scripts/gate, promote, CI) runs identically.
-TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/4345bbf3ebf8 (enforcement) — the
+TAP-IMPLEMENTS: req-dev-validation-real-backend@943101bfc319/ba073956f7a0 (enforcement) — the
     gate cycle runs against the real DB-backed task backend, never a stub.
-TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/4345bbf3ebf8 (derivation) — the
+TAP-IMPLEMENTS: req-dev-validation-known-broken@261bd2411c82/ba073956f7a0 (derivation) — the
     known-broken manifest's semantics (expected-fail vs must-pass) are applied here.
 
 The ordered, halt-on-failure check that a freshly-built environment can boot from
@@ -94,6 +94,34 @@ class GateStep:
     step_id: str
     title: str
     run: Callable[[Command], str]
+
+
+def missing_profile_configurations(profile: Any) -> list[str]:
+    """The profile's enabled run-configuration entries the grid does not hold as stated, after a boot.
+
+    For each entry: a live `RunConfiguration` with the entry's entity id, configuring the component
+    the entry names, with the entry's settings. One line per entry that is absent or differs; an
+    empty list when the boot left every one in place (req-tap-cares-runconfig-boot-2). Read after
+    the real boot, so the gate proves the entries were applied and not only that they resolve.
+    """
+    import uuid
+
+    from tap_cares.models import RunConfiguration
+    from tap_cares.run_configuration_consistency import component_of
+
+    problems: list[str] = []
+    for entry in profile.enabled_configurations:
+        row: Any = RunConfiguration.objects.filter(entity_id=uuid.UUID(entry.entity_id)).first()
+        if row is None:
+            problems.append(f"{entry.label}: no run configuration has this id")
+            continue
+        component = component_of(row)
+        configures = component.registry_key if component is not None else ""
+        if configures != entry.component:
+            problems.append(f"{entry.label}: it configures {configures or 'nothing'}")
+        elif row.settings != entry.settings:
+            problems.append(f"{entry.label}: its settings are not the profile's")
+    return problems
 
 
 class Command(BaseCommand):
@@ -376,11 +404,23 @@ class Command(BaseCommand):
         from tap_boot.profile import load_profile
 
         profile_id = self._profile_id
+        profile = load_profile(profile_id)
         try:
-            run_boot(load_profile(profile_id), echo=lambda _m: None)
+            run_boot(profile, echo=lambda _m: None)
         except BootError as exc:
             raise GateStepFailed(f"{profile_id} boot failed: {exc}") from exc
-        return f"{profile_id} profile booted (auth + strict seed + collector reconcile)"
+        # The boot said it applied the profile's run configurations; the grid is asked.
+        absent = missing_profile_configurations(profile)
+        if absent:
+            raise GateStepFailed(
+                f"{profile_id} booted, but its run configuration(s) are not on the grid as the profile states "
+                f"them: {'; '.join(absent)}"
+            )
+        applied = len(profile.enabled_configurations)
+        return (
+            f"{profile_id} profile booted (auth + strict seed + collector reconcile; "
+            f"{applied} profile run configuration(s) on the grid)"
+        )
 
     def _step_collector_cycle(self, _cmd: Command) -> str:
         from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor

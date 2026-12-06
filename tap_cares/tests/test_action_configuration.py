@@ -180,8 +180,8 @@ class TestConfiguredLikeACollector:
         assert "settings" in _errors(result)
         assert not RunConfiguration.all_objects.filter(entity_id=config_id).exists()
 
-    def test_an_unregistered_key_is_refused_naming_all_three_kinds(self, nodes: dict[str, Action]):
-        with pytest.raises(RunConfigurationRefused, match="no collector, emitter or action is registered"):
+    def test_an_unregistered_key_is_refused_naming_every_kind(self, nodes: dict[str, Action]):
+        with pytest.raises(RunConfigurationRefused, match="no collector, emitter, action or receiver is registered"):
             create_run_configuration(component=f"{ACTION_SCOPE}:nobody", name="x", settings={})
 
     def test_it_is_selected_like_a_collectors(self, nodes: dict[str, Action]):

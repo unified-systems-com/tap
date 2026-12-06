@@ -333,3 +333,22 @@ class TestRegistry:
         with pytest.raises(ActionNotFoundError) as raised:
             get_action(f"{SCOPE}:missing")
         assert f"{SCOPE}:conf" in str(raised.value)
+
+
+@pytest.mark.spec("req-tap-cares-action-shape-3")
+def test_the_authoring_guidance_states_the_convention_and_names_the_collector_and_the_emitter():
+    """Both places an author reads: the base class's module docstring and the build-action skill."""
+    from pathlib import Path
+
+    from tap_cares.actions import base
+
+    skill = Path(base.__file__).resolve().parents[1] / "skills" / "build-action" / "SKILL.md"
+    for where, guidance in (("tap_cares/actions/base.py", base.__doc__ or ""), (str(skill), skill.read_text())):
+        text = " ".join(guidance.split())
+        assert "inward-facing by convention" in text, where
+        assert "inputs are on the grid" in text, where
+        assert "the first choice is a collector" in text, where
+        assert "the first choice is an emitter" in text, where
+    # Stated as a convention core does not enforce, not as a rule it does.
+    assert "Core does not check" in " ".join((base.__doc__ or "").split())
+    assert "Core does not check it" in skill.read_text()

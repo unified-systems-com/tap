@@ -188,9 +188,28 @@ class TestOfflinePreflight:
             assert _retained_key_problems(profile) == []  # its own kind's row is not a collision
         assert _configuration_problems(profile) == []  # the registries alone cannot see it
 
+    @pytest.mark.django_db
+    @pytest.mark.spec("req-tap-cares-receiver-amendments")
+    def test_a_key_a_retained_receiver_row_holds_is_refused_before_population(self, actions: None):
+        """A receiver node left on the grid shares the key of a now-registered action."""
+        from types import SimpleNamespace
+
+        from tap_cares.models import Receiver
+
+        real = Receiver.objects.filter
+
+        def lookup(*args: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(exists=lambda: True) if kwargs.get("receiver_registry") == CONF else real(*args, **kwargs)
+
+        profile = _profile(_entry())
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Receiver.objects, "filter", lookup)
+            [problem] = _retained_key_problems(profile)
+        assert "is named as a action and is held on the grid as receiver" in problem
+
     def test_an_unknown_component_type_is_refused_not_read_as_an_emitter(self, actions: None):
-        with pytest.raises(BootError, match="is not collector, emitter or action"):
-            _configuration_problems(_profile(_entry(component_type="receiver")))
+        with pytest.raises(BootError, match="is not collector, emitter, action or receiver"):
+            _configuration_problems(_profile(_entry(component_type="listener")))
 
     @pytest.mark.django_db
     @pytest.mark.parametrize(
@@ -205,6 +224,38 @@ class TestOfflinePreflight:
 
         with pytest.raises(BootError, match=needle):
             run_boot(_profile(_entry(**entry)))
+        assert not RunConfiguration.all_objects.exists()
+        assert not Action.all_objects.filter(action_registry__startswith=f"{ACTION_SCOPE}:").exists()
+
+    @pytest.mark.spec("req-tap-cares-runconfig-boot-1")
+    def test_resolving_a_profile_with_a_configuration_entry_reads_no_database(self, actions: None):
+        """No database mark: any query here raises. The resolve-only check and its guard run this way.
+
+        The one check of an entry that reads the grid, the retained key, belongs to the real boot.
+        """
+        from tap_boot.orchestrator import _resolve_steps
+
+        assert _resolve_steps(_profile(_entry()), lambda *_: None) == []
+
+    @pytest.mark.django_db
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_a_real_boot_refuses_a_retained_key_of_another_kind_before_population_writes(self, actions: None):
+        from types import SimpleNamespace
+
+        from tap_cares.models import Action, Collector, RunConfiguration
+
+        real = Collector.objects.filter
+
+        def held(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("collector_registry") == CONF:
+                return SimpleNamespace(exists=lambda: True)
+            return real(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Collector.objects, "filter", held)
+            with pytest.raises(BootError, match="held on the grid as collector") as refused:
+                run_boot(_profile(_entry()))
+        assert "Aborting before any population step runs" in str(refused.value)
         assert not RunConfiguration.all_objects.exists()
         assert not Action.all_objects.filter(action_registry__startswith=f"{ACTION_SCOPE}:").exists()
 
@@ -229,3 +280,24 @@ def test_a_boot_applies_an_action_entry_once(actions: None):
     revisions = config.history.count()
     run_boot(_profile(entry))
     assert RunConfiguration.objects.get(entity_id=config.entity_id).history.count() == revisions
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-boot-2")
+def test_the_gates_check_finds_an_entry_the_boot_left_out_or_left_different(actions: None):
+    """What the cold-boot gate asks the grid after its boot: each stated configuration, as stated."""
+    from tap_boot.management.commands.cold_boot_gate import missing_profile_configurations
+    from tap_cares.services import update_run_configuration
+
+    entry = _entry()
+    profile = _profile(entry)
+    [absent] = missing_profile_configurations(profile)
+    assert entry.entity_id in absent and "no run configuration has this id" in absent
+    run_boot(profile)
+    assert missing_profile_configurations(profile) == []
+    # The same id configuring another component, or holding other settings, is not the profile's.
+    [other] = missing_profile_configurations(_profile(_entry(FIXED, settings={}, entity_id=entry.entity_id)))
+    assert f"it configures {CONF}" in other
+    update_run_configuration(uuid.UUID(entry.entity_id), settings={"greeting": "changed by hand"})
+    [differs] = missing_profile_configurations(profile)
+    assert "its settings are not the profile's" in differs

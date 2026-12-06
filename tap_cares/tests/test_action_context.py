@@ -78,7 +78,18 @@ class TestBatchIdentity:
     @pytest.mark.spec("req-tap-cares-runconfig-action-2")
     @pytest.mark.spec("req-tap-cares-runconfig-traceability-7")
     @pytest.mark.parametrize(
-        "key", ["action", "run_configuration", "collector", "job", "emitter", "receiver", "reception", "arm_reconcile"]
+        "key",
+        [
+            "action",
+            "run_configuration",
+            "collector",
+            "job",
+            "emitter",
+            "receiver",
+            "reception",
+            "arm_reconcile",
+            "schedule_write",
+        ],
     )
     def test_a_document_that_sets_a_reserved_key_is_refused_before_anything_is_announced(
         self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], key: str

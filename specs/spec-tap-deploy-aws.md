@@ -1075,13 +1075,21 @@ The data volume is a separate EBS volume, encrypted with the installation's KMS 
 | `installation/` | The initializer's state store: identity, progress, minted secrets | `TAP_INSTALLATION_DIR` ([`req-tap-bake-initializer`](spec-tap-baked-instance.md#one-initializer-per-installation)) |
 | (none) | Secret envelopes are not kept here: pointer envelopes are regenerated at every start into `/run/tap-secrets`, and values never leave TAP's memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)) | `TAP_SECRETS_ROOT` (`/run/tap-secrets`, `tap/settings.py:330`) |
 | `files/` | The file store | `TAP_FILES_ROOT` ([`spec-tap-file-store.md`](spec-tap-file-store.md)) |
-| `plugin-data/` | Plugin data directories | `TAP_PLUGIN_DATA_ROOT` |
+| `plugin-data/` | Plugin data directories, on the plugin data volume mounted here (below) | `TAP_PLUGIN_DATA_ROOT` |
 | `logs/` | File logs and boot run records | `/app/logs` |
 | `tls/` | Certificates, keys and ACME account state | the TLS edge |
 | `box/backups/` | The nightly dumps and their `.digest` files, kept to the declared count ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) | host tools only; no container mounts it |
 | `src/tap/` | The git checkout of tap that the app containers run (phase 1, staging) | `/app` in every app container, read-write ([`req-tap-aws-runtime`](#the-staging-runtime)) |
 | `staging/` | Scratch space for host tools | host tools only |
 | `box/` | The declaration copy, the verified boot record (`box/boot/`), the dumps (`box/backups/`), the running release, the update journal | host tools; `box/boot/<id>.boot.json` bind-mounted read-only into the app containers |
+
+Plugin data has its own volume (aws-box ruling, 2026-12-06): a second encrypted EBS volume, with the
+same key and sizing rules as the data volume, mounted by filesystem label at `/var/lib/tap/plugin-data`
+inside the data volume. This way a plugin's corpus, such as a vulnerability database, can neither fill
+the installation's own state nor set the data volume's size. Its size is a required launch setting with
+no default ([`req-tap-aws-sizing`](#sizing-and-vertical-scaling)), chosen from the installed plugins' declared
+data needs. Core's mount gate (`req-tap-plugin-datadir-mount-gate`) accepts it as it accepts any
+mounted root.
 
 The engine's image store stays on the root volume. Images are replaceable from the release, and
 keeping them off the data volume keeps its snapshots to the installation's own state.
@@ -1098,6 +1106,7 @@ also refuses when the volume's grid id differs from one the declaration names is
 | req-tap-aws-data-volume-1 | Not On Root | Proposed | With the data volume detached, the stack does not start, and the box logs that `/var/lib/tap` is not a separate mount. | |
 | req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store; the venv and uv cache, which every start rebuilds from the image, the checkout and the record, are the only named volumes. | Phase 1 staging adds the checkout row and the two volumes |
 | req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume encrypted with the installation's KMS key and refuses a customer-supplied unencrypted volume. | |
+| req-tap-aws-data-volume-4 | Plugin Data Separate | Proposed | `/var/lib/tap/plugin-data` is a mount of the plugin data volume, not a directory of the data volume; with it detached the stack does not start. The Terraform module creates it encrypted with the installation's KMS key, at a size the declaration sets. | aws-box ruling 2026-12-06 |
 
 ### First Boot Mints Everything
 ----
@@ -1116,8 +1125,13 @@ First boot is the user-data bootstrap running the playbook locally
 the update journal on the data volume:
 
 1. **Validate the declaration.** Undeclared or invalid: stop here.
-2. **Prepare the data volume.** Format it only when it carries no filesystem at all; a volume with a
-   filesystem but no TAP layout is refused, never formatted.
+2. **Prepare the data volume, then the plugin data volume.** Format each only when it carries no
+   filesystem at all; a volume with a filesystem but no TAP layout or label is refused, never formatted.
+   The host mounts the data volume at `/var/lib/tap`, then the plugin data volume by its label at
+   `/var/lib/tap/plugin-data`, and checks that this is a mount of its own, not a directory of the data
+   volume. The stack's unit requires both mounts and checks them again before Compose starts
+   ([`req-tap-aws-data-volume-4`](#the-data-volume)). Core's mount gate cannot do this check: inside the
+   container, a bind of a plain directory also looks like a mounted volume.
 3. **Install the host's pieces**: the engine, Compose, the host tools and the agents for the declared
    channels, each pinned by the deploy release; pull the release's images by digest from the declared
    registry; and clone tap at the declared release's core tag into `src/tap/` on the data volume
@@ -2249,6 +2263,10 @@ throughput for a stated workload, and page latency under a stated number of conc
 preset is published from estimates; each is measured on the release it ships with, the way
 [`req-tap-bake-launch-budget`](spec-tap-baked-instance.md#the-launch-is-timed) times a launch. Which
 instance families and how many presets is [open decision D13](#open-decisions).
+
+Every size is a required launch setting with no default: the instance type, the root volume, the data
+volume and the plugin data volume ([`req-tap-aws-data-volume-4`](#the-data-volume)). A preset fills
+them in; a declaration without a preset states each one.
 
 The box scales **vertically** only:
 

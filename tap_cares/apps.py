@@ -129,10 +129,11 @@ class TapCaresConfig(AppConfig):
             # tap_cares.run_configuration_consistency). Public: a plugin's not-configurable seed writes
             # it in GRIFT through the component's natural key. A collector or an emitter
             # (req-tap-cares-v0-emitter). Version 2: or an action (req-tap-cares-runconfig-action).
+            # Version 3: or a receiver (req-tap-cares-receiver-amendments, -activation).
             "slug": "CONFIGURES",
-            "version": 2,
+            "version": 3,
             "sources": [{"type": "run_configuration"}],
-            "targets": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}],
+            "targets": [{"type": "collector"}, {"type": "emitter"}, {"type": "action"}, {"type": "receiver"}],
             "identity": {"discriminators": []},
         },
         {

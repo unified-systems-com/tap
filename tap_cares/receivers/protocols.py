@@ -201,7 +201,7 @@ def _walk_positions(node: Any) -> Iterator[tuple[tuple[str, ...], Any, tuple[dic
 
 
 def _every_object(node: Any) -> set[int]:
-    """The identity of every JSON object anywhere in ``node``, schema position or plain data."""
+    """The identity of every JSON object and array anywhere in ``node``, schema position or plain data."""
     seen: set[int] = set()
     stack = [node]
     while stack:
@@ -210,6 +210,7 @@ def _every_object(node: Any) -> set[int]:
             seen.add(id(value))
             stack.extend(value.values())
         elif isinstance(value, list):
+            seen.add(id(value))
             stack.extend(value)
     return seen
 
@@ -228,6 +229,42 @@ def _local_pointer(ref: str) -> tuple[str, ...] | None:
     return tuple(token.replace("~1", "/").replace("~0", "~") for token in fragment[1:].split("/"))
 
 
+def _boolean_slots(schema: Any, positions: list[tuple[tuple[str, ...], Any, Any]]) -> set[tuple[int, str]]:
+    """Every boolean schema position, as (identity of the object or array holding it, its key there)."""
+    slots: set[tuple[int, str]] = set()
+    for tokens, value, _scopes in positions:
+        if not isinstance(value, bool) or not tokens:
+            continue
+        container: Any = schema
+        for token in tokens[:-1]:
+            container = container[int(token)] if isinstance(container, list) else container[token]
+        slots.add((id(container), tokens[-1]))
+    return slots
+
+
+def _boolean_at_schema_position(resolver: Any, ref: str, slots: set[tuple[int, str]], in_document: set[int]) -> bool:
+    """Whether ``ref``, which resolved to a boolean, names a boolean at a schema position.
+
+    The reference's JSON Pointer, less its last token, is resolved with the same resolver (so in the
+    same ``$id`` scope); the container it reaches and that last token must be a boolean schema position
+    of this schema. A container outside this schema is a metaschema's, where a boolean is a schema.
+    """
+    from urllib.parse import quote
+
+    base, sep, fragment = ref.partition("#")
+    pointer = _local_pointer("#" + fragment) if sep else None
+    if not pointer:
+        return False  # an anchor names an object, and a whole resource is never a boolean here
+    parent = "/".join(quote(t.replace("~", "~0").replace("/", "~1"), safe="") for t in pointer[:-1])
+    try:
+        container = resolver.lookup(f"{base}#/{parent}" if parent else f"{base}#").contents
+    except Unresolvable:
+        return False
+    if id(container) not in in_document:
+        return True
+    return (id(container), pointer[-1]) in slots
+
+
 def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
     """Every ``$ref`` in ``schema`` that does not resolve to a schema, so a dangling one is refused at registration.
 
@@ -239,7 +276,7 @@ def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
     root = Resource.from_contents(schema, default_specification=DRAFT202012)
     positions = list(_walk_positions(schema))
     schema_objects = {id(value) for _t, value, _s in positions if isinstance(value, dict)}
-    boolean_positions = {tokens for tokens, value, _s in positions if isinstance(value, bool)}
+    boolean_slots = _boolean_slots(schema, positions)
     in_document = _every_object(schema)
     out = []
     for path, node, scopes in _walk_schema(schema):
@@ -268,9 +305,10 @@ def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
         # schema position (where the walk and the metaschema check reached it), never inside an
         # annotation's or `default`'s data; one in a metaschema is checked as a schema (#1741 review).
         if isinstance(target, bool):
-            pointer = _local_pointer(ref)
-            nested = any(scope is not schema for scope in scopes)
-            if nested or pointer is None or pointer not in boolean_positions:
+            # A boolean has no identity of its own, so its place is found through the object or array
+            # that holds it, resolved in the same `$id` scope the reference was (round 3 of #1741: a
+            # valid boolean schema reached inside a nested `$id` resource is accepted).
+            if not _boolean_at_schema_position(resolver, ref, boolean_slots, in_document):
                 out.append(
                     f"{attr} has a $ref whose boolean target is not at a schema position of this schema at {path}: {ref!r}"
                 )
@@ -375,7 +413,7 @@ def register_protocol_handler(name: str, cls: type[ProtocolHandler], *, scope: s
     ``name`` that does not match the label pattern or is already registered, a malformed ``scope``,
     and an empty ``description``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@c6cfde4c6e2b/be7954325813 (enforcement) — the one way a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@4a77d261bc01/be7954325813 (enforcement) — the one way a
         handler, core's or a plugin's, enters the protocol-handler registry, refused unless it
         declares the whole contract.
 
@@ -439,6 +477,13 @@ def protocol_config_errors(name: str, config: Any) -> list[str]:
     return _validation_errors(get_protocol_handler(name).cls.PROTOCOL_CONFIG_SCHEMA, config)
 
 
-def limits_errors(name: str, limits: Any) -> list[str]:
-    """Validate operator-set limits against handler ``name``'s limits schema; each error names its path."""
-    return _validation_errors(get_protocol_handler(name).cls.LIMITS_SCHEMA, limits)
+def limits_errors(name: str, limits: Any, *, require_all: bool = True) -> list[str]:
+    """Validate operator-set limits against handler ``name``'s limits schema; each error names its path.
+
+    ``require_all=False`` checks only the limits given, so a configuration may be saved before every
+    limit is set; activation checks with every limit required (req-tap-cares-receiver-limits-1).
+    """
+    schema = get_protocol_handler(name).cls.LIMITS_SCHEMA
+    if not require_all:
+        schema = {k: v for k, v in schema.items() if k != "required"}
+    return _validation_errors(schema, limits)

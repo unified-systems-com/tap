@@ -483,6 +483,16 @@ got an identity and stopped at migrate with `SECRET_KEY is not set`.
   volume and a database from different installations, or from different grids, are told apart. A
   stamp written before the grid id was part of it is matched by its activation id and rewritten with
   the volume's grid id on the next start.
+  **Rollback (accepted, George 2026-12-06, Q120b):** that rewrite is one-way. An initializer from before
+  tap#1731 compares the whole comment with `tap-installation:<activation id>` and refuses the rewritten
+  stamp by name, so rolling back the image alone, against a database already started on this version,
+  fails closed. A rollback restores a database snapshot taken before the new image's initializer
+  first ran, whose comment is still the old form. Boot's own pre-migrate snapshot
+  ([`req-boot-snapshot`](spec-tap-boot-v0.md#pre-migrate-snapshot)) does not qualify, because the
+  entrypoint runs the initializer before boot. On the AWS box the qualifying snapshot is the update's
+  step 4 backup, taken with the app containers stopped and before the new image starts
+  ([`req-tap-aws-app-update`](spec-tap-deploy-aws.md#updating-tap-on-the-box)). No second stamp format
+  is carried for compatibility.
 - **The grid id.** Checked against both stores before anything is written
   ([`req-tap-bake-identity-declared-3`](#the-record-declares-the-identity)): a declared grid id that the
   volume or the database contradicts is refused, naming both ids.
