@@ -295,8 +295,8 @@ One Terraform module, in the deploy repository ([`req-tap-aws-repos`](#three-rep
 every AWS object a box needs and nothing on the instance:
 
 - the instance (with `http_tokens = required` and the declared hop limit,
-  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume and the data volume, both
-  encrypted with the declared key, and a minimal user-data bootstrap;
+  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume, the data volume and the
+  plugin data volume, all three encrypted with the declared key, and a minimal user-data bootstrap;
 - the internal ALB, its listener and target group, the ACM certificate request, and the hostname's
   record in a Route 53 private hosted zone ([`req-tap-aws-tls`](#tls-modes));
 - the security groups ([`req-tap-aws-network`](#ingress-and-egress));
@@ -304,17 +304,22 @@ every AWS object a box needs and nothing on the instance:
   ([`req-tap-aws-iam`](#narrow-roles)); the pipeline's OIDC roles live in the environment's account
   set-up, not in the module, because they must exist before the first apply;
 - the installation's KMS key, or a reference to the customer's;
-- **empty** Secrets Manager entries under the declared prefix for the secrets the box itself owns
-  (the first-admin link's slot), with their resource policies;
+- Secrets Manager entries under the declared prefix, with their resource policies, each given its
+  value by the apply through a write-only argument (below);
 - the CloudWatch log groups, metric filters and alarms ([`req-tap-aws-health-metrics`](#health-metrics-and-alarms) (deferred, Issue# 1524 - tap));
 - the AWS Backup vault (with Vault Lock), plan and selection, and the account-level block on public
   EBS snapshot sharing ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)).
 
-**Terraform never writes a secret value (ruled 2026-12-03).** A value set with `secret_string` sits in
-plaintext in the state file. So the module creates entries without values; an operator puts each value
-in through the console or CLI, or through a write-only argument (`secret_string_wo`, Terraform 1.11+),
-which is not stored in state. A check in the pipeline fails a plan or a state that carries a value the
-credential-pattern scanner flags.
+**No secret value is ever in Terraform state or a plan (ruled 2026-12-03; how values arrive ruled
+2026-12-06, aws-box Q123).** A value set with `secret_string` sits in plaintext in the state file, so
+the module never uses it. The apply writes each entry's value through the write-only argument
+`secret_string_wo` (Terraform 1.11+), which Terraform sends to AWS and does not record in state or
+the plan. Each entry is declared, with no default, as either generated (Terraform makes the value from
+an ephemeral `random_password`, as for the Django `SECRET_KEY`) or input (its JSON object arrives in an
+ephemeral input variable, from the operator's environment or the CI system's secret store). A value is
+written when the entry is created and again only when its declared write version is raised, which is
+how it rotates. Nobody puts a value in through the console. A check in the pipeline fails a plan or a
+state that carries a value the credential-pattern scanner flags.
 
 **State is the environment's concern (ruled 2026-12-03).** The module declares no backend and
 prescribes none. The environment repository's root configuration declares its own backend (any
@@ -343,7 +348,7 @@ bootstrap.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-aws-provision-1 | Applies Clean | Proposed | One pipeline run of `apply` from an empty account set-up reaches a signed-in first admin in each declared partition, on AL2027 and AL2023, with no manual step other than putting secret values into their entries. | The sandbox end-to-end; X1 is its first run |
+| req-tap-aws-provision-1 | Applies Clean | Proposed | One pipeline run of `apply` from an empty account set-up reaches a signed-in first admin in each declared partition, on AL2027 and AL2023, with no manual step: the apply writes every secret value (aws-box Q123). The instance launches only after every secret value is written, so first boot never reads an empty entry. | The sandbox end-to-end; X1 is its first run |
 | req-tap-aws-provision-2 | No Value In State | Proposed | With every secret entry filled, a scan of the Terraform plan, the state and the rendered user-data finds no secret value, and the pipeline's check fails a plan seeded with one. | |
 | req-tap-aws-provision-3 | No Backend In The Module | Proposed | The module declares no `backend` block; an environment configuration that declares none, or one without locking, is refused by the CLI before `init`. | |
 | req-tap-aws-provision-4 | User-Data Change Is Inert | Proposed | Changing the deploy commit or the declaration that user-data embeds yields a plan with no stop, start or replacement of the instance, and the change reaches the host only through the next pushed play. | Plan inspected in the sandbox end-to-end |
@@ -464,7 +469,22 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
 - **Approval binds every input.** What the reviewer approves is not only a Terraform plan. The approval
   record names the environment commit, the deploy-code commit, the digest of the rendered Ansible inputs
   (the declaration and play variables), the boot record's digest, the image references and the target
-  installation, and the run refuses to proceed if any of them differs from what was approved.
+  installation, and the run refuses to proceed if any of them differs from what was approved. The
+  approval binds when a secret is written, not its value. A value is written only by an approved plan
+  that either creates the entry (the first apply, or a plan that recreates a missing one) or raises
+  its write version, which is among the rendered inputs. A plan that does neither writes nothing.
+  An input secret's value is deliberately not in the approval record: a value, or a digest of one, in
+  a durable record is a leak. Terraform needs an ephemeral input at plan time as well as at apply, but
+  never saves it in the plan file, and a write-only argument's value has no effect on what the plan
+  shows. So only the apply job reads real values, from a protected CI environment no other job can
+  use. Every plan, the one that is approved and any plan for a pull request, supplies placeholder
+  values of the same shape, and no plan job can read the secret store. That a saved plan made with
+  placeholders applies with the real values is checked when the pipeline is built (X2), and the
+  pipeline is not used until it passes. Between approval and apply, the real value is guarded by the
+  CI system's own access control, which the approval does not replace. Anyone the CI system lets edit that environment's secrets (on GitHub,
+  repository administrators, whether or not they are its required reviewers) can change what an
+  approved write sends. They are as trusted as the people who can change the workflow itself. A generated
+  secret has no outside source at all.
 - **Drift.** A scheduled `deploy drift` runs `terraform plan -detailed-exitcode` and the playbook in
   `--check` mode, and fails loudly when the account or the box differs from git.
 - **Testing the deploy code.** The deploy repository's own CI lints every pull request (`terraform
@@ -473,8 +493,10 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   signs in through the test IdP and that no secret is in state, user-data or the run's logs, run an
   update, destroy. It runs on AL2027 and AL2023.
 
-Secret values never pass through the pipeline: it creates empty entries, an operator fills them, and
-TAP reads them into memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
+Secret values cross the pipeline only in the apply job's memory: generated by Terraform or taken from
+the CI system's secret store, written write-only, and never in state, the plan or the run's logs. Plan
+jobs see placeholders only. TAP reads
+them into memory ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)).
 
 #### Acceptance Criteria
 
@@ -1067,7 +1089,8 @@ Status: `Proposed`
 
 The data volume is a separate EBS volume, encrypted with the installation's KMS key
 ([`req-tap-aws-kms`](#encryption-keys-are-declared)), mounted by filesystem label at
-`/var/lib/tap`. Its layout is fixed:
+`/var/lib/tap`. Its layout is fixed. One row, `plugin-data/`, is not a directory of this volume: it is
+the mount point of the plugin data volume (below), which the containers bind like any other row.
 
 | Path | Holds | Mounted as |
 | --- | --- | --- |
@@ -1104,8 +1127,8 @@ also refuses when the volume's grid id differs from one the declaration names is
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-data-volume-1 | Not On Root | Proposed | With the data volume detached, the stack does not start, and the box logs that `/var/lib/tap` is not a separate mount. | |
-| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's directory, and no state path is a named volume in the engine's store; the venv and uv cache, which every start rebuilds from the image, the checkout and the record, are the only named volumes. | Phase 1 staging adds the checkout row and the two volumes |
-| req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume encrypted with the installation's KMS key and refuses a customer-supplied unencrypted volume. | |
+| req-tap-aws-data-volume-2 | Layout Fixed | Proposed | Every container state path in the table is a bind mount of its row's path on the host (for `plugin-data/`, the plugin data volume's mount point), and no state path is a named volume in the engine's store; the venv and uv cache, which every start rebuilds from the image, the checkout and the record, are the only named volumes. | Phase 1 staging adds the checkout row and the two volumes |
+| req-tap-aws-data-volume-3 | Encrypted | Proposed | The Terraform module creates the data volume and the plugin data volume encrypted with the installation's KMS key, and refuses a customer-supplied unencrypted volume for either. | Plugin data volume added 2026-12-06 (tap#1765) |
 | req-tap-aws-data-volume-4 | Plugin Data Separate | Proposed | `/var/lib/tap/plugin-data` is a mount of the plugin data volume, not a directory of the data volume; with it detached the stack does not start. The Terraform module creates it encrypted with the installation's KMS key, at a size the declaration sets. | aws-box ruling 2026-12-06 |
 
 ### First Boot Mints Everything
@@ -1770,10 +1793,14 @@ shape. No container mounts `box/backups/`, so only a host process writes a dump.
 Postgres major-version change and a move to another installation, and is the portable copy a snapshot
 cannot give.
 
-**Layer 1: AWS Backup snapshots of the data volume, under Vault Lock.** An AWS Backup plan snapshots
-the data volume on a declared cadence, timed after the dump, into a vault with Vault Lock and the
-installation's KMS key. A snapshot is point-in-time for the whole volume, so it carries Postgres's data
-directory, the file store, plugin data, the installation's identity and the latest dump, all at once:
+**Layer 1: AWS Backup snapshots of the data volume and the plugin data volume, under Vault Lock.** An
+AWS Backup plan snapshots both volumes on a declared cadence, timed after the dump, into a vault with
+Vault Lock and the installation's KMS key. The plugin data volume is included because the plugins that
+use it declare their data `durability=state` (grype and vuln_mosaic), and nothing on it is excluded
+from backup. Each snapshot is point-in-time for its own volume. The two volumes are not one point in
+time, so plugin data restores as of its own snapshot, and nothing newer than that snapshot is promised
+(see the failure model). The data volume's snapshot carries Postgres's data directory, the file store, the
+installation's identity and the latest dump, all at once:
 the live database crash-consistent, and the dump application-consistent. Postgres with `fsync` on (which
 [`req-tap-aws-runtime`](#the-staging-runtime) guarantees) recovers from a crash-consistent copy the
 way it recovers from a power cut. AWS Backup offers application-consistent snapshots only for Windows
@@ -2257,8 +2284,8 @@ RID: `req-tap-aws-sizing`
 
 Status: `Proposed`
 
-The deploy repository publishes a small set of **presets**, each an instance type, a data volume size and gp3
-performance, and each with a stated, measured capacity: the record's full boot time, collection
+The deploy repository publishes a small set of **presets**, each an instance type, the root, data and
+plugin data volume sizes, and gp3 performance, and each with a stated, measured capacity: the record's full boot time, collection
 throughput for a stated workload, and page latency under a stated number of concurrent users. No
 preset is published from estimates; each is measured on the release it ships with, the way
 [`req-tap-bake-launch-budget`](spec-tap-baked-instance.md#the-launch-is-timed) times a launch. Which
@@ -2273,8 +2300,8 @@ The box scales **vertically** only:
 - **Compute**: stop the box, change the instance type, start it. Derived settings (Postgres memory,
   connection budget) follow at start; the gunicorn worker count is a declared value
   (`TAP_WEB_WORKERS`, `tap/serving.py`) because it is an input to the connection budget.
-- **Storage**: grow the data volume online (EBS elastic volumes) and grow the filesystem, through `TAP-GrowVolume`, an
-  allow-listed operation. gp3 IOPS and throughput change independently of size.
+- **Storage**: grow the data volume or the plugin data volume online (EBS elastic volumes) and grow its
+  filesystem, through `TAP-GrowVolume`, an allow-listed operation that names which volume. gp3 IOPS and throughput change independently of size.
 
 Horizontal scale is the HA tier's (Future).
 
@@ -2284,7 +2311,7 @@ Horizontal scale is the HA tier's (Future).
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-sizing-1 | Presets Measured | Proposed | Each published preset cites a measurement run on the release it ships with. | |
 | req-tap-aws-sizing-2 | Resize Keeps The Installation | Proposed | A stop, type change and start keeps the grid id and passes readiness. | |
-| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume through its document completes without stopping the stack. | |
+| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume, and separately the plugin data volume, through its document completes without stopping the stack, and grows only the volume named. | Plugin data volume added 2026-12-06 (tap#1765) |
 
 ### The Single-Host Failure Model
 ----
@@ -2302,6 +2329,7 @@ for ones it has:
 | The instance is impaired | EC2's automatic recovery or reboot | None |
 | A bad update | Rollback ([`req-tap-aws-app-update`](#updating-tap-on-the-box)) | None if rolled back at once |
 | The data volume is lost or corrupt | A new volume from the latest snapshot, through Terraform, as the update rollback does; the one-time snapshot-restore test ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) is the proof | Since the last snapshot |
+| The plugin data volume is lost or corrupt | The stack refuses to start without its mount ([`req-tap-aws-data-volume-4`](#the-data-volume)). Terraform makes a new volume from that volume's latest snapshot, independently of the data volume | Plugin data since its last snapshot, and nothing more is promised. A plugin whose data is a corpus it can download again may refresh it; reconciling older plugin data with a newer database is each plugin's own concern. The installation's own state is unaffected |
 
 Future capabilities, not promised by this pass: recovery in another Availability Zone or region and from
 the cross-account copy (with instance replacement, Issue# 1526 - tap); restore times measured on a
@@ -2394,7 +2422,7 @@ Status: `Proposed`
 A buyer needs a cost breakdown before the first apply. Each deploy release publishes, per preset and per
 region (GovCloud included), the monthly cost of what the Terraform module creates, computed from the AWS Price List API at release time, not from memory:
 
-- the instance; the root and data volumes (gp3 size, IOPS and throughput above the baseline of 3,000
+- the instance; the root, data and plugin data volumes (gp3 size, IOPS and throughput above the baseline of 3,000
   IOPS and 125 MiB/s);
 - snapshot storage at the declared retention, and cross-region and cross-account copies;
 - CloudWatch Logs ingestion and storage at a measured log volume per preset, custom metrics and
