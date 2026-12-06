@@ -351,7 +351,11 @@ else
     fi
 
     info "Pushing $BRANCH (server checks start now; local gates run in their shadow) ..."
-    git push --force-with-lease origin "$BRANCH:$BRANCH" >/dev/null 2>&1 || fail "Could not push $BRANCH."
+    # Capture the push's output (the pre-push hooks run here) and show it on failure. It used
+    # to go to /dev/null, so a refused push left no clue why (ci-speed, 2026-12-06, tap#1713).
+    # Same idiom as the direct path's atomic push above. Success stays quiet, as before.
+    PUSH_OUT="$(git push --force-with-lease origin "$BRANCH:$BRANCH" 2>&1)" \
+      || { printf '%s\n' "$PUSH_OUT" >&2; fail "Could not push $BRANCH (push and pre-push hook output above)."; }
     # The exact commit this run gates (tap#934). `--match-head-commit` makes GitHub refuse
     # to ARM auto-merge, or to merge in the poll fallback, if the head is no longer this
     # commit. It is checked at arm time only: once armed, auto-merge can still land a later
