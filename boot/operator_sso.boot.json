@@ -1,5 +1,10 @@
 {
   "version": 1,
+  "identity": {
+    "grid_id": "mint",
+    "secret_key": "mint",
+    "note": "A reference deployment: the initializer mints the grid id and secret key on the first start and keeps them in the installation volume (TAP_INSTALLATION_DIR); a replacement names the kept grid id instead (tap#1731)."
+  },
   "description": "Reference deploy profile — single-operator Google Workspace (OIDC) login: an auth-only standup with no outbound population. Google OIDC is the login path; the pinned operator becomes tap_admin on first verified login. The example.com values below are RFC 2606 placeholders — replace them with your own Workspace domain and operator address before booting.",
   "secrets": [
     {

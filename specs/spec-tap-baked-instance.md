@@ -91,6 +91,7 @@ initialize or serve names a product.
 | req-tap-bake-initializer | [One Initializer Per Installation](#one-initializer-per-installation) | In Development | Serialized, staged, with durable progress; interruption at any phase resumes or restarts cleanly |
 | req-tap-bake-activate | [Activating A New Installation](#activating-a-new-installation) | In Development | Separate from loading: new grid id, lineage, secrets and per-installation roles, for a seed load or a clone |
 | req-tap-bake-installation-identity | [Identity Belongs To The Installation](#identity-belongs-to-the-installation) | In Development | Secrets live in the installation's store; replicas and replacement hosts consume them, never rotate them |
+| req-tap-bake-identity-declared | [The Record Declares The Identity](#the-record-declares-the-identity) | Implemented | Every boot record's required `identity` block: grid id `mint`, a named UUIDv7 or `environment`; secret key `mint`, a `secrets` pointer or `environment`. A named grid id is adopted only by its own installation. Nothing inferred from the image (tap#1731, aws-box Q113) |
 | req-tap-bake-crypto-bom | [The Crypto Verdict Travels With The Image](#the-crypto-verdict-travels-with-the-image) | Proposed | Scan at build, attested against the final image digest and the policy inputs; runtime self-check kept |
 | req-tap-bake-startup | [Django Starts Once](#django-starts-once) | Proposed | One initializer process instead of several; import cost profiled; preloading decided deliberately |
 | req-tap-bake-hosts | [One Lifecycle, Every Host](#one-lifecycle-every-host) | Proposed | Codespaces, `spawn-session.sh`, dedicated managed Postgres, shared clusters, replicas |
@@ -464,18 +465,32 @@ contradict them, because it restores nothing of the installation's own. It is th
 new installation from a reviewed, pinned artifact.
 
 **As built, first slice (tap#1328).** `tap/initialize.py` is settings-free. The entrypoint runs it
-first, in a product image whose deploy config sets `TAP_INSTALLATION_DIR` to a mounted volume.
+before pre-boot whenever the boot record declares any identity value other than `environment`
+([`req-tap-bake-identity-declared`](#the-record-declares-the-identity), tap#1731), in any image, against
+the mounted volume `TAP_INSTALLATION_DIR`. Until tap#1731 it ran only in a product image, inferred from
+the image's install manifest, so the phase 1 AWS box (the plain tap-web image run from a checkout) never
+got an identity and stopped at migrate with `SECRET_KEY is not set`.
 
-- **State store.** The volume holds `identity.json`, mode 0600: the secret key, the owner and search
+- **State store.** The volume holds `identity.json`, mode 0600: the secret key (only under
+  `secret_key: mint`; a pointer's or the environment's key is never on the volume), the owner and search
   role passwords, the grid id, an activation id, a status and per-phase progress. The image prepares
   the mount point as `nonroot`, mode 0700, so a fresh named volume takes that owner and mode.
 - **Classification.** The roads built so far are activate (an empty database with no identity),
   resume (a pending identity) and Finish (an active identity whose stamp matches the database).
   Everything else is refused, including a TAP database with no identity: adopting a database made
-  without the initializer is not built yet. Activation stamps the database with its activation id,
-  as a database comment, so a volume and a database from different installations are told apart.
+  without the initializer is not built yet. Activation stamps the database with its activation id
+  and its grid id, as a database comment (`tap-installation:<activation id> grid:<grid id>`), so a
+  volume and a database from different installations, or from different grids, are told apart. A
+  stamp written before the grid id was part of it is matched by its activation id and rewritten with
+  the volume's grid id on the next start.
+- **The grid id.** Checked against both stores before anything is written
+  ([`req-tap-bake-identity-declared-3`](#the-record-declares-the-identity)): a declared grid id that the
+  volume or the database contradicts is refused, naming both ids.
 - **The lock.** It covers activation, the entrypoint's schema steps (`tap.initialize locked --`)
   and Finish, so a second start waits rather than migrating, booting or issuing alongside the first.
+- **The hand-off.** `/run/tap/installation.env` carries the owner's `DATABASE_URL`, the search role's
+  password, the grid id and the activation id to the rest of the start. It carries no secret key:
+  settings reads the key where the record declares it, in every process.
 - **Finish.** `tap.initialize finish` runs `manage.py boot`, then records `finish: done`; a failed
   boot is fatal. On the first activation only, it records `issuing`, then prints a one-time
   `enroll_admin` link, so a crash can never issue a second one. Where an instance owner is named, as
@@ -514,10 +529,10 @@ the state somebody's. It applies to both:
 | | Restore | Clone (backup spec) | Activation |
 | --- | --- | --- | --- |
 | Started by | A human | A human | The initializer, for a pinned seed or a declared clone |
-| Grid id | Kept | New UUIDv7 | New UUIDv7 |
+| Grid id | Kept | New UUIDv7 | As the record declares: a new UUIDv7 (`mint`), or the named one ([`req-tap-bake-identity-declared`](#the-record-declares-the-identity)) |
 | Lineage | — | `cloned_from` in the run record and a lineage batch | `seeded_from` or `cloned_from` (source digest or grid id, record digest, time) in the run record and a lineage batch |
 | Entity ids | Kept | Kept | Kept |
-| `SECRET_KEY` | Restored when available | Always new | Always new |
+| `SECRET_KEY` | Restored when available | Always new | New (`mint`), or the secret store's when the record points at one |
 | Database roles | As captured | As captured | The installation's own, created or re-keyed for it |
 | Users and passkeys | Kept | Kept | Seed: none. Clone: kept only when the operator declares the clone keeps people |
 | Collector schedules | As captured | Paused | As the record declares for a seed; paused for a clone |
@@ -569,7 +584,8 @@ Status: `In Development`
 Activation mints the installation's secrets, each from a CSPRNG (`secrets`), and stores them in the
 **installation's secret store**:
 
-- `SECRET_KEY`;
+- `SECRET_KEY`, unless the record points it at a secret store instead
+  ([`req-tap-bake-identity-declared`](#the-record-declares-the-identity));
 - the installation's database role passwords (the owning role, and the search role
   [`req-boot-search-role`](spec-tap-boot-v0.md) re-keys on every boot);
 - the grid id, through activation.
@@ -599,10 +615,92 @@ does in a Codespace today.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-bake-installation-identity-1 | Minted By Activation | Implemented | `SECRET_KEY` and the role passwords of an activated installation were created by its activation; no host-side command, image layer or repository file supplies them. | The deploy compose file carries only a bootstrap password, refused after the first start's re-key |
+| req-tap-bake-installation-identity-1 | Minted By Activation | Implemented | The role passwords of an activated installation, and its `SECRET_KEY` where the record declares `secret_key: mint`, were created by its activation; no host-side command, image layer or repository file supplies them. A pointer- or environment-sourced key is supplied as [`req-tap-bake-identity-declared`](#the-record-declares-the-identity) says, and activation neither mints nor keeps one. | The deploy compose file carries only a bootstrap password, refused after the first start's re-key |
 | req-tap-bake-installation-identity-2 | Two Installations Share Nothing | Implemented | Two installations initialized from the same image and seed have different `SECRET_KEY`s, role passwords and grid ids. |  |
 | req-tap-bake-installation-identity-3 | Replicas Consume | Proposed | Starting a second serving host against an initialized installation changes no secret, role password or grid id, and both hosts serve the same sessions. | |
 | req-tap-bake-installation-identity-4 | No Host Trigger | Implemented | Changing the host identity of an initialized installation (a new container, a new hostname, a new `CODESPACE_NAME`) causes no minting. | The initializer reads no host identity; a new container consumed the stored identity |
+
+### The Record Declares The Identity
+----
+RID: `req-tap-bake-identity-declared`
+
+Status: `Implemented`
+
+An installation's identity is declared by its boot record, never inferred: not from the image type,
+and not from whatever the environment happens to hold (aws-box Q113, tap#1731; explicit over silent
+defaults). Every record carries a required `identity` block with two fields, neither of which has a
+default:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `grid_id` | `"mint"` | The initializer mints a UUIDv7 on the first start and keeps it in the installation volume. Every later start reads it back |
+| | a UUIDv7 | Adopted only by an empty installation, or by one whose installation volume **and** database already carry that same id. Anything else refuses to start, naming both ids |
+| | `"environment"` | `TAP_GRID_ID` from the environment: development and CI. Under the initializer it is adopted like a named id |
+| `secret_key` | `"mint"` | Minted from a CSPRNG on the first start and kept in the installation volume. Under any other value no key is minted or kept there |
+| | `{"secret": "<scope>:<key>"}` | Names an entry of the record's `secrets` section of kind `django_secret_key`, whose data holds the key as `secret_key` (convention: scope `tap.installation`, key `secret_key`). The value is resolved into memory at each process start, through the secret-source seam for `aws_secrets_manager`, and is never written to disk or logged |
+| | `"environment"` | `SECRET_KEY` from the environment: development and CI |
+
+The initializer runs whenever either field is anything but `environment`, whatever the image: a product
+image declares too, and the image type no longer decides anything. It always mints the database role
+passwords per installation; those are never declared. With both fields `environment` the initializer
+does not run, and the environment supplies everything, as before. A record that declares a value the
+initializer keeps, on a host that names no installation volume, refuses to start.
+
+**Sharing a grid id is a choice, never an accident.** Every node stamps `originating_grid_id`
+(`tap_grid/models.py`), so a restored database started under a fresh grid id would mix two grids. A
+named grid id serves replacement and resurrection of an installation, and knowing a grid id ahead of
+time. The database carries its grid id in the stamp activation leaves on it
+([`req-tap-bake-initializer`](#one-initializer-per-installation)).
+
+**Changing the `secret_key` declaration on a kept volume.** A volume that already holds a minted key
+keeps it when the record moves to a pointer or `environment`: the key is left in place and never read,
+so moving back to `mint` restores the same key and the sessions it signed. A volume activated without a
+key, under a pointer or `environment`, gets one minted once on the first start whose record declares
+`mint`, and keeps it.
+
+**Sharing a secret key is for replacement only.** Two live installations sharing a `secret_key` accept
+each other's sessions, CSRF tokens and signed links. A key is shared only to replace an installation,
+never between two that run at once.
+
+**Every process reads the declaration** (`tap/installation_identity.py`, called from `tap/settings.py`):
+`mint` reads the installation volume, a pointer resolves the secret store, `environment` reads the
+environment. A process started beside the server (`docker exec … manage.py`, the container's own health
+check) therefore signs with the installation's key and stamps its grid id, not whatever the compose
+file's environment holds. Where the initializer runs, the owning role no longer answers to the deploy
+config's bootstrap password, so the same reader gives settings the kept owner and search-role passwords
+too (the rest of `DATABASE_URL` stays the config's); before tap#1731 only the entrypoint's own children
+had them, and a `docker exec` could not reach the database. Such a process never runs the initializer,
+so settings checks a named (or environment) grid id against the one the installation volume keeps, and
+refuses a mismatch naming both ids, as the initializer does. A pointer is resolved only from an
+envelope that names the `source` (and, for `aws_secrets_manager`, the `secret_id`) its `secrets` entry
+declares; a stray envelope of the same `scope:key` is refused before any value is fetched. The
+entrypoint reads the declaration first, with the image's own interpreter (stdlib only, before any
+venv), and stops with a `TAP-ABORT` on a record without the block. The validated loader
+(`tap_boot.profile`) refuses the same record, and counts the secret-key pointer as the consumer of its
+`secrets` entry.
+
+Examples:
+
+```jsonc
+// The x1 AWS box: mint the grid id, keep the key in Secrets Manager.
+"identity": {"grid_id": "mint", "secret_key": {"secret": "tap.installation:secret_key"}},
+"secrets": [{"scope": "tap.installation", "key": "secret_key", "kind": "django_secret_key",
+             "note": "The installation's Django signing key", "source": "aws_secrets_manager",
+             "secret_id": "tap-ami-x1/secret-key"}]
+// Development and CI.
+"identity": {"grid_id": "environment", "secret_key": "environment"}
+// A replacement for that box: the kept grid id named, the same key.
+"identity": {"grid_id": "<the box's UUIDv7>", "secret_key": {"secret": "tap.installation:secret_key"}}
+```
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-bake-identity-declared-1 | Declared, Never Inferred | Implemented | A record without the `identity` block, or with a field missing or malformed, stops the entrypoint with a `TAP-ABORT` before anything is installed or minted, fails settings, and fails the validated load. | `tap/tests/test_installation_identity.py`, `tap_boot/tests/test_profile.py` |
+| req-tap-bake-identity-declared-2 | Secret Key Pointer In Memory | Implemented | A `secret_key` pointer must name a `secrets` entry of kind `django_secret_key`; its value is resolved into memory at settings time, only from an envelope naming the source the entry declares, and TAP writes it to no file, hand-off or log line (where it rests is the entry's source: the store for `aws_secrets_manager`, the operator's own envelope for `disk`, which TAP reads and never creates); the initializer mints and keeps no key for a pointer or `environment`; and a pointer that resolves to no key refuses without printing a value. | Unit-tested through a `disk`-sourced envelope; the `aws_secrets_manager` source path is the existing seam (`tap.runtime_secrets.apply_source`) |
+| req-tap-bake-identity-declared-3 | A Grid Id Is Adopted, Never Overwritten | Implemented | A named (or environment) grid id is adopted by an empty installation, or one whose volume and database both carry it; a volume or database carrying another id refuses the start, naming both ids, and writes nothing; settings refuses the same mismatch with the volume in any process, a `docker exec` included. | `tap.initialize.check_grid_id`; proven on a throwaway compose stack (tap#1731) |
+| req-tap-bake-identity-declared-4 | Any Image | Implemented | The plain tap-web image run with the development entrypoint from a checkout, given a record declaring `grid_id: mint` and `secret_key: mint`, mints its identity, reaches migrate and serves health; a restart reads back the same grid id and key. | Proven on a throwaway compose stack (tap#1731) |
 
 ### The Crypto Verdict Travels With The Image
 ----
