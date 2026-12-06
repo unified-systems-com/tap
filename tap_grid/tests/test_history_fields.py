@@ -31,6 +31,7 @@ _NAMES = ("HistoryFieldsInstance", "HistoryFieldsDate", "HistoryFieldsClean")
 def _forget() -> None:
     for name in _NAMES:
         apps.all_models["tap_grid"].pop(name.lower(), None)
+        apps.all_models["tap_grid"].pop(f"historical{name.lower()}", None)
     apps.clear_cache()
 
 
@@ -151,3 +152,39 @@ def test_the_validator_fails_a_plugin_whose_type_loses_a_field(
     result = SimpleNamespace(checks=[])
     service._check_history_fields(manifest, result)
     assert result.checks[0].status == "pass"
+
+
+@SPEC_BOOT
+def test_the_django_check_that_boot_runs_fails(node_types: dict[str, Any]) -> None:
+    """Boot runs ``migrate`` (or ``migrate_from_models``) without ``--skip-checks`` (docker/entrypoint.sh), and both run the system checks first; an Error there aborts the migration and the boot."""
+    from django.core.management import call_command
+    from django.core.management.base import SystemCheckError
+
+    with pytest.raises(SystemCheckError, match="tap_grid.E007"):
+        call_command("check")
+
+
+@SPEC_BOOT
+def test_generated_history_classes_are_forgotten_after_a_test(node_types: dict[str, Any]) -> None:
+    """The fixture removes both the node types and the history classes built for them."""
+    labels = {m.history.model._meta.model_name for m in node_types.values()}
+    _forget()
+    assert not labels & set(apps.all_models["tap_grid"])
+
+
+@SPEC_COMPARISON
+def test_a_history_model_not_built_by_tap_is_reported() -> None:
+    """Only TAP's builder's names are checked, so a history model built any other way is itself refused."""
+    history_model = type("ForeignHistory", (), {"_meta": type("M", (), {"label": "x.ForeignHistory"})()})
+    model = type(
+        "Foreign",
+        (),
+        {
+            "_meta": type(
+                "M", (), {"label": "x.Foreign", "abstract": False, "simple_history_manager_attribute": "audit"}
+            )(),
+            "audit": type("Mgr", (), {"model": history_model})(),
+        },
+    )
+    [problem] = history_field_problems([model])
+    assert problem.foreign_builder and "not built by TAP" in str(problem)

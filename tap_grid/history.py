@@ -331,8 +331,11 @@ class HistoryFieldProblem:
     history_model: str
     missing: tuple[str, ...]
     reserved: tuple[str, ...]
+    foreign_builder: bool = False
 
     def __str__(self) -> str:
+        if self.foreign_builder:
+            return f"{self.model}: {self.history_model} is not built by TAP's history builder (tap_grid.models.BASE_HISTORY)"
         parts = []
         if self.missing:
             parts.append(f"not on {self.history_model}: {', '.join(self.missing)}")
@@ -344,15 +347,18 @@ class HistoryFieldProblem:
 def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list[HistoryFieldProblem]:
     """Every model with a history model that does not record all of the model's own fields.
 
-    For each concrete model with a ``history`` manager (every installed one when
-    ``models_to_check`` is ``None``), compares the model's concrete fields with the concrete fields
+    For each concrete model with a history manager, found by the attribute simple-history records
+    on the model (every installed one when ``models_to_check`` is ``None``), compares the model's concrete fields with the concrete fields
     of the history model actually built, and with :func:`history_reserved_names`. A field is a
     problem when the history model has no column of its name, or when its name is one the history
     model defines itself (its column would hold the builder's value, not the model's). A field the
     history manager excludes on purpose (``excluded_fields``) is not. It reads the built classes,
-    not source text, so it reports what history will actually record.
+    not source text, so it reports what history will actually record. Every history model in TAP
+    is built by ``BASE_HISTORY``, whose names :func:`history_reserved_names` reads; a history model
+    built any other way is itself a problem (``foreign_builder``), since its names are not the ones
+    checked.
 
-    TAP-IMPLEMENTS: req-grid-history-fields@21e71cd64a7e/583ee7c38055 (enforcement) — the one comparison of a model's fields with its history model's
+    TAP-IMPLEMENTS: req-grid-history-fields@a8f1f3de69ed/0349bb84fa82 (enforcement) — the one comparison of a model's fields with its history model's
     """
     if models_to_check is None:
         from django.apps import apps
@@ -361,11 +367,25 @@ def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list
 
     problems: list[HistoryFieldProblem] = []
     for model in models_to_check:
-        history_model = getattr(getattr(model, "history", None), "model", None)
+        manager_name = getattr(getattr(model, "_meta", None), "simple_history_manager_attribute", None)
+        history_model = getattr(getattr(model, manager_name, None), "model", None) if manager_name else None
         if history_model is None or model._meta.abstract:
             continue
+        if not issubclass(history_model, HistoricalBatchRecord):
+            problems.append(
+                HistoryFieldProblem(
+                    model=model._meta.label,
+                    history_model=history_model._meta.label,
+                    missing=(),
+                    reserved=(),
+                    foreign_builder=True,
+                )
+            )
+            continue
         excluded = set(getattr(history_model, "_history_excluded_fields", None) or ())
-        kept = {f.name for f in history_model._meta.concrete_fields} | {f.attname for f in history_model._meta.concrete_fields}
+        kept = {f.name for f in history_model._meta.concrete_fields} | {
+            f.attname for f in history_model._meta.concrete_fields
+        }
         reserved_names = history_reserved_names(model)
         own = [f for f in model._meta.concrete_fields if f.name not in excluded]
         missing = tuple(sorted(f.name for f in own if f.name not in kept and f.attname not in kept))
