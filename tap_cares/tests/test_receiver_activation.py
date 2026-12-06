@@ -43,6 +43,7 @@ from tap_cares.receivers.serving import resolve_serving
 from tap_cares.services import activate_receiver, deactivate_receiver, reload_receiver
 from tap_cares.services.reception import ACTIVATE_RECEIVER_AUDIT_KEY, ACTIVATE_RECEIVER_BATCH_SOURCE, ActivationRefused
 from tap_cares.tests import receiver_kit as kit
+from tap_cares.tests.fakes import FAKE_EMITTER_ENVELOPE_KIND, FAKE_EMITTER_ENVELOPE_SCHEMA
 from tap_cares.tests.receiver_kit import CALLS, SCOPE, WRITE_KEY, WriteReceiver, capture, finished, post
 from tap_grid.models import Batch
 
@@ -142,14 +143,56 @@ class ServedReceiver(_Shared):
         from tap_cares.run_record import source_hash
 
         # The test's own temporary package, named by this module's SERVED dict; no request input.
-        module = importlib.import_module(SERVED["module"])  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
+        module = importlib.import_module(
+            SERVED["module"]
+        )  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
         return [CodeIdentity(owner="rcv_served", release=SERVED["release"], source_hash=source_hash(module.Piece))]
+
+
+class SecretReceiver(ReceiverBase):
+    """Answers with the credential it was handed, so a test can see which envelope a request got."""
+
+    RECEIVER_VERSION = 1
+    PROTOCOL = "https"
+    PROTOCOL_CONFIG: ClassVar[dict[str, Any]] = {"path": "/rcv-secret", "methods": ["POST"], "resource": False}
+    AUTHENTICATOR = kit.HeaderAuthenticator
+    ROLE = "tap_cares.receiver"
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    SECRET_KINDS: ClassVar[dict[str, str]] = {FAKE_EMITTER_ENVELOPE_KIND: FAKE_EMITTER_ENVELOPE_SCHEMA}
+    SELF_TEST = NO_SELF_TEST
+    REQUIRED_SETTINGS = NO_REQUIRED_SETTINGS
+    SERVED_CODE = NO_SERVED_CODE
+    LABELS = frozenset()
+
+    def handle(self, ctx: Any) -> None:
+        assert self.config is not None
+        ctx.answer(200, str(self.config.secret_data.get("token", "")).encode(), content_type="text/plain")
 
 
 CONFIGURED_KEY = f"{SCOPE}:configured"
 DEPENDENT_KEY = f"{SCOPE}:dependent"
 SELF_TESTED_KEY = f"{SCOPE}:selftested"
 SERVED_KEY = f"{SCOPE}:served"
+SECRET_KEY = f"{SCOPE}:secret"
+#: The envelope SecretReceiver's configuration names: in its own plugin scope.
+ENVELOPE_REF = f"{SCOPE}:inbound"
+
+
+def _load_envelope(token: str | None) -> None:
+    """Load (or, with None, unload) the receiver's envelope in the secret registry, as a rotation would."""
+    from tap_cares.secrets.models import Secret, SecretRef
+    from tap_cares.secrets.registry import secret_registry
+
+    current = secret_registry.all()
+    scope, _, key = ENVELOPE_REF.rpartition(":")
+    if token is None:
+        current.get(scope, {}).pop(key, None)
+    else:
+        data = {"token": token, "base_url": "https://destination.invalid"}
+        current.setdefault(scope, {})[key] = Secret(
+            SecretRef(scope=scope, key=key), FAKE_EMITTER_ENVELOPE_KIND, "test", data, {}, Path("/dev/null")
+        )
+    secret_registry._reset_for_testing(current)
 
 
 @pytest.fixture
@@ -170,6 +213,9 @@ def rcv(tmp_path: Path) -> Iterator[None]:
     sys.path.insert(0, str(tmp_path))
     SERVED.update({"module": "rcv_served_pkg.piece", "release": "1.0"})
     activation.forget_code_identity()
+    from tap_cares.secrets.registry import secret_registry
+
+    saved_secrets = secret_registry.all()
     with isolated_registry(receiver_registry):
         register_receiver("write", WriteReceiver, scope=SCOPE, name="Test write receiver", description="d")
         for key, cls in (
@@ -177,10 +223,12 @@ def rcv(tmp_path: Path) -> Iterator[None]:
             ("dependent", DependentReceiver),
             ("selftested", SelfTestedReceiver),
             ("served", ServedReceiver),
+            ("secret", SecretReceiver),
         ):
             register_receiver(key, cls, scope=SCOPE, name=f"Test {key} receiver", description="d")
         reconcile_receiver_nodes()
         yield
+    secret_registry._reset_for_testing(saved_secrets)
     sys.path.remove(str(tmp_path))
     for name in [m for m in sys.modules if m.startswith(("rcv_served_pkg", "rcv_other_pkg"))]:
         del sys.modules[name]
@@ -546,7 +594,7 @@ def test_a_change_to_the_protocol_handler_stales_every_receiver_naming_it(
     handler_module = get_protocol_handler("https").cls.__module__
     # A deploy that changed the handler's package, the receivers and their configurations unchanged.
     monkeypatch.setitem(activation._SOURCE_HASHES, handler_module, "f" * 64)
-    activation._SERVED_DIGESTS.clear()
+    monkeypatch.setattr(activation, "_HANDLER_IDENTITIES", {})  # the new process has not taken it yet
     assert _post("/rcv-test").status_code == 302 and _post("/rcv-served").status_code == 302
     _as_operator(reload_receiver, write)
     assert _post("/rcv-test").status_code == 204  # reload binds the new handler code
@@ -634,3 +682,137 @@ def test_run_inspect_reads_a_reception_job_and_its_bound_revision(rcv: None, cap
         bound.activated_history_id,
         bound.activated_version,
     )
+
+
+# ---------------------------------------------------------------------------
+# #1757 review, round 1
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-7")
+def test_the_envelope_is_resolved_per_request_so_a_rotation_takes_effect_at_once(rcv: None) -> None:
+    """No secret material is held: a rotated envelope is used, and a revoked one refused, on the next request."""
+    _load_envelope("first-canary")
+    config = kit.seed_configuration(SECRET_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    _as_operator(activate_receiver, config)
+    assert _post("/rcv-secret").content == b"first-canary"
+    _load_envelope("rotated-canary")  # the same scope:key, new material, no reload
+    assert _post("/rcv-secret").content == b"rotated-canary"
+    _load_envelope(None)  # revoked
+    response = _post("/rcv-secret")
+    assert response.status_code == 500 and b"canary" not in response.content
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-3")
+def test_a_stale_receiver_is_unmounted_before_its_envelope_is_touched(
+    rcv: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Code identity is judged first: a stale receiver whose envelope is gone answers as unmounted, never 500."""
+    _load_envelope("first-canary")
+    config = kit.seed_configuration(SECRET_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    _as_operator(activate_receiver, config)
+    _load_envelope(None)
+    monkeypatch.setattr(SecretReceiver, "RECEIVER_VERSION", 2)
+    looked_up: list[Any] = []
+    real = activation.build_config
+
+    def watching(*args: Any, **kwargs: Any) -> Any:
+        looked_up.append(kwargs.get("resolve_secret", True))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "build_config", watching)
+    assert _post("/rcv-secret").status_code == 302
+    assert looked_up == []  # neither the configuration nor the envelope was built for a stale binding
+    assert _node(SECRET_KEY).health_reason == activation.REASON_ACTIVATION_STALE
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-8")
+def test_the_served_code_digest_follows_its_inputs_on_the_next_request(rcv: None) -> None:
+    """What served_code reads (a release, a stored dispatch mapping) is judged per request, with no restart."""
+    kit.activate(SERVED_KEY, max_body_bytes=LIMIT)
+    assert _post("/rcv-served").status_code == 200
+    SERVED["release"] = "1.1"  # changed in place; no forget_code_identity, no new process
+    assert _post("/rcv-served").status_code == 302
+    SERVED["release"] = "1.0"
+    assert _post("/rcv-served").status_code == 200
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-6")
+def test_reload_replaces_the_bound_dependencies_whole(rcv: None) -> None:
+    DEPENDENCIES.update({"kept": 1, "dropped": 2})
+    config = kit.activate(DEPENDENT_KEY, max_body_bytes=LIMIT)
+    del DEPENDENCIES["dropped"]  # a dependency the receiver no longer declares
+    record = _as_operator(reload_receiver, config)
+    stored = RunConfiguration.objects.get(entity_id=config.entity_id)
+    assert stored.activated_dependencies == {"kept": 1}
+    assert stored.activated_dependencies == record["after"]["activated_dependencies"]
+    assert stored.activated_dependencies_digest == activation.dependencies_digest({"kept": 1})
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-3")
+def test_an_edit_through_the_generic_write_path_sets_pending_reload(
+    rcv: None, django_capture_on_commit_callbacks: Any
+) -> None:
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    config = _configure("hello", limits={"max_body_bytes": LIMIT})
+    _as_operator(activate_receiver, config)
+    assert _node(CONFIGURED_KEY).pending_reload is False
+    operator = kit.operator()
+    with django_capture_on_commit_callbacks(execute=True), acting_as(operator):
+        result = write_batch(
+            [
+                WriteOperation(
+                    verb="replace_node",
+                    target=config.entity_id,
+                    payload={"name": "configured", "configurability": "configurable", "settings": {"greeting": "x"}},
+                    absent="keep",
+                )
+            ],
+            caller_context=CallerContext(user=operator),
+            batch_name="generic edit",
+            batch_description="an edit that is not the configuration service's",
+        )
+    assert result.success, [r.errors for r in result.results]
+    node = _node(CONFIGURED_KEY)
+    assert node.pending_reload is True and node.pending_changes == ["settings"]
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-5")
+def test_only_core_writes_the_health_fields(rcv: None) -> None:
+    from tap_auth.actors import RECEIVER, get_builtin_actor
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    node = _node(WRITE_KEY)
+    # The receiver actor itself (what a receiver's handler runs as for a no-user sender), on the
+    # trusted-internal path, but outside core's health writer: still refused.
+    actor = get_builtin_actor(RECEIVER)
+    with acting_as(actor):
+        result = write_batch(
+            [WriteOperation(verb="patch_node", target=node.entity_id, payload={"observed_health": "ok"})],
+            caller_context=CallerContext(user=actor),
+            batch_name="forged health",
+            batch_description="d",
+            _internal_only_bypass=True,
+        )
+    assert not result.success
+    assert "written only by core's receiver health writer" in str([e.message for r in result.results for e in r.errors])
+    assert _node(WRITE_KEY).observed_health == node.observed_health
+
+
+@pytest.mark.spec("req-tap-cares-receiver-amendments-1")
+@pytest.mark.spec("req-tap-cares-receiver-amendments-2")
+def test_the_amended_specs_name_receivers_and_the_scheduler_does_not() -> None:
+    specs = Path(__file__).resolve().parents[1] / "specs"
+    run = (specs / "spec-tap-cares-run.md").read_text()
+    run_configuration = (specs / "spec-tap-cares-run-configuration.md").read_text()
+    scheduler = (specs / "spec-tap-cares-scheduler.md").read_text()
+    assert "`ReceptionJob`" in run and "req-tap-cares-run-node-7" in run
+    assert "RunConfiguration --CONFIGURES--> Collector | Emitter | Action | Receiver" in run_configuration
+    assert "`Receiver`" in run_configuration
+    # No schedule target list names a receiver: the scheduler spec is not amended to admit one.
+    assert "`Receiver`" not in scheduler and "receiver_registry" not in scheduler

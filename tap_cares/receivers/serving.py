@@ -68,15 +68,10 @@ class ServingSnapshot:
             raise ValueError(f"a snapshot that is not serving says why: {REASON_INACTIVE!r} or {REASON_STALE!r}")
 
 
-#: The ``ReceiverConfig`` of each receiver's current binding, built once per binding, not per
-#: request (req-tap-cares-receiver-class): receiver key -> (binding, config). One entry per receiver.
-_BOUND_CONFIGS: dict[str, tuple[tuple[Any, ...], ReceiverConfig]] = {}
-
-
 def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     """The receiver's serving decision from its run configuration and binding, with no side effect.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@e58668a79a6e/7648bd59d3ac (derivation) — serving is the desired state
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@404266797412/9a6ba351b57b (derivation) — serving is the desired state
         active with a binding that is not stale, served from the bound history row, never the latest.
     """
     from tap_cares.models import RunConfigurationDesiredState
@@ -93,35 +88,28 @@ def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     row = activation.history_row(configuration.entity_id, history_id) if history_id is not None else None
     if history_id is None or row is None:
         return stale  # nothing can show the bound revision still stands: fail closed
-    binding_key = (
-        configuration.entity_id,
-        history_id,
-        configuration.activated_version,
-        configuration.activated_secret_ref,
-    )
-    cached = _BOUND_CONFIGS.get(key)
-    if cached is not None and cached[0] == binding_key:
-        config = cached[1]
-    else:
-        config = activation.build_config(
-            receiver,
-            configuration,
-            {**row, "secret_ref": configuration.activated_secret_ref},
-            history_id,
-            configuration.activated_version,
-        )
-        _BOUND_CONFIGS[key] = (binding_key, config)
-    try:
-        code = activation.current_code(registration, config)
-    except Exception:
-        return stale  # the served code cannot be named: nothing shows it is the bound code
+    # The code identity first, before any configuration or secret work, so a stale receiver is
+    # unmounted whatever its envelope's state (req-tap-cares-receiver-activation-3; #1757 review).
+    source = activation.class_source_hash(registration.cls)
     if (
-        not code.source_hash
-        or code.receiver_version != configuration.activated_receiver_version
-        or code.source_hash != configuration.activated_source_hash
-        or code.tools_digest != configuration.activated_tools_digest
+        not source
+        or activation.receiver_version(registration.cls) != configuration.activated_receiver_version
+        or source != configuration.activated_source_hash
     ):
         return stale
+    bound = {**row, "secret_ref": configuration.activated_secret_ref}
+    try:
+        # The served code names code, not credentials: it is judged on the bound revision without
+        # its envelope, and on every decision, since what it names may be read from the grid.
+        unsealed = activation.build_config(receiver, configuration, bound, history_id, configuration.activated_version, resolve_secret=False)
+        tools_digest = activation.served_code_digest(registration, unsealed)
+    except Exception:
+        return stale  # the served code cannot be named: nothing shows it is the bound code
+    if tools_digest != configuration.activated_tools_digest:
+        return stale
+    # Serving: the envelope is resolved now, on every request, as a collector's is on every run, so
+    # a rotated or revoked secret takes effect on the next request (#1757 review). Nothing holds it.
+    config = activation.build_config(receiver, configuration, bound, history_id, configuration.activated_version)
     return ServingSnapshot(
         receiver_key=key,
         serving=True,

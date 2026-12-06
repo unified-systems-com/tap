@@ -947,8 +947,18 @@ class Receiver(BaseModel):
     def __str__(self) -> str:
         return self.name
 
+    #: Written by core only, as the receiver actor, inside `health_write` (req-tap-cares-receiver-activation).
+    HEALTH_FIELDS: ClassVar[tuple[str, ...]] = (
+        "observed_health",
+        "health_reason",
+        "health_checked_at",
+        "pending_reload",
+        "pending_changes",
+        "last_self_test",
+    )
+
     def validate(self) -> None:
-        """The scope:key format on `receiver_registry`, through the registry's own token check."""
+        """The scope:key format on `receiver_registry`; the health fields written only by core's health writer."""
         value = self.receiver_registry or ""
         if ":" not in value:
             raise ValidationError({"receiver_registry": ["Must use scope:key format; short keys are not allowed."]})
@@ -958,6 +968,22 @@ class Receiver(BaseModel):
             _validate_collector_token(key_part)
         except InvalidCollectorRegistryKeyError as exc:
             raise ValidationError({"receiver_registry": [str(exc)]}) from exc
+        # The health fields are core's observation (#1757 review): a change to any of them outside
+        # `health_write` is refused per field, as an activation field outside `activation_write` is.
+        if not _health_write_allowed(self.entity_id or getattr(self, "_pending_entity_id", None)):
+            stored = (
+                type(self).objects.filter(entity_id=self.entity_id).values(*self.HEALTH_FIELDS).first()
+                if self.entity_id is not None
+                else None
+            )
+            errors: dict[str, list[str]] = {}
+            for name in self.HEALTH_FIELDS:
+                field = cast("models.Field[Any, Any]", Receiver._meta.get_field(name))
+                before = stored[name] if stored is not None else field.get_default()
+                if getattr(self, name) != before:
+                    errors.setdefault(name, []).append(f"{name} is written only by core's receiver health writer")
+            if errors:
+                raise ValidationError(errors)
 
 
 class HandlerOutcome(models.TextChoices):
@@ -1723,6 +1749,29 @@ def arming_write(config_id: uuid.UUID) -> Iterator[None]:
         yield
     finally:
         _ARMING_WRITE.reset(token)
+
+
+def _health_write_allowed(receiver_id: Any) -> bool:
+    """True only inside `health_write(receiver_id)`, for that one receiver: core's health writer's scope."""
+    scoped = _HEALTH_WRITE.get()
+    return scoped is not None and receiver_id is not None and str(scoped) == str(receiver_id)
+
+
+_HEALTH_WRITE: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar("tap_cares_health_write", default=None)
+
+
+@contextlib.contextmanager
+def health_write(receiver_id: uuid.UUID) -> Iterator[None]:
+    """Open one receiver's health fields to the writes in this scope (req-tap-cares-receiver-activation).
+
+    Copied from `activation_write`. The one writer is `tap_cares.receivers.activation.write_health`,
+    which opens it as the shared receiver actor after authorizing `cares.record_receptions`.
+    """
+    token = _HEALTH_WRITE.set(receiver_id)
+    try:
+        yield
+    finally:
+        _HEALTH_WRITE.reset(token)
 
 
 def _activation_write_allowed(config_id: Any) -> bool:

@@ -9,8 +9,10 @@ This module holds what that writer, the serving resolver and the health writer s
   that row, never the latest, ``-7``);
 - the code identity the binding is checked against: ``RECEIVER_VERSION``, the class's source hash,
   and the served-code digest over the protocol handler's code identity and every piece
-  ``served_code`` names (``-3``, ``-8``). The hashes are computed once per process: the code a
-  process serves is the code it loaded, and a deploy that changes it starts a new process;
+  ``served_code`` names (``-3``, ``-8``). The hashes of loaded code (the receiver class's package
+  and the handler's) are computed once per process: the code a process serves is the code it
+  loaded, and a deploy that changes it starts a new process. ``served_code`` itself is called on
+  every decision, since what it names may be read from the grid;
 - the required settings and their digest, and the limits under the handler's limits schema;
 - the observed health, written by core only, as the shared receiver actor, on change (``-5``).
 
@@ -27,7 +29,6 @@ import json
 import logging
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -192,32 +193,30 @@ def dependencies_digest(values: Mapping[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Code identity (once per process)
+# Code identity
 # ---------------------------------------------------------------------------
 
-
-@dataclass(frozen=True)
-class CodeBinding:
-    """The code a binding is checked against: the class's version and source hash, and the served-code digest."""
-
-    receiver_version: int | None
-    source_hash: str
-    tools_digest: str
-
-
+#: The source hash of each loaded module, and the identity of each loaded protocol handler, taken once
+#: per process: a process serves the code it loaded, and a deploy that changes code starts a new one.
+#: Nothing else is held: the served-code digest is computed from its inputs on every decision, since a
+#: piece ``served_code`` names may be read from the grid (a dispatch mapping, #1757 review).
 _SOURCE_HASHES: dict[str, str] = {}
-_SERVED_DIGESTS: dict[tuple[str, int | None], str] = {}
+_HANDLER_IDENTITIES: dict[str, Any] = {}
 
 
 def forget_code_identity() -> None:
-    """Drop the code identities this process computed, as a new process starts without them.
+    """Drop the loaded-code identities this process computed, as a new process starts without them.
 
-    The hashes are taken once per process because a process serves the code it loaded, and a deploy
-    that changes code starts a new one. Tests that change a package on disk call this to stand for
-    that restart.
+    Tests that change a receiver's or a handler's package on disk call this to stand for that restart.
     """
     _SOURCE_HASHES.clear()
-    _SERVED_DIGESTS.clear()
+    _HANDLER_IDENTITIES.clear()
+
+
+def receiver_version(cls: type) -> int | None:
+    """The class's own ``RECEIVER_VERSION``, or None when it declares no valid one in its body."""
+    own = cls.__dict__.get("RECEIVER_VERSION")
+    return own if isinstance(own, int) and not isinstance(own, bool) else None
 
 
 def class_source_hash(cls: type) -> str:
@@ -248,39 +247,33 @@ def handler_identity(protocol: str) -> Any:
     from tap_cares.receivers.base import CodeIdentity
     from tap_cares.receivers.protocols import get_protocol_handler
 
-    handler = get_protocol_handler(protocol).cls
-    module = importlib.import_module(handler.__module__)  # nosemgrep — a registered handler's own, loaded module
-    owner = getattr(module, "__package__", None) or handler.__module__
-    return CodeIdentity(
-        owner=owner.split(".", 1)[0], release=_release_of(handler.__module__), source_hash=class_source_hash(handler)
-    )
+    if protocol not in _HANDLER_IDENTITIES:
+        handler = get_protocol_handler(protocol).cls
+        module = importlib.import_module(handler.__module__)  # nosemgrep — a registered handler's own, loaded module
+        owner = getattr(module, "__package__", None) or handler.__module__
+        _HANDLER_IDENTITIES[protocol] = CodeIdentity(
+            owner=owner.split(".", 1)[0],
+            release=_release_of(handler.__module__),
+            source_hash=class_source_hash(handler),
+        )
+    return _HANDLER_IDENTITIES[protocol]
 
 
 def served_code_digest(registration: ReceiverRegistration, config: ReceiverConfig) -> str:
     """The served-code digest: the handler's identity and every piece ``served_code`` names for ``config``.
 
-    Computed once per process per bound revision. Raises what ``served_code`` raises: activation
-    refuses on it, and a serving decision treats it as stale.
+    The handler's identity is always bound, ``NO_SERVED_CODE`` or not. ``served_code`` is called on
+    every decision, so the digest follows whatever it reads (a stored dispatch mapping included) from
+    the next request on; nothing about it is cached (#1757 review). Raises what ``served_code`` raises:
+    activation refuses on it, and a serving decision treats it as stale.
     """
     from tap_cares.receivers.base import NO_SERVED_CODE
 
-    key = (registration.key, config.run_configuration_history_id)
-    if key not in _SERVED_DIGESTS:
-        pieces = [handler_identity(registration.cls.PROTOCOL)]
-        if getattr(registration.cls, "SERVED_CODE", None) is not NO_SERVED_CODE:
-            pieces += list(registration.cls.served_code(config))  # type: ignore[attr-defined]
-        rows = sorted([p.owner, p.release, p.source_hash] for p in pieces)
-        _SERVED_DIGESTS[key] = hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
-    return _SERVED_DIGESTS[key]
-
-
-def current_code(registration: ReceiverRegistration, config: ReceiverConfig) -> CodeBinding:
-    own = registration.cls.__dict__.get("RECEIVER_VERSION")
-    return CodeBinding(
-        receiver_version=own if isinstance(own, int) and not isinstance(own, bool) else None,
-        source_hash=class_source_hash(registration.cls),
-        tools_digest=served_code_digest(registration, config),
-    )
+    pieces = [handler_identity(registration.cls.PROTOCOL)]
+    if getattr(registration.cls, "SERVED_CODE", None) is not NO_SERVED_CODE:
+        pieces += list(registration.cls.served_code(config))  # type: ignore[attr-defined]
+    rows = sorted([p.owner, p.release, p.source_hash] for p in pieces)
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -289,18 +282,29 @@ def current_code(registration: ReceiverRegistration, config: ReceiverConfig) -> 
 
 
 def build_config(
-    receiver: Receiver, configuration: RunConfiguration, row: Mapping[str, Any], history_id: int, version: int | None
+    receiver: Receiver,
+    configuration: RunConfiguration,
+    row: Mapping[str, Any],
+    history_id: int,
+    version: int | None,
+    *,
+    resolve_secret: bool = True,
 ) -> ReceiverConfig:
-    """The ``ReceiverConfig`` of one revision: its settings, and the data of its envelope when it names one."""
+    """The ``ReceiverConfig`` of one revision: its settings, and the data of its envelope when it names one.
+
+    Built per use, never held: the envelope is resolved at each call, so a rotated or revoked secret
+    takes effect at the next one (#1757 review). ``resolve_secret=False`` builds it without the
+    envelope's data, for judging the served code, which names code and never needs a credential.
+    """
     from tap_cares.receivers.base import ReceiverConfig
     from tap_cares.secrets.models import SecretRef
-    from tap_cares.secrets.registry import resolve_secret
+    from tap_cares.secrets.registry import resolve_secret as resolve
 
     secret_ref = str(row.get("secret_ref") or "")
     secret_data: dict[str, Any] = {}
-    if secret_ref:
+    if secret_ref and resolve_secret:
         scope, _, key = secret_ref.partition(":")
-        secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+        secret_data = dict(resolve(SecretRef(scope=scope, key=key)).data)
     return ReceiverConfig(
         receiver_entity_id=receiver.entity_id,
         run_configuration_entity_id=configuration.entity_id,
@@ -405,7 +409,13 @@ def write_health(registration: ReceiverRegistration, observed: Mapping[str, Any]
     actor = get_builtin_actor(RECEIVER)
     caller = CallerContext(user=actor)
     payload = {**observed, "health_checked_at": datetime.now(UTC).isoformat()}
-    with acting_as(actor), authorized(caller, RECORD_RECEPTIONS, operation="tap_cares.receiver.health"):
+    from tap_cares.models import health_write
+
+    with (
+        acting_as(actor),
+        authorized(caller, RECORD_RECEPTIONS, operation="tap_cares.receiver.health"),
+        health_write(receiver.entity_id),
+    ):
         result = write_batch(  # TAP-AUTHZ-COV: authorized above for cares.record_receptions as the receiver actor; grid.write re-checked at the write backstop
             [WriteOperation(verb="patch_node", target=receiver.entity_id, payload=payload)],
             caller_context=replace(

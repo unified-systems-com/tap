@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 11 |
-| unbuilt | 6 |
+| mapped | 12 |
+| unbuilt | 5 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -14,6 +14,7 @@
 | --- | --- | --- | --- | --- |
 | `req-tap-cares-receiver-activation` | Implemented | Verified | `serving_state`, `_switch` | `req-tap-cares-receiver-activation-1`, `req-tap-cares-receiver-activation-2`, `req-tap-cares-receiver-activation-3`, `req-tap-cares-receiver-activation-4`, `req-tap-cares-receiver-activation-5`, `req-tap-cares-receiver-activation-6`, `req-tap-cares-receiver-activation-7`, `req-tap-cares-receiver-activation-8` |
 | `req-tap-cares-receiver-actor` | In Development | Tested | — | `req-tap-cares-receiver-actor-11`, `req-tap-cares-receiver-actor-12`, `req-tap-cares-receiver-actor-13`, `req-tap-cares-receiver-actor-14`, `req-tap-cares-receiver-actor-15`, `req-tap-cares-receiver-actor-16`, `req-tap-cares-receiver-actor-17`, `req-tap-cares-receiver-actor-4` |
+| `req-tap-cares-receiver-amendments` | Implemented | Tested | — | `req-tap-cares-receiver-amendments-1`, `req-tap-cares-receiver-amendments-2` |
 | `req-tap-cares-receiver-authenticators` | In Development | Tested | — | `req-tap-cares-receiver-authenticators-1`, `req-tap-cares-receiver-authenticators-3`, `req-tap-cares-receiver-authenticators-4` |
 | `req-tap-cares-receiver-class` | Implemented | Verified | `receiver_class_problems` | `req-tap-cares-receiver-class-1`, `req-tap-cares-receiver-class-2`, `req-tap-cares-receiver-class-3`, `req-tap-cares-receiver-class-4` |
 | `req-tap-cares-receiver-context` | Implemented | Verified | `ReceptionContext` | `req-tap-cares-receiver-context-1`, `req-tap-cares-receiver-context-2`, `req-tap-cares-receiver-context-3`, `req-tap-cares-receiver-context-4` |

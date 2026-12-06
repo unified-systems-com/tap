@@ -263,7 +263,42 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                             "(req-tap-cares-runconfig-not-configurable-3)",
                         )
                     )
+    if not failures:
+        _observe_receiver_health_on_commit(written, edges_by_config)
     return failures
+
+
+def _observe_receiver_health_on_commit(
+    written: set[uuid.UUID], edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]]
+) -> None:
+    """After the batch commits, write the health of each receiver whose configuration it wrote.
+
+    req-tap-cares-receiver-activation: health is written on change, including when a configuration
+    edit leaves a change staged (`pending_reload`), whatever path wrote it: the configuration
+    service, GRIFT or the generic grid write path (#1757 review). Health is a separate write of its
+    own, so it runs once this batch has committed, and only when it changed.
+    """
+    from django.db import transaction
+
+    keys: set[str] = set()
+    for config_id in written:
+        for to_id, live in edges_by_config.get(config_id, []):
+            component = _component_for_entity(to_id) if live else None
+            if component is not None and component.entity_type == "receiver":
+                keys.add(component.registry_key)
+    if not keys:
+        return
+
+    def observe() -> None:
+        from tap_cares.receivers.activation import refresh_health_quietly
+        from tap_cares.receivers.registry import receiver_registry
+
+        for key in sorted(keys):
+            registration = receiver_registry.get_optional(key)
+            if registration is not None:
+                refresh_health_quietly(registration)
+
+    transaction.on_commit(observe)
 
 
 def _written_configs(touched: TouchedEntities, config_ids: set[uuid.UUID]) -> set[uuid.UUID]:

@@ -138,7 +138,7 @@ def operator() -> Any:
     return user
 
 
-def seed_configuration(key: str, *, limits: dict[str, Any] | None) -> Any:
+def seed_configuration(key: str, *, limits: dict[str, Any] | None, secret_ref: str = "") -> Any:
     """Write receiver ``key``'s one not-configurable run configuration as its plugin's seed would.
 
     Created on first use, its ``receiver_limits`` replaced after; written inside the plugin's seed
@@ -156,7 +156,8 @@ def seed_configuration(key: str, *, limits: dict[str, Any] | None) -> Any:
     existing = configuration_of(receiver)
     if existing is not None:
         config_id = existing.entity_id
-        ops = [WriteOperation(verb="patch_node", target=config_id, payload={"receiver_limits": limits})]
+        payload = {"receiver_limits": limits, "secret_ref": secret_ref}
+        ops = [WriteOperation(verb="patch_node", target=config_id, payload=payload)]
     else:
         config_id = uuid.uuid7()
         ops = [
@@ -164,7 +165,13 @@ def seed_configuration(key: str, *, limits: dict[str, Any] | None) -> Any:
                 verb="create_node",
                 type_slug="run_configuration",
                 entity_id=config_id,
-                payload={"name": key, "configurability": "not_configurable", "settings": {}, "receiver_limits": limits},
+                payload={
+                    "name": key,
+                    "configurability": "not_configurable",
+                    "settings": {},
+                    "receiver_limits": limits,
+                    "secret_ref": secret_ref,
+                },
             ),
             WriteOperation(
                 verb="create_edge", from_target=config_id, to_target=receiver.entity_id, edge_type="CONFIGURES"

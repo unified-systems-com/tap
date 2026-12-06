@@ -32,7 +32,8 @@ from tap_auth.enforcement import authorized, requires_capability
 from tap_cares.models import RunConfiguration, RunConfigurationDesiredState
 from tap_grid.batch import create_batch
 from tap_grid.caller_context import CallerContext
-from tap_grid.services import _patch_node_internal
+from tap_grid.service_types import WriteOperation
+from tap_grid.services import write_batch
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ def deactivate_receiver(
 def _switch(run_configuration_id: uuid.UUID | str, mode: str, caller_context: CallerContext | None) -> dict[str, Any]:
     """The one writer of the activation fields, behind the three gated verbs, on an audit batch of its own.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@e58668a79a6e/d570c0be69e5 (enforcement) — the one writer of the
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@404266797412/02a8f8f17ee7 (enforcement) — the one writer of the
         activation fields: every check before the binding moves, in one write, audited on its own batch.
     """
     import getpass
@@ -158,13 +159,21 @@ def _switch(run_configuration_id: uuid.UUID | str, mode: str, caller_context: Ca
                 actor=actor,
                 metadata=audit,
             )
+            # A keep-absent replace, not a patch, as the configuration service writes (#1757 review): a
+            # patch deep-merges a JSON object into the stored one, so a dependency removed since the
+            # last bind would survive in `activated_dependencies`. Each binding field replaces its
+            # value whole; the two the replace schema requires repeat their stored values.
+            payload = {**after, "name": config.name, "configurability": config.configurability}
             with activation_write(config_id):
-                result = _patch_node_internal(  # TAP-AUTHZ-COV: cares.activate_receivers checked at the top for the operator; written as the receiver actor, grid.write authorized above
-                    str(config_id), after, caller_context=CallerContext(user=actor, batch_id=str(batch.entity_id))
+                result = write_batch(  # TAP-AUTHZ-COV: cares.activate_receivers checked at the top for the operator; written as the receiver actor, grid.write authorized above
+                    [WriteOperation(verb="replace_node", target=config_id, payload=payload, absent="keep")],
+                    caller_context=CallerContext(user=actor, batch_id=str(batch.entity_id)),
                 )
             if not result.success:
-                fail_batch(batch, "; ".join(f"{e.code}: {e.message}" for e in result.errors)[:500])
-                raise ActivationRefused([f"activate_receiver failed: {[(e.code, e.message) for e in result.errors]}"])
+                errors = [(e.code, e.message) for r in result.results for e in r.errors]
+                errors += [(e.code, e.message) for e in getattr(result, "errors", None) or []]
+                fail_batch(batch, "; ".join(f"{code}: {message}" for code, message in errors)[:500])
+                raise ActivationRefused([f"activate_receiver failed: {errors}"])
             close_batch(batch)
     except ActivationRefused:
         if registration is not None:
@@ -226,7 +235,9 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
         return {}, problems, None
     tools_digest = ""
     try:
-        tools_digest = activation.served_code_digest(registration, receiver_config)
+        # Judged without the envelope's data, exactly as the serving decision judges it.
+        unsealed = activation.build_config(receiver, config, row, latest, version, resolve_secret=False)
+        tools_digest = activation.served_code_digest(registration, unsealed)
     except Exception as exc:
         problems.append(f"the served code cannot be named ({type(exc).__name__})")
     self_test_status: str | None = None
