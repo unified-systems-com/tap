@@ -1,7 +1,7 @@
 ---
 name: build-action
 description: Build a new TAP action — an ActionBase subclass that runs against the grid as a recorded, configurable, schedulable run, reads what the grid holds and writes its result back through the action context. Use when adding a processing step that is neither gathering data from an outside system nor sending data out of TAP — reconciling two sources, recording a decision, building a report from the grid. NOT for bringing data in (that is build-collector) and NOT for a node type an action writes (that is add-model, run first).
-allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *) Bash(scripts/dc restart *) Bash(scripts/uuid7 *)
+allowed-tools: Read Write Edit Glob Grep Bash(scripts/dc exec -T web uv run --no-sync *)
 argument-hint: <plugin_slug> <action_key>
 metadata:
   tap-audience: development
@@ -11,7 +11,7 @@ metadata:
 
 > **Skill source-of-truth.** Canonical location: `tap_cares/skills/build-action/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`). Edit the canonical. The canon is `tap_cares/specs/spec-tap-cares-action.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 
-This skill pre-approves `Read`, `Write`, `Edit`, `Glob`, `Grep`, in-container runs against this session's own stack in the pinned form `scripts/dc exec -T web uv run --no-sync …`, `scripts/dc restart`, and `scripts/uuid7`. Everything else prompts; `allowed-tools` pre-approves and never restricts.
+This skill pre-approves `Read`, `Write`, `Edit`, `Glob`, `Grep` and in-container runs against this session's own stack in the one pinned form `scripts/dc exec -T web uv run --no-sync …`. It pre-approves nothing else: the two other commands below, minting an id and restarting the web container, are marked `# prompts` and go through the host's normal approval. `allowed-tools` only pre-approves; it never restricts, and it does not change what a session is granted elsewhere.
 
 You are adding a unit of work that runs against the grid. An action is an `ActionBase` subclass with one method, `act(self, ctx)`. Core runs it as a recorded run (an `ActionJob`), gives it its settings from a run configuration and a context to write through, and seals a report of how the run went (`req-tap-cares-action-shape`).
 
@@ -150,6 +150,7 @@ def act(self, ctx):
 
 **What an action writes** (`req-tap-cares-action-writes`):
 
+- **An entity's name is a bounded column; a setting usually is not.** Never copy a setting or any other unbounded value into a node's name as it is: a value longer than `Entity.name` holds is refused by the database and the whole batch with it, so a configuration that validated would fail on every run. Keep the whole value in a field of its own and derive the name from it, cut to the column with `clamp_to_fields`, in `get_name()`; send that same derived name in the GRIFT envelope, which the import checks against it. The sample does this (`display_name`).
 - **A run's own result** (a report, a decision, an evaluation) is a node of a type that declares `run_id` in its `NATURAL_KEY`. Leave `run_id` out; `ctx.submit_grift` stamps the job's id. A node naming another run is refused with its whole batch (`-writes-1`). Results are found by `run_id`; there are no edges from the job to them.
 - **A persistent node or edge** outlives the run and never carries `run_id`. Its natural key makes a repeated write an update (`-writes-2`). Mark what your action maintains with its configuration's entity id, a plain indexed field on your own types, and remove only rows carrying your own: two configurations are two series (`req-tap-cares-action-sample-5`).
 - **Removals** are named: a GRIFT `deletes` section or a delete verb. Core retires nothing because a run did not mention it (`-writes-3`).
@@ -187,13 +188,13 @@ Override `on_abort(self, run)` only if a run can leave something behind that onl
 A configurable action needs a configuration before it can run. An operator creates one in the generic configuration editor (`req-tap-cares-action-surfaces-2`), or a boot profile brings one up through its `configurations` section, each entry with an `entity_id` minted once:
 
 ```bash
-scripts/uuid7
+scripts/uuid7   # prompts
 ```
 
 Restart the stack's web container so the worker loads the new code, then run the action as a named operator who holds `cares.run_actions` (`req-tap-cares-action-surfaces-1`):
 
 ```bash
-scripts/dc restart web
+scripts/dc restart web   # prompts
 scripts/dc exec -T web uv run --no-sync python manage.py run_action <scope:key> --configuration <entity id> --as <username>
 ```
 

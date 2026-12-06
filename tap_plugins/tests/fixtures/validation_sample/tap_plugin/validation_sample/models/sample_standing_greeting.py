@@ -12,6 +12,7 @@ Spec: tap_cares/specs/spec-tap-cares-action.md
 from typing import Any, ClassVar
 
 from django.db import models
+from tap_plugin.validation_sample.models.sample_greeting import display_name
 
 from tap_grid.event_time import NO_EVENT_TIME, NoEventTime
 from tap_grid.models import BaseModel
@@ -47,7 +48,7 @@ class SampleStandingGreeting(BaseModel):
         db_table = "validation_sample__sample_standing_greeting"
 
     def get_name(self) -> str:
-        return self.greeting
+        return display_name(self.greeting)
 
     def __str__(self) -> str:
         return self.greeting

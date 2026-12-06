@@ -46,7 +46,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
 class HelloAction(ActionBase):
     """Say the configured greeting once per run, and keep the configuration's standing greeting current.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-sample@cd68c7ab9834/2fa471cc4da0 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-sample@1badde825ea2/95997192a490 (derivation) —
         the sample action itself: one setting, no secret, no self-test, one run-minted node, one
         persistent node marked with its configuration, one scope declared and completed.
     """
@@ -69,7 +69,13 @@ class HelloAction(ActionBase):
         from tap_cares.run_report import Scope
 
         configuration_id = str(self.config.run_configuration_entity_id)
+        from tap_plugin.validation_sample.models.sample_greeting import display_name
+
         greeting = str(self.config.settings["greeting"])
+        # The whole greeting goes in the node's own field. The entity's name is a bounded column,
+        # so it carries the display name the model derives, which is what the import checks it
+        # against: a setting with no upper bound must never be copied into a name as it is.
+        name = display_name(greeting)
         scope = Scope("run_configuration", configuration_id)
         ctx.report.declare_scopes([scope])
 
@@ -85,7 +91,7 @@ class HelloAction(ActionBase):
                     "entity": {
                         "entity_id": str(uuid.uuid4()),
                         "entity_type": GREETING_TYPE,
-                        "name": greeting,
+                        "name": name,
                         "dimensions": {},
                     },
                     "node": {"greeting": greeting, "previous_run_id": previous_run_id},
@@ -97,7 +103,7 @@ class HelloAction(ActionBase):
         standing = self.read_standing(configuration_id)
         if standing is None:
             # Nothing to decide from: named by a batch-local ref, the import finds or creates it by its natural key.
-            entity: dict[str, Any] = {"ref": "standing", "entity_type": STANDING_TYPE, "name": greeting}
+            entity: dict[str, Any] = {"ref": "standing", "entity_type": STANDING_TYPE, "name": name}
         elif standing["greeting"] == greeting:
             entity = {}
         else:
@@ -107,7 +113,7 @@ class HelloAction(ActionBase):
             entity = {
                 "entity_id": standing["entity_id"],
                 "entity_type": STANDING_TYPE,
-                "name": greeting,
+                "name": name,
                 "entity_expected_version": standing["version"],
             }
         if entity:

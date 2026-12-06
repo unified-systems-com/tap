@@ -12,13 +12,24 @@ from typing import Any, ClassVar
 from django.db import models
 
 from tap_grid.event_time import NO_EVENT_TIME, NoEventTime
-from tap_grid.models import BaseModel
+from tap_grid.models import BaseModel, Entity, clamp_to_fields
 
 _FIELD_CRUD_SCHEMA: dict[str, Any] = {
     "run_id": {"type": "string", "format": "uuid"},
     "greeting": {"type": "string", "minLength": 1},
     "previous_run_id": {"type": ["string", "null"], "format": "uuid"},
 }
+
+
+def display_name(greeting: str) -> str:
+    """The node's display name: the greeting, cut to what an entity's name holds.
+
+    The greeting is a setting with no upper bound and is kept whole in the `greeting` field. An
+    entity's name is a bounded column (`Entity.name`), and a longer value is refused by the
+    database, not shortened. So the name is the greeting's leading characters, as many as that
+    column holds, read off the field and not written here as a number (`clamp_to_fields`).
+    """
+    return clamp_to_fields(greeting, (Entity, "name"))
 
 
 class SampleGreeting(BaseModel):
@@ -48,7 +59,7 @@ class SampleGreeting(BaseModel):
         db_table = "validation_sample__sample_greeting"
 
     def get_name(self) -> str:
-        return self.greeting
+        return display_name(self.greeting)
 
     def __str__(self) -> str:
         return self.greeting

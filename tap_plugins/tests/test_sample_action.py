@@ -343,6 +343,49 @@ def test_a_changed_setting_updates_the_one_persistent_node_at_the_version_read(s
 
 @needs_the_plugin
 @on_the_grid
+@pytest.mark.spec("req-tap-cares-action-sample")
+def test_a_greeting_longer_than_an_entitys_name_holds_is_kept_whole_and_named_by_its_leading_characters(
+    sample: Any,
+) -> None:
+    """The setting has no upper bound; `Entity.name` does. A valid configuration must not fail at run time."""
+    from tap_cares.services import update_run_configuration
+    from tap_grid.models import Entity
+
+    limit = Entity._meta.get_field("name").max_length
+    assert isinstance(limit, int), "the name column is bounded; the sample's display name is cut to it"
+    greeting = "".join(f"{n:04d}," for n in range(limit))  # five times the limit, every stretch distinct
+    assert len(greeting) > limit
+    config = _configure(greeting)
+    job = _run(sample, config)
+    assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+    [said] = _greetings(job)
+    standing = _standing(config)
+    # The whole greeting is in the node's own field; the name is exactly its leading characters.
+    assert said.greeting == greeting and standing.greeting == greeting
+    assert said.entity.name == greeting[:limit] and standing.entity.name == greeting[:limit]
+    assert len(said.entity.name) == limit
+
+    # A change past the cut still reaches the grid: same name, different greeting, one new version.
+    version = standing.entity.version
+    changed = greeting + "and more"
+    assert changed[:limit] == greeting[:limit]
+    update_run_configuration(config.entity_id, settings={"greeting": changed})
+    again = _run(sample, config)
+    assert (again.status, again.conclusion) == ("complete", "complete"), again.failure
+    standing = _standing(config)
+    assert (standing.greeting, standing.entity.name, standing.entity.version) == (
+        changed,
+        greeting[:limit],
+        version + 1,
+    )
+
+    # A short greeting is named by itself, whole.
+    short = _run(sample, _configure("hello"))
+    assert _greetings(short)[0].entity.name == "hello"
+
+
+@needs_the_plugin
+@on_the_grid
 @pytest.mark.spec("req-tap-cares-action-sample-3")
 def test_a_run_that_fails_after_its_first_batch_is_repaired_by_the_next(
     sample: Any, monkeypatch: pytest.MonkeyPatch

@@ -267,6 +267,8 @@ class ScheduleTargetRefused(CapabilityDenied):
     need and no id (req-tap-cares-scheduler-command-4).
     """
 
+    reason = "schedule_target_refused"
+
     def __init__(self, operation: str, ordinary_capability: str) -> None:
         from tap_cares.schedule_consistency import SCHEDULE_EMITTERS
 
@@ -323,13 +325,18 @@ def _resolve_target(
         return row
     if row is None and entitled:
         raise SchedulerError(f"no {what} has id {entity_id}")
-    # A denial is recorded by the gate's own machinery where the caller lacks the capability; what
-    # the caller is told is the same either way.
-    try:
-        with authorized(caller, required, operation=operation):
-            pass
-    except CapabilityDenied:
-        pass
+    # One denial is recorded, and it says no more than the refusal does. The denial log goes to
+    # the console, which is the operator's own terminal when a management command runs, so a
+    # record naming the capability this target needs, or the id, would tell the caller what the
+    # refusal withholds. The record names the operation and both capabilities it can need.
+    policy._log_denial(
+        caller,
+        f"{ordinary_capability} or {SCHEDULE_EMITTERS}",
+        operation,
+        what,
+        None,
+        ScheduleTargetRefused.reason,
+    )
     raise ScheduleTargetRefused(operation, ordinary_capability)
 
 

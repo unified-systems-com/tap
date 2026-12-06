@@ -374,3 +374,59 @@ class TestWhatARefusalTells:
         assert "cares.schedule_emitters" not in seen["ordinary"]
         what = "run configuration" if command == "create_schedule" else "schedule"
         assert seen["missing"] == f"no {what} has id {targets[command]['missing']}"
+
+    def test_everything_the_command_emits_is_the_same_whatever_the_target(
+        self, targets: dict[str, dict[str, str]], command: str, capfd: pytest.CaptureFixture[str]
+    ):
+        """Not only the error: standard output, standard error and every log record, at every level.
+
+        The denial log goes to the console, which is the operator's terminal when a command runs.
+        A caller with neither capability and a caller with the ordinary one alone each see the
+        same bytes for a missing id, an ordinary target and an emitter's, wherever they are refused.
+        """
+        import logging
+
+        records: list[tuple[str, int, str, str]] = []
+
+        class Everything(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                data = getattr(record, "message_data", None)
+                records.append((record.name, record.levelno, record.getMessage(), repr(data)))
+
+        capture = Everything(level=logging.NOTSET)
+        # The root, and every logger that does not propagate to it (TAP's own do not), so each
+        # record is seen exactly once.
+        named = [entry for entry in list(logging.root.manager.loggerDict.values()) if isinstance(entry, logging.Logger)]
+        loggers = [logging.root, *(logger for logger in named if not logger.propagate)]
+        saved = [(logger, logger.level) for logger in loggers]
+        for logger in loggers:
+            logger.addHandler(capture)
+            logger.setLevel(logging.DEBUG)
+
+        def emitted(target: str, operator: Any) -> tuple[str, str, str, list[tuple[str, int, str, str]]]:
+            records.clear()
+            capfd.readouterr()
+            error = _outcome(command, target, operator)
+            out, err = capfd.readouterr()
+            return error, out, err, list(records)
+
+        try:
+            neither = _operator("cares.run_actions")
+            ordinary = _operator(self._ordinary(command))
+            given = targets[command]
+            for_neither = {name: emitted(given[name], neither) for name in ("missing", "ordinary", "emitter")}
+            for_ordinary = {name: emitted(given[name], ordinary) for name in ("missing", "emitter")}
+        finally:
+            for logger, level in saved:
+                logger.removeHandler(capture)
+                logger.setLevel(level)
+
+        assert for_neither["missing"] == for_neither["ordinary"] == for_neither["emitter"], for_neither
+        assert for_ordinary["missing"] == for_ordinary["emitter"], for_ordinary
+        error, out, _err, logged = for_neither["missing"]
+        assert error.startswith(GENERIC) and out == ""
+        # The refusal is still recorded, once, and the record says no more than the refusal does.
+        denials = [message for name, _level, message, _data in logged if name == "tap_auth.policy"]
+        assert len(denials) == 1 and "schedule_target_refused" in denials[0]
+        everything = repr(for_neither) + repr(for_ordinary)
+        assert not any(target in everything for target in given.values() if target != "not-an-id"), "no id anywhere"
