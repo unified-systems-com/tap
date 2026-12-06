@@ -228,15 +228,50 @@ def _tick(minutes: int) -> list[Any]:
 def test_a_schedule_an_operator_creates_for_the_profiles_configuration_runs_it_and_the_second_run_names_the_first(
     sample: Any,
 ) -> None:
-    """The done-test: the profile's configuration, an operator's schedule, two fires."""
+    """The done-test: the profile's configuration, a schedule an operator creates with the command, two fires.
+
+    What this does not do is boot a stack: the profile's `configurations` entry is applied by the
+    function boot applies it with, on the test database. The boot itself is the cold-boot gate's.
+    """
+    import io
+
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group, Permission
+    from django.contrib.contenttypes.models import ContentType
+    from django.core.management import call_command
+
+    from tap_auth import capabilities
     from tap_auth.actors import SCHEDULER, get_builtin_actor
-    from tap_cares.models import ActionJob, ScheduleFire
-    from tap_cares.services import create_schedule
+    from tap_auth.models import Capability
+    from tap_cares.models import ActionJob, Schedule, ScheduleFire
     from tap_cares.services.run_inspect import inspect_runs
     from tap_grid.models import Edge
 
     config = _apply_the_profiles_configurations()
-    create_schedule(name="sample, every minute", cron_expression="* * * * *", run_configuration=config)
+    # The operator's own surface: `manage.py create_schedule`, as a user holding the one capability it needs.
+    operator = get_user_model().objects.create_user(username="sample-schedule-operator")
+    group = Group.objects.create(name="sample-schedule-operators")
+    group.permissions.add(
+        Permission.objects.get(
+            content_type=ContentType.objects.get_for_model(Capability),
+            codename=capabilities.codename_for("cares.manage_schedules"),
+        )
+    )
+    operator.groups.add(group)
+    printed = io.StringIO()
+    call_command(
+        "create_schedule",
+        str(config.entity_id),
+        "--name",
+        "sample, every minute",
+        "--cron",
+        "* * * * *",
+        "--as",
+        operator.username,
+        stdout=printed,
+    )
+    [schedule] = list(Schedule.objects.all())
+    assert printed.getvalue() == f"schedule {schedule.entity_id}: enabled (* * * * *)\n"
 
     [fire] = _tick(1)
     first: Any = ActionJob.objects.get()

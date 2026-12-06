@@ -25,6 +25,8 @@ from tap_grid.models import Edge
 pytestmark = pytest.mark.django_db
 
 EVERY_MINUTE = "* * * * *"
+# The one refusal a caller gets who may not learn whether a target exists (req-tap-cares-scheduler-command-4).
+GENERIC = "refused: the caller may not make this change to this target, or the target does not exist"
 
 
 @pytest.fixture
@@ -92,9 +94,12 @@ class TestCreate:
         )
 
     @pytest.mark.spec("req-tap-cares-scheduler-command-1")
-    @pytest.mark.spec("req-tap-cares-action-sample-1")
     def test_a_schedule_made_with_the_command_starts_the_action_at_its_due_slot(self, world: kit.ActionWorld):
-        """The operator's surface end to end: the command, then the scheduler's own tick."""
+        """The operator's surface end to end: the command, then the scheduler's own tick.
+
+        A test action, not the sample: the sample's own done-test is in
+        tap_plugins/tests/test_sample_action.py and creates its schedule with this command.
+        """
         from datetime import UTC, datetime, timedelta
 
         from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
@@ -111,9 +116,9 @@ class TestCreate:
     @pytest.mark.spec("req-tap-cares-scheduler-command-3")
     def test_an_operator_without_the_capability_is_refused_and_nothing_is_written(self, world: kit.ActionWorld):
         config = world.configure("conf")
-        with pytest.raises(CommandError, match="refused") as refused:
+        with pytest.raises(CommandError) as refused:
             _create(config, _operator("cares.toggle_schedules", "cares.run_actions"))
-        assert "cares.manage_schedules" in str(refused.value)
+        assert str(refused.value).startswith(GENERIC)
         assert not Schedule.all_objects.exists()
 
     @pytest.mark.spec("req-tap-cares-scheduler-command-4")
@@ -144,8 +149,9 @@ class TestCreate:
 
     @pytest.mark.spec("req-tap-cares-scheduler-command-3")
     def test_an_unknown_configuration_is_an_error_for_an_operator_who_may_schedule(self, world: kit.ActionWorld):
+        """Told plainly only to one who may schedule every kind of target; see TestWhatARefusalTells."""
         absent = uuid.uuid7()
-        operator = _operator("cares.manage_schedules")
+        operator = _operator("cares.manage_schedules", "cares.schedule_emitters")
         with pytest.raises(CommandError, match=f"no run configuration has id {absent}"):
             _run("create_schedule", str(absent), "--name", "n", "--cron", EVERY_MINUTE, "--as", operator.username)
         with pytest.raises(CommandError, match="is not an entity id"):
@@ -163,9 +169,11 @@ class TestCreate:
     @pytest.mark.spec("req-tap-cares-scheduler-command-3")
     def test_an_emitters_configuration_needs_the_emitter_schedule_capability(self, emitters: EmitterWorld):
         config = emitters.configure("scripted", [{"send": "upload", "answer": "delivered", "status": 200}])
-        with pytest.raises(CommandError, match="refused") as refused:
+        with pytest.raises(CommandError) as refused:
             _create(config, _operator("cares.manage_schedules", "cares.toggle_schedules"))
-        assert "cares.schedule_emitters" in str(refused.value)
+        assert str(refused.value).startswith(
+            GENERIC
+        ), "the same refusal a missing id gets, not one naming this target's gate"
         assert not Schedule.all_objects.exists()
         printed = _create(config, _operator("cares.schedule_emitters"))
         assert printed == f"schedule {_only_schedule().entity_id}: enabled ({EVERY_MINUTE})\n"
@@ -215,9 +223,9 @@ class TestToggle:
         _create(world.configure("conf"), _operator("cares.manage_schedules"))
         schedule = _only_schedule()
         operator = _operator("cares.run_actions")
-        with pytest.raises(CommandError, match="refused") as refused:
+        with pytest.raises(CommandError) as refused:
             _run(command, str(schedule.entity_id), "--as", operator.username)
-        assert "cares.toggle_schedules" in str(refused.value)
+        assert str(refused.value).startswith(GENERIC)
         assert _only_schedule().enabled is True
 
     @pytest.mark.spec("req-tap-cares-scheduler-command-4")
@@ -238,7 +246,7 @@ class TestToggle:
     @pytest.mark.spec("req-tap-cares-scheduler-command-3")
     def test_an_unknown_schedule_is_an_error_for_an_operator_who_may_toggle(self, world: kit.ActionWorld):
         absent = uuid.uuid7()
-        toggler = _operator("cares.toggle_schedules")
+        toggler = _operator("cares.toggle_schedules", "cares.schedule_emitters")
         with pytest.raises(CommandError, match=f"no schedule has id {absent}"):
             _run("disable_schedule", str(absent), "--as", toggler.username)
         with pytest.raises(CommandError, match="is not an entity id"):
@@ -249,12 +257,120 @@ class TestToggle:
         config = emitters.configure("scripted", [{"send": "upload", "answer": "delivered", "status": 200}])
         _create(config, _operator("cares.schedule_emitters"))
         schedule = _only_schedule()
-        with pytest.raises(CommandError, match="refused") as refused:
+        with pytest.raises(CommandError) as refused:
             _run("disable_schedule", str(schedule.entity_id), "--as", _operator("cares.toggle_schedules").username)
-        assert "cares.schedule_emitters" in str(refused.value)
+        assert str(refused.value).startswith(GENERIC)
         assert _only_schedule().enabled is True
         # `_operator` names a user after its capabilities, so the holder made above is found again by name.
         holder = "rc-schedule_emitters"
         assert _run("disable_schedule", str(schedule.entity_id), "--as", holder) == (
             f"schedule {schedule.entity_id}: disabled ({EVERY_MINUTE})\n"
         )
+
+
+# ---------------------------------------------------------------------------
+# What a refusal tells the operator (req-tap-cares-scheduler-command-4)
+# ---------------------------------------------------------------------------
+
+DELIVERS = [{"send": "upload", "answer": "delivered", "status": 200}]
+
+
+def _outcome(command: str, target: str, operator: Any) -> str:
+    """What the operator sees: `ok`, or the error text with every id in it replaced."""
+    extra = ("--name", f"probe {uuid.uuid4().hex[:6]}", "--cron", EVERY_MINUTE) if command == "create_schedule" else ()
+    try:
+        _run(command, target, *extra, "--as", operator.username)
+    except CommandError as exc:
+        return str(exc)
+    return "ok"
+
+
+@pytest.fixture
+def targets(world: kit.ActionWorld, emitters: EmitterWorld) -> dict[str, dict[str, str]]:
+    """Per command: a missing id, an action's target, an emitter's target and a malformed id."""
+    from tap_cares.services import create_schedule
+
+    action_config = world.configure("conf")
+    emitter_config = emitters.configure("scripted", DELIVERS)
+    action_schedule = create_schedule(name="an action's", cron_expression=EVERY_MINUTE, run_configuration=action_config)
+    emitter_schedule = create_schedule(
+        name="an emitter's", cron_expression=EVERY_MINUTE, run_configuration=emitter_config
+    )
+    configurations = {
+        "missing": str(uuid.uuid7()),
+        "ordinary": str(action_config.entity_id),
+        "emitter": str(emitter_config.entity_id),
+        "malformed": "not-an-id",
+    }
+    schedules = {
+        "missing": str(uuid.uuid7()),
+        "ordinary": str(action_schedule.entity_id),
+        "emitter": str(emitter_schedule.entity_id),
+        "malformed": "not-an-id",
+    }
+    return {"create_schedule": configurations, "enable_schedule": schedules, "disable_schedule": schedules}
+
+
+@pytest.mark.spec("req-tap-cares-scheduler-command-4")
+@pytest.mark.parametrize("command", ["create_schedule", "enable_schedule", "disable_schedule"])
+class TestWhatARefusalTells:
+    """Three callers who cannot read the grid, against four targets, for each command."""
+
+    @staticmethod
+    def _ordinary(command: str) -> str:
+        return "cares.manage_schedules" if command == "create_schedule" else "cares.toggle_schedules"
+
+    def test_a_caller_with_neither_grant_gets_one_refusal_for_every_target(
+        self, targets: dict[str, dict[str, str]], command: str
+    ):
+        operator = _operator("cares.run_actions")
+        seen = {name: _outcome(command, target, operator) for name, target in targets[command].items()}
+        assert seen["missing"] == seen["ordinary"] == seen["emitter"], seen
+        assert seen["missing"].startswith(GENERIC), seen
+        # The one refusal names both capabilities, whatever the target is, and no id.
+        assert "cares.schedule_emitters" in seen["missing"] and self._ordinary(command) in seen["missing"]
+        ids = [target for target in targets[command].values() if target != "not-an-id"]
+        assert not any(target in text for text in seen.values() for target in ids), "no id is echoed"
+        assert "is not an entity id" in seen["malformed"], "the operator's own malformed input says nothing of the grid"
+
+    def test_a_caller_with_the_ordinary_grant_cannot_tell_an_emitters_target_from_a_missing_one(
+        self, targets: dict[str, dict[str, str]], command: str
+    ):
+        operator = _operator(self._ordinary(command))
+        seen = {name: _outcome(command, target, operator) for name, target in targets[command].items()}
+        assert seen["ordinary"] == "ok", seen
+        assert seen["missing"] == seen["emitter"], seen
+        assert seen["missing"].startswith(GENERIC), seen
+        assert "is not an entity id" in seen["malformed"]
+
+    def test_a_caller_with_the_emitter_grant_alone_cannot_tell_an_ordinary_target_from_a_missing_one(
+        self, targets: dict[str, dict[str, str]], command: str
+    ):
+        operator = _operator("cares.schedule_emitters")
+        seen = {name: _outcome(command, target, operator) for name, target in targets[command].items()}
+        assert seen["emitter"] == "ok", seen
+        assert seen["missing"] == seen["ordinary"], seen
+        assert seen["missing"].startswith(GENERIC), seen
+
+    def test_a_caller_with_both_grants_is_told_a_target_does_not_exist(
+        self, targets: dict[str, dict[str, str]], command: str
+    ):
+        """Every target that exists is one this caller may change, so "no such" tells them nothing more."""
+        operator = _operator(self._ordinary(command), "cares.schedule_emitters")
+        seen = {name: _outcome(command, target, operator) for name, target in targets[command].items()}
+        assert (seen["ordinary"], seen["emitter"]) == ("ok", "ok"), seen
+        what = "run configuration" if command == "create_schedule" else "schedule"
+        assert seen["missing"] == f"no {what} has id {targets[command]['missing']}"
+        assert "is not an entity id" in seen["malformed"]
+
+    def test_a_caller_who_may_read_the_grid_is_told_which_capability_a_target_needs(
+        self, targets: dict[str, dict[str, str]], command: str
+    ):
+        """`grid.read` already shows every schedule and configuration, so the precise answer tells nothing new."""
+        operator = _operator("grid.read")
+        seen = {name: _outcome(command, target, operator) for name, target in targets[command].items()}
+        assert seen["ordinary"].startswith("refused") and self._ordinary(command) in seen["ordinary"], seen
+        assert seen["emitter"].startswith("refused") and "cares.schedule_emitters" in seen["emitter"], seen
+        assert "cares.schedule_emitters" not in seen["ordinary"]
+        what = "run configuration" if command == "create_schedule" else "schedule"
+        assert seen["missing"] == f"no {what} has id {targets[command]['missing']}"

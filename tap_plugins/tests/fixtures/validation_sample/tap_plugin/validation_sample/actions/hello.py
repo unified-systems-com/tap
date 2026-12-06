@@ -46,7 +46,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
 class HelloAction(ActionBase):
     """Say the configured greeting once per run, and keep the configuration's standing greeting current.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-sample@9b83ff8e843a/2fa471cc4da0 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-sample@cd68c7ab9834/2fa471cc4da0 (derivation) —
         the sample action itself: one setting, no secret, no self-test, one run-minted node, one
         persistent node marked with its configuration, one scope declared and completed.
     """
