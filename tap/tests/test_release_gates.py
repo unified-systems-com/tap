@@ -93,6 +93,26 @@ def test_the_promotion_uses_the_digest_the_gate_verified() -> None:
     assert "steps.gate.outputs.index" in str(promote.get("env") or {})
 
 
+def test_the_gate_promotes_the_digest_the_cve_scan_scanned() -> None:
+    """One resolution per release: the verifying action's digest is scanned, handed over, verified and promoted (PR 1732, Codex 1)."""
+    workflow = _workflow(RELEASE_TAGS_WF)
+    retag = _steps(workflow, "retag")
+    gate = retag[_step_index(retag, GATE_STEP)]
+    body = _executable_lines(str(gate["run"]))
+    assert "${ref}@${DIGEST}" in body and "${ref}:${SHA_TAG}" not in body, body
+    assert gate["env"]["DIGEST"] == "${{ steps.scanned.outputs.digest }}"
+    fetch = next(s for s in retag if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+    assert fetch["with"]["name"] == "scanned-digest-${{ matrix.image }}"
+    assert retag.index(fetch) < _step_index(retag, GATE_STEP)
+    scan = _steps(workflow, "release-cve-scan")
+    record = next(s for s in scan if s.get("name") == "Record the scanned digest for the retag")
+    assert record["env"]["PULLED"] == "${{ steps.images.outputs.pulled }}"
+    verdict = next(i for i, s in enumerate(scan) if "release_cve_gate.py" in str(s.get("run", "")))
+    assert verdict < scan.index(record), "only a digest that passed the CVE gate is handed to the retag"
+    upload = next(s for s in scan if s.get("name") == "Hand the scanned digest to the retag")
+    assert upload["with"]["name"] == "scanned-digest-${{ matrix.image }}" and "if" not in upload
+
+
 def test_the_gate_checks_provenance_and_both_sbom_predicates() -> None:
     steps = _steps(_workflow(RELEASE_TAGS_WF), "retag")
     env = steps[_step_index(steps, GATE_STEP)].get("env") or {}
@@ -217,6 +237,7 @@ def _run_gate(tmp_path: Path, **overrides: str) -> subprocess.CompletedProcess[s
         "OWNER": "unified-systems-com",
         "IMAGE": "tap-db",
         "SHA_TAG": "sha-207c54c",
+        "DIGEST": _INDEX,
         "VERSION": "0.1.8",
         "COMMIT": "207c54c3",
         "GH_TOKEN": "stub",

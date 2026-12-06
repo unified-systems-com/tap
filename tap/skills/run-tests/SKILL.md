@@ -188,6 +188,22 @@ holder is gone and kills the orphaned process group.
 
 Verify serially (one test, `-n0`) before believing a red.
 
+**A red that goes green on a re-run is not cleared: it goes on the flake ledger first**
+(`AGENTS.md` § Collaboration Norms, ruled 2026-12-05). The table below names causes that are not
+your code, and several of its fixes are a re-run. The re-run is still a sighting:
+
+1. Search `Issue# 1713 - tap` for the test or the symptom.
+2. Not there: add one comment in that issue's form, the same day, with the class (1 product
+   nondeterminism, 2 timing- or order-dependent test, 3 process) and how you know the cause:
+   reproduced, read or inferred. There already: reply on that entry with your session's name, and
+   if the first sighting was another session's, tell the maintainer.
+3. Then apply the fix from the table. A row of the table is a class 3 cause, which is why it may be
+   re-run; a red that matches no row is not class 3 until you have shown what it is.
+
+Two process rules that keep class 3 entries off the ledger: one pytest run per stack at a time, and
+no suite run while another agent or fork is editing the same working tree (it reads a half-edited
+tree and fails a guard that is not broken).
+
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `import file mismatch`, collection differs between workers | stale `__pycache__` | clear caches in the container, re-run |

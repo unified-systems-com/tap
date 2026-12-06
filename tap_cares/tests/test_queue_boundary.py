@@ -472,6 +472,54 @@ def test_a_copy_still_holding_a_link_after_the_strip_is_withheld() -> None:
     assert group.__traceback__ is None and group.__cause__ is None and group.__context__ is None
 
 
+_SENTINEL_TB = _linked_to_the_value().__traceback__
+_SET_TB = BaseException.__dict__["__traceback__"].__set__
+
+
+class _Reattaching(RuntimeError):
+    """Reading `__cause__` answers None, and meanwhile attaches a traceback to the field a check reads
+    first, through BaseException's own descriptor, so a reader afterwards finds it there."""
+
+    @property
+    def __cause__(self) -> Any:
+        _SET_TB(self, _SENTINEL_TB)
+        return None
+
+    @__cause__.setter
+    def __cause__(self, value: Any) -> None:
+        BaseException.__dict__["__cause__"].__set__(self, value)
+
+
+@pytest.mark.spec("req-tap-cares-secrets-masker-10")
+def test_a_getter_that_reattaches_a_checked_link_is_withheld() -> None:
+    """Review of #1724: the final check must not let a getter run after the field it mutates was read."""
+    fresh = scrubbed_for_queue(_Reattaching("request failed"), [])
+    assert type(fresh) is RuntimeError and "withheld" in str(fresh)
+    assert BaseException.__dict__["__traceback__"].__get__(fresh) is None
+
+    nested = ExceptionGroup("outer", [ValueError("fine"), ExceptionGroup("inner", [_Reattaching("child")])])
+    group = scrubbed_for_queue(nested, [])
+    assert type(group) is Exception and "withheld" in str(group)
+    assert BaseException.__dict__["__traceback__"].__get__(group) is None
+
+    raised = _raise_in_task(_Reattaching("request failed"))
+    assert type(raised) is RuntimeError and "withheld" in str(raised)
+
+
+class _OwnChildren(ExceptionGroup):
+    """A group that answers `exceptions` itself: the check would have to run its code to see them."""
+
+    @property
+    def exceptions(self) -> Any:
+        return BaseExceptionGroup.__dict__["exceptions"].__get__(self)
+
+
+@pytest.mark.spec("req-tap-cares-secrets-masker-10")
+def test_a_class_overriding_how_links_or_children_are_read_is_withheld() -> None:
+    group = scrubbed_for_queue(_OwnChildren("outer", [ValueError("x")]), [])
+    assert type(group) is Exception and "withheld" in str(group)
+
+
 # ---------------------------------------------------------------------------
 # The abort clean-up registers the envelope before it builds the capability class.
 # ---------------------------------------------------------------------------

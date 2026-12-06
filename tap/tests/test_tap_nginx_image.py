@@ -432,7 +432,6 @@ def test_the_plan_refuses_a_tree_without_the_web_dockerfile(tmp_path: Path) -> N
 
 _GIT_STUB = """#!/bin/sh
 case "$1" in
-  rev-parse) echo 207c54c3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   cat-file) [ "$STUB_HAS_EDGE" = 1 ] ;;
   *) exit 2 ;;
 esac
@@ -456,7 +455,8 @@ def _candidate(tmp_path: Path, has_edge: bool) -> tuple[dict[str, str], str]:
         ["bash", "-c", str(_step(_RELEASE, "candidate", "resolve")["run"])],
         env={
             "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "GITHUB_REF_NAME": "v1.2.3",
+            "COMMIT": "207c54c3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "VERSION": "1.2.3",
             "REGISTRY": "ghcr.io",
             "OWNER": "unified-systems-com",
             "GITHUB_OUTPUT": str(output),

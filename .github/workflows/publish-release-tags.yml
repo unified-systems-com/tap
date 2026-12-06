@@ -1,35 +1,69 @@
-# Versioned image tags — promote the same bytes (req-cicd-product-releases-1 +
-# req-cicd-build-once-artifact's promote discipline, spec-cicd-hardening.md).
+# The release gate, and then the release (req-cicd-product-releases-1 + req-cicd-build-once-
+# artifact's promote discipline, spec-cicd-hardening.md). TAGGED LAST (tap#1683, Q100 + Q103).
 #
-# On a vX.Y.Z tag push (created by the release-please lane), this does NOT
-# rebuild anything: it retags the already-published, already-SLSA-attested
-# multi-arch manifest for the tagged commit (`:sha-<short>`, minted by
-# publish-images.yml on the main push that landed the release PR) as
-# `:X.Y.Z`. Same digest, so the existing provenance attestation still
-# verifies against the versioned tag:
-#   gh attestation verify oci://ghcr.io/unified-systems-com/tap-web:X.Y.Z --owner unified-systems-com
+# A maintainer merging the release-please PR pushes a release commit to main: the merge, whose
+# `.release-please-manifest.json` names a new version. That push starts this workflow, at that
+# commit's own copy of it. In order:
+#   1. `release-commit` reads which version the commit releases (the manifest moved, and names
+#      X.Y.Z), which release PR it merged, and that no `vX.Y.Z` tag names another commit.
+#   2. The four core_ci lanes run on the commit; the CVE gate scans its images; the attestation
+#      gate verifies them; `retag` promotes the attested `:sha-<short>` manifest as `:X.Y.Z`. This
+#      does NOT rebuild anything: same digest, so the provenance still verifies against the
+#      versioned tag:
+#        gh attestation verify oci://ghcr.io/unified-systems-com/tap-web:X.Y.Z --owner unified-systems-com
+#   3. `publish-release`, only after ALL of that passed, creates the `vX.Y.Z` tag on the commit and
+#      the GitHub release, and marks the release PR `autorelease: tagged`.
+# So a tag and a release exist only for a version whose images are published. Until tap#1683 the
+# org-bots release-please run tagged the merge first and the tag push started this workflow; a
+# version whose gate then failed was left tagged and released with no images (v0.6.5 on a CVE,
+# v0.6.6 on its upgrade lane: `.github/actions/ci-release-images/never-published`).
 #
-# The poll loop exists because the tag usually arrives while publish-images is
-# still building that same commit (~30 min worst case). Release-commit builds
-# run in an isolated concurrency group (publish-images.yml, matched by
-# contains() on the merge-commit BODY — see the comment there) precisely so a
-# later main push cannot cancel them out from under this promotion (the
-# v0.1.2 gap; recurred as v0.1.3 when the match was startsWith).
-# If the loop still times out, backfill: dispatch publish-images
-# with ref=<the tagged commit's full SHA> — it builds THAT commit and
-# publishes its :sha-<short> without moving :latest — then re-run this
-# workflow.
+# Who tags. This workflow, with its own GITHUB_TOKEN, in the one job that holds `contents: write`
+# and `pull-requests: write`; no App key lives in tap (Q103a). release-please must not tag tap too:
+# `release-please-config.json` declares `"skip-github-release": true`, which the pinned
+# release-please CLI honours itself (its `github-release` builds no release for tap) and which
+# org-bots' release-please workflow reads as tap's explicit "tags itself" marker, skipping the step
+# by name. A tag made with a GITHUB_TOKEN starts no workflow; nothing here needs it to, since this
+# workflow runs on the merge, not the tag.
+#
+# Why the merge, not the PR's `closed` event: the push is the commit that lands, it carries the
+# manifest the version is read from, and it runs this file from main as merged. `paths` keeps every
+# other push to main from starting it; `release-commit` decides, and a manifest edit that is not a
+# release-please merge fails there, before any lane runs.
+#
+# Recovery. A red job: fix what failed outside the commit (a missing image: dispatch publish-images
+# with ref=<the release commit's full SHA>, which builds that commit without moving :latest), then
+# re-run the failed jobs of this run. Nothing is tagged until the last job, so a re-run starts from
+# a clean state, and every job is safe to run again. A version the commit itself can never pass (a
+# CVE in its images, a broken upgrade) is never tagged: the merged release PR keeps its
+# `autorelease: pending` label, which stops release-please opening the next release PR. The fix
+# (ruled 2026-12-05, Q111b), for one release-please cycle: (1) take `autorelease: pending` off the
+# merged release PR; (2) set top-level `"bootstrap-sha": "<the failed release commit's full SHA>"`
+# in release-please-config.json, through an ordinary PR, so release-please, finding no release for
+# the manifest's version, collects only the commits after that commit for the next release instead
+# of walking back its whole search depth; (3) once that next release is tagged, remove the key
+# again. The failed version is not reused (no `release-as`); the next release is the version after
+# it (spec-tap-boot-v0.md, "Releases Are Tagged Last").
+#
+# The poll loop in `candidate` exists because the push that starts this workflow also starts
+# publish-images on the same commit, and its `:sha-<short>` manifests arrive up to ~30 min later.
+# Release-commit builds run in an isolated concurrency group (publish-images.yml, matched by
+# contains() on the merge-commit BODY — see the comment there) precisely so a later main push
+# cannot cancel them out from under this promotion (the v0.1.2 gap; recurred as v0.1.3 when the
+# match was startsWith).
 
 name: publish-release-tags
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [".release-please-manifest.json"]
 
 permissions: {}
 
+# One run per release commit; a later push to main never cancels or queues behind a release.
 concurrency:
-  group: publish-release-tags-${{ github.ref }}
+  group: publish-release-tags-${{ github.sha }}
   cancel-in-progress: false
 
 env:
@@ -37,60 +71,147 @@ env:
   OWNER: unified-systems-com
 
 jobs:
+  # Is this push a release, which version, and which release PR? Read-only: it decides, it writes
+  # nothing. Every later job reads the commit and version from here, never from github.ref (main).
+  release-commit:
+    name: resolve the release commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Which PR merged the commit, and its labels (`commits/{sha}/pulls`, `issues/{n}/labels`).
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      pr: ${{ steps.resolve.outputs.pr }}
+      notes: ${{ steps.resolve.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The commit and its first parent: the version is the manifest the merge moved.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-repo-python
+      # Every value arrives through env:, and only git, gh and the repo's own stdlib script run,
+      # so tap/tests/test_release_tag_last.py executes this body against stubs.
+      - name: Read the version, the release PR and the tag
+        id: resolve
+        env:
+          COMMIT: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          die() { echo "::error::$1"; exit 1; }
+          printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{40}' || die "the pushed commit is not a full SHA: '$COMMIT'"
+          work="${RUNNER_TEMP:?}/release-commit"
+          mkdir -p "$work"
+          version="$(python3 scripts/release_candidate.py version --commit "$COMMIT")" \
+            || die "${COMMIT} is not a release commit (above); nothing is gated or tagged"
+          tag="v${version}"
+          # The release PR this commit merged: exactly one merged PR whose merge commit IS this
+          # commit, from a release-please branch in this repository into main. Its label is what
+          # release-please reads to decide whether the release is still owed.
+          pr="$(gh api "repos/${REPO}/commits/${COMMIT}/pulls" --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"${COMMIT}\" and .base.ref == \"main\" and .head.repo.full_name == \"${REPO}\" and (.head.ref | startswith(\"release-please--\")))] | if length == 1 then .[0].number else \"\" end")" \
+            || die "could not ask which pull request merged ${COMMIT}"
+          printf '%s' "$pr" | grep -Eqx '[0-9]+' \
+            || die "${COMMIT} is not the merge of exactly one release-please PR into main; a manifest moved by anything else is not released"
+          labels="$(gh api "repos/${REPO}/issues/${pr}/labels" --jq '.[].name')" \
+            || die "could not read the labels of #${pr}"
+          if grep -qxF 'autorelease: pending' <<< "$labels"; then
+            :
+          elif grep -qxF 'autorelease: tagged' <<< "$labels"; then
+            echo "::notice::#${pr} is already marked tagged: this is a re-run, and publish-release will find its tag and release in place"
+          else
+            die "#${pr} carries neither 'autorelease: pending' nor 'autorelease: tagged'; it is not a release-please release PR"
+          fi
+          # The tag: absent (it is made last), or already naming this commit (a re-run). One that
+          # names another commit is a release this run must not paper over, and the ruleset
+          # forbids moving it.
+          refs="$(git ls-remote "https://github.com/${REPO}" "refs/tags/${tag}" "refs/tags/${tag}^{}")" \
+            || die "could not ask the forge whether ${tag} exists"
+          tagged="$(printf '%s\n' "$refs" | awk -v peeled="refs/tags/${tag}^{}" '$2 == peeled { print $1 }')"
+          [ -n "$tagged" ] || tagged="$(printf '%s\n' "$refs" | awk -v direct="refs/tags/${tag}" '$2 == direct { print $1 }')"
+          if [ -n "$tagged" ] && [ "$tagged" != "$COMMIT" ]; then
+            die "${tag} already names ${tagged}, not ${COMMIT}; refusing to gate a release its tag does not name"
+          fi
+          python3 scripts/release_candidate.py notes --commit "$COMMIT" --version "$version" > "$work/notes.md" \
+            || die "no release notes for ${version} in ${COMMIT}'s CHANGELOG.md"
+          # A delimiter no line of the notes can be: GitHub ends a multi-line output at it.
+          delimiter="tap-release-notes-$(git hash-object "$work/notes.md")"
+          ! grep -qxF "$delimiter" "$work/notes.md" || die "the release notes contain their own delimiter"
+          {
+            echo "commit=${COMMIT}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "pr=${pr}"
+            echo "notes<<${delimiter}"
+            cat "$work/notes.md"
+            echo "${delimiter}"
+          } >> "$GITHUB_OUTPUT"
+          echo "release commit ${COMMIT}: ${tag}, release PR #${pr}${tagged:+ (already tagged)}"
+
   # core_ci on the exact release candidate (req-dev-validation-product-line-lanes-11): the
-  # tag's commit runs the same core_ci line, cold-boot gate, from-zero replay and upgrade every
+  # release commit runs the same core_ci line, cold-boot gate, from-zero replay and upgrade every
   # PR runs — one definition, core-ci.yml — BEFORE the sha manifest is promoted to the version
   # tag. Red blocks publication. Until tap#1420 a release ran only line and cold-boot, both
   # model-built, so it never migrated and never upgraded anything. A tap release gates on core only, never on a product or a
   # plugin union (ruling George 2026-09-19, restated 2026-09-25; tap#638).
   core-ci-line:
     name: core_ci line on the release candidate
+    needs: release-commit
     permissions:
       contents: read
     uses: ./.github/workflows/core-ci.yml
     with:
-      ref: ${{ github.ref }}
+      ref: ${{ needs.release-commit.outputs.commit }}
       lane: line
 
   core-ci-cold-boot:
     name: core_ci cold-boot on the release candidate
+    needs: release-commit
     permissions:
       contents: read
     uses: ./.github/workflows/core-ci.yml
     with:
-      ref: ${{ github.ref }}
+      ref: ${{ needs.release-commit.outputs.commit }}
       lane: cold-boot
 
   # The real migrations from zero on the candidate (req-boot-schema-from-models-5): a release
   # carries every migration a fresh install that opts out of the model build would replay.
   core-ci-from-zero:
     name: core_ci from-zero on the release candidate
+    needs: release-commit
     permissions:
       contents: read
     uses: ./.github/workflows/core-ci.yml
     with:
-      ref: ${{ github.ref }}
+      ref: ${{ needs.release-commit.outputs.commit }}
       lane: from-zero
 
-  # An upgrade to the candidate from the release before it (req-boot-upgrade-parity-7). Not
-  # `latest-release`: release-please publishes this release before its tag runs this workflow, so
-  # "latest" already names the candidate, whose version images this workflow has yet to promote.
+  # An upgrade to the candidate from the release before it (req-boot-upgrade-parity-7): the newest
+  # vX.Y.Z tag behind the candidate's first parent. The candidate has no tag and no release while
+  # this runs (it is tagged last), so `latest-release` would name the same release today; the
+  # history lookup is kept because it is read from the commit being gated, not from the forge's
+  # state at the moment the lane happens to start.
   core-ci-upgrade:
     name: core_ci upgrade on the release candidate
+    needs: release-commit
     permissions:
       contents: read
     uses: ./.github/workflows/core-ci.yml
     with:
-      ref: ${{ github.ref }}
+      ref: ${{ needs.release-commit.outputs.commit }}
       lane: upgrade
       upgrade_from: previous-release
 
-  # Which commit, which tag, and are its images published? One job answers it for every
-  # consumer below (the CVE scanner and the promotion), so the annotated-tag deref and the
-  # poll loop exist once. Read-only: it waits and reports, it promotes nothing.
+  # Are the release commit's images published, and which images does it carry? One job answers
+  # it for every consumer below (the CVE scanner and the promotion), so the poll loop exists once.
+  # Read-only: it waits and reports, it promotes nothing.
   candidate:
     name: resolve the release candidate
-    needs: [core-ci-line, core-ci-cold-boot, core-ci-from-zero, core-ci-upgrade]
+    needs: [release-commit, core-ci-line, core-ci-cold-boot, core-ci-from-zero, core-ci-upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -103,6 +224,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.release-commit.outputs.commit }}
           persist-credentials: false
       # Which images this release carries is read from the candidate's own tree, the same rule
       # publish-images' `plan` applies: tap-web and tap-db always; tap-nginx (the TLS edge,
@@ -110,20 +232,19 @@ jobs:
       # before the edge existed has no tap-nginx manifest and never will (its backfill builds none),
       # so waiting for one could only time out (PR# 1637 - tap review). Every image that IS
       # required is waited for, scanned and attestation-gated exactly as before.
-      - name: Resolve the tagged commit and wait for its sha manifests
+      - name: Wait for the release commit's sha manifests
         id: resolve
+        env:
+          COMMIT: ${{ needs.release-commit.outputs.commit }}
+          VERSION: ${{ needs.release-commit.outputs.version }}
         run: |
           set -euo pipefail
-          # Deref annotated tags explicitly — github.sha is the tag object for
-          # those, not the commit the images were built from.
-          commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
-          short="${commit:0:7}"
-          version="${GITHUB_REF_NAME#v}"
+          short="${COMMIT:0:7}"
           IMAGES="tap-web tap-db"
-          if git cat-file -e "${commit}:docker/nginx/Dockerfile" 2>/dev/null; then
+          if git cat-file -e "${COMMIT}:docker/nginx/Dockerfile" 2>/dev/null; then
             IMAGES="${IMAGES} tap-nginx"
           else
-            echo "::notice::${GITHUB_REF_NAME} (${commit}) predates docker/nginx/Dockerfile; it releases without tap-nginx"
+            echo "::notice::v${VERSION} (${COMMIT}) predates docker/nginx/Dockerfile; it releases without tap-nginx"
           fi
           for image in ${IMAGES}; do
             ref="${REGISTRY}/${OWNER}/${image}"
@@ -132,15 +253,15 @@ jobs:
               if docker buildx imagetools inspect "${ref}:sha-${short}" >/dev/null 2>&1; then
                 break
               fi
-              [ "$i" -eq 40 ] && { echo "::error::${ref}:sha-${short} never appeared — publish-images for ${commit} missing/cancelled. Dispatch publish-images with ref=${commit} (backfill), then re-run this workflow."; exit 1; }
+              [ "$i" -eq 40 ] && { echo "::error::${ref}:sha-${short} never appeared — publish-images for ${COMMIT} missing/cancelled. Dispatch publish-images with ref=${COMMIT} (backfill), then re-run this workflow."; exit 1; }
               echo "  sha manifest not published yet — waiting (${i}/40) ..."
               sleep 60
             done
           done
           {
-            echo "commit=${commit}"
+            echo "commit=${COMMIT}"
             echo "sha_tag=sha-${short}"
-            echo "version=${version}"
+            echo "version=${VERSION}"
             printf 'images=["%s"]\n' "$(printf '%s' "${IMAGES}" | sed 's/ /","/g')"
           } >> "$GITHUB_OUTPUT"
 
@@ -154,7 +275,7 @@ jobs:
   # vulnerability WITH A FIX; `:latest` stays report-only (publish-images `scan`, nightly
   # trivy); a scanner that cannot complete blocks too. `--ignore-unfixed` is why an
   # unfixable CVE (zlib CVE-2026-85091, tap#491 — no upstream fix exists) does not block
-  # every release. `.trivyignore` comes from the TAGGED commit's checkout, so a waiver
+  # every release. `.trivyignore` comes from the RELEASE commit's checkout, so a waiver
   # written later cannot retroactively pass an older release.
   release-cve-scan:
     name: cve gate ${{ matrix.image }}
@@ -181,7 +302,7 @@ jobs:
       # scanner shares it with nothing that can publish, and the SARIF upload lives elsewhere.
       # The pin and the gate's flags (HIGH,CRITICAL with a fix, .trivyignore, SARIF limited to
       # those severities, tap#824) live in .github/actions/trivy-image-scan (tap#1421), read from
-      # the TAGGED commit's checkout like the waivers.
+      # the RELEASE commit's checkout like the waivers.
       # The tag is only a lookup (tap#1424): the candidate's `:sha-<short>` is resolved once to
       # its index digest, whose provenance must verify as publish-images on main at the
       # candidate's commit; the gate scans that verified `image@digest`. An image that does not
@@ -209,6 +330,24 @@ jobs:
           OUTCOME: ${{ steps.trivy.outcome }}
           SUBJECT: ${{ matrix.image }}:${{ needs.candidate.outputs.sha_tag }} -> ${{ needs.candidate.outputs.version }}
         run: python3 scripts/release_cve_gate.py --report "$REPORT" --scanner-outcome "$OUTCOME" --subject "$SUBJECT"
+      # The digest this job scanned, resolved once by the verifying action, is the one `retag`
+      # checks and promotes: it is handed over as an artifact, never re-resolved from the sha tag
+      # (PR 1732 review, Codex 1; req-cicd-supply-chain-provenance-1). Written only once the gate
+      # above passed, so no unscanned digest can reach the retag.
+      - name: Record the scanned digest for the retag
+        env:
+          PULLED: ${{ steps.images.outputs.pulled }}
+        run: |
+          set -euo pipefail
+          digest="${PULLED##*@}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the verified pull named no digest: '${PULLED}'"; exit 1; }
+          printf '%s\n' "$digest" > scanned-digest.txt
+      - name: Hand the scanned digest to the retag
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scanned-digest-${{ matrix.image }}
+          path: scanned-digest.txt
+          if-no-files-found: error
       - name: Hand the report to the upload job
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -250,7 +389,7 @@ jobs:
           category: trivy-release-${{ matrix.image }}
 
   retag:
-    name: retag ${{ matrix.image }} as ${{ github.ref_name }}
+    name: retag ${{ matrix.image }} as ${{ needs.candidate.outputs.version }}
     # core-ci-line / core-ci-cold-boot: the candidate passed core_ci. candidate: its images
     # exist. release-cve-scan: no fixable High/Critical, and the scan actually ran.
     needs: [core-ci-line, core-ci-cold-boot, core-ci-from-zero, core-ci-upgrade, candidate, release-cve-scan]
@@ -261,7 +400,7 @@ jobs:
       packages: write
       # `gh attestation verify` reads the attestations API. tap is public, so this is
       # readable without it — but this gate fails CLOSED, and PR CI cannot exercise a
-      # tag-push workflow, so the scope is granted explicitly rather than discovered by
+      # release-commit workflow, so the scope is granted explicitly rather than discovered by
       # a bricked release (Grok raised it as unverifiable from the diff, PR #629).
       attestations: read
     strategy:
@@ -269,13 +408,24 @@ jobs:
       matrix:
         image: ${{ fromJSON(needs.candidate.outputs.images) }}
     steps:
-      # Read-only clone for the tag→commit deref; the job's only write path is
-      # the registry, so the git token has no business persisting on disk.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
+      # No checkout: every value this job reads arrives from `candidate` or, the scanned digest,
+      # from `release-cve-scan`'s artifact; its only write path is the registry.
       # guard-allow: req-cicd-runner-least-privilege — the registry login IS this
       # job's write path (manifest retag); nothing else third-party shares the job.
+      - name: Fetch the digest release-cve-scan scanned
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: scanned-digest-${{ matrix.image }}
+          path: ${{ runner.temp }}/scanned
+      - name: Read the scanned digest
+        id: scanned
+        env:
+          FILE: ${{ runner.temp }}/scanned/scanned-digest.txt
+        run: |
+          set -euo pipefail
+          digest="$(tr -d '[:space:]' < "$FILE")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::release-cve-scan handed over no digest: '${digest}'"; exit 1; }
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -303,7 +453,7 @@ jobs:
       #
       # Only `docker` and `gh` are invoked, and every value arrives through env:, so
       # tap/tests/test_release_gates.py can execute this body against stubs and prove
-      # all three outcomes — this workflow only runs on a release tag, so PR CI cannot.
+      # all three outcomes — this workflow only runs on a release commit, so PR CI cannot.
       - name: Every published digest carries its attestations (fail-closed)
         id: gate
         env:
@@ -312,6 +462,7 @@ jobs:
           SHA_TAG: ${{ needs.candidate.outputs.sha_tag }}
           VERSION: ${{ needs.candidate.outputs.version }}
           COMMIT: ${{ needs.candidate.outputs.commit }}
+          DIGEST: ${{ steps.scanned.outputs.digest }}
           PROVENANCE_PREDICATE: https://slsa.dev/provenance/v1
           CYCLONEDX_PREDICATE: https://cyclonedx.org/bom
           SPDX_PREDICATE: https://spdx.dev/Document/v2.3
@@ -319,10 +470,12 @@ jobs:
           set -uo pipefail
           ref="${REGISTRY}/${OWNER}/${IMAGE}"
           # Go templates, not jq: the only externals here are docker and gh.
-          index="$(docker buildx imagetools inspect "${ref}:${SHA_TAG}" --format '{{.Manifest.Digest}}')"
-          children="$(docker buildx imagetools inspect "${ref}:${SHA_TAG}" --format '{{range .Manifest.Manifests}}{{.Digest}} {{end}}')"
+          # The digest `release-cve-scan` resolved through the verifying action and scanned, never the tag again.
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::NOT OBSERVABLE: no scanned digest for ${IMAGE}: '${DIGEST}'"; exit 1 ;; esac
+          index="$(docker buildx imagetools inspect "${ref}@${DIGEST}" --format '{{.Manifest.Digest}}')"
+          children="$(docker buildx imagetools inspect "${ref}@${DIGEST}" --format '{{range .Manifest.Manifests}}{{.Digest}} {{end}}')"
           if [ -z "${index}" ] || [ -z "${children}" ]; then
-            echo "::error::NOT OBSERVABLE: could not read ${ref}:${SHA_TAG} — refusing to promote ${VERSION}"
+            echo "::error::NOT OBSERVABLE: could not read ${ref}@${DIGEST} (${SHA_TAG}) — refusing to promote ${VERSION}"
             exit 1
           fi
           blocked=0
@@ -377,3 +530,91 @@ jobs:
           # could have moved since (req-cicd-supply-chain-provenance-1).
           docker buildx imagetools create -t "${ref}:${VERSION}" "${ref}@${INDEX}"
           docker buildx imagetools inspect "${ref}:${VERSION}" --format '{{json .Manifest.Digest}}'
+
+  # THE RELEASE, LAST (tap#1683, Q100 + Q103a). Only after every gate above passed — the four
+  # core_ci lanes, the CVE gate, the attestation gate and the retag of every image — is the
+  # `vX.Y.Z` tag created on the release commit, with its GitHub release, and the release PR marked
+  # `autorelease: tagged` (the label release-please reads to know the release is no longer owed;
+  # while it says `pending`, release-please opens no next release PR). The ONE job in tap that
+  # holds `contents: write` and `pull-requests: write`, with its own GITHUB_TOKEN; no App key. No
+  # checkout and no third-party code: `git ls-remote` and `gh api`, every value through env:, so
+  # tap/tests/test_release_tag_last.py runs this body against stubs.
+  #
+  # Made the LATEST release explicitly (`make_latest=true`), never left to GitHub's default:
+  # ci-release-images' `latest-release`, trivy-nightly and plugin-nightly read the newest released
+  # version from GitHub's latest release, so it must track the newest tag.
+  #
+  # Safe to run again: a tag already naming this commit and a release already present are left as
+  # they are; a tag naming any other commit refuses (the tag ruleset forbids moving one).
+  publish-release:
+    name: tag and publish ${{ needs.release-commit.outputs.tag }}
+    needs: [release-commit, core-ci-line, core-ci-cold-boot, core-ci-from-zero, core-ci-upgrade, candidate, release-cve-scan, retag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Tag the gated commit, publish its release, mark the release PR tagged
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.release-commit.outputs.commit }}
+          TAG: ${{ needs.release-commit.outputs.tag }}
+          PR: ${{ needs.release-commit.outputs.pr }}
+          NOTES: ${{ needs.release-commit.outputs.notes }}
+        run: |
+          set -uo pipefail
+          die() { echo "::error::$1"; exit 1; }
+          printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{40}' || die "no release commit: '$COMMIT'"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a vX.Y.Z tag: '$TAG'"
+          printf '%s' "$PR" | grep -Eqx '[0-9]+' || die "no release PR number: '$PR'"
+          [ -n "$NOTES" ] || die "no release notes for ${TAG}"
+          # The commit the tag names now, peeled: empty when there is no tag.
+          tag_commit() {
+            local refs peeled
+            refs="$(git ls-remote "https://github.com/${REPO}" "refs/tags/${TAG}" "refs/tags/${TAG}^{}")" || return 1
+            peeled="$(printf '%s\n' "$refs" | awk -v p="refs/tags/${TAG}^{}" '$2 == p { print $1 }')"
+            [ -n "$peeled" ] || peeled="$(printf '%s\n' "$refs" | awk -v d="refs/tags/${TAG}" '$2 == d { print $1 }')"
+            printf '%s' "$peeled"
+          }
+          before="$(tag_commit)" || die "could not ask the forge whether ${TAG} exists"
+          if [ -n "$before" ] && [ "$before" != "$COMMIT" ]; then
+            die "${TAG} already names ${before}, not the gated ${COMMIT}; nothing published"
+          fi
+          # The tag first, as its own ref at COMMIT, and read back, so the release below can only
+          # ever be published on a tag already verified to name the gated commit. Letting the
+          # release POST create it would leave a window between the check above and the POST in
+          # which another tag creator's tag would be used and target_commitish ignored (PR 1732
+          # review, Codex 2). The tag ruleset forbids deleting or moving a vX.Y.Z tag once made.
+          if [ -z "$before" ]; then
+            if ! out="$(gh api -X POST "repos/${REPO}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$COMMIT" 2>&1)"; then
+              printf '%s' "$out" | grep -q 'HTTP 422' || die "creating the tag ${TAG} at ${COMMIT} failed: ${out}"
+              echo "::notice::${TAG} appeared while this job ran; reading it back"
+            fi
+          fi
+          made="$(tag_commit)" || die "could not read ${TAG} back from the forge"
+          [ "$made" = "$COMMIT" ] || die "${TAG} names '${made}', not the gated ${COMMIT}; nothing published"
+          # The release, on the verified tag.
+          if out="$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .tag_name 2>&1)"; then
+            echo "::notice::the release ${TAG} already exists (a re-run); left as it is"
+          elif printf '%s' "$out" | grep -q 'HTTP 404'; then
+            notes="${RUNNER_TEMP:?}/release-notes.md"
+            printf '%s\n' "$NOTES" > "$notes"
+            gh api -X POST "repos/${REPO}/releases" \
+                -f tag_name="$TAG" -f name="$TAG" -F body=@"$notes" \
+                -F draft=false -F prerelease=false -f make_latest=true > /dev/null \
+              || die "creating the release ${TAG} at ${COMMIT} failed"
+            echo "created the release ${TAG} at ${COMMIT}"
+          else
+            die "could not read whether the release ${TAG} exists: ${out}"
+          fi
+          after="$(tag_commit)" || die "could not read ${TAG} back from the forge"
+          [ "$after" = "$COMMIT" ] || die "${TAG} names '${after}' after publishing, not ${COMMIT}"
+          # The release PR: tagged, then no longer pending. Adding first means a failure between
+          # the two leaves the PR pending (release-please still waits) rather than unlabelled.
+          gh api -X POST "repos/${REPO}/issues/${PR}/labels" -f "labels[]=autorelease: tagged" > /dev/null \
+            || die "could not label #${PR} 'autorelease: tagged'"
+          if ! out="$(gh api -X DELETE "repos/${REPO}/issues/${PR}/labels/autorelease:%20pending" 2>&1)"; then
+            printf '%s' "$out" | grep -q 'HTTP 404' || die "could not remove 'autorelease: pending' from #${PR}: ${out}"
+          fi
+          echo "${TAG} published at ${COMMIT}; #${PR} marked autorelease: tagged"

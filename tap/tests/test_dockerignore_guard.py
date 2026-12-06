@@ -113,7 +113,8 @@ def test_a_gitignored_pattern_is_not_stale_on_a_clean_checkout():
     text = GOOD + f"\n# Session credentials.\n# spec: {LOCAL}\n**/.dev-credentials\nlogs/\n"
     assert any("matches no path" in d for d in lint_dockerignore(text, reasons, PATHS))
     # git: `.dev-credentials` at any depth, `/logs/` at the root only.
-    local = gitignore_patterns("# local\n.dev-credentials\n/logs/\n!keep\n")
+    # The re-include sits above the ignores, as in the committed file: below them it would withhold both.
+    local = gitignore_patterns("# local\n!keep\n.dev-credentials\n/logs/\n")
     assert lint_dockerignore(text, reasons, PATHS, local) == []
     # A re-include is read as one (git takes the last match), never as an ignore.
     assert gitignore_patterns("!keep\n") == (("keep", False, True),)
@@ -141,13 +142,37 @@ def test_only_the_local_state_block_is_exempt():
         ("logs/\n!**/logs", "**/logs/", False),
         # An ignore after the re-include wins again: git takes the LAST matching rule.
         (".env.local\n!.env.local\n.env.local", "**/.env.local", True),
-        # A re-include of something else entirely does not touch the exemption.
-        (".env.local\n!.env.example", "**/.env.local", True),
+        # The #1724 review's case: a wildcard re-include whose match set meets the ignore's
+        # (`.env.dev.local`) though neither pattern matches the other's text.
+        (".env.*.local\n!**/.env.dev.*", "**/.env.*.local", False),
+        (".env.*.local\n!.env.dev.*", "**/.env.*.local", False),
+        # Conservative: a pattern at any depth is never shown disjoint from a later re-include, so
+        # even an unrelated name withholds the exemption; local state goes after every re-include.
+        (".env.local\n!.env.example", "**/.env.local", False),
+        ("/tap_secrets\n!**/get-started", "tap_secrets", False),
+        ("/tap_secrets\n!tap_secrets_doc", "tap_secrets", False),  # depth-free in git: any depth
+        ("/tap_secrets\n!/tap_secrets/keep", "tap_secrets", False),  # a prefix: one names the other's inside
+        # Provably disjoint: both root-anchored, no `**`, and some segment cannot be one segment of both.
         ("/tap_secrets\n!.claude/skills/get-started", "tap_secrets", True),
+        ("/tap_secrets\n!/plugins/*/vendor/", "tap_secrets", True),
+        ("boot/*__dev.boot.json\n!/boot/keep.json", "boot/*__dev.boot.json", True),
+        ("boot/*__dev.boot.json\n!/boot/x__dev.boot.json", "boot/*__dev.boot.json", False),
+        ("boot/*__dev.boot.json\n!/boot/*.json", "boot/*__dev.boot.json", False),  # two globs: unproven
+        ("boot/*__dev.boot.json\n!/boot/[a]__dev.boot.json", "boot/*__dev.boot.json", False),  # a class: unmodelled
     ],
 )
 def test_a_later_re_include_withholds_the_exemption(gitignore, pattern, exempt):
     assert covers_git_scope(pattern, gitignore_patterns(gitignore + "\n")) is exempt
+
+
+@pytest.mark.spec("req-cicd-image-context-4")
+def test_the_committed_gitignore_keeps_local_state_after_every_re_include():
+    """The conservative overlap check is why: a re-include below the local-state section would withhold
+    its exemptions, and could un-ignore a secret (a `.env.local` under `plugins/*/vendor/`)."""
+    lines = [ln.strip() for ln in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()]
+    last_reinclude = max(i for i, ln in enumerate(lines) if ln.startswith("!"))
+    for name in (".env.local", ".env.*.local", ".dev-credentials", "logs/", "*.secret.json", "/tap_secrets"):
+        assert lines.index(name) > last_reinclude, name
 
 
 @pytest.mark.spec("req-cicd-image-context-4")

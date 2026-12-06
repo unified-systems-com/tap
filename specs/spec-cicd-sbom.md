@@ -265,7 +265,7 @@ so for 15 days (tap#518), and again on the next change (tap#543), versioned tags
 images whose SBOM attestations had never been produced, with every workflow green. Two changes
 close that:
 
-- **Before a version tag is created**, `retag` verifies SLSA provenance on the index digest and
+- **Before a version tag is created** (since tap#1683 the tag itself is created after every gate, `req-boot-release-tagged-last`), `retag` verifies SLSA provenance on the index digest and
   BOTH SBOM predicates on every per-arch child (`gh attestation verify --predicate-type`), and
   refuses otherwise. Three states, two of which block: *verified*; *MISSING* (the subject exists,
   the attestations API answers 404); *NOT OBSERVABLE* (the check could not complete). A check that
@@ -275,7 +275,7 @@ close that:
   still minted by the merge step because an OCI index cannot exist untagged and every attestation
   binds to those digests; the mutable pointer consumers follow is what waits.
 
-Neither workflow can be exercised by PR CI (tag-push and main-push triggers), which is how both
+Neither workflow can be exercised by PR CI (release-commit and main-push triggers), which is how both
 failures shipped green; `tap/tests/test_release_gates.py` asserts the ordering statically and
 executes the gate's own `run:` body against stub `docker`/`gh` to prove all three outcomes.
 

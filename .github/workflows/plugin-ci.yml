@@ -174,7 +174,9 @@ on:
           on a PINNED PRODUCT COMPOSITION — core's supported release (GitHub's latest), on that
           release's own images and code, with this plugin at ITS latest release and that release's
           ci record (so its dependency pins) — then boots the harness model-built and runs
-          `tap.schema_parity --upgraded` over the minted dump. Which plugin runs on the harness:
+          `tap.schema_parity --upgraded` over the minted dump. Both compositions also install the
+          fixture plugin the upgrade fixture writes, validation_sample, from each tree's own
+          core_ci entry (tap#1730). Which plugin runs on the harness:
             plugin-head      the plugin's head (the caller's ref), with its own ci record;
             released-plugin  the SAME released plugin, unchanged, on the newer core: a shared
                              field moved by core must arrive with core's own upgrade (D12).
@@ -629,6 +631,18 @@ jobs:
             --dev-plugins "$PLUGIN_SLUG" \
             --worktree .
 
+      # The upgrade road's fixture plugin (tap#1730). `--upgraded` verifies the upgrade fixture
+      # (tap_boot/upgrade_fixture.py), which writes validation_sample data, so the harness must
+      # install that core test fixture beside the plugin under test; a plugin's ci record never
+      # names it. Declared here, from this tree's own core_ci entry (in-tree editable), and added
+      # to the release composition below the same way. No other road installs it.
+      - name: Add the upgrade fixture's plugin to the harness composition (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        uses: ./.tap-ci-actions/.github/actions/ci-fixture-plugin
+        with:
+          plugin: validation_sample
+          profile: _ext_ci__dev
+
       # PULL BEFORE BUILD (aws-build Q78c, 2026-11-17). The web image is dependency substrate:
       # compose bind-mounts this checkout over /app (entrypoint included), so nothing the plugin
       # adds to the build context reaches the running container through the image, and the image
@@ -769,6 +783,15 @@ jobs:
           cp "$src" boot/_ext_ci.boot.json
           python3 -m tap.dev_workspace --base-profile _ext_ci --dev-plugins "$PLUGIN_SLUG" --worktree .
           if [ -d ../tap_secrets/tap_plugins ]; then cp -R ../tap_secrets/tap_plugins/. tap_secrets/tap_plugins/; fi
+      # The release's `--mint-fixture` writes validation_sample data (tap#1730): the release
+      # composition installs that fixture plugin as the release's own core_ci declares it.
+      - name: Add the upgrade fixture's plugin to the release composition (upgrade road)
+        if: ${{ inputs.upgrade != '' }}
+        uses: ./.tap-ci-actions/.github/actions/ci-fixture-plugin
+        with:
+          plugin: validation_sample
+          profile: _ext_ci__dev
+          working-directory: _upgrade-from
       - name: Boot the release composition (upgrade road)
         if: ${{ inputs.upgrade != '' }}
         uses: ./.tap-ci-actions/.github/actions/ci-boot-wait
