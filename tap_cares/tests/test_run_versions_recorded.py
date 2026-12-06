@@ -255,6 +255,27 @@ def test_a_batch_opened_before_the_upgrade_that_wrote_the_row_after_it_keeps_its
 
 
 @pytest.mark.spec("req-grid-entity-model-version-34")
+def test_the_report_counts_what_changed_apart_from_what_was_old_enough(historical: Any, legacy: dict[str, str]) -> None:
+    """Four entries predate the conversion; version 4's declaration changes two names of the map."""
+    job_id = _job_from_before_the_run_convention(historical, legacy)
+    _lag("collection_job", 3)
+
+    with transaction.atomic():
+        report = version_migration.apply_version(
+            historical, None, "collection_job", to_version=4, carried_by="tap_cares.0003_collection_job_run_states"
+        )
+
+    assert _row(job_id).flip_map == {
+        "task_started_at": legacy["started"],  # added: derived from version 3's `started_at`
+        "started_at": legacy["enqueued"],  # now names another batch: derived from `enqueued_at`
+        "enqueued_at": legacy["enqueued"],  # as it was
+        "status": legacy["status"],  # as it was
+        "summary": legacy["summary"],  # as it was: version 5 drops it, not 4
+    }
+    assert (report.flip_dated_before, report.flip_moved, report.flip_unplaced) == (4, 2, 0)
+
+
+@pytest.mark.spec("req-grid-entity-model-version-34")
 def test_a_batch_that_wrote_the_row_on_both_sides_of_the_upgrade_is_not_dated(
     historical: Any, legacy: dict[str, str]
 ) -> None:
@@ -285,7 +306,10 @@ def test_a_batch_that_wrote_the_row_on_both_sides_of_the_upgrade_is_not_dated(
         # onto `enqueued_at`, and `started_at` keeps the standing entry over the derived one.
         "enqueued_at": legacy["enqueued"],
     }
-    assert (report.flip_moved, report.flip_unplaced) == (1, 2)
+    # One entry is old enough to carry (`enqueued_at`), and carrying it changes nothing: the step
+    # derives nothing onto it and the standing `started_at` keeps its field. So the map is the
+    # one above, and the count of entries changed is 0, not 1.
+    assert (report.flip_dated_before, report.flip_moved, report.flip_unplaced) == (1, 0, 2)
     assert "could not be dated" in report.note
     assert "2 whose batch wrote the row on both sides" in report.note
 
@@ -302,7 +326,7 @@ def test_an_entry_that_names_no_batch_the_grid_holds_is_left_and_counted(histori
         )
 
     assert _row(job_id).flip_map == {"started_at": gone, "enqueued_at": "not an id"}
-    assert (report.flip_moved, report.flip_unplaced) == (0, 2)
+    assert (report.flip_dated_before, report.flip_moved, report.flip_unplaced) == (0, 0, 2)
     assert "left as they are" in report.note
     assert "2 with no record of their batch writing the row" in report.note
 
@@ -340,13 +364,16 @@ def test_the_migration_says_what_it_moved_and_what_it_left(
     to_4 = said["collection_job", 4]
     assert to_4.levelno == logging.WARNING, "an entry left undated is a warning"
     assert "1 row(s) read" in to_4.getMessage()
-    assert "1 FLIP entr(ies) moved, 2 left undated" in to_4.getMessage()
+    assert "1 FLIP entr(ies) dated before the conversion, 0 changed, 2 left undated" in to_4.getMessage()
     assert "whose batch wrote the row on both sides of the conversion" in to_4.getMessage()
     assert said["emission_job", 2].levelno == logging.INFO
-    assert "0 FLIP entr(ies) moved, 0 left undated" in said["emission_job", 2].getMessage()
+    assert "0 FLIP entr(ies) dated before the conversion, 0 changed, 0 left undated" in said["emission_job", 2].getMessage()
     # The adapter's own line carries the same counts and the note.
     own = [r.getMessage() for r in caplog.records if r.name == version_migration.__name__ and "[5f1a]" in r.getMessage()]
-    assert any("FLIP entries moved 1, left undated 2" in line and "could not be dated" in line for line in own), own
+    assert any(
+        "FLIP entries dated before the conversion 1, changed 0, left undated 2" in line and "could not be dated" in line
+        for line in own
+    ), own
     assert model_version.applied_version("collection_job") == 5, "undated entries do not fail the migration"
 
 

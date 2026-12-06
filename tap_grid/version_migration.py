@@ -102,7 +102,12 @@ class MigrationReport:
     note: str = ""
     # FLIP entries a carried version could not place before or after it (rule 34); left as they were.
     flip_unplaced: int = 0
-    # FLIP entries a carried version dated before the conversion and moved by its declaration (rule 34).
+    # FLIP entries a carried version dated before the conversion (rule 34): the ones its
+    # declaration was applied to. Not all of them change: a field the step leaves alone keeps
+    # its entry, and a standing entry wins a field a dated one would have moved onto.
+    flip_dated_before: int = 0
+    # Entries of the rows' FLIP maps that differ after the carry: a name added, removed, or
+    # naming another batch. What the repair actually changed.
     flip_moved: int = 0
 
 
@@ -450,7 +455,10 @@ class _EntryAges:
         self.carried_at = carried_at
         self.using = using
         self.unplaced = 0
-        #: Entries dated before the conversion, which the step's declaration moves.
+        #: Entries dated before the conversion: what the step's declaration is applied to.
+        self.dated_before = 0
+        #: Entries that differ in a row's map after the carry (added, removed, or naming another
+        #: batch). Counted by :func:`_carry_flip_asserted_before`, which is where the result is known.
         self.moved = 0
         #: Of the unplaced: no event of the entry's batch writing the row (or the entry is no id),
         #: and a batch that wrote the row on both sides of the conversion.
@@ -481,7 +489,7 @@ class _EntryAges:
                 self.undated += 1
             elif span[1] < self.carried_at:
                 legacy[name] = value
-                self.moved += 1
+                self.dated_before += 1
             elif span[0] < self.carried_at:
                 self.unplaced += 1  # the batch wrote the row on both sides of the conversion
                 self.straddling += 1
@@ -510,7 +518,11 @@ def _carry_flip_asserted_before(flip: Any, step: version_links.Step, ages: _Entr
     whole: dict[str, Any] = dict(flip) if isinstance(flip, dict) else {}
     legacy = ages.before(whole, entity_id)
     standing = {name: value for name, value in whole.items() if name not in legacy}
-    return {**_carry_flip(legacy, step), **standing}
+    carried = {**_carry_flip(legacy, step), **standing}
+    # What changed, not what was old enough to: an entry the step leaves under its name, or one
+    # a standing entry kept out, is the same after as before (PR# 1715 - tap, Codex).
+    ages.moved += sum(1 for name in whole.keys() | carried.keys() if whole.get(name) != carried.get(name))
+    return carried
 
 
 def _derived_spine(target: _Target, pk: Any, entity: Any, using: str) -> dict[str, Any]:
@@ -666,6 +678,7 @@ def apply_version(
         if carried_by:
             report.note = f"the rows' values were carried by {carried_by}; the version and the FLIP maps are recorded here"
             if ages is not None:
+                report.flip_dated_before = ages.dated_before
                 report.flip_moved = ages.moved
             if ages is not None and ages.unplaced:
                 report.flip_unplaced = ages.unplaced
@@ -676,12 +689,14 @@ def apply_version(
                 )
         _settle_deferred_checks(schema_editor, using)
     logger.info(
-        "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s, FLIP entries moved %s, left undated %s%s",
+        "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s, FLIP entries dated before the "
+        "conversion %s, changed %s, left undated %s%s",
         type_slug,
         where,
         report.rows,
         report.changed,
         report.batch_id,
+        report.flip_dated_before,
         report.flip_moved,
         report.flip_unplaced,
         f" ({report.note})" if report.note else "",
