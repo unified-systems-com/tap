@@ -86,7 +86,7 @@ def _token(user: Any, scopes: list[str]) -> None:
 def test_a_token_reaches_only_its_scopes_end_to_end(wired: None, admin: Any) -> None:
     """tap-api's req-tap-api-bearer-audience-3: the human may, the token may not, so 403 insufficient_scope."""
     _token(admin, ["grid.read"])
-    header = {"HTTP_AUTHORIZATION": f"Bearer {_LEAK_CANARY}"}
+    header: dict[str, Any] = {"HTTP_AUTHORIZATION": f"Bearer {_LEAK_CANARY}"}
     assert Client().get(MOUNT + "needs/grid.read", **header).status_code == 200
     denied = Client().get(MOUNT + "needs/grid.write", **header)
     assert denied.status_code == 403

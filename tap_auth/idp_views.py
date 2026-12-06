@@ -42,7 +42,7 @@ def normalized_resources(params: QueryDict) -> QueryDict | None:
         return None
     rewritten = params.copy()
     rewritten.setlist("resource", [instance_audience()])
-    rewritten._mutable = False  # type: ignore[attr-defined]
+    rewritten._mutable = False
     return rewritten
 
 
@@ -54,7 +54,7 @@ def wrap_authorization(view: Callable[..., HttpResponse]) -> Callable[..., HttpR
         if request.method == "GET":
             rewritten = normalized_resources(request.GET)
             if rewritten is not None:
-                request.GET = rewritten  # type: ignore[misc]
+                request.GET = rewritten  # type: ignore[assignment]
         return view(request, *args, **kwargs)
 
     return authorization

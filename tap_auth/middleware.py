@@ -118,9 +118,9 @@ class CallerContextMiddleware:
         and verifies IdP-signed tokens inside a request, is rescued."""
         if isinstance(exception, ScopeDenied):
             logger.warning("[a6b8] web authz denied: reason=%s path=%s", exception.reason, request.path)
-            response = HttpResponseForbidden(b"")
-            response["WWW-Authenticate"] = insufficient_scope_challenge(exception.capability)
-            return response
+            forbidden = HttpResponseForbidden(b"")
+            forbidden["WWW-Authenticate"] = insufficient_scope_challenge(exception.capability)
+            return forbidden
         if isinstance(exception, AuthzError):
             logger.warning("[a6b7] web authz denied: reason=%s path=%s", exception.reason, request.path)
             return HttpResponseForbidden(f"Forbidden ({exception.reason}). You do not have access to this resource.")

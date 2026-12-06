@@ -112,10 +112,10 @@ try:  # allauth.idp.oidc is importable whether or not it is installed; the adapt
     from allauth.idp.oidc.adapter import DefaultOIDCAdapter
     from allauth.idp.oidc.internal.private_keys import filter_keys
 except ImportError:  # pragma: no cover - allauth is a core dependency
-    DefaultOIDCAdapter = object  # type: ignore[misc,assignment]
+    DefaultOIDCAdapter = object
 
 
-class TapOIDCAdapter(DefaultOIDCAdapter):  # type: ignore[misc,valid-type]
+class TapOIDCAdapter(DefaultOIDCAdapter):
     """TAP's issuer, signing key, scope vocabulary and resource check (module docstring)."""
 
     def get_issuer(self) -> str:
@@ -127,7 +127,8 @@ class TapOIDCAdapter(DefaultOIDCAdapter):  # type: ignore[misc,valid-type]
         did_activate: Literal[True] | None = None,
         is_active: Literal[True] | None = None,
     ) -> list[Any]:
-        return filter_keys(list(_configured_private_keys()), did_activate=did_activate, is_active=is_active)
+        keys: list[Any] = filter_keys(list(_configured_private_keys()), did_activate=did_activate, is_active=is_active)
+        return keys
 
     def get_scope_choices(self) -> list[tuple[str, Any]]:
         return [(scope, scope) for scope in tool_scopes()]

@@ -121,7 +121,8 @@ def _code(response: Any) -> str:
     assert response.status_code == 302, response.content[:500]
     location = urlparse(response["Location"])
     assert f"{location.scheme}://{location.netloc}{location.path}" == REDIRECT
-    return parse_qs(location.query)["code"][0]
+    code: str = parse_qs(location.query)["code"][0]
+    return code
 
 
 def _token_request(data: dict[str, Any]) -> Any:
@@ -142,14 +143,16 @@ def _tokens_for(browser: Client, oauth_client: Any, resources: list[str]) -> dic
         data["resource"] = resources
     response = _token_request(data)
     assert response.status_code == 200, response.content
-    return response.json()
+    tokens: dict[str, Any] = response.json()
+    return tokens
 
 
 def _stored_resources(value: str) -> list[str]:
     from allauth.idp.oidc.models import Token
 
     token = Token.objects.by_value(value).get()
-    return token.get_resources()
+    resources: list[str] = token.get_resources()
+    return resources
 
 
 @pytest.fixture
