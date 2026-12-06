@@ -470,14 +470,17 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
   record names the environment commit, the deploy-code commit, the digest of the rendered Ansible inputs
   (the declaration and play variables), the boot record's digest, the image references and the target
   installation, and the run refuses to proceed if any of them differs from what was approved. The
-  approval binds when a secret is written, not its value. Each entry's write version is among the
-  rendered inputs, so a value is written only by an approved version change. An input secret's value
-  is deliberately not in the approval record: a value, or a digest of one, in a durable record is a
-  leak. Between approval and apply, that value is guarded by the CI system's own access control,
-  which the approval does not replace. The apply job reads it from an environment only that job can
-  use, and anyone the CI system lets edit that environment's secrets (on GitHub, repository
-  administrators, whether or not they are its required reviewers) can change what the next approved
-  write sends. They are as trusted as the people who can change the workflow itself. A generated
+  approval binds when a secret is written, not its value. A value is written only by an approved plan
+  that either creates the entry (the first apply, or a plan that recreates a missing one) or raises
+  its write version, which is among the rendered inputs. A plan that does neither writes nothing.
+  An input secret's value is deliberately not in the approval record: a value, or a digest of one, in
+  a durable record is a leak. Terraform needs an ephemeral input at plan time as well as at apply, and
+  never saves it in the plan file. So the plan job and the apply job both read it from the same
+  protected CI environment, which no other job can use, and the reviewed plan carries none of it.
+  Between plan and apply, the value is guarded by the CI system's own access control, which the
+  approval does not replace. Anyone the CI system lets edit that environment's secrets (on GitHub,
+  repository administrators, whether or not they are its required reviewers) can change what an
+  approved write sends. They are as trusted as the people who can change the workflow itself. A generated
   secret has no outside source at all.
 - **Drift.** A scheduled `deploy drift` runs `terraform plan -detailed-exitcode` and the playbook in
   `--check` mode, and fails loudly when the account or the box differs from git.
@@ -2322,7 +2325,7 @@ for ones it has:
 | The instance is impaired | EC2's automatic recovery or reboot | None |
 | A bad update | Rollback ([`req-tap-aws-app-update`](#updating-tap-on-the-box)) | None if rolled back at once |
 | The data volume is lost or corrupt | A new volume from the latest snapshot, through Terraform, as the update rollback does; the one-time snapshot-restore test ([`req-tap-aws-backup`](#a-local-dump-and-locked-snapshots)) is the proof | Since the last snapshot |
-| The plugin data volume is lost or corrupt | The stack refuses to start without its mount ([`req-tap-aws-data-volume-4`](#the-data-volume)). Terraform makes a new volume from that volume's latest snapshot, independently of the data volume | Plugin data since its last snapshot; the plugins rebuild or refresh what is newer. The installation's own state is unaffected |
+| The plugin data volume is lost or corrupt | The stack refuses to start without its mount ([`req-tap-aws-data-volume-4`](#the-data-volume)). Terraform makes a new volume from that volume's latest snapshot, independently of the data volume | Plugin data since its last snapshot, and nothing more is promised. A plugin whose data is a corpus it can download again may refresh it; reconciling older plugin data with a newer database is each plugin's own concern. The installation's own state is unaffected |
 
 Future capabilities, not promised by this pass: recovery in another Availability Zone or region and from
 the cross-account copy (with instance replacement, Issue# 1526 - tap); restore times measured on a
