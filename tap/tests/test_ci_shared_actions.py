@@ -304,13 +304,28 @@ _FIXTURE_PATH = "tap_plugins/tests/fixtures/validation_sample"
 _FIXTURE_SOURCE = {"type": "editable", "path": _FIXTURE_PATH}
 
 
-def _fixture_tree(tmp_path: Path, declared: Any = _FIXTURE_SOURCE, staged: list[dict[str, Any]] | None = None) -> Path:
-    """A tree with a core_ci declaring validation_sample as ``declared`` and a staged profile."""
+#: ``declared`` for a core_ci that does not declare validation_sample at all.
+_UNDECLARED = "undeclared"
+
+
+def _fixture_tree(
+    tmp_path: Path,
+    declared: Any = None,
+    staged: list[dict[str, Any]] | None = None,
+    enabled: Any = True,
+) -> Path:
+    """A tree with a core_ci declaring validation_sample as ``declared`` (None: the fixture's own
+    in-tree source) with ``enabled``, and a staged profile."""
+    if declared is None:
+        declared = dict(_FIXTURE_SOURCE)
     (tmp_path / "boot").mkdir()
     (tmp_path / _FIXTURE_PATH).mkdir(parents=True)
     core_ci: list[dict[str, Any]] = [{"slug": "grid_fixtures", "source": {"type": "git"}}]
-    if declared is not None:
-        core_ci.append({"slug": "validation_sample", "enabled": True, "source": declared, "note": "Fixture."})
+    if declared != _UNDECLARED:
+        entry = {"slug": "validation_sample", "enabled": enabled, "source": declared, "note": "Fixture."}
+        if enabled == _UNDECLARED:
+            del entry["enabled"]
+        core_ci.append(entry)
     (tmp_path / "boot" / "core_ci.boot.json").write_text(json.dumps({"install": {"plugins": core_ci}}))
     profile = {"install": {"plugins": staged if staged is not None else [{"slug": "aws_core", "source": {}}]}}
     (tmp_path / "boot" / "_ext_ci__dev.boot.json").write_text(json.dumps(profile))
@@ -334,7 +349,9 @@ def test_the_fixture_plugin_is_appended_as_the_trees_own_core_ci_declares_it(tmp
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
 def test_a_profile_already_declaring_the_same_source_is_left_as_it_is(tmp_path: Path) -> None:
-    staged = _fixture_tree(tmp_path, staged=[{"slug": "validation_sample", "source": dict(_FIXTURE_SOURCE)}])
+    staged = _fixture_tree(
+        tmp_path, staged=[{"slug": "validation_sample", "enabled": True, "source": dict(_FIXTURE_SOURCE)}]
+    )
     before = staged.read_text()
     done = _add_fixture(tmp_path)
     assert done.returncode == 0 and "left as it is" in done.stdout
@@ -343,24 +360,70 @@ def test_a_profile_already_declaring_the_same_source_is_left_as_it_is(tmp_path: 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
 @pytest.mark.parametrize(
-    ("declared", "staged", "says"),
+    ("declared", "staged", "enabled", "says"),
     [
-        (None, None, "declares validation_sample 0 times"),
-        ({"type": "git", "url": "https://example.invalid/x"}, None, "not an in-tree editable fixture"),
-        ({"type": "editable", "path": "../outside"}, None, "not an in-tree editable fixture"),
-        ({"type": "editable", "path": "/abs"}, None, "not an in-tree editable fixture"),
-        ({"type": "editable", "path": "tap_plugins/tests/fixtures/absent"}, None, "which this tree does not have"),
-        (_FIXTURE_SOURCE, [{"slug": "validation_sample", "source": {"type": "git"}}], "already declares"),
+        (_UNDECLARED, None, True, "declares validation_sample 0 times"),
+        ({"type": "git", "url": "https://example.invalid/x"}, None, True, "not an in-tree editable fixture"),
+        ({"type": "editable", "path": "../outside"}, None, True, "not an in-tree editable fixture"),
+        ({"type": "editable", "path": "/abs"}, None, True, "not an in-tree editable fixture"),
+        # An empty, omitted or `.` path would name the checkout root, which is a directory.
+        ({"type": "editable", "path": ""}, None, True, "not an in-tree editable fixture"),
+        ({"type": "editable"}, None, True, "not an in-tree editable fixture"),
+        ({"type": "editable", "path": "."}, None, True, "not an in-tree editable fixture"),
+        ({"type": "editable", "path": "./"}, None, True, "not an in-tree editable fixture"),
+        ({"type": "editable", "path": "tap_plugins/tests/fixtures/absent"}, None, True, "which this tree does not have"),
+        (None, [{"slug": "validation_sample", "enabled": True, "source": {"type": "git"}}], True, "already declares"),
+        # Boot installs only `enabled: true` (absent = disabled): a disabled entry never succeeds.
+        (None, None, False, "enabled=False"),
+        (None, None, _UNDECLARED, "enabled=None"),
+        (None, None, "true", "enabled='true'"),
+        (None, [{"slug": "validation_sample", "enabled": False, "source": dict(_FIXTURE_SOURCE)}], True, "enabled=False"),
+        (None, [{"slug": "validation_sample", "source": dict(_FIXTURE_SOURCE)}], True, "enabled=None"),
     ],
 )
 def test_the_fixture_plugin_fails_loudly_rather_than_skipping(
-    tmp_path: Path, declared: Any, staged: list[dict[str, Any]] | None, says: str
+    tmp_path: Path, declared: Any, staged: list[dict[str, Any]] | None, enabled: Any, says: str
 ) -> None:
-    profile = _fixture_tree(tmp_path, declared=declared, staged=staged)
+    profile = _fixture_tree(tmp_path, declared=declared, staged=staged, enabled=enabled)
     before = profile.read_text()
     done = _add_fixture(tmp_path)
     assert done.returncode == 1 and "::error::ci-fixture-plugin:" in done.stdout and says in done.stdout, done.stdout
     assert profile.read_text() == before
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+@pytest.mark.parametrize(
+    ("target", "says"),
+    [
+        ("../../outside", "not strictly inside the checkout"),  # a relative symlink out of the checkout
+        ("..", "not strictly inside the checkout"),  # onto the checkout root itself
+        ("../../outside/missing", "not strictly inside the checkout"),  # dangling, and outside
+    ],
+)
+def test_a_symlinked_fixture_path_must_resolve_strictly_inside_the_checkout(
+    tmp_path: Path, target: str, says: str
+) -> None:
+    """The path's spelling is in-tree; where it resolves is what boot would install."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tmp_path / "outside").mkdir()
+    link = "tap_plugins/link"
+    profile = _fixture_tree(tree, declared={"type": "editable", "path": link})
+    (tree / link).symlink_to(target)
+    before = profile.read_text()
+    done = _add_fixture(tree)
+    assert done.returncode == 1 and "::error::ci-fixture-plugin:" in done.stdout and says in done.stdout, done.stdout
+    assert profile.read_text() == before
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+def test_a_symlinked_fixture_path_inside_the_checkout_is_followed(tmp_path: Path) -> None:
+    link = "tap_plugins/link"
+    profile = _fixture_tree(tmp_path, declared={"type": "editable", "path": link})
+    (tmp_path / link).symlink_to("tests/fixtures/validation_sample")
+    done = _add_fixture(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [p["slug"] for p in json.loads(profile.read_text())["install"]["plugins"]] == ["aws_core", "validation_sample"]
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
@@ -389,7 +452,7 @@ def test_the_core_ci_entry_the_action_reads_is_an_in_tree_editable_fixture() -> 
 
     record = json.loads((REPO_ROOT / "boot" / "core_ci.boot.json").read_text(encoding="utf-8"))
     (entry,) = [p for p in record["install"]["plugins"] if p["slug"] == FIXTURE_PLUGIN]
-    assert entry["source"]["type"] == "editable"
+    assert entry["enabled"] is True and entry["source"]["type"] == "editable"
     assert (REPO_ROOT / entry["source"]["path"]).is_dir()
 
 

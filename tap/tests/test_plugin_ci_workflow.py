@@ -1163,6 +1163,16 @@ def test_both_upgrade_compositions_install_the_plugin_the_upgrade_fixture_writes
     def at(name: str) -> int:
         return names.index(name)
 
+    # Both calls run the action from `.tap-ci-actions`, checked out unconditionally at this
+    # workflow's own immutable commit before either of them, never from the plugin's workspace.
+    for step in added:
+        assert step["uses"] == "./.tap-ci-actions/.github/actions/ci-fixture-plugin"
+    checkout = at("Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})")
+    assert "if" not in steps[checkout]
+    assert steps[checkout]["with"]["ref"] == "${{ job.workflow_sha }}"
+    assert steps[checkout]["with"]["path"] == ".tap-ci-actions"
+    assert checkout < at(harness["name"]) < at(release["name"])
+
     assert (
         at("Stage the boot profile and derive the editable workspace")
         < at(harness["name"])
