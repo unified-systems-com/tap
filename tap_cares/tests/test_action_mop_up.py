@@ -538,6 +538,7 @@ class TestCleanup:
         assert queue.cleanup_tasks() == [] and fresh(job).cleanup_status == "refused", "a refusal is never retried"
 
     @pytest.mark.spec("req-tap-cares-action-deadline-6")
+    @pytest.mark.spec("req-tap-cares-run-abort-cleanup-4")
     def test_a_credential_replaced_at_the_same_secret_ref_does_not_refuse_it(
         self, aborting: kit.ActionWorld, queue: Queue, monkeypatch: pytest.MonkeyPatch
     ):
@@ -549,6 +550,7 @@ class TestCleanup:
         assert CLEANUPS[0]["config"].secret_ref == job.secret_ref == f"{kit.SCOPE}:main"
 
     @pytest.mark.spec("req-tap-cares-action-deadline-6")
+    @pytest.mark.spec("req-tap-cares-run-abort-cleanup-4")
     @pytest.mark.parametrize("change", ["settings", "secret_ref"])
     def test_an_edit_that_lands_after_the_binding_check_cannot_reach_the_hook(
         self, aborting: kit.ActionWorld, queue: Queue, monkeypatch: pytest.MonkeyPatch, change: str

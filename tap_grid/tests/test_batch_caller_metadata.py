@@ -153,6 +153,40 @@ class TestReserved:
         with pytest.raises(ReservedBatchMetadataKeyError):
             write_batch([_op()], caller_context=_minting(batch_metadata={key: {"entity_id": "x"}}))
 
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-6")
+    @pytest.mark.parametrize("key", seam.GRID_BATCH_METADATA_KEYS)
+    def test_the_grids_own_keys_are_reserved_and_a_caller_cannot_set_one(self, key: str):
+        """No fixture reserves them: `tap_grid.caller_context` does, when it loads."""
+        assert reserved_batch_metadata_keys()[key] == "tap_grid"
+        before = Batch.objects.count()
+        with pytest.raises(ReservedBatchMetadataKeyError) as refused:
+            write_batch([_op()], caller_context=_minting(batch_metadata={key: {"engine": "forged"}, "purpose": "x"}))
+        assert key in str(refused.value) and "tap_grid" in str(refused.value)
+        assert Batch.objects.count() == before and not Entity.objects.filter(entity_type=TYPE).exists()
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-6")
+    def test_a_batch_the_default_engine_wrote_carries_no_write_engine_of_a_callers(self):
+        """The grid records `write_engine` only with a reason; without one the key is absent, never a caller's."""
+        result = write_batch([_op()], caller_context=_minting(batch_metadata={"purpose": "fixture load"}))
+        assert result.success and _metadata(result.batch_id) == {"purpose": "fixture load"}
+        with pytest.raises(ReservedBatchMetadataKeyError):
+            write_batch([_op("B")], caller_context=_minting(batch_metadata={"write_engine": {"engine": "buffered"}}))
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-6")
+    def test_every_key_a_grid_module_names_for_a_batch_is_in_the_reserved_list(self):
+        """The list is written out in one place; each module's own constant is held to it here."""
+        from tap_grid import candidates, completeness, falsifiers, reconcile
+
+        named = {
+            candidates.METADATA_KEY,
+            completeness.METADATA_KEY,
+            falsifiers.METADATA_KEY,
+            reconcile.RUN_CONFIG_KEY,
+            "write_engine",  # services._impl._record_write_engine, a keyword of its JSON object
+            "removals",  # tap_grid.batch.batch_counts
+        }
+        assert named == set(seam.GRID_BATCH_METADATA_KEYS)
+
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
     def test_a_key_one_owner_holds_cannot_be_reserved_by_another(self, reserved: None):
         with pytest.raises(ValueError, match="already reserved by 'test_owner'"):

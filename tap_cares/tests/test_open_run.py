@@ -265,6 +265,29 @@ def test_add_takes_only_a_declared_count(types: Any) -> None:
     assert probe.objects.get(entity_id=run.run_id).findings == 0
 
 
+@pytest.mark.spec("req-tap-cares-run-helper-6")
+def test_add_writes_only_the_count_and_no_run_type_but_an_action_job_lists_a_column(types: Any) -> None:
+    """`add` takes no field; core's listed write names nothing for a plugin's run type."""
+    _, probe = types
+    owner = _owner()
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        with pytest.raises(TypeError):
+            run.add("findings", 1, fields=lambda row: {"name": "renamed"})  # type: ignore[call-arg]
+        for column in ("name", "status", "closed_by", "cleanup_status", "report", "findings", "effects"):
+
+            def forged(row: Any, name: str = column) -> dict[str, Any]:
+                return {name: "forged"}
+
+            with pytest.raises(ValueError, match="may not be written beside") as refused:
+                run._add_listed("findings", 1, forged)
+            assert column in str(refused.value)
+        assert _read_elsewhere(probe, run.run_id) == ("running", 0)
+        run.add("findings", 2)
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.findings, row.name, row.closed_by) == ("complete", 2, "probe", "run")
+
+
 def _read_elsewhere(probe: Any, run_id: uuid.UUID) -> Any:
     """The run row as another connection sees it: only what has committed."""
     seen: dict[str, Any] = {}

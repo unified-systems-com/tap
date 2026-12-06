@@ -14,7 +14,7 @@
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-grid-service-batch-all` | Implemented | Tested | — | `req-grid-service-batch-all-1` |
-| `req-grid-service-batch-caller-metadata` | Implemented | Tested | — | `req-grid-service-batch-caller-metadata-1`, `req-grid-service-batch-caller-metadata-2`, `req-grid-service-batch-caller-metadata-3`, `req-grid-service-batch-caller-metadata-4`, `req-grid-service-batch-caller-metadata-5` |
+| `req-grid-service-batch-caller-metadata` | Implemented | Tested | — | `req-grid-service-batch-caller-metadata-1`, `req-grid-service-batch-caller-metadata-2`, `req-grid-service-batch-caller-metadata-3`, `req-grid-service-batch-caller-metadata-4`, `req-grid-service-batch-caller-metadata-5`, `req-grid-service-batch-caller-metadata-6` |
 | `req-grid-service-batch-caller-name` | Implemented | Tested | — | `req-grid-service-batch-caller-name-1`, `req-grid-service-batch-caller-name-2`, `req-grid-service-batch-caller-name-4`, `req-grid-service-batch-caller-name-5` |
 | `req-grid-service-batch-diag` | Implemented | Tested | — | `req-grid-service-batch-diag-1` |
 | `req-grid-service-batch-dryrun` | Implemented | Tested | — | `req-grid-service-batch-dryrun-3` |

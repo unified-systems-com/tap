@@ -128,7 +128,8 @@ def require_caller_context() -> CallerContext:
 #
 # A batch's `metadata` holds keys that are a subsystem's own statement about the batch: which run
 # wrote it, under which configuration revision. The subsystem that owns such a key reserves it
-# here, by name, when its app loads. The grid knows no key of its own and imports no owner.
+# here, by name, when its app loads. The grid imports no owner. Its own keys, the ones grid code
+# writes on or reads off a batch as the grid's statement, are reserved below under `tap_grid`.
 #
 # A `CallerContext.batch_metadata` naming a reserved key is refused, whoever the caller is, unless
 # the key's owner has opened `supplying_reserved_batch_metadata` around the write. That scope is
@@ -161,6 +162,30 @@ def reserve_batch_metadata_keys(owner: str, keys: Iterable[str]) -> None:
             raise ValueError(f"batch metadata key {key!r} is already reserved by {held_by!r}; {owner!r} cannot take it")
     for key in wanted:
         _reserved_batch_metadata_keys[key] = owner
+
+
+# The grid's own batch metadata keys, reserved when this module loads. No grid code opens
+# `supplying_reserved_batch_metadata(GRID_BATCH_KEYS_OWNER)`: the grid writes each of these on the
+# batch row itself, below the pipeline, never through a caller context.
+#
+# - `write_engine`: which engine wrote the batch and why (`services._impl._record_write_engine`);
+# - `candidates`, `completeness`, `verdicts`: the reconcile records (`tap_grid.candidates`,
+#   `tap_grid.completeness`, `tap_grid.falsifiers` / `tap_grid.reconcile`);
+# - `reconcile_config`: the run's reconcile configuration the grid reads (`reconcile.RUN_CONFIG_KEY`),
+#   set by the opener of a lifecycle batch through `create_batch`;
+# - `removals`: the hard-deleted rows the grid reads off a batch (`tap_grid.batch.batch_counts`).
+#
+# `tap_grid/tests/test_batch_caller_metadata.py` holds each module's own constant to this tuple.
+GRID_BATCH_KEYS_OWNER = "tap_grid"
+GRID_BATCH_METADATA_KEYS = (
+    "write_engine",
+    "candidates",
+    "completeness",
+    "verdicts",
+    "reconcile_config",
+    "removals",
+)
+reserve_batch_metadata_keys(GRID_BATCH_KEYS_OWNER, GRID_BATCH_METADATA_KEYS)
 
 
 def reserved_batch_metadata_keys() -> dict[str, str]:

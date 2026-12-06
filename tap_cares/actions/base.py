@@ -99,4 +99,9 @@ class ActionBase(ABC):
         settings and the envelope at the ``secret_ref`` the run recorded, not the configuration as
         it stands now (req-tap-cares-action-deadline-6). It must be idempotent and safe when the
         run's thread is still alive.
+
+        ``run.effects`` lists what the run announced, one entry per effect, for a job created at
+        model version 2 or later. A job written at version 1 and upgraded keeps its
+        ``effects_recorded`` count and has an empty list, so the hook must tolerate a positive
+        count with no entries: it then knows that the run left something behind, and not what.
         """

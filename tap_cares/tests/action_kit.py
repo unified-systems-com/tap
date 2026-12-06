@@ -446,14 +446,19 @@ def committed(job_id: Any, column: str) -> Any:
     """One column of an action job as another connection sees it: only what is committed."""
     import threading
 
-    if column not in ("effects_recorded", "effects"):
+    # One complete, fixed statement per column this helper reads; no name is put into SQL text.
+    if column == "effects_recorded":
+        query = "SELECT effects_recorded FROM tap_cares_action_job WHERE entity_id = %s"
+    elif column == "effects":
+        query = "SELECT effects FROM tap_cares_action_job WHERE entity_id = %s"
+    else:
         raise ValueError(f"{column!r} is not a column this helper reads")
     seen: list[Any] = []
 
     def read() -> None:
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"SELECT {column} FROM tap_cares_action_job WHERE entity_id = %s", [str(job_id)])  # noqa: S608 - one of two fixed names
+                cursor.execute(query, [str(job_id)])
                 value = cursor.fetchone()[0]
                 seen.append(json.loads(value) if isinstance(value, str) else value)
         finally:

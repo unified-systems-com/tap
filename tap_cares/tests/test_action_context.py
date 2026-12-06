@@ -258,6 +258,117 @@ class TestEffects:
         assert (job.status, job.effects_recorded) == ("complete", 1), job.failure
         assert _entries(job) == [("record_effect", "outbound_request", "from the thread, no transaction")]
 
+    @pytest.mark.spec("req-tap-cares-action-context-7")
+    @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_autocommit_turned_off_by_the_action_is_its_own_transaction_too(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], held_enqueue: list[tuple[str, ...]]
+    ):
+        """A transaction with no atomic block: the action turned the connection's autocommit off.
+
+        No block is open, so the block count says nothing; the announcement's own block would not
+        commit when it ends, and a rollback would take it away after the effect was made. So the
+        calls are refused there as inside an atomic block, with nothing counted, listed or written,
+        and go through once autocommit is back on. The same on a thread the action started.
+        """
+        result, note, _run = action_types
+        refused: list[str] = []
+        seen: list[Any] = []
+        on_thread: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            assert connection.get_autocommit() and not connection.in_atomic_block, "as core calls act"
+            job_id = str(ctx.job_entity_id)
+            connection.set_autocommit(False)
+            try:
+                assert not connection.in_atomic_block and len(connection.atomic_blocks) == 0
+                for call in (
+                    lambda: ctx.record_effect("outbound_request", "POST /things"),
+                    lambda: ctx.submit_grift(kit.doc(kit.result_node("inside"), kit.note_node("inside"))),
+                ):
+                    try:
+                        call()  # type: ignore[no-untyped-call]
+                    except EffectInsideTransaction as exc:
+                        refused.append(str(exc))
+                # On this connection a write that had not committed would still be visible.
+                mine = ActionJob.objects.get(entity_id=job_id)
+                seen.append((mine.effects_recorded, mine.effects, _committed_effects(job_id)))
+                connection.rollback()
+            finally:
+                connection.set_autocommit(True)
+            ctx.record_effect("outbound_request", "POST /things")
+            seen.append(_committed_effects(job_id))
+
+            def a_thread() -> None:
+                try:
+                    connection.set_autocommit(False)
+                    try:
+                        ctx.record_effect("outbound_request", "from the thread, autocommit off")
+                        on_thread.append("announced")
+                    except EffectInsideTransaction:
+                        on_thread.append("refused")
+                    finally:
+                        connection.rollback()
+                        connection.set_autocommit(True)
+                finally:
+                    connection.close()
+
+            thread = threading.Thread(target=contextvars.copy_context().run, args=(a_thread,))
+            thread.start()
+            thread.join()
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        run_action_job.func(*held_enqueue[0])  # as a worker runs it: outside the admission transaction
+        job.refresh_from_db()
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        assert len(refused) == 2 and all("autocommit turned off" in text for text in refused)
+        assert "ctx.record_effect was called inside" in refused[0]
+        assert "ctx.submit_grift was called inside" in refused[1]
+        assert seen == [(0, [], 0), 1] and on_thread == ["refused"]
+        assert (job.effects_recorded, job.results_written) == (1, 0)
+        assert _entries(job) == [("record_effect", "outbound_request", "POST /things")]
+        assert not result.objects.exists() and not note.objects.exists()
+
+    @pytest.mark.spec("req-tap-cares-run-helper-6")
+    def test_the_listed_write_beside_the_effect_count_takes_the_effect_list_and_nothing_else(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """Core's own write beside `effects_recorded`: `effects` only, and never a lifecycle column."""
+        refusals: dict[str, str] = {}
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            handle = ctx._run
+            for column, value in (
+                ("status", "complete"),
+                ("closed_by", "mop_up"),
+                ("cleanup_status", "succeeded"),
+                ("report", {"forged": True}),
+                ("secret_ref", "other:envelope"),
+                ("effects_recorded", 40),
+                ("results_written", 40),
+            ):
+                with pytest.raises(ValueError, match="may not be written beside ActionJob.effects_recorded") as refused:
+                    handle._add_listed("effects_recorded", 1, lambda row, c=column, v=value: {c: v, "effects": []})
+                refusals[column] = str(refused.value)
+            with pytest.raises(TypeError):
+                handle.add("effects_recorded", 1, fields=lambda row: {"effects": []})  # the public call takes none
+            mine = ActionJob.objects.get(entity_id=ctx.job_entity_id)
+            assert (mine.status, mine.effects_recorded, mine.effects, mine.secret_ref) == ("running", 0, [], "")
+            handle._add_listed("effects_recorded", 1, lambda row: {"effects": [*row.effects, {"via": "test"}]})
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        assert (job.status, job.closed_by, job.cleanup_status) == ("complete", "run", ""), job.failure
+        assert (job.effects_recorded, job.effects, job.results_written) == (1, [{"via": "test"}], 0)
+        assert sorted(refusals) == sorted(
+            ["status", "closed_by", "cleanup_status", "report", "secret_ref", "effects_recorded", "results_written"]
+        )
+        assert all(column in text for column, text in refusals.items())
+
     @pytest.mark.spec("req-tap-cares-action-context-8")
     @pytest.mark.spec("req-tap-cares-action-context-4")
     def test_each_announced_effect_is_listed_on_the_job_before_the_mutation_is_made(

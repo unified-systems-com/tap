@@ -189,7 +189,7 @@ class ActionContext(RunContext):
     **Every mutation is announced before it is made** (req-tap-cares-action-context-4, -5).
     `submit_grift`, `record_effect` and each `files` call begin by raising the job's
     `effects_recorded` and appending one entry to its `effects` list through the run's handle
-    (`RunHandle.add`): one short transaction of its own that locks the job row, refuses with
+    (`RunHandle._add_listed`): one short transaction of its own that locks the job row, refuses with
     `RunNotRunning` once the run is no longer `running`, and commits both at once.
 
     **Not inside a transaction the action opened** (req-tap-cares-action-context-7). There the
@@ -202,6 +202,12 @@ class ActionContext(RunContext):
     (a test's wrapping transaction, or the admission transaction a test's immediate task backend
     runs the task inside) and is not the action's. On another thread's connection none were open
     for core, so any transaction there is the action's own.
+
+    An action can also hold a transaction with no atomic block, by turning the connection's
+    autocommit off: the announcement's own block would then not commit either. So core records
+    whether the connection was in autocommit mode when it built the context, and a call made with
+    autocommit off on a connection that had it on then is refused the same way. Another thread's
+    connection is taken to have had it on.
     """
 
     def __init__(
@@ -235,9 +241,10 @@ class ActionContext(RunContext):
         self.produced_batches: list[tuple[str, str]] = []
         # The run's identity, as every batch it submits carries it; the same for the whole run.
         self._stamp: dict[str, Any] | None = None
-        # The transactions open when core built this context, before `act`: core's caller's, never
-        # the action's (req-tap-cares-action-context-7).
-        self._core_transactions: tuple[Any, int] = _open_transactions()
+        # The transactions open when core built this context, before `act`, and whether the
+        # connection was in autocommit mode then: core's caller's, never the action's
+        # (req-tap-cares-action-context-7).
+        self._core_transactions: tuple[Any, int, bool] = _open_transactions()
         #: The file store's gateway bound to this run (req-tap-cares-action-context).
         self.files = ActionFiles(self)
 
@@ -253,20 +260,26 @@ class ActionContext(RunContext):
 
     def _refuse_inside_own_transaction(self, call: str) -> None:
         """Raise `EffectInsideTransaction` if the action opened a transaction around this call."""
-        connection, open_now = _open_transactions()
-        core_connection, core_open = self._core_transactions
-        if open_now > (core_open if connection is core_connection else 0):
+        connection, open_now, autocommit_now = _open_transactions()
+        core_connection, core_open, core_autocommit = self._core_transactions
+        if connection is not core_connection:
+            # A thread the action started: core opened nothing there and left autocommit on.
+            core_open, core_autocommit = 0, True
+        # An atomic block the action opened, or autocommit the action turned off: either way the
+        # announcement's own block would not commit when it ends.
+        if open_now > core_open or (core_autocommit and not autocommit_now):
             raise EffectInsideTransaction(
-                f"{call} was called inside a database transaction this action opened. The effect is announced "
-                "in a transaction of its own that must commit before the effect is made; inside the action's "
-                "transaction it would not be committed and would roll back with it. Nothing was counted or "
-                "written. Call it outside the transaction (req-tap-cares-action-context-7)."
+                f"{call} was called inside a database transaction this action opened (an atomic block, or "
+                "autocommit turned off). The effect is announced in a transaction of its own that must commit "
+                "before the effect is made; inside the action's transaction it would not be committed and "
+                "would roll back with it. Nothing was counted or written. Call it outside the transaction "
+                "(req-tap-cares-action-context-7)."
             )
 
     def _announce(self, via: str, operation: str, reference: str = "") -> None:
         """Commit one more announced effect on the job, or raise and change nothing.
 
-        One locked step (`RunHandle.add`): `effects_recorded` rises by one and one entry is appended
+        One locked step (`RunHandle._add_listed`): `effects_recorded` rises by one and one entry is appended
         to `effects`, both committed before this returns. `RunNotRunning` once the run is closed;
         `EffectInsideTransaction` inside a transaction the action opened. `operation` and
         `reference` are stored scrubbed, with every leaf of the run's envelope masked. The list has
@@ -282,7 +295,7 @@ class ActionContext(RunContext):
             "recorded_at": datetime.now(UTC).isoformat(),
             "via": via,
         }
-        self._run.add(EFFECTS_COUNT, 1, fields=lambda row: {EFFECTS_LIST: [*(row.effects or []), entry]})
+        self._run._add_listed(EFFECTS_COUNT, 1, lambda row: {EFFECTS_LIST: [*(row.effects or []), entry]})
 
     def record_effect(self, kind: str, reference: str = "") -> None:
         """Announce a mutation this action is about to make by a means the context has no method for.
@@ -411,10 +424,14 @@ class ActionContext(RunContext):
         return cast("ActionJob | None", previous_action_job(self.job_entity_id))
 
 
-def _open_transactions() -> tuple[Any, int]:
-    """This thread's connection to the job's database, and how many atomic blocks are open on it."""
+def _open_transactions() -> tuple[Any, int, bool]:
+    """This thread's connection to the job's database, the atomic blocks open on it, and its autocommit mode.
+
+    Autocommit is off inside an atomic block, and also where code turned it off by hand: a
+    transaction with no atomic block, which the block count alone does not show.
+    """
     connection = transaction.get_connection(ActionJob.objects.db)
-    return connection, len(connection.atomic_blocks)
+    return connection, len(connection.atomic_blocks), bool(connection.get_autocommit())
 
 
 def _batch_ids(document: Any) -> str:
