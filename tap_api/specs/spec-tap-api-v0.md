@@ -341,6 +341,12 @@ keeps this flag and drops the rest of the receiver activation machinery).
 - **Off answers 404:** a gated operation of an off mount answers Ninja's plain `404 Not Found`, before
   any credential is looked at. No failed-auth audit is written, `tap_auth`'s middleware resolves
   nothing, and its RFC 9728 metadata for the mount answers 404 too (through the same `is_serving`).
+- **Operator settings, one home for every route** (owner ruling 2026-12-06, tap-api Q7; "origins ok"):
+  a route with real operator settings (MCP's `tools` and `allowed_origins`, for example) keeps them on
+  a `RunConfiguration` whose `CONFIGURES` edge points at that mount's slimmed `Receiver` node. The
+  app declares the schema, and required fields have no default. The route reads its configuration
+  live on each request. A route with no settings has no configuration. The switch never carries
+  settings, and settings never carry the switch. No route keeps its settings in a home of its own.
 - **Preflight before on:** an app may declare `api_route_preflight()` on its `AppConfig`, returning a
   list of problems (for example, a required setting on its run configuration is unset).
   `manage.py api_route on <label>` calls it and refuses to switch on while any problem remains,
@@ -358,6 +364,7 @@ keeps this flag and drops the rest of the receiver activation machinery).
 | --- | --- | :---: | --- | --- |
 | req-tap-api-route-switch-1 | Installs Off | Proposed | On a fresh grid, a signed or bearer request to a gated operation answers 404 and writes nothing. | |
 | req-tap-api-route-switch-2 | Live | Proposed | Turning a mount on, then off, changes the answer of the next request each time, with no restart. | |
+| req-tap-api-route-switch-5 | Settings Have One Home | Proposed | A mount with required settings and no `RunConfiguration` on its `Receiver` node fails its preflight, so `api_route on` refuses it. Once the configuration is saved, the next request reads it with no restart. | Q7; "origins ok" |
 | req-tap-api-route-switch-4 | Preflight Refuses On | Proposed | With the app's preflight reporting a problem, `api_route on <label>` exits non-zero naming it and leaves the mount off. | hard-things, r3 |
 | req-tap-api-route-switch-3 | Session Path Ungated | Proposed | In an off mount, a logged-in human with no explicit credential still reaches a session-only or mixed operation. A mixed operation called with a bearer or signed credential answers 404 and writes no audit. A session-only operation called with one answers 401 `invalid_token` and writes one audit record. | Precedence per `req-tap-api-credentials`; AI review round 1 |
 
