@@ -8,33 +8,63 @@ older than the raise (Issue# 1717 - tap).
 
 This used to be a guard that read the migrations' source and decided which calls Django would
 run. Five reviews each found a call it counted that never runs. So the fact is checked here
-instead: a catalog is put back where an older grid has it, the row-rewriting migrations are run
-again by Django's own executor, and the catalog is read. Code that never runs moves nothing.
+instead, by upgrading a grid: code that never runs moves nothing.
 
-Two tests, and what each can and cannot show:
+**The grid that is upgraded** (``upgraded``, built once for the module). A database of its own
+is created empty, beside the test database, and Django's executor migrates it to the first
+migration of every core app that declares a chain (``0001_baseline``: the compatibility floor,
+which is where each chain's ``oldest`` was the type's version). The catalog is then written as
+a grid of that age has it, every type with a link at its chain's floor, through the catalog
+model as that migration state has it. The executor then migrates those apps to their last
+migration, and the catalog is read.
 
-- the freshly migrated database agrees with every declared version. This proves little about
-  migrations: a database migrated from nothing has no catalog row for a type until the type is
+**What each migration sees.** The schema its predecessors left, as on a grid being upgraded:
+every migration after the baseline runs once, in dependency order, schema and data alike. No
+migration is replayed against a later schema (the first form of this test un-recorded the
+data migrations of a fully migrated database and ran them again, so an old one ran against
+the final tables; Codex on PR# 1752 - tap). The carrying migrations a repair names
+(``carried_by``) are in ``django_migrations`` because they ran here.
+
+**What is not covered.**
+
+- Rows. The tables are empty: no row in an old shape is built, because a row-level proof needs
+  the row as an old release wrote it (``tap_cares/tests/test_run_versions_recorded.py`` builds
+  those for the versions that have them, and the upgrade lane, ``tap.schema_parity --upgraded``,
+  upgrades a populated grid). A step that would refuse or miswrite a row is not caught here; a
+  version no migration applies is.
+- Plugin apps. Only core's apps are migrated and only core's chains are judged: an app loaded
+  as a plugin (``settings.TAP_PLUGINS_APPS``) is left out, and so is every migration nothing
+  core depends on. A plugin's chain needs this check in the plugin's own repository.
+- A grid older than the floor, which core does not upgrade (``tap.compat_floor``).
+- A type first declared after the floor is staged with a catalog row at its floor from the
+  start, before the migration that creates its table has run. A real grid gets that row at the
+  first start after the table exists. The migrations between do not read it.
+
+Three tests, and what each can and cannot show:
+
+- the freshly built test database agrees with every declared version. This proves little about
+  migrations: a database built from nothing has no catalog row for a type until the type is
   registered, and registration records the version the class declares
   (``tap_grid.model_version.register_type``). It is here to catch a catalog that disagrees for
   any other reason, and to name every type at once;
-- a lagging catalog is carried to the declared version. This is the case that matters. It is
-  staged on the catalog only: no row in an old shape is built here, because a row-level proof
-  needs the row as an old release wrote it (``tap_cares/tests/test_run_versions_recorded.py``
-  builds those for the versions that have them). A step that would refuse or miswrite a row is
-  therefore not caught here; a version no migration applies is.
+- the upgraded grid is at every declared version. This is the case that matters;
+- a declared version no migration applies is named: one more link on a real chain, judged
+  against the same upgraded grid. It proves the comparison, not the upgrade: the proof that a
+  migration which does not run is noticed is made by hand (move a migration's ``RunPython``
+  into a branch Django does not select, and the second test fails), recorded in the commit
+  that introduced this form.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from django.db import connection, transaction
-from django.db.migrations import RunPython
 from django.db.migrations.executor import MigrationExecutor
-from django.db.migrations.recorder import MigrationRecorder
 
 from tap_grid import model_version, version_links
 from tap_grid.version_links import SPINE, Step, TypeLinks
@@ -43,9 +73,10 @@ pytestmark = pytest.mark.django_db
 
 
 def _declared_chains() -> dict[str, TypeLinks]:
-    """Every chain an installed app declares, by type slug. The spine's has no catalog row."""
+    """Every chain a core app declares, by type slug. The spine's has no catalog row."""
     version_links.links_for(SPINE)  # discovery, once per process
-    return {slug: chain for slug, chain in version_links._declared.items() if slug != SPINE}
+    core = {slug for module in _links_modules() for slug in _chains_of(module)}
+    return {slug: chain for slug, chain in version_links._declared.items() if slug != SPINE and slug in core}
 
 
 def _top(chain: TypeLinks) -> int:
@@ -53,56 +84,69 @@ def _top(chain: TypeLinks) -> int:
     return max(chain.links) if chain.links else chain.oldest
 
 
-def _row_rewriting_migrations(executor: MigrationExecutor, apps_with_links: set[str]) -> list[tuple[str, str]]:
-    """The applied migrations of those apps that do nothing but run Python.
+@dataclass(frozen=True)
+class Upgraded:
+    """What upgrading a grid from the floor left in its catalog, and what ran to get there."""
 
-    A migration that rewrites rows does nothing else (req-boot-upgrade-parity-9), so these are
-    the ones that can record a version, and they are the ones safe to run a second time: none
-    creates a table or a column.
+    #: Type slug -> the version the catalog records after the upgrade (None: no catalog row).
+    applied: Mapping[str, int | None]
+    #: The migrations the upgrade ran after the catalog was staged, in order.
+    ran: tuple[tuple[str, str], ...]
+
+
+@contextmanager
+def _a_database_of_its_own() -> Iterator[None]:
+    """Point the default connection at a new, empty database for the block, then drop it.
+
+    Created and dropped the way the parity lane makes its scratch databases
+    (``tap.schema_parity``): beside the test database, named after it, so each xdist worker has
+    its own.
     """
-    found = []
-    for key, migration in sorted(executor.loader.disk_migrations.items()):
-        if key[0] not in apps_with_links or key not in executor.loader.applied_migrations:
-            continue
-        if migration.operations and all(isinstance(operation, RunPython) for operation in migration.operations):
-            found.append(key)
-    return found
+    from tap.schema_parity import _recreate
+
+    home = connection.settings_dict["NAME"]
+    scratch = f"{home}_versions"
+    connection.close()
+    _recreate(scratch)
+    connection.settings_dict["NAME"] = scratch
+    try:
+        yield
+    finally:
+        connection.close()
+        connection.settings_dict["NAME"] = home
+        _recreate(scratch, drop_only=True)
 
 
-def lagging_catalog_problems(chains: Mapping[str, TypeLinks]) -> list[str]:
-    """What is left behind when a grid at each chain's floor is migrated to the present.
+def upgrade_from_the_floor(chains: Mapping[str, TypeLinks]) -> Upgraded:
+    """Upgrade a grid at the compatibility floor to the present, and read its catalog.
 
-    For every chain with a link: the catalog is put at the chain's floor, the row-rewriting
-    migrations of the apps that declare chains are marked unapplied and run again through
-    Django's executor, and the catalog is compared with the version the chain arrives at.
+    See the module's docstring for the state each migration sees and what is not covered.
     """
     stepped = {slug: chain for slug, chain in chains.items() if chain.links}
-    apps_with_links = {
-        config_name for config_name in (module.rpartition(".")[0] for module in _links_modules()) if config_name
-    }
-    executor = MigrationExecutor(connection)
-    replayed = _row_rewriting_migrations(executor, {name.rpartition(".")[2] for name in apps_with_links})
-    recorder = MigrationRecorder(connection)
-    with transaction.atomic():
-        for slug, chain in stepped.items():
-            model_version.set_applied_version(slug, chain.oldest)
-        for app_label, name in replayed:
-            recorder.record_unapplied(app_label, name)
-    executor = MigrationExecutor(connection)
-    leaves = executor.loader.graph.leaf_nodes()
-    # The plan is stated, not left to the executor to derive from the targets: asked for a leaf it
-    # already holds as applied, it plans nothing for that app, and an unapplied ancestor would be
-    # skipped. Every migration put back above is run, in the order a migrating grid runs them.
-    plan = [
-        (migration, backwards)
-        for migration, backwards in executor.migration_plan(leaves, clean_start=True)
-        if (migration.app_label, migration.name) in set(replayed)
-    ]
-    executor.migrate(leaves, plan=plan)
+    labels = sorted(module.rpartition(".")[0].rpartition(".")[2] for module in _links_modules())
+    with _a_database_of_its_own():
+        executor = MigrationExecutor(connection)
+        floor = [node for label in labels for node in sorted(executor.loader.graph.root_nodes(label))]
+        state = executor.migrate(floor)
+        # The catalog as that migration state has it: no column a later migration adds is named.
+        catalog = state.apps.get_model("tap_grid", "EntityType")
+        with transaction.atomic():
+            for slug, chain in sorted(stepped.items()):
+                catalog.objects.update_or_create(slug=slug, defaults={"name": slug, "model_version": chain.oldest})
+        executor = MigrationExecutor(connection)
+        present = [node for label in labels for node in sorted(executor.loader.graph.leaf_nodes(label))]
+        ran = tuple((migration.app_label, migration.name) for migration, _backwards in executor.migration_plan(present))
+        executor.migrate(present)
+        return Upgraded({slug: model_version.applied_version(slug) for slug in stepped}, ran)
 
+
+def lagging_catalog_problems(chains: Mapping[str, TypeLinks], upgraded: Upgraded) -> list[str]:
+    """Each chain with a link whose last version the upgraded grid's catalog does not record."""
     problems = []
-    for slug, chain in sorted(stepped.items()):
-        applied = model_version.applied_version(slug)
+    for slug, chain in sorted(chains.items()):
+        if not chain.links:
+            continue
+        applied = upgraded.applied.get(slug)
         if applied != _top(chain):
             problems.append(
                 f"{slug}: its chain declares version {_top(chain)}, and a grid whose catalog is at the floor "
@@ -114,16 +158,32 @@ def lagging_catalog_problems(chains: Mapping[str, TypeLinks]) -> list[str]:
     return problems
 
 
+@pytest.fixture(scope="module")
+def upgraded(django_db_setup: Any, django_db_blocker: Any) -> Upgraded:
+    """One grid upgraded from the floor, for every test here that judges it."""
+    with django_db_blocker.unblock():
+        return upgrade_from_the_floor(_declared_chains())
+
+
+def _chains_of(module: str) -> Mapping[str, Any]:
+    import sys
+
+    return dict(getattr(sys.modules[module], version_links.LINKS_NAME))
+
+
 def _links_modules() -> list[str]:
-    """The ``<app>.model_links`` modules discovery found."""
+    """The ``<app>.model_links`` modules discovery found in core's apps (not in an app loaded as a plugin)."""
     import sys
 
     from django.apps import apps
+    from django.conf import settings
 
+    plugins = set(settings.TAP_PLUGINS_APPS)  # AppConfig dotted paths
     return [
         f"{config.name}.{version_links.LINKS_MODULE}"
         for config in apps.get_app_configs()
-        if isinstance(
+        if f"{type(config).__module__}.{type(config).__qualname__}" not in plugins
+        and isinstance(
             getattr(sys.modules.get(f"{config.name}.{version_links.LINKS_MODULE}"), version_links.LINKS_NAME, None),
             Mapping,
         )
@@ -165,15 +225,16 @@ def test_every_chain_arrives_at_the_version_its_type_declares() -> None:
 
 
 @pytest.mark.spec("req-grid-entity-model-version-35")
-def test_a_grid_whose_catalog_lags_is_carried_to_every_declared_version() -> None:
+def test_a_grid_whose_catalog_lags_is_carried_to_every_declared_version(upgraded: Upgraded) -> None:
     chains = _declared_chains()
     assert any(chain.links for chain in chains.values()), "no chain declares a link: nothing was checked"
-    problems = lagging_catalog_problems(chains)
+    assert upgraded.ran, "the upgrade ran no migration: nothing was checked"
+    problems = lagging_catalog_problems(chains, upgraded)
     assert not problems, "\n".join(problems)
 
 
 @pytest.mark.spec("req-grid-entity-model-version-35")
-def test_a_declared_version_no_migration_applies_is_named() -> None:
+def test_a_declared_version_no_migration_applies_is_named(upgraded: Upgraded) -> None:
     """The seeded defect: one more link on a real chain, and no migration for it."""
 
     def unchanged(record: dict[str, Any]) -> dict[str, Any]:
@@ -184,7 +245,7 @@ def test_a_declared_version_no_migration_applies_is_named() -> None:
     seeded = dict(chains)
     seeded["collection_job"] = TypeLinks({**real.links, _top(real) + 1: Step(unchanged)}, oldest=real.oldest)
 
-    problems = lagging_catalog_problems(seeded)
+    problems = lagging_catalog_problems(seeded, upgraded)
 
     assert len(problems) == 1, problems
     assert problems[0].startswith(f"collection_job: its chain declares version {_top(real) + 1}")
