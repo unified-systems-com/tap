@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from tap import spec_trace
-from tap.source_scan import EmptyScanRootError, content_fingerprint
+from tap import source_scan, spec_trace
+from tap.source_scan import EmptyScanRootError, names_fingerprint
 from tap.spec_trace import (
     collect_citations,
     collect_claims,
@@ -69,7 +69,6 @@ def _tree(tmp_path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def _empty_memo(monkeypatch):
     monkeypatch.setattr(spec_trace, "_MEMO", {})
-    monkeypatch.setattr(spec_trace, "_CORPUS_MEMO", None)
 
 
 @pytest.mark.spec("req-tap-tree-scanner-memo-1")
@@ -188,17 +187,11 @@ def test_a_caller_cannot_change_the_held_lists(tmp_path: Path) -> None:
 
 
 @pytest.mark.spec("req-tap-tree-scanner-memo-2")
-def test_the_fingerprint_separates_names_and_bytes(tmp_path: Path) -> None:
+def test_the_input_listing_key_tracks_membership_and_order(tmp_path: Path) -> None:
     a, b = tmp_path / "a", tmp_path / "b"
-    a.write_bytes(b"xy")
-    b.write_bytes(b"")
-    first = content_fingerprint([a, b])
-    a.write_bytes(b"x")
-    b.write_bytes(b"y")
-    assert content_fingerprint([a, b]) != first, "moving a byte across a file boundary must change the key"
-    assert content_fingerprint([b, a]) != content_fingerprint([a, b])
-    b.unlink()
-    assert content_fingerprint([a, b]) != content_fingerprint([a])
+    assert names_fingerprint([a, b]) != names_fingerprint([a])
+    assert names_fingerprint([a, b]) != names_fingerprint([b, a])
+    assert names_fingerprint([tmp_path / "ab"]) != names_fingerprint([tmp_path / "a", tmp_path / "b"])
 
 
 @pytest.mark.spec("req-tap-tree-scanner-memo-2")
@@ -214,8 +207,8 @@ def test_a_payload_removed_during_the_parse_is_not_held_as_clean(tmp_path: Path,
     payload.write_text("#!/bin/sh\n", encoding="utf-8")
     parse = spec_trace._load_corpus_uncached
 
-    def parse_then_delete(repo_root, observed=None):
-        corpus = parse(repo_root, observed)
+    def parse_then_delete(repo_root):
+        corpus = parse(repo_root)
         payload.unlink()
         return corpus
 
@@ -232,3 +225,91 @@ def test_a_caller_cannot_change_the_held_corpus(tmp_path: Path) -> None:
     with pytest.raises(TypeError):
         corpus.requirements["req-memo-forged"] = corpus.requirements["req-memo-alpha"]  # type: ignore[index]
     assert "req-memo-forged" not in load_corpus(tree).requirements
+
+
+@pytest.mark.spec("req-tap-tree-scanner-memo-2")
+def test_a_file_unreadable_only_during_the_parse_is_read_next_call(tmp_path: Path, monkeypatch) -> None:
+    """The key is what the parse read: a file it failed to read is recorded unreadable, so it re-derives once readable."""
+    tree = _tree(tmp_path)
+    claimed = tree / "tap" / "sample.py"
+    claimed.write_text(_CLAIMED, encoding="utf-8")
+    roots = python_scan_roots(tree)
+    real_read_bytes = Path.read_bytes
+    failures = {"left": 1}
+
+    def flaky_read_bytes(self: Path) -> bytes:
+        if self == claimed and failures["left"]:
+            failures["left"] -= 1
+            raise OSError("transient")
+        return real_read_bytes(self)
+
+    (tree / "tap" / "other.py").write_text("y = 2\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "read_bytes", flaky_read_bytes)
+    assert collect_claims(tree, roots) == ([], [])
+    assert [claim.rid for claim in collect_claims(tree, roots)[0]] == ["req-memo-alpha"]
+
+
+@pytest.mark.spec("req-tap-tree-scanner-memo-2")
+def test_a_payload_seen_two_ways_in_one_parse_is_not_held(tmp_path: Path, monkeypatch) -> None:
+    """Two requirements naming one payload that appears between their checks: conflicting observations are never held."""
+    tree = _tree(tmp_path)
+    marker = "Trace: non-python — docker/thing.sh"
+    second = "\n### Beta\n----\nRID: `req-memo-beta`\n\nStatus: `Proposed`\n\nBeta.\n\n" + marker + "\n"
+    (tree / "specs" / "spec-memo.md").write_text(
+        _SPEC.replace("Alpha does a thing.", "Alpha does a thing.\n\n" + marker) + second, encoding="utf-8"
+    )
+    (tree / "docker").mkdir()
+    payload = tree / "docker" / "thing.sh"
+    payload.write_text("#!/bin/sh\n", encoding="utf-8")
+    real_exists = Path.exists
+    answers = {"first": True}
+
+    def exists_appearing(self: Path, *args, **kwargs) -> bool:
+        if self == payload and answers["first"]:
+            answers["first"] = False
+            return False
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists_appearing)
+    assert any("docker/thing.sh" in problem for problem in load_corpus(tree).trace_problems)
+    assert not any("docker/thing.sh" in problem for problem in load_corpus(tree).trace_problems)
+
+
+@pytest.mark.spec("req-tap-tree-scanner-memo-2")
+def test_a_file_the_walk_missed_is_found_when_it_returns(tmp_path: Path, monkeypatch) -> None:
+    """The listing is the walk's own: a file absent from the parse's walk, present again later, re-derives."""
+    tree = _tree(tmp_path)
+    claimed = tree / "tap" / "sample.py"
+    claimed.write_text(_CLAIMED, encoding="utf-8")
+    (tree / "tap" / "other.py").write_text("y = 2\n", encoding="utf-8")
+    roots = python_scan_roots(tree)
+    real_paths = source_scan._python_paths
+    misses = {"left": 1}
+
+    def walk_missing_the_claim(root: Path):
+        found = real_paths(root)
+        if misses["left"]:
+            misses["left"] -= 1
+            return [(path, scoped) for path, scoped in found if path != claimed]
+        return found
+
+    monkeypatch.setattr(source_scan, "_python_paths", walk_missing_the_claim)
+    assert collect_claims(tree, roots) == ([], [])
+    assert [claim.rid for claim in collect_claims(tree, roots)[0]] == ["req-memo-alpha"]
+
+
+@pytest.mark.spec("req-tap-tree-scanner-memo-2")
+def test_a_conflicted_run_is_not_held(tmp_path: Path, monkeypatch) -> None:
+    """A run that saw one path two ways is returned but never stored."""
+    tree = _tree(tmp_path)
+    parse = spec_trace._load_corpus_uncached
+
+    def parse_seeing_a_path_twice(repo_root):
+        corpus = parse(repo_root)
+        source_scan._note("exists", repo_root / "ghost", "yes")
+        source_scan._note("exists", repo_root / "ghost", "no")
+        return corpus
+
+    monkeypatch.setattr(spec_trace, "_load_corpus_uncached", parse_seeing_a_path_twice)
+    load_corpus(tree)
+    assert "load_corpus" not in spec_trace._MEMO
