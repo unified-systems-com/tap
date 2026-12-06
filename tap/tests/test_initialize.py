@@ -680,6 +680,21 @@ def test_a_stamp_from_before_the_grid_id_is_rewritten_with_it(
     assert cluster["stamp"] == initialize.make_stamp(kept["activation_id"], kept["grid_id"])
 
 
+@pytest.mark.parametrize("found", ["", "tap-installation:another-activation", "someone else's comment"])
+def test_only_this_activations_old_stamp_is_given_the_grid_id(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, found: str
+) -> None:
+    """An unstamped database, or one another activation stamped, is never claimed by the backfill (PR 1751, Codex 1)."""
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
+    cluster.update(stamp=found, stamps=[])
+    try:
+        initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "b.env")
+    except initialize.InitializeError:
+        pass  # refusing is fine; writing a stamp is not
+    assert cluster["stamps"] == [], f"stamped a database the volume was never tied to: {cluster['stamps']}"
+    assert cluster["stamp"] == found
+
+
 @pytest.mark.spec("req-tap-bake-identity-declared-2")
 def test_a_pointer_or_environment_key_is_never_minted_onto_the_volume(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path

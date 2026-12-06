@@ -61,7 +61,7 @@
           ]
         },
         "secret_key": {
-          "description": "Django's SECRET_KEY, which signs sessions, CSRF tokens and every signed link. 'mint': minted from a CSPRNG on the first start and kept in the installation volume. A pointer {\"secret\": \"<scope>:<key>\"}: names an entry of this record's 'secrets' section of kind 'django_secret_key', whose data holds the key as 'secret_key'; the value is resolved into memory at each process start and never written to disk or logged. 'environment': SECRET_KEY from the environment (development and CI). Two live installations sharing a secret key accept each other's sessions and signed links, so a key is shared only to replace an installation, never between two that run at once.",
+          "description": "Django's SECRET_KEY, which signs sessions, CSRF tokens and every signed link. 'mint': minted from a CSPRNG on the first start and kept in the installation volume. A pointer {\"secret\": \"<scope>:<key>\"}: names an entry of this record's 'secrets' section of kind 'django_secret_key', whose data holds the key as 'secret_key'; the value is resolved into memory at each process start, and TAP never writes it to disk or logs it. Where it rests is the entry's source: 'aws_secrets_manager' keeps it in the store only; 'disk' means the operator's own envelope file under TAP_SECRETS_ROOT, which TAP reads but does not create. 'environment': SECRET_KEY from the environment (development and CI). Two live installations sharing a secret key accept each other's sessions and signed links, so a key is shared only to replace an installation, never between two that run at once.",
           "oneOf": [
             {
               "type": "string",

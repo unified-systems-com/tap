@@ -76,7 +76,7 @@ class IdentityDeclaration:
     #: ``"mint"``, ``"environment"``, or the named UUIDv7 itself.
     grid_id: str
     #: Where the key comes from: ``"mint"``, ``"environment"``, or ``"secret"`` for a pointer. Never the key.
-    secret_key_source: str
+    key_source: str
     #: For a pointer: the ``scope:key`` of the ``secrets`` entry it names; empty otherwise.
     secret_ref: str = ""
     #: For a pointer: where the entry says the value lives (its ``source``; ``disk`` when a deprecated
@@ -91,7 +91,7 @@ class IdentityDeclaration:
     @property
     def needs_initializer(self) -> bool:
         """True when anything is declared that the initializer keeps: every field but ``environment``."""
-        return self.grid_id != ENVIRONMENT or self.secret_key_source != ENVIRONMENT
+        return self.grid_id != ENVIRONMENT or self.key_source != ENVIRONMENT
 
 
 def is_uuid7(value: object) -> bool:
@@ -113,7 +113,7 @@ def _secrets_entries(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDeclaration:
     """The record's ``identity`` block, validated, or :class:`IdentityError` naming what is wrong.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@51b57ba328db/29fd9004b33e (derivation) — the one reader of the declaration,
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/29fd9004b33e (derivation) — the one reader of the declaration,
         shared by the entrypoint, the initializer, settings and the validated loader.
     """
     where = f"boot record {profile_id!r}"
@@ -283,11 +283,11 @@ def settings_identity(
         )
     declaration = read_declaration(_profile_id_from_env(environ))
     stored = _installation_store(environ) if declaration.needs_initializer else {}
-    if declaration.secret_key_source == MINT:
+    if declaration.key_source == MINT:
         secret_key = str(stored.get("secret_key") or "")
         if not secret_key:
             raise IdentityError("the installation's identity holds no minted secret key")
-    elif declaration.secret_key_source == POINTER:
+    elif declaration.key_source == POINTER:
         secret_key = resolve_secret_key(declaration)
     else:
         secret_key = (environ.get("SECRET_KEY") or "").strip()
@@ -316,7 +316,7 @@ def settings_identity(
         raise IdentityError("the installation's identity holds no database role passwords")
     return SettingsIdentity(
         secret_key, grid_id, f"record {declaration.profile_id!r}: grid_id {declaration.grid_mode}, "
-        f"secret_key {declaration.secret_key_source}", owner_password, search_password,
+        f"secret_key {declaration.key_source}", owner_password, search_password,
     )  # fmt: skip
 
 
@@ -354,7 +354,7 @@ def main() -> int:
         print(f"TAP-ABORT: identity: {exc}", file=sys.stderr)
         return 1
     initializer = "yes" if declaration.needs_initializer else "no"
-    print(f"{initializer} {declaration.grid_mode} {declaration.secret_key_source}")
+    print(f"{initializer} {declaration.grid_mode} {declaration.key_source}")
     return 0
 
 

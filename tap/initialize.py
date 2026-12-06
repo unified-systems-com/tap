@@ -341,7 +341,7 @@ def check_grid_id(declared: str | None, identity: dict[str, Any] | None, stamp: 
     installation (no identity, no stamp) adopts it. Otherwise the volume's grid id and the database's
     must both equal it; under ``mint`` they must equal each other.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@51b57ba328db/d39a8df2c0dd (enforcement) — the one place a grid id is
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/d39a8df2c0dd (enforcement) — the one place a grid id is
         adopted; settings (``installation_identity.settings_identity``) refuses the same volume mismatch for
         a process that never runs the initializer.
     """
@@ -429,9 +429,9 @@ def run(
     left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
     and keeps it.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@79a2a978fabf/1cc1ab4b5bb9 (derivation) — the one place an installation
+    TAP-IMPLEMENTS: req-tap-bake-initializer@79a2a978fabf/6adb52320849 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@3eaae94f74d1/1cc1ab4b5bb9 (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@3eaae94f74d1/6adb52320849 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
@@ -475,9 +475,11 @@ def run(
                     _logged_id(identity["grid_id"]),
                     _logged_id(identity["activation_id"]),
                 )
-            elif not parse_stamp(stamp)[1]:
-                # A stamp from before the grid id was part of it: the activation id already ties this
-                # database to the volume, so it carries the volume's grid id; say so in the stamp.
+            elif parse_stamp(stamp) == (f"{STAMP_PREFIX}{identity['activation_id']}", ""):
+                # A stamp from before the grid id was part of it, naming THIS volume's activation: that
+                # activation id already ties the database to the volume, so it carries the volume's grid
+                # id; say so in the stamp. Only that: an unstamped database, or one stamped by another
+                # activation, is never stamped here (PR 1751 review, Codex 1).
                 apply_stamp(conn, target.dbname, identity["activation_id"], identity["grid_id"])
             logger.info(
                 "[i1b2] initializer: grid id %s (%s)",
@@ -696,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
                     store,
                     target,
                     declared_grid_id=installation_identity.declared_grid_id(declaration, os.environ),
-                    mint_secret_key=declaration.secret_key_source == installation_identity.MINT,
+                    mint_secret_key=declaration.key_source == installation_identity.MINT,
                 )
             )
         elif args.command == "locked":

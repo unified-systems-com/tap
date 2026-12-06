@@ -101,7 +101,7 @@ def test_a_pointer_must_name_a_secrets_entry_of_the_key_kind() -> None:
     with pytest.raises(ii.IdentityError, match="of kind 'github_pat'"):
         ii.parse_declaration(_record(pointer, secrets=[_entry("github_pat")]), "acme")
     declared = ii.parse_declaration(_record(pointer, secrets=[_entry()]), "acme")
-    assert (declared.secret_key_source, declared.secret_ref) == (ii.POINTER, POINTER_REF)
+    assert (declared.key_source, declared.secret_ref) == (ii.POINTER, POINTER_REF)
 
 
 @pytest.mark.spec("req-tap-bake-identity-declared")
