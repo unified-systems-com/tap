@@ -93,17 +93,24 @@ def test_the_promotion_uses_the_digest_the_gate_verified() -> None:
     assert "steps.gate.outputs.index" in str(promote.get("env") or {})
 
 
-def test_the_gate_reads_the_digest_candidate_resolved_and_the_scan_checked() -> None:
-    """One resolution per release: scan, attestation gate and retag all act on candidate's digest (PR 1732, Codex 1)."""
+def test_the_gate_promotes_the_digest_the_cve_scan_scanned() -> None:
+    """One resolution per release: the verifying action's digest is scanned, handed over, verified and promoted (PR 1732, Codex 1)."""
     workflow = _workflow(RELEASE_TAGS_WF)
-    gate = _steps(workflow, "retag")[_step_index(_steps(workflow, "retag"), GATE_STEP)]
+    retag = _steps(workflow, "retag")
+    gate = retag[_step_index(retag, GATE_STEP)]
     body = _executable_lines(str(gate["run"]))
     assert "${ref}@${DIGEST}" in body and "${ref}:${SHA_TAG}" not in body, body
-    assert "needs.candidate.outputs.digests" in str(gate.get("env") or {})
+    assert gate["env"]["DIGEST"] == "${{ steps.scanned.outputs.digest }}"
+    fetch = next(s for s in retag if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+    assert fetch["with"]["name"] == "scanned-digest-${{ matrix.image }}"
+    assert retag.index(fetch) < _step_index(retag, GATE_STEP)
     scan = _steps(workflow, "release-cve-scan")
-    check = next(s for s in scan if "candidate's" in str(s.get("name") or "") and "digest" in str(s.get("name") or ""))
-    assert "needs.candidate.outputs.digests" in str(check.get("env") or {})
-    assert _step_index(scan, check["name"]) < next(i for i, s in enumerate(scan) if s.get("id") == "trivy")
+    record = next(s for s in scan if s.get("name") == "Record the scanned digest for the retag")
+    assert record["env"]["PULLED"] == "${{ steps.images.outputs.pulled }}"
+    verdict = next(i for i, s in enumerate(scan) if "release_cve_gate.py" in str(s.get("run", "")))
+    assert verdict < scan.index(record), "only a digest that passed the CVE gate is handed to the retag"
+    upload = next(s for s in scan if s.get("name") == "Hand the scanned digest to the retag")
+    assert upload["with"]["name"] == "scanned-digest-${{ matrix.image }}" and "if" not in upload
 
 
 def test_the_gate_checks_provenance_and_both_sbom_predicates() -> None:
