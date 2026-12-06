@@ -101,7 +101,7 @@ matrix of N `line` jobs, each running a duration-balanced share of the tests, us
 This is distinct from tap#1680 (a larger or fixed runner), which buys less for a cost.
 
 **It has been tried before, and the blocker it hit is fixed.** On 2026-07-08 the old all-plugins
-lane was sharded three ways with pytest-split (`aa902128`, req-dev-validation-all-plugins-lane-7).
+lane was sharded three ways with pytest-split (`aa902128`, the all-plugins lane's sharding sub-requirement, since retired).
 It hit intermittent `relation "tap_capability" does not exist` errors: each xdist worker migrated
 its own test database from zero, and under concurrent creation a worker's database occasionally
 came up missing a late table. Sharding exposed it, but the commit that fixed it says the race

@@ -38,7 +38,7 @@ related:
 4. **The prompt is the wrong instrument for most of what it is used for.**
    - The only pack is `packs/security`. Its job #1 is "detect a smuggled malicious change", and "hygiene is a distant second". Correctness findings arrive as a by-product, graded on security severity.
    - George's priority for the security pack (2026-12-06) is the other way round: first, security issues in the code being uploaded; second, malicious pushes from compromised users.
-   - Correctness, improvement and design judgment get a pack of their own. A draft is attached (§6).
+   - Correctness, improvement and design judgment get a pack of their own. A draft is open as unified-ai-review-prompts#11.
 5. **Two tempting cuts are unsafe.**
    - "After round 1, only findings on the changed lines" would have dropped about 87 real later-round defects, 5 of them high.
    - Dropping Grok would lose about 45 defects Codex never raised, 5 of them high.
@@ -76,6 +76,8 @@ related:
 | Supply chain and CI | 19 |
 | Data loss | 12 |
 | Migration | 6 |
+| Test gap | 2 |
+| Other | 2 |
 
 **High findings: 115 in total.**
 - Codex: 41 of 69 were real.
@@ -88,6 +90,8 @@ related:
 | Distinct real defects found | 311 | 81 |
 | Noise rate | 22% | 55% |
 | Real catches the other seat never raised | 269 | 45 (5 high) |
+
+> These per-seat figures come from a classification that credits each distinct defect to the seat whose finding the reader matched first, and the "never raised" counts from a separate duplicate check, so the two do not reconcile exactly (they imply overlaps of 42 and 36). Treat them as approximate: the conclusion that each seat makes catches the other misses holds on either reading.
 
 Grok's unique catches include:
 - 1550: `tap_admin` was kept on a denied re-login.
@@ -227,7 +231,7 @@ None of these adds a numeric limit beyond the existing three-round cap.
 
 Spec and doc consistency, and "hygiene", move out.
 
-**A new correctness pack.** A draft is in §6. It is about 125 lines and is built from:
+**A new correctness pack.** A draft is open as unified-ai-review-prompts#11. It is about 125 lines and is built from:
 - OpenAI Codex's review rubric (Apache-2.0);
 - Qodo PR-Agent's re-review states (MIT);
 - Google eng-practices' design questions (CC BY 3.0);

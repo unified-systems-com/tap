@@ -69,6 +69,8 @@ def pointer_envelopes(record: Mapping[str, Any], *, prefix: str) -> list[dict[st
     """
     if not prefix or not prefix.strip().strip("/"):
         raise SecretPointerError("a Secrets Manager prefix is required (the deployment's secrets.prefix)")
+    if "//" in prefix.rstrip("/") or prefix.endswith("//"):
+        raise SecretPointerError(f"the prefix {prefix!r} has an empty path segment")
     under = prefix.rstrip("/") + "/"
     envelopes = []
     for entry in _entries(record):

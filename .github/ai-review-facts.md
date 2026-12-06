@@ -51,7 +51,9 @@ repository works; they are not review instructions and never excuse a defect the
 - TAP core and every installed plugin run as one trusted codebase inside one instance, together
   with the deployed image, boot profiles, and anyone who can run `manage.py` in the container. TAP
   builds no anti-forgery or isolation between in-process Python: attribution stamps and AST-based
-  guards are tripwires against honest mistakes, and history records every change. The untrusted
+  guards are tripwires against honest mistakes, and history records every change. A defect that
+  honest code or honest data can trigger (a check that fails open on bad data, a guard an honest
+  caller passes by accident, a secret that leaks through an ordinary path) is still a defect. The untrusted
   inputs are HTTP requests (including `/mcp` callers, within their token's scope), data that
   collectors fetch from vendors, the text of issues, pull requests and comments, and any change to
   this repository before review. (`tap_grid/specs/spec-grid-security.md` § Trust Model; maintainer

@@ -439,12 +439,22 @@ def test_a_rerun_with_tag_and_release_in_place_creates_nothing(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("labels", ["", "bug"])
-def test_an_abandoned_release_is_neither_tagged_nor_published(tmp_path: Path, labels: str) -> None:
+@pytest.mark.parametrize("tag_made", [False, True])
+def test_an_abandoned_release_is_neither_tagged_nor_published(tmp_path: Path, labels: str, tag_made: bool) -> None:
     # tap#1782: Recovery abandons a version by removing `autorelease: pending`; a later re-run of
-    # the failed jobs must not then tag it and publish it as latest.
-    done, calls = _publish(tmp_path, STUB_LABELS=labels)
-    assert done.returncode == 1 and "is no longer 'autorelease: pending'" in done.stdout, done.stdout + done.stderr
+    # the failed jobs must not then tag it or publish it as latest. That holds when an earlier run
+    # made the tag and failed before the release, too (review of PR 1784).
+    env = {"STUB_LABELS": labels, **({"STUB_TAG_1": _COMMIT} if tag_made else {})}
+    done, calls = _publish(tmp_path, **env)
+    assert done.returncode == 1 and "is neither 'autorelease: pending' nor" in done.stdout, done.stdout + done.stderr
     assert "/git/refs" not in calls and "/releases -f" not in calls and "autorelease: tagged" not in calls
+
+
+def test_a_rerun_after_a_finished_release_carries_on(tmp_path: Path) -> None:
+    done, calls = _publish(
+        tmp_path, STUB_TAG_1=_COMMIT, STUB_RELEASE="yes", STUB_PENDING="no", STUB_LABELS="autorelease: tagged"
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-2")

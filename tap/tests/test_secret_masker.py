@@ -143,6 +143,12 @@ class TestNotSecretFields:
         declare_kind_schema("test_kind", {"properties": {"base_url": {"type": "string"}}})
         assert mask("https://api.example") == masked("test_kind.base_url")
 
+    def test_an_explicit_empty_schema_masks_every_field_of_its_kind(self):
+        _envelope({"base_url": "https://api.example"})
+        declare_kind_schema("test_kind", self.SCHEMA)
+        declare_kind_schema("test_kind", {})
+        assert mask("https://api.example") == masked("test_kind.base_url")
+
     def test_the_same_schema_declared_twice_keeps_its_field_readable(self):
         _envelope({"base_url": "https://api.example"})
         declare_kind_schema("test_kind", self.SCHEMA)

@@ -202,9 +202,10 @@ def declare_kind_schema(kind: str, schema: Mapping[str, Any] | None) -> None:
     Several components may declare the same kind. A field stays readable only while EVERY
     schema declared for the kind marks it not secret: the set is the intersection, so one
     component's schema can never unmask a field another component treats as secret (tap#1782).
-    A declaration with no schema says nothing about fields and changes nothing.
+    ``None`` (no schema) says nothing about fields and changes nothing; an empty mapping is an
+    explicit schema that marks no field readable, so it empties the readable set.
     """
-    if not schema:
+    if schema is None:
         return
     paths = set(_not_secret_paths(schema))
     with _lock:

@@ -325,7 +325,8 @@ for the same reason: anyone can write into these surfaces.
       fail-open on bad data, a guard an honest caller passes by accident — is still a defect.
    5. **After round 1, a low, or a finding about behaviour this PR did not change, becomes an
       issue rather than a push.** Name the issue in the answer. A medium or higher on code this PR
-      changed is still fixed here.
+      changed is still fixed here, and so is a verified high or critical anywhere: a late catch in
+      unchanged code is often real (87 such in that month, 5 of them high).
    6. **Review history lives in PR comments and commit messages, never in code, docstrings,
       specs, test names or workflow text.** State the rule; never "per PR 1732 review, Codex 1".
       Reviewers rightly flag attributions in canon.
