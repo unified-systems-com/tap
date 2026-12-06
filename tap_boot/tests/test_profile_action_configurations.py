@@ -188,9 +188,28 @@ class TestOfflinePreflight:
             assert _retained_key_problems(profile) == []  # its own kind's row is not a collision
         assert _configuration_problems(profile) == []  # the registries alone cannot see it
 
+    @pytest.mark.django_db
+    @pytest.mark.spec("req-tap-cares-receiver-amendments")
+    def test_a_key_a_retained_receiver_row_holds_is_refused_before_population(self, actions: None):
+        """A receiver node left on the grid shares the key of a now-registered action."""
+        from types import SimpleNamespace
+
+        from tap_cares.models import Receiver
+
+        real = Receiver.objects.filter
+
+        def lookup(*args: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(exists=lambda: True) if kwargs.get("receiver_registry") == CONF else real(*args, **kwargs)
+
+        profile = _profile(_entry())
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Receiver.objects, "filter", lookup)
+            [problem] = _retained_key_problems(profile)
+        assert "is named as a action and is held on the grid as receiver" in problem
+
     def test_an_unknown_component_type_is_refused_not_read_as_an_emitter(self, actions: None):
-        with pytest.raises(BootError, match="is not collector, emitter or action"):
-            _configuration_problems(_profile(_entry(component_type="receiver")))
+        with pytest.raises(BootError, match="is not collector, emitter, action or receiver"):
+            _configuration_problems(_profile(_entry(component_type="listener")))
 
     @pytest.mark.django_db
     @pytest.mark.parametrize(

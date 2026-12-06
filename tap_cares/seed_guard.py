@@ -42,8 +42,26 @@ ARMING_FIELDS = (
     "armed_version",
     "armed_secret_ref",
 )
+# RunConfiguration.ACTIVATION_FIELDS, kept here for the same reason: seeding never activates
+# (req-tap-cares-receiver-activation-1).
+ACTIVATION_FIELDS = (
+    "desired_state",
+    "activated_receiver_version",
+    "activated_source_hash",
+    "activated_history_id",
+    "activated_version",
+    "activated_secret_ref",
+    "activated_dependencies",
+    "activated_dependencies_digest",
+    "activated_tools_digest",
+)
 # The natural-key field a seeded CONFIGURES edge names its component by, per component kind.
-_REGISTRY_FIELD = {"collector": "collector_registry", "emitter": "emitter_registry", "action": "action_registry"}
+_REGISTRY_FIELD = {
+    "collector": "collector_registry",
+    "emitter": "emitter_registry",
+    "action": "action_registry",
+    "receiver": "receiver_registry",
+}
 
 
 @dataclass
@@ -52,6 +70,7 @@ class SeedPicture:
 
     configurations: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (configurability, where)
     armed: list[tuple[str, list[str], str]] = field(default_factory=list)  # (config id, arming fields, where)
+    activated: list[tuple[str, list[str], str]] = field(default_factory=list)  # (config id, activation fields, where)
     configures: list[tuple[str, Any, str]] = field(default_factory=list)  # (config id, endpoint, where)
     schedule_targets: list[tuple[str, str]] = field(default_factory=list)  # (target id, where)
 
@@ -105,6 +124,9 @@ def read_bundles(plugins: Iterable[Any], bundles: Mapping[str, Collection[str] |
                         arming = sorted(set(node.get("node", {})) & set(ARMING_FIELDS))
                         if arming:
                             picture.armed.append((str(entity.get("entity_id")), arming, where))
+                        activated = sorted(set(node.get("node", {})) & set(ACTIVATION_FIELDS))
+                        if activated:
+                            picture.activated.append((str(entity.get("entity_id")), activated, where))
                 for e, edge in enumerate(batch.get("edges", [])):
                     body = edge.get("edge", {})
                     where = f"{manifest.slug}/{bundle.name} $.batches[{b}].edges[{e}]"
@@ -133,6 +155,7 @@ def seed_problems(
     from django.core.exceptions import ImproperlyConfigured
 
     from tap_cares.exceptions import TapCaresError
+    from tap_cares.receivers.registry import receiver_declaration, receiver_registry
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration
 
@@ -142,7 +165,10 @@ def seed_problems(
     keys = (
         set(registered)
         if registered is not None
-        else set(collector_registry.keys()) | set(emitter_registry.keys()) | set(action_registry.keys())
+        else set(collector_registry.keys())
+        | set(emitter_registry.keys())
+        | set(action_registry.keys())
+        | set(receiver_registry.keys())
     )
     # An endpoint is checked against the registry of the kind it names: a key registered only as a
     # collector does not make an `action` endpoint resolve. A caller that passes `registered` gives
@@ -154,6 +180,7 @@ def seed_problems(
             "collector": set(collector_registry.keys()),
             "emitter": set(emitter_registry.keys()),
             "action": set(action_registry.keys()),
+            "receiver": set(receiver_registry.keys()),
         }
     )
     slugs = {c.manifest.slug for c in plugins if getattr(c, "manifest", None) is not None}
@@ -167,9 +194,15 @@ def seed_problems(
             f"{where}: seeded configuration {config_id} carries arming field(s) {', '.join(arming)}; seeding never "
             "arms, an operator arms with arm_emitter (req-tap-cares-runconfig-emitter-arming-3)"
         )
+    for config_id, fields, where in picture.activated:
+        problems.append(
+            f"{where}: seeded configuration {config_id} carries activation field(s) {', '.join(fields)}; seeding "
+            "never activates, an operator activates with activate_receiver (req-tap-cares-receiver-activation-1)"
+        )
 
     seeded_for: dict[tuple[str, str], list[str]] = {}  # (kind, registry key) -> config ids its seeds configure
     emitter_configs: set[str] = set()  # seeded configurations that CONFIGURE an emitter
+    receiver_configs: set[str] = set()  # seeded configurations that CONFIGURE a receiver
     target_of: dict[str, str] = {}
     for config_id, endpoint, where in picture.configures:
         key = None
@@ -180,8 +213,9 @@ def seed_problems(
             problems.append(
                 f"{where}: a seeded CONFIGURES edge names its component by {endpoint!r}; it must name it by natural "
                 'key, {"entity_type": "collector", "key": {"collector_registry": "<scope>:<key>"}}, '
-                '{"entity_type": "emitter", "key": {"emitter_registry": "<scope>:<key>"}} or '
-                '{"entity_type": "action", "key": {"action_registry": "<scope>:<key>"}} '
+                '{"entity_type": "emitter", "key": {"emitter_registry": "<scope>:<key>"}}, '
+                '{"entity_type": "action", "key": {"action_registry": "<scope>:<key>"}} or '
+                '{"entity_type": "receiver", "key": {"receiver_registry": "<scope>:<key>"}} '
                 "(req-tap-cares-runconfig-seed-guard-5, req-tap-cares-action-node-3)"
             )
             continue
@@ -197,6 +231,8 @@ def seed_problems(
         target_of[config_id] = key
         if kind == "emitter":
             emitter_configs.add(config_id)
+        elif kind == "receiver":
+            receiver_configs.add(config_id)
 
     # Each kind is judged from its own registry and the seeds that name that kind: a key is never
     # read from another kind's registry. A key no registry in this process holds (one passed in
@@ -206,11 +242,14 @@ def seed_problems(
             ("collector", collector_registry),
             ("emitter", emitter_registry),
             ("action", action_registry),
+            ("receiver", receiver_registry),
         ):
             if key not in registry.keys():
                 continue
             try:
-                declaration = check_declaration(registry.get(key))
+                entry: Any = registry.get(key)
+                # A receiver's registry holds its registration; its class is the declaration's.
+                declaration = receiver_declaration(entry.cls) if kind == "receiver" else check_declaration(entry)
             except (ImproperlyConfigured, LookupError, TapCaresError):
                 continue  # undeclared or unreadable: registration's rule, enforced in the release PR
             seeded = seeded_for.get((kind, key), [])
@@ -240,6 +279,11 @@ def seed_problems(
             problems.append(
                 f"{where}: SCHEDULED_TARGET {target} is an emitter's run configuration; no plugin bundle schedules "
                 "an emitter, an operator does under cares.schedule_emitters (req-tap-cares-runconfig-seed-guard-1)"
+            )
+        elif target in receiver_configs:
+            problems.append(
+                f"{where}: SCHEDULED_TARGET {target} is a receiver's run configuration; a receiver is not "
+                "schedulable (req-tap-cares-receiver-shape-3)"
             )
         elif target in picture.configurations and target not in target_of:
             problems.append(

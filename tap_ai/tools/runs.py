@@ -9,7 +9,7 @@ lifecycle fields, among them the configuration revision the run pinned (maintain
 The output has no field for created, re-observed or retired persistent entities: that history is
 not stored per run, so the tool does not claim it (req-tap-ai-run-inspect-4).
 
-TAP-IMPLEMENTS: req-tap-ai-run-inspect@eafa95c68baf/6985a9d8231f (surface) —
+TAP-IMPLEMENTS: req-tap-ai-run-inspect@0bb06d363ee7/63b6bbe702a7 (surface) —
     cares.run.inspect's declaration: selectors, the output schema with no persistent-history field, its remedy.
 """
 
@@ -111,11 +111,14 @@ _RUN_SCHEMA: dict[str, Any] = {
         },
         "run_type": {
             "type": "string",
-            "description": "The run node's type: collection_job, emission_job, action_job, or a plugin's own run type.",
+            "description": (
+                "The run node's type: collection_job, emission_job, action_job, reception_job, or a plugin's own "
+                "run type."
+            ),
         },
         "owner_job_id": {
             "type": ["string", "null"],
-            "description": "The collection, emission or action job that executed the run; a job names itself.",
+            "description": "The collection, emission, action or reception job that executed the run; a job names itself.",
         },
         "status": {
             "type": "string",
@@ -183,8 +186,9 @@ _RUN_SCHEMA: dict[str, Any] = {
 RUN_INSPECT = Tool(
     name="cares.run.inspect",
     description=(
-        "How did a collector, emitter or action run go, and what did it produce? Select one run by run_id, a "
-        "collection, emission or action job by job_id (its own run plus any plugin runs it owns), or a run "
+        "How did a collector, emitter, action or receiver run go, and what did it produce? Select one run by "
+        "run_id, a collection, emission, action or reception job by job_id (its own run plus any plugin runs it "
+        "owns), or a run "
         "configuration by run_configuration_id with count (its most recent runs, newest first). Returns "
         "each run's status, conclusion and reason, the configuration revision it pinned, its sealed report "
         "as stored, and the nodes the run "
@@ -198,9 +202,12 @@ RUN_INSPECT = Tool(
         "properties": {
             "run_id": {
                 **_UUID,
-                "description": "A run node's entity id: a collection job, an emission job, an action job or a plugin run.",
+                "description": (
+                    "A run node's entity id: a collection job, an emission job, an action job, a reception job "
+                    "or a plugin run."
+                ),
             },
-            "job_id": {**_UUID, "description": "A collection, emission or action job's entity id."},
+            "job_id": {**_UUID, "description": "A collection, emission, action or reception job's entity id."},
             "run_configuration_id": {
                 **_UUID,
                 "description": "A run configuration's entity id; requires count.",

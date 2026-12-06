@@ -75,13 +75,34 @@ def _live_configures_targets(config_entity_id: uuid.UUID) -> list[uuid.UUID]:
 
 
 def _component_for_entity(entity_id: uuid.UUID, *, include_retired: bool = False) -> Component | None:
-    """The collector, emitter or action at `entity_id`, with its declaration when its class is registered here.
+    """The collector, emitter, action or receiver at `entity_id`, with its declaration when registered here.
 
-    An action is a third component kind under the same rules (req-tap-cares-runconfig-action). An
-    entity of any other type is no component: None, which every caller reports or refuses.
+    An action is a third component kind under the same rules (req-tap-cares-runconfig-action), and a
+    receiver a fourth (req-tap-cares-receiver-amendments). An entity of any other type is no
+    component: None, which every caller reports or refuses.
     """
-    from tap_cares.models import Action, Collector, Emitter
+    from tap_cares.models import Action, Collector, Emitter, Receiver
+    from tap_cares.receivers.registry import receiver_registry
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
+
+    receiver_row = (Receiver.all_objects if include_retired else Receiver.objects).filter(entity_id=entity_id)
+    found = receiver_row.values_list(  # type: ignore[misc]  # django-stubs: BaseModel manager
+        "receiver_registry", "entity__deleted_at"
+    ).first()
+    if found is not None:
+        key, deleted_at = found
+        registration = receiver_registry.get_optional(key)
+        if registration is None:
+            return Component(
+                entity_id, "receiver", key, None, f"receiver {key!r} is not registered", deleted_at is not None
+            )
+        from tap_cares.receivers.registry import receiver_declaration
+
+        try:
+            declaration = receiver_declaration(registration.cls)
+        except Exception as exc:
+            return Component(entity_id, "receiver", key, None, str(exc), deleted_at is not None)
+        return Component(entity_id, "receiver", key, declaration, retired=deleted_at is not None)
 
     for model, field, entity_type, registry in (
         (Collector, "collector_registry", "collector", collector_registry),
@@ -188,7 +209,13 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
     # that merely touches a collector (every job it runs, say) is not refused because the plugin is
     # not loaded here or its declaration changed since; that contradiction refuses the run instead
     # (-mode-switch-2), not every unrelated write.
-    components_touched = {to for cid in written if cid in live_ids for to, live in edges_by_config.get(cid, []) if live}
+    # A receiver's own activation write (activate_receiver, inside `activation_write`) changes no
+    # content: it is not judged against the component here. Its own checks ran before it wrote, and
+    # a deactivation needs none, nor the receiver's class (#1757 review, round 3).
+    from tap_cares.models import _activation_write_allowed as _in_activation_write
+
+    judged = {cid for cid in written if not _in_activation_write(cid)}
+    components_touched = {to for cid in judged if cid in live_ids for to, live in edges_by_config.get(cid, []) if live}
     for component_id in sorted(components_touched):
         component = _component_for_entity(component_id)
         live_configs = list(
@@ -217,6 +244,19 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                         field="configurability",
                     )
                 )
+        if component.entity_type == "receiver" and len(live_configs) > 1:
+            # A receiver has one run configuration in this version; several, routed by credential,
+            # are Backlog (req-tap-cares-receiver-activation).
+            for config_id, _ in live_configs:
+                if config_id in written:
+                    failures.append(
+                        ConsistencyFailure(
+                            config_id,
+                            CODE,
+                            f"receiver {component.registry_key} has {len(live_configs)} live configurations; a "
+                            "receiver has exactly one in this version (req-tap-cares-receiver-activation)",
+                        )
+                    )
         if wanted == RunConfigurationConfigurability.NOT_CONFIGURABLE and len(live_configs) > 1:
             for config_id, _ in live_configs:
                 if config_id in written:
@@ -229,7 +269,42 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
                             "(req-tap-cares-runconfig-not-configurable-3)",
                         )
                     )
+    if not failures:
+        _observe_receiver_health_on_commit(written, edges_by_config)
     return failures
+
+
+def _observe_receiver_health_on_commit(
+    written: set[uuid.UUID], edges_by_config: dict[uuid.UUID, list[tuple[uuid.UUID, bool]]]
+) -> None:
+    """After the batch commits, write the health of each receiver whose configuration it wrote.
+
+    req-tap-cares-receiver-activation: health is written on change, including when a configuration
+    edit leaves a change staged (`pending_reload`), whatever path wrote it: the configuration
+    service, GRIFT or the generic grid write path (#1757 review). Health is a separate write of its
+    own, so it runs once this batch has committed, and only when it changed.
+    """
+    from django.db import transaction
+
+    keys: set[str] = set()
+    for config_id in written:
+        for to_id, live in edges_by_config.get(config_id, []):
+            component = _component_for_entity(to_id) if live else None
+            if component is not None and component.entity_type == "receiver":
+                keys.add(component.registry_key)
+    if not keys:
+        return
+
+    def observe() -> None:
+        from tap_cares.receivers.activation import refresh_health_quietly
+        from tap_cares.receivers.registry import receiver_registry
+
+        for key in sorted(keys):
+            registration = receiver_registry.get_optional(key)
+            if registration is not None:
+                refresh_health_quietly(registration)
+
+    transaction.on_commit(observe)
 
 
 def _written_configs(touched: TouchedEntities, config_ids: set[uuid.UUID]) -> set[uuid.UUID]:
@@ -262,13 +337,18 @@ def _write_authority_failures(
     failures: list[ConsistencyFailure] = []
     seed = seeding_plugin()
     may_configure: bool | None = None
-    from tap_cares.models import _arming_write_allowed
+    from tap_cares.models import _activation_write_allowed, _arming_write_allowed
 
     for config_id in sorted(written):
         if _arming_write_allowed(config_id):
             # arm_emitter's own audit write of the arming fields, under cares.arm_emitters
             # (req-tap-cares-runconfig-emitter-arming-3): an operator arms a not-configurable
             # emitter's seeded configuration the same way as a configurable one's.
+            continue
+        if _activation_write_allowed(config_id):
+            # activate_receiver's own audit write of the activation fields, under
+            # cares.activate_receivers (req-tap-cares-receiver-activation-2), copied from arming: an
+            # operator activates a not-configurable receiver's seeded configuration the same way.
             continue
         configurability, live = rows[config_id]
         targets = [to for to, _ in edges_by_config.get(config_id, [])]
