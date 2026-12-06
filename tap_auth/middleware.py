@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, cast
 import requests
 from django.conf import settings
 from django.contrib.auth.middleware import LoginRequiredMiddleware
-from django.core.exceptions import RequestDataTooBig
+from django.core.exceptions import RequestDataTooBig, TooManyFieldsSent, TooManyFilesSent
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -234,6 +234,11 @@ class CredentialMiddleware:
     def __call__(self, request: HttpRequest) -> HttpResponse:
         try:
             refused = self._resolve(request)
+        except (TooManyFieldsSent, TooManyFilesSent):
+            # A request Django itself refuses to parse is the client's error, answered 400 as Django would,
+            # not an authentication fault. A credential its headers already show is audited.
+            _audit_unjudged(request, reason="malformed", status=400)
+            return _refusal(400, None)
         except RequestDataTooBig:
             # The body is over Django's in-memory limit (DATA_UPLOAD_MAX_MEMORY_SIZE): refused, not a fault.
             # A credential its headers already show is audited (req-tap-auth-oauth-middleware-6).

@@ -678,3 +678,13 @@ def test_a_form_token_on_a_session_and_signed_mount_never_falls_back_to_the_cook
     assert response.status_code == 401
     [audit] = _audits(caplog)
     assert audit["kind"] == "oauth_bearer" and audit["reason"] == "kind_not_accepted"
+
+
+def test_a_request_django_refuses_to_parse_is_400_not_500(settings: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """PR #1785 review of 464e798a, Codex 3: TooManyFieldsSent is the client's error, answered 400 and audited."""
+    settings.DATA_UPLOAD_MAX_NUMBER_FIELDS = 2
+    form: dict[str, Any] = {"data": "a=1&b=2&c=3&d=4", "content_type": "application/x-www-form-urlencoded"}
+    response = Client().post(AGENT + "bearer", **form, **_bearer())
+    assert response.status_code == 400
+    [audit] = _audits(caplog)
+    assert audit["reason"] == "malformed" and audit["status"] == 400
