@@ -7,7 +7,7 @@ read AGENTS.md and none of them can use what is below.
 
 ## Skills
 
-TAP ships 38 repo skills. Each is a packaged procedure for work this repo does often, and invoking
+TAP ships 39 repo skills. Each is a packaged procedure for work this repo does often, and invoking
 one is cheaper and more correct than re-deriving the steps. Canonical location is `<app>/skills/`;
 `wire-skills` symlinks them into `.claude/skills/` at spawn (only `get-started` is committed there,
 so the rest are per-clone).
@@ -15,6 +15,7 @@ so the rest are per-clone).
 | When you are… | Skill |
 | --- | --- |
 | Adding a model, edge, page, panel, or collector | `add-model`, `add-edge`, `add-page`, `add-panel`, `build-collector` |
+| Adding an action — a processing step that reads the grid and writes its result back, run as a recorded, configurable, schedulable job | `build-action` — declare every choice in the class (configuration, secrets, self-test, overlap, deadline); every mutation goes through the context, which announces it on the job first; gathering data is a collector's work and sending it out an emitter's |
 | Designing how a page reads — a working board or a profile, checked on its screenshot | `design-page` |
 | Starting a new initiative — one anchor plugin plus existing plugins, to a login-able instance | `new-project` |
 | Arranging a graph panel — a projection, a layout module, arrangements, nesting | `create-layout` — configure the tap_viz runtime before writing any geometry |
