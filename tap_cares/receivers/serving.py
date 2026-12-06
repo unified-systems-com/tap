@@ -71,7 +71,7 @@ class ServingSnapshot:
 def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     """The receiver's serving decision from its run configuration and binding, with no side effect.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@1f8357a3e437/12aef4ce31fa (derivation) — serving is the desired state
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@3bc5abb6b747/8947f775e42f (derivation) — serving is the desired state
         active with a binding that is not stale, served from the bound history row, never the latest.
     """
     from tap_cares.models import RunConfigurationDesiredState
@@ -102,11 +102,19 @@ def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     # is staged until reload (req-tap-cares-receiver-activation-3, #1757 review).
     dependencies = dict(configuration.activated_dependencies or {})
     version = configuration.activated_version
+    kinds = activation.declaration_of(registration.cls).secret_kinds
     try:
         # The served code names code, not credentials: it is judged on the bound revision without
         # its envelope, and on every decision, since what it names may be read from the grid.
         unsealed = activation.build_config(
-            receiver, configuration, bound, history_id, version, required=dependencies, resolve_secret=False
+            receiver,
+            configuration,
+            bound,
+            history_id,
+            version,
+            required=dependencies,
+            secret_kinds=kinds,
+            resolve_secret=False,
         )
         tools_digest = activation.served_code_digest(registration, unsealed)
     except Exception:
@@ -115,7 +123,11 @@ def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
         return stale
     # Serving: the envelope is resolved now, on every request, as a collector's is on every run, so
     # a rotated or revoked secret takes effect on the next request (#1757 review). Nothing holds it.
-    config = activation.build_config(receiver, configuration, bound, history_id, version, required=dependencies)
+    # It is checked as a run's is at start (its kind declared, its data valid for the kind); a
+    # refusal raises, so the gate answers a sanitized 500 and nothing reaches the receiver.
+    config = activation.build_config(
+        receiver, configuration, bound, history_id, version, required=dependencies, secret_kinds=kinds
+    )
     return ServingSnapshot(
         receiver_key=key,
         serving=True,
@@ -139,8 +151,10 @@ def resolve_serving(registration: ReceiverRegistration) -> ServingSnapshot:
     The first request that meets a stale binding writes the receiver's health ``failed`` /
     ``activation_stale``, as the shared receiver actor, when it does not say so already; so does the
     first that cannot be served because the bound envelope does not resolve (``envelope_unresolved``,
-    #1757 review, round 3), before the decision's own failure answers it ``500``. A failure of the
-    health write is logged and does not change the decision.
+    #1757 review, round 3) or is not of a declared kind (``envelope_kind_mismatch``, round 4), before
+    the decision's own failure answers it ``500``. A decision that serves clears a health one of
+    those left behind (round 4), written only on change. A failure of the health write is logged and
+    does not change the decision.
     """
     from dataclasses import replace
 
@@ -149,12 +163,14 @@ def resolve_serving(registration: ReceiverRegistration) -> ServingSnapshot:
     try:
         snapshot = serving_state(registration)
     except Exception:
-        _note_unresolved(registration)
+        _note_unservable(registration)
         raise
     if snapshot.receiver_key != registration.key:
         raise ValueError(f"the serving decision answered for {snapshot.receiver_key!r}, not {registration.key!r}")
     if snapshot.reason == REASON_STALE:
         _note_stale(registration)
+    elif snapshot.serving:
+        _note_recovered(registration)
     return replace(snapshot, session_authenticator=is_session(registration.cls.AUTHENTICATOR), path=registration.path)
 
 
@@ -167,13 +183,20 @@ def _note_stale(registration: ReceiverRegistration) -> None:
     activation.refresh_health_quietly(registration, stale=True)
 
 
-def _note_unresolved(registration: ReceiverRegistration) -> None:
+def _note_unservable(registration: ReceiverRegistration) -> None:
+    """The decision raised (an envelope refused, say): observe the health, written only on change."""
+    from tap_cares.receivers import activation
+
+    activation.refresh_health_quietly(registration)
+
+
+def _note_recovered(registration: ReceiverRegistration) -> None:
+    """The decision serves: a health left `failed` by a judgement of the present is observed again."""
     from tap_cares.receivers import activation
 
     receiver = activation.receiver_node(registration.key)
-    if receiver is not None and receiver.health_reason == activation.REASON_ENVELOPE_UNRESOLVED:
-        return
-    activation.refresh_health_quietly(registration)
+    if receiver is not None and receiver.health_reason in activation.TRANSIENT_REASONS:
+        activation.refresh_health_quietly(registration, stale=False)
 
 
 #: The snapshot of the request in flight on this thread, for the route and the login wall, which are

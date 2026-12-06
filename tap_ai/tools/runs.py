@@ -9,7 +9,7 @@ lifecycle fields, among them the configuration revision the run pinned (maintain
 The output has no field for created, re-observed or retired persistent entities: that history is
 not stored per run, so the tool does not claim it (req-tap-ai-run-inspect-4).
 
-TAP-IMPLEMENTS: req-tap-ai-run-inspect@8c9c4958d666/63b6bbe702a7 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-run-inspect@0bb06d363ee7/63b6bbe702a7 (surface) —
     cares.run.inspect's declaration: selectors, the output schema with no persistent-history field, its remedy.
 """
 

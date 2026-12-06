@@ -62,6 +62,12 @@ REASON_REQUIRED_SETTING_UNSET: Final = "required_setting_unset"
 REASON_AUTHENTICATOR_UNRESOLVED: Final = "authenticator_unresolved"
 #: An active binding whose envelope does not resolve (revoked, or not loaded): its requests answer 500.
 REASON_ENVELOPE_UNRESOLVED: Final = "envelope_unresolved"
+#: An active binding whose envelope resolves to a kind the receiver does not declare, or whose data
+#: fails that kind's schema (req-tap-cares-runconfig-credential-2): it does not serve.
+REASON_ENVELOPE_KIND_MISMATCH: Final = "envelope_kind_mismatch"
+#: The health reasons that a later successful serving decision clears: each is a judgement of the
+#: present (the code, the envelope), not an operator's setting, so it is written back when it passes.
+TRANSIENT_REASONS: Final = frozenset({"activation_stale", "envelope_unresolved", "envelope_kind_mismatch"})
 #: The prefix of a health reason that comes from the last self-test: ``self_test_<status>``.
 SELF_TEST_REASON_PREFIX: Final = "self_test_"
 
@@ -204,6 +210,17 @@ def dependencies_digest(values: Mapping[str, Any]) -> str:
 #: piece ``served_code`` names may be read from the grid (a dispatch mapping, #1757 review).
 _SOURCE_HASHES: dict[str, str] = {}
 _HANDLER_IDENTITIES: dict[str, Any] = {}
+#: Each loaded receiver class's configuration declaration (its schema and its secret kinds): code too.
+_DECLARATIONS: dict[type, Any] = {}
+
+
+def declaration_of(cls: type) -> Any:
+    """The receiver class's configuration declaration, read once per process: it is the loaded code's."""
+    from tap_cares.receivers.registry import receiver_declaration
+
+    if cls not in _DECLARATIONS:
+        _DECLARATIONS[cls] = receiver_declaration(cls)
+    return _DECLARATIONS[cls]
 
 
 def forget_code_identity() -> None:
@@ -213,6 +230,7 @@ def forget_code_identity() -> None:
     """
     _SOURCE_HASHES.clear()
     _HANDLER_IDENTITIES.clear()
+    _DECLARATIONS.clear()
 
 
 def receiver_version(cls: type) -> int | None:
@@ -274,6 +292,10 @@ def served_code_digest(registration: ReceiverRegistration, config: ReceiverConfi
     pieces = [handler_identity(registration.cls.PROTOCOL)]
     if getattr(registration.cls, "SERVED_CODE", None) is not NO_SERVED_CODE:
         pieces += list(registration.cls.served_code(config))  # type: ignore[attr-defined]
+    unnamed = sorted(f"{p.owner} {p.release}".strip() for p in pieces if not p.source_hash)
+    if unnamed:
+        # An empty hash approves nothing, as for the receiver's own source (#1757 review, round 4).
+        raise ServedCodeUnnamed(f"served code with an empty source hash: {', '.join(unnamed)}")
     rows = sorted([p.owner, p.release, p.source_hash] for p in pieces)
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
@@ -281,6 +303,56 @@ def served_code_digest(registration: ReceiverRegistration, config: ReceiverConfi
 # ---------------------------------------------------------------------------
 # The receiver's config, built from one revision
 # ---------------------------------------------------------------------------
+
+
+class ServedCodeUnnamed(ValueError):
+    """A piece of served code (the handler, or one ``served_code`` names) has an empty source hash."""
+
+
+class EnvelopeRefused(RuntimeError):
+    """The bound envelope may not be handed to the receiver; ``reason`` is the health reason it reports.
+
+    The message names the reference, and the kind when it is the wrong one; never a value from the
+    envelope's data.
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+def envelope_data(secret_ref: str, secret_kinds: Mapping[str, Any]) -> dict[str, Any]:
+    """The envelope's data, after the run-start check of ``req-tap-cares-runconfig-credential-2``.
+
+    It must resolve, be of a kind the receiver declares, and its data must pass that kind's schema,
+    through the same validator a run's start uses (``tap_cares.secrets.validation.require_secret_kind``).
+    """
+    from tap_cares.secrets.models import SecretRef
+    from tap_cares.secrets.registry import resolve_secret
+    from tap_cares.secrets.validation import require_secret_kind
+
+    scope, _, key = secret_ref.partition(":")
+    try:
+        secret = resolve_secret(SecretRef(scope=scope, key=key))
+    except Exception as exc:
+        raise EnvelopeRefused(
+            REASON_ENVELOPE_UNRESOLVED, f"envelope {secret_ref} is not loaded ({type(exc).__name__})"
+        ) from None
+    if secret.kind not in secret_kinds:
+        raise EnvelopeRefused(
+            REASON_ENVELOPE_KIND_MISMATCH,
+            f"envelope {secret_ref} is of kind {secret.kind!r}, which the receiver does not declare "
+            "(req-tap-cares-runconfig-credential-2)",
+        )
+    try:
+        require_secret_kind(secret, secret.kind, data_schema=secret_kinds[secret.kind])
+    except Exception:
+        # The validator's message may quote the data; only the kind is named.
+        raise EnvelopeRefused(
+            REASON_ENVELOPE_KIND_MISMATCH,
+            f"envelope {secret_ref} fails the schema of its kind {secret.kind!r} (req-tap-cares-runconfig-credential-2)",
+        ) from None
+    return dict(secret.data)
 
 
 def build_config(
@@ -291,25 +363,26 @@ def build_config(
     version: int | None,
     *,
     required: Mapping[str, Any],
+    secret_kinds: Mapping[str, Any],
     resolve_secret: bool = True,
 ) -> ReceiverConfig:
     """The ``ReceiverConfig`` of one revision: its settings, and the data of its envelope when it names one.
 
     Built per use, never held: the envelope is resolved at each call, so a rotated or revoked secret
-    takes effect at the next one (#1757 review). ``resolve_secret=False`` builds it without the
+    takes effect at the next one (#1757 review). It is checked then as a run checks its envelope at
+    start (req-tap-cares-runconfig-credential-2): of a kind ``secret_kinds`` (the receiver's
+    declaration) names, its data valid under that kind's schema; otherwise ``EnvelopeRefused`` and no
+    data is handed over (#1757 review, round 4). ``resolve_secret=False`` builds it without the
     envelope's data, for judging the served code, which names code and never needs a credential.
     ``required`` is the required settings' values it carries: the bound ones when serving, the
     present ones when activation checks what it is about to bind.
     """
     from tap_cares.receivers.base import ReceiverConfig
-    from tap_cares.secrets.models import SecretRef
-    from tap_cares.secrets.registry import resolve_secret as resolve
 
     secret_ref = str(row.get("secret_ref") or "")
     secret_data: dict[str, Any] = {}
     if secret_ref and resolve_secret:
-        scope, _, key = secret_ref.partition(":")
-        secret_data = dict(resolve(SecretRef(scope=scope, key=key)).data)
+        secret_data = envelope_data(secret_ref, secret_kinds)
     return ReceiverConfig(
         receiver_entity_id=receiver.entity_id,
         run_configuration_entity_id=configuration.entity_id,
@@ -351,20 +424,22 @@ def observe_health(
     active = configuration is not None and configuration.desired_state == RunConfigurationDesiredState.ACTIVE
     reason = ""
     if active:
-        unresolved = False
+        unservable = ""
         if stale is None:
             from tap_cares.receivers.serving import serving_state
 
             try:
                 stale = serving_state(registration).reason == "stale"
-            except Exception:
+            except EnvelopeRefused as exc:
                 # Not stale (the code identity is judged before the envelope), but it cannot serve:
-                # the bound envelope does not resolve, and its requests answer 500 (#1757 review).
-                stale, unresolved = False, True
+                # the bound envelope does not resolve or is not of a declared kind (#1757 review).
+                stale, unservable = False, exc.reason
+            except Exception:
+                stale, unservable = False, REASON_ENVELOPE_UNRESOLVED
         if stale:
             reason = REASON_ACTIVATION_STALE
-        elif unresolved:
-            reason = REASON_ENVELOPE_UNRESOLVED
+        elif unservable:
+            reason = unservable
     if not reason and configuration is None:
         reason = REASON_NO_CONFIGURATION
     if not reason:

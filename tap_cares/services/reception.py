@@ -79,7 +79,7 @@ def deactivate_receiver(
 def _switch(run_configuration_id: uuid.UUID | str, mode: str, caller_context: CallerContext | None) -> dict[str, Any]:
     """The one writer of the activation fields, behind the three gated verbs, on an audit batch of its own.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@1f8357a3e437/1b5f0a1b1207 (enforcement) — the one writer of the
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@3bc5abb6b747/1b5f0a1b1207 (enforcement) — the one writer of the
         activation fields: every check before the binding moves, in one write, audited on its own batch.
     """
     import getpass
@@ -232,6 +232,7 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
     from tap_cares.emitters.base import NO_SELF_TEST
     from tap_cares.receivers import activation
     from tap_cares.receivers.authenticators import authenticator_problem, resolve_authenticator
+    from tap_cares.receivers.registry import receiver_declaration
 
     cls = registration.cls
     problems: list[str] = []
@@ -258,7 +259,19 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
         except Exception as exc:
             problems.append(f"the authenticator does not resolve ({type(exc).__name__})")
     try:
-        receiver_config = activation.build_config(receiver, config, row, latest, version, required=values)
+        kinds = receiver_declaration(cls).secret_kinds
+    except Exception as exc:
+        problems.append(f"the receiver's configuration declaration is refused ({type(exc).__name__})")
+        return {}, problems, None
+    try:
+        receiver_config = activation.build_config(
+            receiver, config, row, latest, version, required=values, secret_kinds=kinds
+        )
+    except activation.EnvelopeRefused as exc:
+        # Its kind is checked as a run checks it at start (req-tap-cares-runconfig-credential-2); the
+        # message names the reference and the kind, never the data (#1757 review, round 4).
+        problems.append(str(exc))
+        return {}, problems, None
     except Exception as exc:
         problems.append(f"the configuration's envelope does not resolve ({type(exc).__name__})")
         return {}, problems, None
@@ -266,9 +279,11 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
     try:
         # Judged without the envelope's data, exactly as the serving decision judges it.
         unsealed = activation.build_config(
-            receiver, config, row, latest, version, required=values, resolve_secret=False
+            receiver, config, row, latest, version, required=values, secret_kinds=kinds, resolve_secret=False
         )
         tools_digest = activation.served_code_digest(registration, unsealed)
+    except activation.ServedCodeUnnamed as exc:
+        problems.append(f"the served code cannot be named: {exc}")
     except Exception as exc:
         problems.append(f"the served code cannot be named ({type(exc).__name__})")
     self_test_status: str | None = None

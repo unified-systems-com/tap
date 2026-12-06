@@ -145,7 +145,8 @@ class ServedReceiver(_Shared):
         # The test's own temporary package, named by this module's SERVED dict; no request input.
         name = SERVED["module"]
         module = importlib.import_module(name)  # nosemgrep
-        return [CodeIdentity(owner="rcv_served", release=SERVED["release"], source_hash=source_hash(module.Piece))]
+        named = "" if SERVED.get("unhashed") else source_hash(module.Piece)
+        return [CodeIdentity(owner="rcv_served", release=SERVED["release"], source_hash=named)]
 
 
 class SecretReceiver(ReceiverBase):
@@ -177,8 +178,14 @@ ENVELOPE_RECEIVER_KEY = f"{SCOPE}:secret"
 ENVELOPE_REF = f"{SCOPE}:inbound"
 
 
-def _load_envelope(token: str | None) -> None:
-    """Load (or, with None, unload) the receiver's envelope in the secret registry, as a rotation would."""
+def _load_envelope(
+    token: str | None, *, kind: str = FAKE_EMITTER_ENVELOPE_KIND, data: dict[str, Any] | None = None
+) -> None:
+    """Load (or, with None, unload) the receiver's envelope in the secret registry, as a rotation would.
+
+    ``kind`` and ``data`` stand for a reprovisioning that left another kind, or data its kind refuses,
+    at the same reference.
+    """
     from tap_cares.secrets.models import Secret, SecretRef
     from tap_cares.secrets.registry import secret_registry
 
@@ -187,9 +194,9 @@ def _load_envelope(token: str | None) -> None:
     if token is None:
         current.get(scope, {}).pop(key, None)
     else:
-        data = {"token": token, "base_url": "https://destination.invalid"}
+        body = data if data is not None else {"token": token, "base_url": "https://destination.invalid"}
         current.setdefault(scope, {})[key] = Secret(
-            SecretRef(scope=scope, key=key), FAKE_EMITTER_ENVELOPE_KIND, "test", data, {}, Path("/dev/null")
+            SecretRef(scope=scope, key=key), kind, "test", body, {}, Path("/dev/null")
         )
     secret_registry._reset_for_testing(current)
 
@@ -210,7 +217,7 @@ def rcv(tmp_path: Path) -> Iterator[None]:
     (tmp_path / "rcv_other_pkg").mkdir()
     (tmp_path / "rcv_other_pkg" / "__init__.py").write_text("")
     sys.path.insert(0, str(tmp_path))
-    SERVED.update({"module": "rcv_served_pkg.piece", "release": "1.0"})
+    SERVED.update({"module": "rcv_served_pkg.piece", "release": "1.0", "unhashed": False})
     activation.forget_code_identity()
     from tap_cares.secrets.registry import secret_registry
 
@@ -937,3 +944,81 @@ def test_settings_that_fail_the_present_schema_refuse_activation_and_reload(
     with pytest.raises(ActivationRefused, match="settings.greeting"):
         _as_operator(activate_receiver, config)
     assert RunConfiguration.objects.get(entity_id=config.entity_id).desired_state == "inactive"
+
+
+# ---------------------------------------------------------------------------
+# #1757 review, round 4
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-4")
+@pytest.mark.spec("req-tap-cares-runconfig-credential-2")
+def test_an_envelope_of_an_undeclared_kind_is_refused_at_activation_and_never_served(rcv: None) -> None:
+    config = kit.seed_configuration(ENVELOPE_RECEIVER_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    _load_envelope("wrong-kind-canary", kind="some_other_kind")
+    with pytest.raises(ActivationRefused, match="some_other_kind"):
+        _as_operator(activate_receiver, config)
+    _load_envelope("first-canary")
+    _as_operator(activate_receiver, config)
+    assert _post("/rcv-secret").content == b"first-canary"
+    # Reprovisioned at the same reference with another kind: the request is refused before the
+    # receiver sees any data, and health says why.
+    _load_envelope("wrong-kind-canary", kind="some_other_kind")
+    response = _post("/rcv-secret")
+    assert response.status_code == 500 and b"canary" not in response.content
+    node = _node(ENVELOPE_RECEIVER_KEY)
+    assert (node.observed_health, node.health_reason) == ("failed", activation.REASON_ENVELOPE_KIND_MISMATCH)
+    with pytest.raises(ActivationRefused, match="some_other_kind"):
+        _as_operator(reload_receiver, config)
+
+
+@pytest.mark.spec("req-tap-cares-runconfig-credential-2")
+def test_an_envelope_whose_data_fails_its_kinds_schema_is_never_served(rcv: None) -> None:
+    _load_envelope("first-canary")
+    config = kit.seed_configuration(ENVELOPE_RECEIVER_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    _as_operator(activate_receiver, config)
+    _load_envelope("x", data={"token": "schema-canary"})  # base_url missing: the kind's schema refuses it
+    response = _post("/rcv-secret")
+    assert response.status_code == 500 and b"canary" not in response.content
+    assert _node(ENVELOPE_RECEIVER_KEY).health_reason == activation.REASON_ENVELOPE_KIND_MISMATCH
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-4")
+@pytest.mark.spec("req-tap-cares-receiver-activation-8")
+def test_served_code_with_an_empty_source_hash_is_refused(rcv: None) -> None:
+    SERVED["unhashed"] = True
+    config = kit.seed_configuration(SERVED_KEY, limits={"max_body_bytes": LIMIT})
+    with pytest.raises(ActivationRefused, match="empty source hash: rcv_served"):
+        _as_operator(activate_receiver, config)
+    SERVED["unhashed"] = False
+    _as_operator(activate_receiver, config)
+    SERVED["unhashed"] = True  # a piece that can no longer be named: nothing shows it is the bound code
+    assert _post("/rcv-served").status_code == 302
+    with pytest.raises(ActivationRefused, match="empty source hash"):
+        _as_operator(reload_receiver, config)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-5")
+def test_health_recovers_when_the_decision_serves_again(rcv: None) -> None:
+    kit.activate(SERVED_KEY, max_body_bytes=LIMIT)
+    assert _node(SERVED_KEY).observed_health == "ok"
+    SERVED["release"] = "1.1"  # the mapping served_code reads flips: stale
+    assert _post("/rcv-served").status_code == 302
+    assert _node(SERVED_KEY).health_reason == activation.REASON_ACTIVATION_STALE
+    SERVED["release"] = "1.0"  # and back: the bound code again
+    assert _post("/rcv-served").status_code == 200
+    node = _node(SERVED_KEY)
+    assert (node.observed_health, node.health_reason) == ("ok", "")
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-5")
+def test_health_recovers_when_the_envelope_is_restored(rcv: None) -> None:
+    _load_envelope("first-canary")
+    config = kit.seed_configuration(ENVELOPE_RECEIVER_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    _as_operator(activate_receiver, config)
+    _load_envelope(None)
+    assert _post("/rcv-secret").status_code == 500
+    assert _node(ENVELOPE_RECEIVER_KEY).health_reason == activation.REASON_ENVELOPE_UNRESOLVED
+    _load_envelope("restored-canary")
+    assert _post("/rcv-secret").content == b"restored-canary"
+    assert _node(ENVELOPE_RECEIVER_KEY).observed_health == "ok"
