@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 12 |
+| mapped | 13 |
 | excluded | 1 |
 | unbuilt | 8 |
 | unaccounted | 8 |
@@ -25,6 +25,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | `req-boot-app` | Implemented | Implemented | `<module>`, `<module>` | — |
 | `req-boot-phases` | Implemented | Verified | `<module>` | `req-boot-phases-5`, `req-boot-phases-6`, `req-boot-phases-7`, `req-boot-phases-8` |
 | `req-boot-profile` | Implemented | Verified | `<module>` | `req-boot-profile-6` |
+| `req-boot-release-tagged-last` | Implemented | Tested | — | `req-boot-release-tagged-last-1`, `req-boot-release-tagged-last-2`, `req-boot-release-tagged-last-3`, `req-boot-release-tagged-last-4`, `req-boot-release-tagged-last-5` |
 | `req-boot-required-secrets` | Implemented | Verified | `<module>` | `req-boot-required-secrets-10`, `req-boot-required-secrets-3`, `req-boot-required-secrets-4`, `req-boot-required-secrets-7`, `req-boot-required-secrets-8`, `req-boot-required-secrets-9` |
 | `req-boot-reset-baselines` | In Development | Tested | — | `req-boot-reset-baselines-1`, `req-boot-reset-baselines-2`, `req-boot-reset-baselines-3` |
 | `req-boot-schema-floor` | In Development | Tested | — | `req-boot-schema-floor-1`, `req-boot-schema-floor-2`, `req-boot-schema-floor-3`, `req-boot-schema-floor-4`, `req-boot-schema-floor-5`, `req-boot-schema-floor-6`, `req-boot-schema-floor-7` |

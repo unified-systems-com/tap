@@ -9,8 +9,9 @@
 #   latest-release    GitHub's "latest" release of unified-systems-com/tap, as trivy-nightly.yml
 #                     resolves the supported release. Every PR, nightly and dispatch road.
 #   previous-release  the newest vX.Y.Z tag strictly behind the checked-out commit
-#                     (`git describe` of HEAD^). The release gate: there, "latest" already names
-#                     the release being gated, whose version tags are not promoted yet. Needs the
+#                     (`git describe` of HEAD^). The release gate: read from the history of the
+#                     commit being gated, which has no tag of its own yet (tap is tagged last,
+#                     tap#1683), so the lookup needs nothing the release itself creates. Needs the
 #                     history and tags (`fetch-depth: 0`).
 #   main-tip          not a release: the pair publish-images last promoted to `:latest`
 #                     (product-health.yml, which asks whether a product boots against what core
@@ -37,10 +38,12 @@
 # later use (the outputs are `image@digest`), is by that digest. publish-release-tags.yml promotes
 # `:X.Y.Z` from that same attested `:sha-<short>` manifest, so a released image always verifies.
 #
-# NO FALLBACK. A release with no promoted image (a failed retag, or the minutes between a release
-# and its promotion), or one whose provenance does not verify, fails here with the reason: the
-# road would otherwise start from something other than the supported release and prove nothing
-# about upgrading from it. A main-tip image that is not published or does not verify fails the
+# NO FALLBACK. A release with no promoted image, or one whose provenance does not verify, fails
+# here with the reason. Since tap#1683 a release is tagged and published only after its retag, so
+# GitHub's latest release always has its images; a release from before that (tagged first, its
+# gate failed) is either listed in never-published or fails the pull by name. No fallback, because
+# the road would otherwise start from something other than the supported release and prove
+# nothing about upgrading from it. A main-tip image that is not published or does not verify fails the
 # same way, never falling back to the tag.
 #
 # WHICH IMAGES, declared by the caller (`images`): both, for a stack to boot; one, for a scan that

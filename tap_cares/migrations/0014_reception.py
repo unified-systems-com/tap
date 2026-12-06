@@ -9,7 +9,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('tap_cares', '0011_collection_job_version_6'),
+        ('tap_cares', '0013_action_job_version_2'),
         ('tap_grid', '0004_batch_version_3'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]

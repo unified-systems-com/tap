@@ -14,6 +14,7 @@ opens inside `act`. The fixtures over both are in `conftest.py` (`world`, `actio
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -421,6 +422,52 @@ def kit_types() -> Iterator[tuple[type[Any], type[Any], type[Any]]]:
         run_lifecycle._REGISTERED.difference_update(created)
         forget_models("ActionKitResult", "ActionKitNote", "ActionKitPluginRun")
         _entity_model_registry._reset_for_testing(saved)
+
+
+def expected_stamp(world: ActionWorld, job: Any, short: str) -> dict[str, Any]:
+    """The two reserved metadata keys every batch of `job`'s run carries (req-tap-cares-action-context-1)."""
+    return {
+        "run_configuration": {
+            "entity_id": str(job.run_configuration_id),
+            "history_id": job.run_configuration_history_id,
+            "version": job.run_configuration_version,
+        },
+        "action": {
+            "entity_id": str(world.actions[short].entity_id),
+            "registry_key": world.key(short),
+            "action_version": ACTIONS[short].ACTION_VERSION,
+            "plugin_slug": SCOPE,
+            "plugin_release": "",
+        },
+    }
+
+
+def committed(job_id: Any, column: str) -> Any:
+    """One column of an action job as another connection sees it: only what is committed."""
+    import threading
+
+    # One complete, fixed statement per column this helper reads; no name is put into SQL text.
+    if column == "effects_recorded":
+        query = "SELECT effects_recorded FROM tap_cares_action_job WHERE entity_id = %s"
+    elif column == "effects":
+        query = "SELECT effects FROM tap_cares_action_job WHERE entity_id = %s"
+    else:
+        raise ValueError(f"{column!r} is not a column this helper reads")
+    seen: list[Any] = []
+
+    def read() -> None:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(query, [str(job_id)])
+                value = cursor.fetchone()[0]
+                seen.append(json.loads(value) if isinstance(value, str) else value)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    thread.join()
+    return seen[0]
 
 
 def result_node(name: str, run_id: str | None = None) -> dict[str, Any]:

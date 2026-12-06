@@ -845,7 +845,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@9616258a41c0/898dcd74ba9a (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/898dcd74ba9a (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -970,6 +970,22 @@ def _write_open(run_type: type[Any], owner_job_id: Any, fields: dict[str, Any]) 
     return RunHandle(run_type, run_id)
 
 
+def _listed_beside(run_type: type[Any], name: str) -> tuple[str, ...]:
+    """The columns core lets `run_type` write beside its count `name` in the count's locked step.
+
+    Declared here, by core, one branch per run type and count; a run type does not declare its
+    own, and a caller cannot widen it. Today there is one: an action job's `effects`, the list its
+    context appends to in the step that raises `effects_recorded` (req-tap-cares-action-context-8).
+    Every other type and count has none, so nothing but the count is written. No lifecycle column
+    (`status`, `closed_by`, `cleanup_status`, `report`, `secret_ref`) and no count is ever listed.
+    """
+    from tap_cares.models import ActionJob
+
+    if run_type is ActionJob and name == "effects_recorded":
+        return ("effects",)
+    return ()
+
+
 def attach_run(run_type: type[Any], run_id: Any) -> RunHandle:
     """The handle of an open run, for the process that closes it (an owner job's task); no write."""
     if not is_run_type(run_type):
@@ -987,7 +1003,7 @@ class RunHandle:
     - `count_landing` is the `on_landing` counter for an import made elsewhere on this run's behalf
       (a collector's context): it raises `results_written` inside each landed batch's transaction;
     - `add(name, n)` raises a count the type declares in `RUN_COUNTS`, committed at once and
-      refused once the run is no longer `running`;
+      refused once the run is no longer `running`; it writes the count and nothing else;
     - `fail(failure_kind, failure)` ends the run `failed` when the block leaves;
     - `report` is the run's report (a `RunReport`), sealed at the close; a caller that builds it on
       a context of its own assigns that context's report here;
@@ -999,7 +1015,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@9616258a41c0/9093b751d3e8 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/134a5c7e921a (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1090,7 +1106,27 @@ class RunHandle:
         the run is killed mid-operation, and nothing is added after the mop-up closed the run. That
         durability holds only when `add` is called outside a caller's own transaction: inside one,
         its transaction is a savepoint and commits with the caller's.
+
+        It writes the count and nothing else: it takes no other field. A count core writes a
+        listed column beside (`_listed_beside`: an action job's `effects_recorded`) is not raised
+        here at all, because raising it alone would leave the count ahead of its list; it is
+        refused with `ValueError`, and only core's listed write raises it.
         """
+        self._add(name, n, None)
+
+    def _add_listed(self, name: str, n: int, fields: Callable[[Any], dict[str, Any]]) -> None:
+        """Core's own form of `add`: raise the count and write what core lists beside it, in one locked step.
+
+        `fields(row)` is called with the locked row and returns the columns to write with the
+        count. Each must be one core declares for this run type and count (`_listed_beside`:
+        today an action job's `effects` beside `effects_recorded`, and nothing else for any type).
+        Any other name, the count itself and every lifecycle column included, is refused with
+        `ValueError` and nothing is written. Not part of the handle a plugin is given to use: the
+        action context is its one caller (req-tap-cares-run-helper).
+        """
+        self._add(name, n, fields)
+
+    def _add(self, name: str, n: int, fields: Callable[[Any], dict[str, Any]] | None) -> None:
         from tap_cares.runs import RunNotRunning
 
         if name not in self.run_type.RUN_COUNTS:
@@ -1104,7 +1140,23 @@ class RunHandle:
                     f"{self.run_type.__name__} {self.run_id} is {getattr(row, 'status', 'missing')}; "
                     f"its {name} count was not raised (req-tap-cares-run-helper)"
                 )
-            _write_run(self.run_id, {name: int(getattr(row, name) or 0) + n})
+            values: dict[str, Any] = dict(fields(row)) if fields is not None else {}
+            # A count with a listed column is written only together with it, so the two cannot
+            # disagree: not by the public `add`, and not by a listed write that leaves it out.
+            unwritten = sorted(set(_listed_beside(self.run_type, name)) - set(values))
+            if unwritten:
+                raise ValueError(
+                    f"{self.run_type.__name__}.{name} is raised only together with {', '.join(unwritten)}, in "
+                    "core's own listed write; it was not raised (req-tap-cares-run-helper)"
+                )
+            unlisted = sorted(set(values) - set(_listed_beside(self.run_type, name)))
+            if unlisted:
+                raise ValueError(
+                    f"{', '.join(unlisted)} may not be written beside {self.run_type.__name__}.{name}: core lists "
+                    f"{list(_listed_beside(self.run_type, name))} for it and nothing else (req-tap-cares-run-helper)"
+                )
+            values[name] = int(getattr(row, name) or 0) + n
+            _write_run(self.run_id, values)
 
     def submit_grift(
         self,

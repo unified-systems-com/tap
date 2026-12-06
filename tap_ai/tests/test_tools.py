@@ -495,6 +495,68 @@ class TestRunInspect:
         assert [(r["run_type"], r["minted"]["count"]) for r in runs] == [("collection_job", 0), (PROBE_RUN_TYPE, 1)]
         assert runs[1]["owner_job_id"] == str(job.entity_id) and runs[1]["report"] == {}
 
+    @pytest.mark.spec("req-tap-cares-action-surfaces-3")
+    @pytest.mark.spec("req-tap-ai-run-inspect-1")
+    def test_an_action_run_is_read_as_a_collector_or_emitter_run_is(self, admin: CallerContext) -> None:
+        """An action run by run id, by job id and by configuration: status, conclusion and the stored report."""
+        from tap_auth.actors import acting_as
+        from tap_cares.models import ActionJob
+        from tap_cares.tests.action_kit import action_world
+
+        assert admin.user is not None
+        with action_world() as world, acting_as(admin.user):
+            config = world.configure("conf")
+            job = world.run(config)
+        stored = ActionJob.objects.get(entity_id=job.entity_id)
+        selectors: list[dict[str, Any]] = [
+            {"run_id": str(job.entity_id)},
+            {"job_id": str(job.entity_id)},
+            {"run_configuration_id": str(config.entity_id), "count": 1},
+        ]
+        for selector in selectors:
+            [run] = _call("cares.run.inspect", selector, admin)["runs"]
+            assert (run["run_id"], run["run_type"]) == (str(job.entity_id), "action_job"), selector
+            assert run["owner_job_id"] == str(job.entity_id), selector
+            assert (run["status"], run["conclusion"], run["conclusion_reason"]) == ("complete", "complete", "")
+            assert json.dumps(run["report"], sort_keys=True) == json.dumps(stored.report, sort_keys=True)
+            assert run["report"]["schema_version"] and run["minted"]["count"] == 0
+            assert stored.run_configuration_history_id is not None, "the run pinned a revision"
+            assert (run["run_configuration_history_id"], run["run_configuration_version"]) == (
+                stored.run_configuration_history_id,
+                stored.run_configuration_version,
+            ), selector
+
+    @TRANSACTIONAL
+    @pytest.mark.spec("req-tap-ai-run-inspect-5")
+    def test_the_pinned_revision_of_each_job_and_null_for_a_run_that_pins_none(
+        self, admin: CallerContext, minted_types: Any
+    ) -> None:
+        """-5: the job's own revision fields, null where none was pinned, and both declared in the closed schema."""
+        _, probe_model = minted_types
+        job = closed_job(1, run_configuration_history_id=41, run_configuration_version=3)
+        probe_model.objects.create(name="probe", status="running", owner_job_id=job.entity_id)
+        unpinned = closed_job(2)
+        runs = _call("cares.run.inspect", {"job_id": str(job.entity_id)}, admin)["runs"]
+        assert [(r["run_type"], r["run_configuration_history_id"], r["run_configuration_version"]) for r in runs] == [
+            ("collection_job", 41, 3),
+            (PROBE_RUN_TYPE, None, None),
+        ]
+        [bare] = _call("cares.run.inspect", {"run_id": str(unpinned.entity_id)}, admin)["runs"]
+        assert (bare["run_configuration_history_id"], bare["run_configuration_version"]) == (None, None)
+        run_schema = registry.get_tool("cares.run.inspect").output_schema["properties"]["runs"]["items"]
+        assert run_schema["additionalProperties"] is False
+        for name in ("run_configuration_history_id", "run_configuration_version"):
+            assert name in run_schema["required"]
+            assert run_schema["properties"][name]["type"] == ["integer", "null"]
+
+    def test_the_declaration_names_all_three_kinds(self) -> None:
+        described = registry.get_tool("cares.run.inspect").describe()
+        text = json.dumps(described)
+        assert "collector, emitter or action run" in described["description"]
+        for kind in ("collection", "emission", "action"):
+            assert kind in described["input_schema"]["properties"]["job_id"]["description"]
+            assert f"{kind}_job" in text
+
     @pytest.mark.spec("req-tap-ai-run-inspect-3")
     def test_by_configuration(self, admin: CallerContext, run_configuration_id: Any) -> None:
         """-3: that many of the configuration's most recent runs, newest first."""

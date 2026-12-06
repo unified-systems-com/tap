@@ -24,7 +24,7 @@
 | `req-tap-ai-query` | Implemented | Verified | `<module>` | `req-tap-ai-query-1`, `req-tap-ai-query-2`, `req-tap-ai-query-3`, `req-tap-ai-query-4` |
 | `req-tap-ai-read-only` | Implemented | Verified | `_apply` | `req-tap-ai-read-only-1` |
 | `req-tap-ai-registry` | Implemented | Verified | `<module>` | `req-tap-ai-registry-1`, `req-tap-ai-registry-2`, `req-tap-ai-registry-3`, `req-tap-ai-registry-4` |
-| `req-tap-ai-run-inspect` | Implemented | Verified | `<module>`, `inspect_runs` | `req-tap-ai-run-inspect-1`, `req-tap-ai-run-inspect-2`, `req-tap-ai-run-inspect-3`, `req-tap-ai-run-inspect-4` |
+| `req-tap-ai-run-inspect` | Implemented | Verified | `<module>`, `inspect_runs` | `req-tap-ai-run-inspect-1`, `req-tap-ai-run-inspect-2`, `req-tap-ai-run-inspect-3`, `req-tap-ai-run-inspect-4`, `req-tap-ai-run-inspect-5` |
 | `req-tap-ai-schema` | Implemented | Verified | `<module>` | `req-tap-ai-schema-1`, `req-tap-ai-schema-2` |
 | `req-tap-ai-search` | Implemented | Verified | `<module>`, `find_search` | `req-tap-ai-search-1`, `req-tap-ai-search-2`, `req-tap-ai-search-3`, `req-tap-ai-search-4` |
 | `req-tap-ai-skill` | Implemented | Tested | — | `req-tap-ai-skill-1` |
