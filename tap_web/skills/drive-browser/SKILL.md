@@ -24,10 +24,14 @@ actually rendered.
 `scripts/dc logs *` (owner ruling 2026-12-04, Q58c). The wrapper does the session mint and the drive
 in one reviewed file, so the grant no longer needs bare `Bash` or `curl *`. It writes only new files
 in `.drive-browser/` (never through a symlink, never over a file), never prints the session key, and
-`drive.py` aborts every request that leaves the `http://localhost:<WEB_PORT>` origin (listed as
-`blocked_requests`; the run exits 3). `scripts/drive-browser install`, the one step that downloads
-code, is **not** pre-approved: it prompts. Anything else prompts too. `allowed-tools` pre-approves
-and never restricts.
+`drive` refuses a venv that is not the stamped, pinned install. `drive.py` holds the browser's HTTP(S)
+and WebSocket requests to the `http://localhost:<WEB_PORT>` origin with Playwright routes and a dead
+proxy (refusals are listed as `blocked_requests`; the run exits 3), and sets Chromium's WebRTC policy
+to `disable_non_proxied_udp` so WebRTC can use only that dead proxy. These are in-browser controls,
+**not OS-level egress control**: traffic outside HTTP(S), WebSockets and WebRTC is not confined, and
+the WebRTC policy is Chromium's, not checked by the driver (`drive.py`'s docstring says exactly what
+each layer covers). `scripts/drive-browser install`, the one step that downloads code, is **not**
+pre-approved: it prompts. Anything else prompts too. `allowed-tools` pre-approves and never restricts.
 
 Four committed helpers:
 
@@ -65,10 +69,15 @@ a real logged-in Google identity (this uses a synthetic session).
 
 No browser tooling ships with the repo. `install` creates a persistent venv **outside** the worktree
 (`~/.cache/tap-playwright/venv`, or `$TAP_PLAYWRIGHT_VENV`; Chromium is ~150 MB, never commit it),
-installs the pinned, hash-checked Playwright from `requirements.txt`, and then the Chromium build that
-Playwright release names. It downloads and runs new code on the host, so it is never pre-approved and
-`drive` never runs it for you: `drive` refuses until the venv exists. Bump Playwright by editing
-`requirements.txt` (version and hashes together) in a reviewed change.
+installs the pinned, hash-checked Playwright from `requirements.txt` into it, stamps it
+(`venv_check.py` records the requirements hash and each installed distribution's `RECORD`), and then
+installs the Chromium build that Playwright release names. It downloads and runs new code on the host,
+so it is never pre-approved and `drive` never runs it for you: `drive` refuses until the venv exists
+and still matches its stamp and the current `requirements.txt` (a pin, a version, a file's RECORD hash
+or a `.pth` file that moved). A venv left from the older, unpinned setup, or a hand-made one named by
+`TAP_PLAYWRIGHT_VENV`, has no stamp and is refused; `install` refuses to reuse it too, so remove it and
+install again. Bump Playwright by editing `requirements.txt` (version and hashes together) in a
+reviewed change, then reinstall into a fresh venv.
 
 ```bash
 scripts/drive-browser install     # prompts

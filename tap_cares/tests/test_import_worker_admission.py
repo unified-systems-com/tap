@@ -359,7 +359,12 @@ def _asking(workers: int, job: Any) -> Any:
     from tap_cares.tests.fakes import fake_config
 
     return CollectionContext(
-        fake_config(), collector_class=Workers, registry_key=f"{SCOPE}:workers", import_workers=workers, import_job=job
+        fake_config(),
+        collector_class=Workers,
+        registry_key=f"{SCOPE}:workers",
+        run=None,
+        import_workers=workers,
+        import_job=job,
     )
 
 

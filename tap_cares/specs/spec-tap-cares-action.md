@@ -314,7 +314,7 @@ Status: `Proposed`
 
 - a run that stored a file and died before submitting any batch has `effects_recorded > 0`, so its abandonment is known to have left something behind and its clean-up hook is dispatched (`req-tap-cares-action-deadline`);
 - a mutation already announced when the mop-up abandons the run is allowed to finish, and is counted; one announced afterwards is refused;
-- `results_written` stays the count of run-minted nodes, a narrower fact.
+- `results_written` is the rows the run's landed batches wrote (nodes and edges created, updated or removed, `req-tap-cares-run-results-written`, owner ruling 2026-12-05 Q78a, Q79b), a narrower fact: it counts no file and no mutation made by other means.
 
 **A write that bypasses the context.** Core does not prevent an action from calling a service-layer verb or the file gateway directly. The task body binds the job's lifecycle batch as the batch scope for the whole of `act`, so a direct grid write is still recorded on a batch carrying the two reserved keys. It is not counted as an effect and not refused after an abandon, and a helper that mints its own batch (the file store's holding helper does) is not attributed to the run at all. The authoring rule is therefore to go through the context, and to call `ctx.record_effect` before any mutation the context has no method for.
 
@@ -358,7 +358,7 @@ An action's writes are ordinary grid writes by the action actor. Core places no 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-action-writes-1 | Minted Nodes Stamped | Proposed | A node of a type declaring `run_id`, submitted through `ctx.submit_grift`, carries the `ActionJob`'s entity id; one naming another run is refused with its whole batch; `results_written` equals the nodes created. | `req-tap-cares-run-helper-3`. |
+| req-tap-cares-action-writes-1 | Minted Nodes Stamped | Proposed | A node of a type declaring `run_id`, submitted through `ctx.submit_grift`, carries the `ActionJob`'s entity id; one naming another run is refused with its whole batch; `results_written` equals the nodes and edges created or updated. | `req-tap-cares-run-helper-3`. Amended 2026-12-05 by owner ruling Q78a (`req-tap-cares-run-results-written`): was "the nodes created", the run-minted ones. |
 | req-tap-cares-action-writes-2 | Persistent Nodes Unstamped | Proposed | A node of a type without `run_id` is written unchanged, and writing it again with the same natural key updates the one row. | |
 | req-tap-cares-action-writes-3 | No Reconcile Phase | Proposed | Core retires nothing on an action's behalf: no entity is removed because a run did not mention it, and the action actor does not hold `grid.reconcile`. An action removes only what it names, in a GRIFT `deletes` section or a delete verb. | |
 | req-tap-cares-action-writes-4 | Visible On Commit | Proposed | A node written by a run's first batch is readable while the run is `running` and after it is closed `failed` or `abandoned`. | |

@@ -39,6 +39,7 @@ def contexts() -> Iterator[Any]:
             config or fake_config(),
             collector_class=_Parallel,
             registry_key="",
+            run=None,
             import_workers=workers,
             # These stage the call, not a queued run: there is no job for admission to have counted.
             import_job=IMPORT_OUTSIDE_A_RUN,
@@ -109,6 +110,7 @@ def test_a_workers_batch_is_written_as_the_runs_own_process_writes_it(room: None
             one_run,
             collector_class=_Parallel,
             registry_key=key,
+            run=None,
             import_workers=workers,
             import_job=IMPORT_OUTSIDE_A_RUN,
         )
@@ -224,6 +226,7 @@ def test_the_pool_starts_from_a_thread_of_a_threaded_process(room: None) -> None
             fake_config(),
             collector_class=_Parallel,
             registry_key="",
+            run=None,
             import_workers=2,
             import_job=IMPORT_OUTSIDE_A_RUN,
         )

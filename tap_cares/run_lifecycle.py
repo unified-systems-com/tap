@@ -568,8 +568,12 @@ def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -
     with _as_owner(model):
         row = model.objects.get(entity_id=run_id)
         try:
-            instance, secret_data = _construct(kind, cls, row)
+            envelope = _envelope(kind, row)
+            secret_data = envelope[3]
+            # Registered before the capability class is built: whatever its constructor raises, an
+            # interrupt included, reaches the queue masked with the envelope's values.
             boundary.redact(secret_data)
+            instance, _ = _construct(kind, cls, envelope)
         except Exception as exc:
             failure = safe_exception_text(exc, [secret_data])
             _patch_run(
@@ -591,24 +595,62 @@ def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -
     del key
 
 
-def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
-    """The capability class with its CURRENT configuration and envelope, as a run builds it.
+_KINDS = ("collector", "emitter", "action")
 
-    An action is built from what its run pinned instead (`_construct_action`).
+
+def _refuse_unknown_kind(kind: str) -> None:
+    if kind not in _KINDS:
+        raise ValueError(f"{kind!r} is not a capability kind (collector, emitter or action); nothing is constructed")
+
+
+def _envelope(kind: str, run: Any) -> tuple[Any, Any, str, dict[str, Any]]:
+    """(owner job, the configuration it runs under, the secret reference, the envelope's data) for `run`.
+
+    Resolved apart from `_construct`, so the clean-up registers the envelope's values with the queue
+    boundary before any capability code runs. A collector or an emitter runs under its configuration's
+    CURRENT row; an action under the history row its run pinned, with the envelope at the
+    `secret_ref` its job recorded (`_construct_action` says why). An unknown kind is refused before
+    anything is resolved.
     """
     from tap_cares.models import RunConfiguration
     from tap_cares.secrets.models import SecretRef
     from tap_cares.secrets.registry import resolve_secret
 
+    _refuse_unknown_kind(kind)
     owner = _owner(run)
     if kind == "action":
-        return _construct_action(cls, owner)
-    config = cast("Any", RunConfiguration.objects.get(entity_id=owner.run_configuration_id))
+        config = cast(
+            "Any",
+            RunConfiguration.history.model.objects.filter(
+                entity_id=owner.run_configuration_id, history_id=owner.run_configuration_history_id
+            ).first(),
+        )
+        if config is None:
+            raise LookupError(
+                f"action job {owner.entity_id} pinned revision {owner.run_configuration_history_id} of run "
+                f"configuration {owner.run_configuration_id}, and that history row does not exist; the clean-up "
+                "has no settings to run under"
+            )
+        ref = owner.secret_ref
+    else:
+        config = cast("Any", RunConfiguration.objects.get(entity_id=owner.run_configuration_id))
+        ref = getattr(owner, "secret_ref", "") or config.secret_ref
     secret_data: dict[str, Any] = {}
-    ref = getattr(owner, "secret_ref", "") or config.secret_ref
     if ref:
         scope, _, key = ref.partition(":")
         secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+    return owner, config, ref, secret_data
+
+
+def _construct(kind: str, cls: Any, envelope: tuple[Any, Any, str, dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
+    """The capability class with the configuration and envelope `_envelope` resolved, as a run builds it.
+
+    An action is built from what its run pinned instead (`_construct_action`).
+    """
+    _refuse_unknown_kind(kind)
+    if kind == "action":
+        return _construct_action(cls, envelope)
+    owner, config, ref, secret_data = envelope
     if kind == "emitter":
         from tap_cares.emitters.base import EmitterConfig
         from tap_grid.models import Edge
@@ -629,8 +671,6 @@ def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
             ),
             secret_data,
         )
-    if kind != "collector":
-        raise ValueError(f"{kind!r} is not a capability kind (collector, emitter or action); nothing is constructed")
     from tap_cares.collectors.config import CollectorConfig
     from tap_grid.models import Edge
 
@@ -651,38 +691,20 @@ def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
     )
 
 
-def _construct_action(cls: Any, owner: Any) -> tuple[Any, dict[str, Any]]:
+def _construct_action(cls: Any, envelope: tuple[Any, Any, str, dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
     """An action class for its clean-up, from what the abandoned run pinned (req-tap-cares-action-deadline).
 
     The settings are those of the history row the job names, and the envelope is the one at the
-    `secret_ref` the job recorded, resolved now, so a credential replaced at that ref is the one
-    used. The configuration's live row is not read: `_refusal` has refused a configuration whose
-    current revision or `secret_ref` differs from the job's, and an edit that commits after that
+    `secret_ref` the job recorded, resolved now (`_envelope`), so a credential replaced at that ref is
+    the one used. The configuration's live row is not read: `_refusal` has refused a configuration
+    whose current revision or `secret_ref` differs from the job's, and an edit that commits after that
     check cannot reach the hook, which acts under the run's own settings and envelope or not at all.
-    A job whose pinned revision has no history row is refused here, before the class is built.
+    A job whose pinned revision has no history row is refused by `_envelope`, before the class is built.
     """
     from tap_cares.actions.base import ActionConfig
-    from tap_cares.models import RunConfiguration
-    from tap_cares.secrets.models import SecretRef
-    from tap_cares.secrets.registry import resolve_secret
     from tap_grid.models import Edge
 
-    pinned = cast(
-        "Any",
-        RunConfiguration.history.model.objects.filter(
-            entity_id=owner.run_configuration_id, history_id=owner.run_configuration_history_id
-        ).first(),
-    )
-    if pinned is None:
-        raise LookupError(
-            f"action job {owner.entity_id} pinned revision {owner.run_configuration_history_id} of run configuration "
-            f"{owner.run_configuration_id}, and that history row does not exist; the clean-up has no settings to run "
-            "under"
-        )
-    secret_data: dict[str, Any] = {}
-    if owner.secret_ref:
-        scope, _, key = owner.secret_ref.partition(":")
-        secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+    owner, pinned, ref, secret_data = envelope
     source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_ACTION_JOB").first())
     return (
         cls(
@@ -693,7 +715,7 @@ def _construct_action(cls: Any, owner: Any) -> tuple[Any, dict[str, Any]]:
                 run_configuration_history_id=owner.run_configuration_history_id,
                 run_configuration_version=owner.run_configuration_version,
                 settings=dict(pinned.settings or {}),
-                secret_ref=owner.secret_ref,
+                secret_ref=ref,
                 secret_data=secret_data,
             )
         ),
@@ -794,7 +816,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/898dcd74ba9a (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@9616258a41c0/898dcd74ba9a (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -933,6 +955,8 @@ class RunHandle:
     """One open run: what `open_run` returns and `attach_run` re-creates (req-tap-cares-run-helper).
 
     - `submit_grift(document)` imports results, stamping `run_id` (step 4);
+    - `count_landing` is the `on_landing` counter for an import made elsewhere on this run's behalf
+      (a collector's context): it raises `results_written` inside each landed batch's transaction;
     - `add(name, n)` raises a count the type declares in `RUN_COUNTS`, committed at once and
       refused once the run is no longer `running`;
     - `fail(failure_kind, failure)` ends the run `failed` when the block leaves;
@@ -946,7 +970,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/e0fc498c1812 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@9616258a41c0/9093b751d3e8 (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1066,7 +1090,8 @@ class RunHandle:
         names another run's id refuses the whole document before anything is written
         (`ForeignRunIdRefused`). In one transaction the run row is locked, the document is refused
         whole (`RunNotRunning`) unless the run is still `running`, the import runs, and
-        `results_written` rises by the run-minted nodes it created. The mop-up's abandon takes the
+        `results_written` rises by the rows each landed batch wrote (nodes and edges created,
+        changed or removed, `count_rows_written`), inside that batch's transaction. The mop-up's abandon takes the
         same row lock, so an abandon and a result batch are serialized (-helper-5). A rejected batch
         commits nothing of itself; with `on_rejection="abort"` the rejection raises
         `GriftRejectedError` after what landed is committed and counted.
@@ -1075,7 +1100,7 @@ class RunHandle:
         from tap_cares.runs import RunNotRunning
         from tap_grid.grift import grift_import
 
-        stamped, minted = self._stamp(document)
+        stamped = self._stamp(document)
         with transaction.atomic():
             row = self.run_type.objects.select_for_update().filter(entity_id=self.run_id).first()
             if row is None or row.status != RunStatus.RUNNING.value:
@@ -1086,19 +1111,25 @@ class RunHandle:
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift as the bound actor
                 stamped,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+                on_landing=self.count_landing,
             )
-            created = _created(result, minted)
-            if created:
-                _write_run(self.run_id, {"results_written": row.results_written + created})
         if result.errors and on_rejection == "abort":
             raise GriftRejectedError(
                 f"GRIFT import rejected {len(result.errors)} issue(s) for run {self.run_id}; "
-                f"{created} result(s) landed and were counted"
+                f"{rows_written(result)} row(s) landed and were counted"
             )
         return result
 
-    def _stamp(self, document: dict[str, Any] | str | bytes) -> tuple[Any, dict[str, dict[str, int]]]:
-        """A copy of `document` with `run_id` on every run-minted node; what each batch mints, by type."""
+    def count_landing(self, batch_entity_id: str, rows: int) -> None:
+        """`grift_import`'s `on_landing` for this run: raise `results_written` by a landed batch's rows.
+
+        Passed by every import that writes this run's results, so the count commits inside the
+        batch's own transaction (spec-tap-cares-run.md, owner ruling 2026-12-05 Q78a).
+        """
+        count_rows_written(self.run_type, self.run_id, rows)
+
+    def _stamp(self, document: dict[str, Any] | str | bytes) -> Any:
+        """A copy of `document` with `run_id` on every run-minted node."""
         import copy
         import json
 
@@ -1108,17 +1139,15 @@ class RunHandle:
             try:
                 document = json.loads(document)
             except ValueError:
-                return document, {}  # not a document: the importer rejects it as it would
+                return document  # not a document: the importer rejects it as it would
         if not isinstance(document, dict):
-            return document, {}
+            return document
         stamped = copy.deepcopy(document)
-        minted: dict[str, dict[str, int]] = {}
         foreign: list[str] = []
         mine = str(self.run_id)
         for batch in stamped.get("batches") or []:
             if not isinstance(batch, dict):
                 continue
-            batch_id = str((batch.get("batch_entity") or {}).get("entity_id", ""))
             for node in batch.get("nodes") or []:
                 entity = node.get("entity") if isinstance(node, dict) else None
                 body = node.get("node") if isinstance(node, dict) else None
@@ -1132,14 +1161,11 @@ class RunHandle:
                     body["run_id"] = mine
                 elif str(named) != mine:
                     foreign.append(f"{entity_type} {entity.get('entity_id', '?')} names run_id {named}")
-                    continue
-                per_batch = minted.setdefault(batch_id, {})
-                per_batch[entity_type] = per_batch.get(entity_type, 0) + 1
         if foreign:
             raise ForeignRunIdRefused(
                 f"run {mine} refused a document naming another run's id; nothing was written: {'; '.join(foreign[:5])}"
             )
-        return stamped, minted
+        return stamped
 
     # -- the close -------------------------------------------------------------
 
@@ -1224,13 +1250,30 @@ def _mints(entity_type: str) -> bool:
     return True
 
 
-def _created(result: Any, minted: dict[str, dict[str, int]]) -> int:
-    """Run-minted nodes the import created: those in batches that landed, less the ones it upserted."""
-    created = 0
-    for batch in result.imported_batches:
-        per_type = minted.get(str(batch.batch_entity_id), {})
-        if not batch.landed or not per_type:
-            continue
-        upserted = sum(1 for u in batch.upserted_entities if u.kind == "node" and u.entity_type in per_type)
-        created += sum(per_type.values()) - upserted
-    return created
+def rows_written(result: Any) -> int:
+    """The rows an import's landed batches wrote: nodes and edges created, changed or removed (Q78a, Q79b)."""
+    return sum(batch.rows_written for batch in result.imported_batches if batch.landed)
+
+
+def count_rows_written(run_type: type[Any], run_id: uuid.UUID | str, rows: int) -> None:
+    """Raise a run's `results_written` by the `rows` one of its batches landed (owner ruling 2026-12-05, Q78a).
+
+    `results_written` counts the rows the run's committed batches created, updated or removed (deleted,
+    retired, purged or swept; Q79b), never an unchanged re-observation (spec-tap-cares-run.md, field
+    table). Every import
+    that writes a run's results passes a counter that calls this as `grift_import`'s `on_landing`,
+    which runs it inside each batch's own transaction: the count commits with the batch or not at
+    all, so a run that is killed or abandoned after a batch committed still shows it, and a batch is
+    counted exactly once wherever it was imported. The row is locked and read, then patched through
+    the service layer like every other run-row write (`_write_run`); under that lock the read and the
+    increment are one atomic step. A run already closed still has the batch counted: the rows landed.
+    """
+    if isinstance(rows, bool) or not isinstance(rows, int) or rows < 0:
+        raise ValueError(f"a batch lands a non-negative integer of rows; got {rows!r}")
+    if rows == 0:
+        return
+    with transaction.atomic():
+        row = run_type.objects.select_for_update().filter(entity_id=run_id).first()
+        if row is None:
+            raise LookupError(f"{run_type.__name__} {run_id} does not exist; the batch's rows cannot be counted on it")
+        _write_run(uuid.UUID(str(run_id)), {"results_written": int(row.results_written or 0) + rows})

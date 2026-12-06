@@ -16,6 +16,11 @@ the run reaches its deadline and when it is cancelled. Until then a worker death
 with the executor's own ``BrokenProcessPool``, carrying the outcomes of the documents whose
 results reached the run; the documents that lost their worker get no outcome, because whether
 their batches landed is not known from here.
+
+**The run's count.** Each document's batch raises the job's ``results_written`` by the rows it
+landed, through ``grift_import``'s ``on_landing`` inside the batch's own transaction (owner ruling
+2026-12-05, Q78a); the inline engine gets that from ``context.import_grift``. A batch is counted
+once, where it commits. The fold never counts an outcome.
 """
 
 from __future__ import annotations

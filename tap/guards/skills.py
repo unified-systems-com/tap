@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -419,6 +420,19 @@ def read_only_reason(rule: str) -> str | None:
     return None
 
 
+def _names_repo_script(rule: str) -> bool:
+    """True when a rule's program is a path into a `scripts/` directory, however it is spelt.
+
+    `scripts/dc`, `./scripts/dc`, `/abs/clone/scripts/dc` and `tools/../scripts/dc` all run a file
+    the checkout supplies; a committed skill may grant none of them (req-dev-localexec-skill-grants-10).
+    """
+    words = rule.split()
+    if not words:
+        return False
+    first = words[0]
+    return first.startswith(("scripts/", "./scripts/", "scripts*")) or "/scripts/" in first or first == "scripts"
+
+
 def _repo_script_rule(rule: str, root: Path) -> bool:
     """A registered script entry point in a registered argument shape, at a canonical, unlinked path."""
     program = rule.split()[0]
@@ -652,6 +666,141 @@ def _fence_commands(lines: list[str], start: int, fence_prompts: bool) -> list[t
     return out
 
 
+#: sed commands that neither write a file nor run one: everything but `w`/`W` (write), `e` (execute)
+#: and GNU's `s///w`/`s///e` flags, which `_sed_script_writes` handles on their own.
+_SED_SAFE_COMMANDS = frozenset("pdDnNgGhHxlqQ=PzF{}!")
+_SED_LABEL_COMMANDS = frozenset("btT:")
+_SED_TEXT_COMMANDS = frozenset("aicrR")
+#: sed options that take no argument and write nothing. Anything else (`-i`, `-f`, `--file`, an option
+#: this list does not know) makes the invocation a write unless proved otherwise.
+_SED_READ_FLAGS = frozenset({"-n", "-E", "-r", "-s", "-z", "-u", "--quiet", "--silent", "--posix", "--debug"})
+_SED_READ_FLAG_LONG = frozenset({"--regexp-extended", "--separate", "--null-data", "--unbuffered", "--sandbox"})
+
+
+def _sed_skip_delimited(script: str, i: int, delim: str) -> int:
+    """Index just past the next unescaped `delim` at or after `i`; len(script) when there is none."""
+    while i < len(script):
+        ch = script[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == delim:
+            return i + 1
+        i += 1
+    return len(script)
+
+
+def _sed_skip_address(script: str, i: int) -> int:
+    """Index past one sed address (`12`, `$`, `/re/I`, `\\cREc`, `first~step`), or `i` if none."""
+    if i < len(script) and script[i] == "/":
+        i = _sed_skip_delimited(script, i + 1, "/")
+    elif i + 1 < len(script) and script[i] == "\\":
+        i = _sed_skip_delimited(script, i + 2, script[i + 1])
+    else:
+        while i < len(script) and (script[i].isdigit() or script[i] in "$~+"):
+            i += 1
+        return i
+    while i < len(script) and script[i] in "IM":
+        i += 1
+    return i
+
+
+def _sed_script_writes(script: str) -> bool:
+    """True unless every command in a sed script provably neither writes a file nor runs a command.
+
+    Writes are `w`/`W file` and the `s///w file` flag; GNU's `e` command and `s///e` flag execute.
+    A command this scanner does not know counts as a write: it is a reviewer's to read.
+    """
+    i = 0
+    n = len(script)
+    while i < n:
+        while i < n and (script[i].isspace() or script[i] == ";"):
+            i += 1
+        if i >= n:
+            return False
+        i = _sed_skip_address(script, i)
+        if i < n and script[i] == ",":
+            i = _sed_skip_address(script, i + 1)
+        while i < n and script[i] in " \t!":
+            i += 1
+        if i >= n:
+            return False
+        cmd = script[i]
+        i += 1
+        if cmd in "wWe":
+            return True
+        if cmd == "s" or cmd == "y":
+            if i >= n or script[i] in "\n\\":
+                return True
+            delim = script[i]
+            i = _sed_skip_delimited(script, i + 1, delim)
+            i = _sed_skip_delimited(script, i, delim)
+            if cmd == "s":
+                start = i
+                while i < n and script[i] not in ";\n}":
+                    i += 1
+                if any(flag in "we" for flag in script[start:i]):
+                    return True
+            continue
+        if cmd in _SED_LABEL_COMMANDS:
+            while i < n and script[i] not in ";\n":
+                i += 1
+            continue
+        if cmd in _SED_TEXT_COMMANDS:
+            # `a text`, `r file`: the rest of the line is the argument, and none of them writes.
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if cmd not in _SED_SAFE_COMMANDS:
+            return True
+    return False
+
+
+def _sed_writes(command: str) -> bool:
+    """A `sed` invocation that writes or executes: `-i`, a `-f` script it cannot read, `w`/`W`/`e`."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return True
+    scripts: list[str] = []
+    args = words[1:]
+    i = 0
+    operands: list[str] = []
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            operands.extend(args[i + 1 :])
+            break
+        if arg in ("-e", "--expression"):
+            if i + 1 >= len(args):
+                return True
+            scripts.append(args[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--expression="):
+            scripts.append(arg.split("=", 1)[1])
+        elif arg.startswith("-e") and not arg.startswith("--"):
+            scripts.append(arg[2:])
+        elif arg.startswith("-") and arg != "-":
+            if arg in _SED_READ_FLAGS or arg.split("=", 1)[0] in _SED_READ_FLAG_LONG:
+                pass
+            elif arg.startswith("-l") or arg.startswith("--line-length"):
+                if arg in ("-l", "--line-length"):
+                    i += 1
+            elif not arg.startswith("--") and all(f"-{c}" in _SED_READ_FLAGS for c in arg[1:]):
+                pass  # combined short flags, e.g. `-nE`
+            else:
+                return True  # -i, -f/--file (a script the scan cannot see), or an unknown option
+        else:
+            operands.append(arg)
+        i += 1
+    if not scripts:
+        if not operands:
+            return True
+        scripts.append(operands[0])
+    return any(_sed_script_writes(script) for script in scripts)
+
+
 def _writes(command: str) -> bool:
     """A command that writes: an output redirection to a file, or a writing flag of a read-only tool."""
     # Quoted text and `<placeholder>`s carry no redirection (`--boot-dir <worktree>/boot`).
@@ -663,8 +812,9 @@ def _writes(command: str) -> bool:
     words = unquoted.split()
     program = words[0]
     args = words[1:]
-    if program == "sed" and any(a.startswith("-i") or a.startswith("--in-place") for a in args):
-        return True
+    if program == "sed":
+        # Read the quoted program too: `sed 's/a/b/w out'` and `sed '1w out'` write without `-i`.
+        return _sed_writes(command)
     if program == "find" and any(a in _FIND_WRITES for a in args):
         return True
     if program in ("sort", "tree") and any(a == "-o" or a.startswith("--output") for a in args):
@@ -801,11 +951,16 @@ def check_skill(path: Path, root: Path = REPO_ROOT) -> SkillFindings:
 
     rules = _check_grants(found, front, audience, path.parent.name, root)
     if path.parent.name in committed_skills(root):
-        # A committed skill's grant applies to anyone who clones, even in an untrusted `-p` run, and
-        # `scripts/dc up` starts whatever services that checkout defines (owner ruling 2026-12-05, Q63a).
+        # A committed skill's grant applies to anyone who clones, even in an untrusted `-p` run. Any
+        # `scripts/` path runs that checkout's own copy of the script, which the clone controls, so a
+        # committed skill pre-approves no repo script at all (owner rulings 2026-12-05: Q63a for
+        # `scripts/dc up`, widened to every `scripts/` path in the r112 mop-up).
         for rule in rules:
-            if rule == "scripts/dc up" or rule.startswith("scripts/dc up "):
-                hard.append(f"`Bash({rule})` starts containers from a committed skill; it must prompt (Q63a)")
+            if _names_repo_script(rule):
+                hard.append(
+                    f"`Bash({rule})` pre-approves a repo script from a committed skill; an untrusted clone "
+                    "controls that script, so it must prompt (Q63a)"
+                )
 
     block = _source_of_truth_note(body)
     if block is None:
@@ -877,7 +1032,7 @@ class SkillConformanceGuard(Guard):
     )
 
     def check(self) -> None:
-        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@638d492716f8/de701dce2b25 (enforcement) — the one
+        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@a33f744fe584/de701dce2b25 (enforcement) — the one
         build-time assertion that every repo skill carries its audience marker, grants nothing on the never
         list or outside its audience's allow-list, runs nothing outside its grant, cites a spec that
         resolves, and is listed in CLAUDE.md.

@@ -83,6 +83,7 @@ def _context(workers: int | None, config: Any = None) -> CollectionContext:
         config or fake_config(),
         collector_class=_Parallel,
         registry_key="",
+        run=None,
         import_workers=workers,
         # The matrix stages the call, not a queued run: there is no job for admission to have counted.
         import_job=IMPORT_OUTSIDE_A_RUN,

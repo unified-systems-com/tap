@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from tap_cares.collectors.config import CollectorConfig
     from tap_cares.parallel_import import GriftBatchOutcomes
+    from tap_cares.run_lifecycle import RunHandle
 
 # Call-site tokens (minted via scripts/log-site-id; unique within this file).
 _SITE_GRIFT_REJECTED = "4613"
@@ -63,12 +64,22 @@ class ImportDescriptor:
     def import_one(self, document: Any, *, dangling_edge_mode: str) -> Any:
         """Import one document as a collector run: its stamp, inside its write and derivation scopes."""
         return import_under_run_scopes(
-            document, stamp=self.stamp, registry_key=self.registry_key, dangling_edge_mode=dangling_edge_mode
+            document,
+            stamp=self.stamp,
+            registry_key=self.registry_key,
+            dangling_edge_mode=dangling_edge_mode,
+            # The worker's count is wired with the run's naming, in the commit after this merge.
+            on_landing=None,
         )
 
 
 def import_under_run_scopes(
-    document: Any, *, stamp: dict[str, Any], registry_key: str, dangling_edge_mode: str
+    document: Any,
+    *,
+    stamp: dict[str, Any],
+    registry_key: str,
+    dangling_edge_mode: str,
+    on_landing: Callable[[str, int], None] | None,
 ) -> Any:
     """Stamp one document and import it inside a collector run's write and derivation scopes.
 
@@ -91,6 +102,10 @@ def import_under_run_scopes(
         return grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift; runs as bound tap_cares.collector
             document,
             dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+            # Each landed batch raises the job's `results_written` by its rows in the batch's own
+            # transaction, so the count commits with it (Q78a). Stated by both callers; None only
+            # for a context with no job row behind it, which counts nothing.
+            on_landing=on_landing,
         )
 
 
@@ -187,6 +202,7 @@ class CollectionContext(RunContext):
         *,
         collector_class: type,
         registry_key: str,
+        run: RunHandle | None,
         import_workers: int | None = None,
         import_job: Any = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
@@ -198,6 +214,11 @@ class CollectionContext(RunContext):
             on_progress=on_progress,
         )
         self.config = config
+        # The run whose `results_written` every batch this context lands raises, inside the batch's
+        # own transaction (owner ruling 2026-12-05, Q78a): the `CollectionJob` the runner opened.
+        # Stated by every caller; None only for a context with no job row behind it (a test's bare
+        # context), which counts nothing.
+        self._run = run
         # The run configuration's declared import workers, read by core at run start. It is not on
         # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
         self._import_workers = import_workers
@@ -321,6 +342,7 @@ class CollectionContext(RunContext):
                 stamp=self._batch_stamp(),
                 registry_key=self._registry_key,
                 dangling_edge_mode=dangling_edge_mode,
+                on_landing=self._run.count_landing if self._run is not None else None,
             )
         )
 

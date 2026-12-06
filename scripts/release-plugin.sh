@@ -464,6 +464,17 @@ dry git -C "$REPO_DIR" tag -a "$TAG" -m "Release $SLUG $TAG" "$RELEASE_SHA"
 dry git -C "$REPO_DIR" push origin "$TAG"
 info "tagged $TAG @ ${RELEASE_SHA:0:8}"
 
+# Publish the GitHub Release object for the tag, marked latest. The plugin nightly
+# (plugin-nightly.yml) resolves "the released plugin" from Release objects, not tags:
+# a tag with no Release left rampart_20x_playground's nightly testing v0.4.1 while its
+# tags had reached v0.9.1, and booting a record below core's compatibility floor
+# (owner ruling 2026-12-05, Q77). --verify-tag refuses unless the tag just pushed is
+# on the remote, so the Release can never name a commit the gates did not certify.
+command -v gh >/dev/null 2>&1 || fail "gh CLI is required to publish the GitHub Release for $TAG."
+dry ghp release create "$TAG" --verify-tag --latest --title "$TAG" \
+  --notes "Release $SLUG $TAG, cut by scripts/release-plugin.sh (req-dev-workspace-release)."
+info "published GitHub Release $TAG (latest)"
+
 bold "Done: $SLUG $TAG"
 info "The manifest and the tag agree. Nothing else was touched — this working tree is clean."
 info "To ADOPT this release into a stack (a separate decision, tap#421):"
