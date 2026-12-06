@@ -17,7 +17,9 @@ no traceback, no cause or context, no attribute (instance dict, `__slots__`, or 
 as `AttributeError.obj` or `OSError.filename`). A constructor can attach a traceback, a cause or a
 context before it returns, so each copy, and each group child at every depth, has all three cleared
 (through BaseException's own descriptors) and its context suppressed, and a copy in which any of them
-is still set is withheld. It is delivered with its
+is still set is withheld. That last check runs no code the copy's classes supplied, so a getter cannot
+reattach a link once it has been read: a class that overrides how a traceback, a cause, a context or a
+group's children are read (or `__getattribute__`) is withheld rather than asked. It is delivered with its
 context cleared after the raise, so an exception the caller is handling is not attached to it
 either, and the boundary's own frame holds neither the boundary nor the original when it raises.
 
@@ -187,18 +189,62 @@ def _unlink(node: BaseException) -> None:
     _SUPPRESS.__set__(node, True)
 
 
-def _linked(node: BaseException) -> bool:
-    """True when `node` holds a traceback, a cause or a context, read both ways a reader might."""
-    for link, name in zip(_LINKS, ("__traceback__", "__cause__", "__context__"), strict=True):
-        if link.__get__(node) is not None or getattr(node, name, None) is not None:
-            return True
-    return False
+_LINK_NAMES = ("__traceback__", "__cause__", "__context__")
+#: The base descriptors the final check reads through, and the static lookups that find what a class
+#: resolves a name to. Each is a C-level read: none runs code a subclass supplied.
+_EXCEPTIONS = BaseExceptionGroup.__dict__["exceptions"]
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_DICT = type.__dict__["__dict__"]
+_OBJECT_GETATTRIBUTE = object.__dict__["__getattribute__"]
+_MISSING = object()
+
+
+def _resolved(cls: type, name: str) -> Any:
+    """What `cls` resolves `name` to on its MRO, found without running a metaclass or a descriptor."""
+    for klass in _TYPE_MRO.__get__(cls):
+        found = _TYPE_DICT.__get__(klass).get(name, _MISSING)
+        if found is not _MISSING:
+            return found
+    return _MISSING
+
+
+def _reads_through_base(cls: type) -> bool:
+    """True when every way a reader can ask an instance of `cls` for its traceback, cause, context
+    (or, for a group, its children) reaches BaseException's own descriptors: the class overrides none
+    of those names and not `__getattribute__`. Only then is the descriptor read below the whole truth;
+    a class that overrides any of them cannot be checked without running its code, and is withheld."""
+    if _resolved(cls, "__getattribute__") is not _OBJECT_GETATTRIBUTE:
+        return False
+    if any(_resolved(cls, name) is not link for name, link in zip(_LINK_NAMES, _LINKS, strict=True)):
+        return False
+    return not issubclass(cls, BaseExceptionGroup) or _resolved(cls, "exceptions") is _EXCEPTIONS
 
 
 def _bare(fresh: BaseException) -> bool:
     """True when no exception in `fresh` (a group's children at every depth included) holds a
-    traceback, a cause or a context. `_graph` follows the chain too, so a link is found wherever it is."""
-    return not any(_linked(node) for node in _graph(fresh))
+    traceback, a cause or a context, and none belongs to a class that could answer a reader otherwise.
+
+    This is the last check before the copy is handed on, and it runs no code the copy's classes
+    supplied: every link and every child list is read through BaseException's and
+    BaseExceptionGroup's own descriptors, and a class that overrides one of those names is refused
+    rather than asked. So no getter can attach a link after its field was checked (a reattached
+    traceback, on this node or on another), and what was checked is what a reader sees. Since every
+    link must be empty, there is no chain to follow; only a group's children are visited."""
+    seen: set[int] = set()
+    stack = [fresh]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        cls = type(node)
+        if not _reads_through_base(cls):
+            return False
+        if any(link.__get__(node) is not None for link in _LINKS):
+            return False
+        if issubclass(cls, BaseExceptionGroup):
+            stack.extend(_EXCEPTIONS.__get__(node))
+    return True
 
 
 def _strip(built: BaseException) -> None:
@@ -317,11 +363,13 @@ def scrubbed_for_queue(exc: BaseException, extra: Iterable[Any] = ()) -> BaseExc
     Of `exc`'s own class, or the nearest base class that can be built, from scrubbed arguments
     only, with scrubbed notes and nothing else held: no traceback, no chain, no attribute. A group's
     children are fresh copies too. Withheld under the nearest built-in class when the copy is not
-    clean, or when the copy or any child still holds a traceback, a cause or a context.
+    clean, or when the copy or any child still holds a traceback, a cause or a context, or belongs to
+    a class that overrides how those are read. The link check runs last, after every step that can run
+    the copy's own code (its `__str__`, `__repr__` and getters, in the text check), and runs none itself.
     """
     values = list(extra)
     fresh = _fresh_node(exc, values)
-    return fresh if _bare(fresh) and _graph_clean(fresh, values) else _withheld(exc)
+    return fresh if _graph_clean(fresh, values) and _bare(fresh) else _withheld(exc)
 
 
 def _deliver(fresh: BaseException) -> NoReturn:
@@ -340,7 +388,7 @@ def _deliver(fresh: BaseException) -> NoReturn:
 def at_queue_boundary[T](body: Callable[[QueueBoundary], T]) -> T:
     """Run `body` with a fresh boundary; what escapes it reaches the queue as a fresh scrubbed copy.
 
-    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@4eca00b062e4/0d758d32a980 (enforcement) — the one
+    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@d331300c4797/0d758d32a980 (enforcement) — the one
         boundary every CARES run task raises through, masking the text the queue records whatever
         the exception's class.
     """

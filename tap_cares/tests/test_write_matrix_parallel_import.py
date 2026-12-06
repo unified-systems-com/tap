@@ -7,7 +7,9 @@ the context and the importer. The ones still waiting are held by ``test_write_ma
 
 Each document is built from its ``fate``: one that commits is a fresh single-batch document, one
 that is rejected carries two nodes under one id, and one already present was imported before the
-call. A document marked ``never_taken`` must never be drawn from the iterable.
+call. A document marked ``never_taken`` must never be drawn from the iterable. The call is given
+the kind of iterable the scenario declares: a list by default, a generator where it says so. The
+scenario that is refused at admission starts a real run.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any, cast
 import pytest
 
 import tap_cares
+from tap import serving
 from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
 from tap_cares.parallel_import import GriftBatchOutcomes
 from tap_cares.run_context import CollectionContext
@@ -36,11 +39,27 @@ BUILT = [s for s in CORPUS if s.family == "parallel_import" and s.pending is Non
 STAGED = {"commits", "rejected", "already_present", "never_taken"}
 RAISES = {"GriftRejectedError": GriftRejectedError, "refused": ParallelImportRefused}
 
+#: The kinds of iterable a scenario may declare for its call; a list where it declares none.
+ITERABLES = ("list", "generator")
+
 pytestmark = pytest.mark.django_db
 
 
+def _at_admission(scenario: Scenario) -> bool:
+    """Whether the scenario is a run refused when it is kicked off, not a call."""
+    return "admission" in scenario.must_hold
+
+
 def _params() -> list[Any]:
-    return [pytest.param(s, id=f"{s.id} {s.name}") for s in BUILT]
+    return [
+        pytest.param(
+            s,
+            id=f"{s.id} {s.name}",
+            # A real run commits its job row, which the rolled-back test transaction cannot hold.
+            marks=[pytest.mark.django_db(transaction=True)] if _at_admission(s) else [],
+        )
+        for s in BUILT
+    ]
 
 
 def test_the_built_scenarios_are_ones_this_runner_can_stage() -> None:
@@ -48,7 +67,7 @@ def test_the_built_scenarios_are_ones_this_runner_can_stage() -> None:
     for scenario in BUILT:
         fates = {d["fate"] for d in scenario.raw["call"]["documents"]}
         assert fates <= STAGED, f"{scenario.id} needs {sorted(fates - STAGED)}, which this runner cannot stage"
-        assert scenario.raw["call"].get("iterable", "list") in ("list", "generator"), scenario.id
+        assert scenario.raw["call"].get("iterable", "list") in ITERABLES, scenario.id
 
 
 def _context(workers: int | None, config: Any = None) -> CollectionContext:
@@ -76,16 +95,33 @@ def _stage(scenario: Scenario) -> list[tuple[str, dict[str, Any]]]:
     return staged
 
 
+class _Counted(list[Any]):
+    """A list that counts how many of its documents core has drawn."""
+
+    drawn = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        for document in list.__iter__(self):
+            self.drawn += 1
+            yield document
+
+
 @pytest.mark.parametrize("scenario", _params())
-def test_scenario(scenario: Scenario) -> None:
+def test_scenario(scenario: Scenario, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if _at_admission(scenario):
+        _refused_at_admission(scenario, request, monkeypatch)
+        return
     call, expected = scenario.raw["call"], scenario.raw["outcome"]
     staged = _stage(scenario)
-    advanced = 0
+    # The input the scenario declares: a list unless it says a generator (PR# 1694 - tap, Codex).
+    kind = call.get("iterable", "list")
+    counted = _Counted(document for _fate, document in staged)
+    generated = 0
 
     def documents() -> Iterator[dict[str, Any]]:
-        nonlocal advanced
+        nonlocal generated
         for _fate, document in staged:
-            advanced += 1
+            generated += 1
             yield document
 
     one_run = fake_config()
@@ -102,7 +138,9 @@ def test_scenario(scenario: Scenario) -> None:
     outcomes: GriftBatchOutcomes | None = None
     raised: BaseException | None = None
     try:
-        outcomes = ctx.submit_grift_batches(documents(), on_rejection=call["on_rejection"])
+        outcomes = ctx.submit_grift_batches(
+            counted if kind == "list" else documents(), on_rejection=call["on_rejection"]
+        )
     except (GriftRejectedError, ParallelImportRefused) as exc:
         raised, outcomes = exc, exc.outcomes  # type: ignore[assignment]
 
@@ -115,6 +153,7 @@ def test_scenario(scenario: Scenario) -> None:
         assert outcomes.stopped_early is expected["stopped_early"], report
         assert outcomes.stop_reason == expected.get("stop_reason", ""), report
     if "generator_advanced" in expected:
+        advanced = counted.drawn if kind == "list" else generated
         assert advanced == expected["generator_advanced"], report
     for fate, document in staged:
         if fate in ("never_taken", "rejected"):
@@ -134,3 +173,29 @@ def test_scenario(scenario: Scenario) -> None:
         assert [len(serial.report.entries(level)) for level in ("error", "warn", "info")] == [
             len(ctx.report.entries(level)) for level in ("error", "warn", "info")
         ], report
+
+
+def _refused_at_admission(scenario: Scenario, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run whose declared workers do not fit the instance's total is refused when it is kicked off (rule 20)."""
+    from tap_cares.models import Collector
+    from tap_cares.registry import reconcile_collector_nodes, register_collector
+    from tap_cares.services import create_run_configuration, run_collection
+    from tap_cares.tests.fakes import report_summary, seed_test_configurations
+    from tap_cares.tests.test_import_worker_admission import SCOPE, Workers
+
+    report = f"{scenario.id} {scenario.name}\n  must hold: {scenario.must_hold}"
+    request.getfixturevalue("isolate_collector_registry")
+    register_collector(key="matrix", cls=Workers, scope=SCOPE, name="matrix workers", description="write matrix")
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    collector = Collector.objects.get(collector_registry=f"{SCOPE}:matrix")
+    wanted = scenario.raw["call"]["workers"]
+    create_run_configuration(component=f"{SCOPE}:matrix", name="matrix", settings={}, import_workers=wanted)
+    # Room for fewer than the run declares.
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, str(wanted - 1))
+    Workers.ran.clear()
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason) == ("failed", "import_workers_refused"), report
+    assert serving.IMPORT_WORKERS_TOTAL_ENV in report_summary(job), f"{report}\n  the record does not say why"
+    assert job.task_result_id == "", f"{report}\n  a task was queued for a refused run"
+    assert Workers.ran == [], f"{report}\n  the refused run's code ran"

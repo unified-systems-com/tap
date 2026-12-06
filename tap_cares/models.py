@@ -382,7 +382,9 @@ class CollectionJob(BaseModel, RunMixin):
     # READY / RUNNING / SUCCESSFUL / FAILED; `task_started_at` records the task's start.
     # 5: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and `report`
     # on RunMixin; `summary` and `results` move into the report and are dropped.
-    MODEL_VERSION: ClassVar[int] = 5
+    # 6: `refusal_reason` may also say `import_workers_refused` (req-tap-cares-collector-parallel
+    # rule 20). No stored value changes; the step is the identity (model_links).
+    MODEL_VERSION: ClassVar[int] = 6
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
@@ -423,7 +425,9 @@ class CollectionJob(BaseModel, RunMixin):
         "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
         "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
         "idempotency_key": {"type": "string", "maxLength": 255},
-        "refusal_reason": {"type": "string", "enum": ["", "overlap_refused"]},
+        # `import_workers_refused`: the instance's import workers did not have room for the run,
+        # at kickoff or at its start (req-tap-cares-collector-parallel rule 20).
+        "refusal_reason": {"type": "string", "enum": ["", "overlap_refused", "import_workers_refused"]},
         "blocked_by_job_id": {"type": ["string", "null"], "format": "uuid"},
         # The collector code that ran (req-tap-cares-collector-version, rules 1-5).
         "collector_version": {"type": ["integer", "null"], "minimum": 1},
@@ -1306,7 +1310,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40295904cdea/5c383c16c36e (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/5c383c16c36e (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,

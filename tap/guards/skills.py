@@ -1032,7 +1032,7 @@ class SkillConformanceGuard(Guard):
     )
 
     def check(self) -> None:
-        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@a33f744fe584/de701dce2b25 (enforcement) — the one
+        """TAP-IMPLEMENTS: req-dev-localexec-skill-grants@3d8443e98efc/de701dce2b25 (enforcement) — the one
         build-time assertion that every repo skill carries its audience marker, grants nothing on the never
         list or outside its audience's allow-list, runs nothing outside its grant, cites a spec that
         resolves, and is listed in CLAUDE.md.

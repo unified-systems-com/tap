@@ -558,7 +558,50 @@ unit of derivation is a **connection-holding thread**, not a process:
 max_connections >= (sum of concurrent request/task threads across every process) x (DB aliases)
                    + management-command and administrative sessions
                    + restart-overlap headroom
+                   + the instance's total of in-run import workers
 ```
+
+The last term is `TAP_IMPORT_WORKERS_TOTAL`, a required setting with no default
+(`req-tap-cares-collector-parallel` rule 20). Each import worker a run starts is a process holding
+one connection, and admission keeps the workers of all live runs at or under that number. So it is
+added once: it is a count admission enforces from the grid, across a restart as at any other time,
+and is not doubled for the overlap. An instance that does not set it admits no such worker, and
+the term is nothing. `0` is a valid value and means the same on purpose: no parallel import on
+this instance. Anything that is not a non-negative integer is an error at the point it is read,
+never a fallback.
+
+**The database is asked whether it has the term.** A budget is arithmetic on this process's
+configuration, and the database's ceiling is set somewhere else: a Compose literal, a managed
+database's parameter. An operator who sets the total and leaves the ceiling where it was has a
+budget the database does not honour, and would learn it when connections ran out. So where the
+workers are admitted, at kickoff and again when the run starts, core reads the database's own ceiling
+(`SHOW max_connections`) and compares it with the serving budget, the total included. A database
+below it admits no run that declares more than one import worker; the refusal names the total,
+the budget and the ceiling (maintainer ruling, make-it-fast Q185a, 2026-12-05). It is read from
+the database and not from a file because no file this process can see states it. An instance
+that sets no total, or `0`, asks for nothing and is not checked.
+
+The development cluster's literal does not move with the total. `development_connection_budget()`
+is the cluster's own figure, with the test lane's allowance and no import workers, so a developer
+who sets `TAP_IMPORT_WORKERS_TOTAL` in a session's `.env.local` (the Compose file passes it
+through) does not have to edit the literal: the workers fit inside the test lane's allowance,
+and the check above says when a total no longer does.
+
+Two processes read the total, and both must see the same value: the web process, which judges a
+run when it is kicked off, and the queue worker (`steady_queue`), which judges it again when it
+starts. In every shape this repository ships they are one container: the
+entrypoint of the `web` service starts the queue supervisor beside gunicorn
+(`docker/entrypoint.sh`), so the one `environment` entry on `web` in `docker-compose.yml`
+reaches both, and the CI and build overlays extend that same service. A deployment that runs
+the queue worker as a service of its own must pass the setting to that service too. If it does
+not, the worker reads no total, and every run that declares more than one import worker is
+admitted at kickoff and refused at start with `import_workers_refused`: it fails closed and
+says why.
+
+Worker processes themselves are not built yet (`req-tap-cares-collector-parallel`, "Built so
+far"): the total, its budget term and admission are in place ahead of them, and a run that
+declares more than one worker is counted here and then refused by its first
+`submit_grift_batches` call.
 
 There are two aliases today: `default` and `search_readonly` (`tap/settings.py:376`), the
 least-privilege role the Gryphon read path authenticates as.
@@ -587,7 +630,8 @@ Bounded gunicorn workers fix the **web** side of this. They do not establish the
 `tap.serving.connection_budget()` (tap#463). Every term is a named constant multiplied by the
 others — the running gunicorn worker count (the same `worker_count()` the gunicorn master reads),
 steady_queue's processes/dispatchers/threads, the alias count from `tap.db_aliases.ALL_ALIASES`, a
-restart-overlap factor of 2, and a named admin-session allowance. `tap/settings.py` builds
+restart-overlap factor of 2, a named admin-session allowance, and the instance's total of in-run
+import workers (`import_workers_total()`, nothing when the instance sets none). `tap/settings.py` builds
 `STEADY_QUEUE` FROM those thread constants rather than typing them a second time, so raising a
 queue's threads raises the derived ceiling with it.
 

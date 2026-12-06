@@ -11,7 +11,8 @@ section's Reason Register, so this guard parses the file and fails on:
 * a `#` on a pattern line (Docker reads it as part of the pattern, not as a comment);
 * a pattern that matches no path of the tree (a stale line), unless it is in the local-state block
   (`req-cicd-image-context-reason-3`), `.gitignore` effectively ignores the same pattern (no later
-  `!` re-include that could un-ignore it), and the Docker pattern covers at least git's scope
+  `!` re-include that is not PROVABLY disjoint from it: the check is conservative, not a general
+  glob-intersection test, see `_overlaps`), and the Docker pattern covers at least git's scope
   (`**/name` for a git pattern that matches at any depth): that names untracked local state, which a
   clean checkout never holds.
 
@@ -112,29 +113,45 @@ def gitignore_patterns(text: str) -> tuple[GitRule, ...]:
     return tuple(rules)
 
 
-def _git_regex(body: str, anchored: bool) -> re.Pattern[str]:
-    """A git rule as a path regex: from the root when anchored, at any depth otherwise."""
-    return _pattern_regex(body if anchored else "**/" + body)
+_GLOB_CHARS = frozenset("*?[")
+
+
+def _segments_disjoint(a: str, b: str) -> bool:
+    """Whether no single path segment can match both `a` and `b` (neither holding `**`), as far as
+    can be shown: two different literals, or a literal that the other's single-segment glob refuses.
+    Two globs are never shown disjoint, nor is a segment holding a character class or an escape,
+    which `_pattern_regex` does not model."""
+    if any(ch in seg for seg in (a, b) for ch in "[\\"):
+        return False
+    a_glob, b_glob = bool(_GLOB_CHARS & set(a)), bool(_GLOB_CHARS & set(b))
+    if not a_glob and not b_glob:
+        return a != b
+    if a_glob and b_glob:
+        return False
+    literal, glob = (b, a) if a_glob else (a, b)
+    return _pattern_regex(glob).match(literal) is None
 
 
 def _overlaps(docker_body: str, docker_any_depth: bool, rule: GitRule) -> bool:
-    """Whether a git re-include could un-ignore a path the Docker pattern names (conservatively).
+    """Whether a git re-include could un-ignore a path the Docker pattern names: True unless the two
+    patterns are PROVABLY disjoint.
 
-    Each pattern is read as a sample path of the other: a re-include that matches the Docker name, or
-    that the Docker pattern matches, or one inside or around it, is taken to overlap. A false overlap
-    costs an exemption, never a leak.
+    This does not decide glob intersection in general; it is conservative. Both patterns are read as
+    the set of paths they name and everything below them (an over-approximation of what git's
+    re-include matches, so never an under-count). Disjointness is shown only when both are anchored at
+    the repository root, neither holds `**`, and at some position before either runs out their
+    segments cannot match one path segment (`_segments_disjoint`): `tap_secrets` and
+    `.claude/skills/get-started` differ in their first segment. Anything else (a pattern at any depth,
+    a `**`, one pattern a prefix of the other, two globs side by side) is taken to overlap. A false
+    overlap costs an exemption, never a leak.
     """
     body, anchored, _negated = rule
-    docker_regex = _pattern_regex(("**/" if docker_any_depth else "") + docker_body)
-    git_regex = _git_regex(body, anchored)
-    samples = (docker_body, "nested/" + docker_body)
-    return (
-        any(git_regex.match(sample) for sample in samples)
-        or bool(docker_regex.match(body))
-        or bool(docker_regex.match("nested/" + body))
-        or body.startswith(docker_body + "/")
-        or docker_body.startswith(body + "/")
-    )
+    if docker_any_depth or not anchored or "**" in docker_body or "**" in body:
+        return True
+    for docker_seg, git_seg in zip(docker_body.split("/"), body.split("/"), strict=False):
+        if _segments_disjoint(docker_seg, git_seg):
+            return False
+    return True
 
 
 def covers_git_scope(pattern: str, local_state: tuple[GitRule, ...]) -> bool:
@@ -147,7 +164,9 @@ def covers_git_scope(pattern: str, local_state: tuple[GitRule, ...]) -> bool:
 
     Git takes the last matching rule, so the covering ignore must not be followed by a `!` re-include
     that could match the same paths (`.env.local` then `!.env.local` leaves it tracked): such a name
-    is not effectively ignored and earns no exemption.
+    is not effectively ignored and earns no exemption. "Could match" is decided conservatively: any
+    later re-include not provably disjoint from the pattern (`_overlaps`) withholds the exemption,
+    so local-state ignores belong after every re-include in `.gitignore`.
     """
     docker_any_depth = pattern.lstrip("!").lstrip("/").startswith("**/")
     body = _normalized(pattern)
@@ -278,7 +297,10 @@ class DockerignoreGuard(Guard):
         "A scanner reads an image as an inventory and cannot tell a fixture that names vulnerable software "
         "on purpose from an install, so the .dockerignore keeps those out, and a list nobody can explain "
         "rots. This fails a line with no reason or spec line, a spec line naming no Reason Register row, a "
-        "trailing # that Docker would read as pattern text, or a pattern that matches nothing."
+        "trailing # that Docker would read as pattern text, or a pattern that matches nothing. A local-state "
+        "pattern git ignores is not stale, unless a later .gitignore re-include is not provably disjoint "
+        "from it (a conservative check: overlap is assumed unless both are root-anchored, free of **, and "
+        "differ in a segment)."
     )
 
     def check(self) -> None:
