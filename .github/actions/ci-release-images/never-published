@@ -1,4 +1,6 @@
 # Releases that were tagged but whose images were never published, and never can be.
+# Only a release from before tap#1683 can be one: since then a version is tagged only after its
+# release gate has promoted its images, so a version whose gate fails is never tagged at all.
 # One per line: the vX.Y.Z tag, then the issue that records why. The latest-release and
 # previous-release lookups step over a listed tag to the newest release before it; nothing else
 # is ever skipped, so an unlisted release with missing images still fails the pull, by name

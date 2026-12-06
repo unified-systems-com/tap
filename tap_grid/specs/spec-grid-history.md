@@ -26,6 +26,7 @@ Grid history records how TAP's stored graph state changed over time. It exists t
 | req-grid-history-scope | [History Scope Configuration](#history-scope-configuration) | Proposed | History enablement and retention depth remain configurable per model/edge type |
 | req-grid-history-reobservation | [Re-Observation Is Not A Change](#re-observation-is-not-a-change) | In Development | A write that changes nothing and asserts nothing new creates no history row and no new version |
 | req-grid-history-optout | [Per-Model History Opt-Out](#per-model-history-opt-out) | Implemented | A node type declares `TRACK_HISTORY = False` to get no history table; default on; every consumer degrades explicitly; recorded on `EntityType.track_history`, checked for agreement, listed by the validator |
+| req-grid-history-fields | [Every Field Reaches History](#every-field-reaches-history) | Implemented | A model field whose name the history model defines itself is silently never recorded; a boot check and the plugin validator refuse it, from the built classes |
 
 ## Explanation
 
@@ -432,6 +433,31 @@ The alternative, removing `history` from the base and registering per concrete c
 
 #### Future
 Retention policy and per-app or grid-wide defaults remain under `req-grid-history-scope`. If re-observation stops creating history versions (Issue# 322 - tap), the cost case for opting out a re-collected type weakens on storage but not on migrate time, which scales with the number of tables, not rows.
+
+### Every Field Reaches History
+----
+RID: `req-grid-history-fields`
+
+Status: `Implemented`
+
+Every field of a model that keeps history is recorded in its history model; a field whose name the history model defines itself is refused at boot and by the plugin validator.
+
+#### Rationale
+django-simple-history builds each `Historical<Type>` by copying the model's fields, then overwriting them with its own attributes (`HistoricalRecords.get_extra_fields`: `instance`, `instance_type`, `next_record`, `prev_record`, `revert_url`, `history_object`, the `history_*` columns). The history base `HistoricalBatchRecord` adds `batch_id`, `event_start`, `event_end` and `event_precision`. A model field with one of these names gets no column of its own on the history model, or its column holds the builder's value. Nothing errors, and makemigrations stays clean. The library documents the names, and its only remedy is renaming the field. An Anchore field named `instance` was lost from history this way and caught by hand before it shipped (Issue# 1743 - tap).
+
+A table prefix would not help: the collision is between attribute names on the generated class, not between tables. A hand-kept list of names would drift with the library. So the check reads the built classes.
+
+#### Explanation
+`tap_grid.history.history_field_problems()` takes every installed model with a history model. It compares the model's concrete fields with the history model's concrete fields, and with `history_reserved_names(model)`, the names the live builder defines for that model plus the history base's columns. A field is a problem when the history model has no column of its name, or when the history model defines that name itself. Fields are compared by column name (`attname`), so a foreign key's `_id` column is compared as the column it is: a foreign key named `batch` collides with the history base's `batch_id`. A field the history manager excludes on purpose (`excluded_fields`) is not a problem. `BASE_HISTORY` (`tap_grid.models`), the one builder in TAP, records each history model it builds in a registry outside the class (`history_builder()`), so the record can never shadow a field. The reserved names are checked only for a model it built. A field named as the history manager itself (`history`) hides the manager and is reported. A history model another builder made is checked for missing columns, which does not depend on the builder, and is not refused for using that builder. The manager is found by the attribute simple-history records on the model, not by the name `history`. The boot check `tap_grid.E007` and `validate_plugin`'s `history-fields` check both report from it. Boot runs `migrate` or `migrate_from_models` without `--skip-checks` (`docker/entrypoint.sh`), and both run the system checks before migrating, so an E007 aborts the boot.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-history-fields-1 | Comparison Of Built Classes | Implemented | `history_field_problems()` reports, for a model with a history model, each concrete field whose column the history model lacks (`missing`). For a history model `BASE_HISTORY` built, it also reports each field whose name or column name `history_reserved_names(model)` contains (`reserved`). Each report names the model and the history model. A model with no history model, and a field in the history manager's `excluded_fields`, are not reported. The reserved names are read from the builder, not listed, from copies of its fields. A history model another builder made is checked for missing columns only. | `tap_grid/tests/test_history_fields.py` |
+| req-grid-history-fields-2 | Boot Refuses | Implemented | The system check `tap_grid.E007` is an Error for each problem, so `manage.py check`, and the `migrate` or `migrate_from_models` that boot runs, fail. With the models core and the default plugin set install, it reports none. | |
+| req-grid-history-fields-3 | Validator Refuses | Implemented | `validate_plugin` (loads level) fails `history-fields` for a plugin whose node type has a problem, naming it, and passes with an info line otherwise. | |
+| req-grid-history-fields-4 | Names Documented | Implemented | The add-model skill's field gotchas name the reserved names and point at the checks. | |
 
 ### Re-Observation Is Not A Change
 ----

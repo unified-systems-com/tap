@@ -107,6 +107,10 @@ jobs:
       #              also runs nightly and on dispatch.
       from_zero: ${{ steps.triggers.outputs.from_zero }}
       upgrade: ${{ steps.triggers.outputs.upgrade }}
+      # "true" exactly on a pull_request from a release-please branch in this repository (the
+      # release PR, refreshed by release-please on every update), else "false": the
+      # `release-pr-cve` job runs on it, and `gate` accepts that job's skip only where it is "false".
+      release_pr: ${{ steps.release-pr.outputs.release_pr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -137,6 +141,20 @@ jobs:
           set -euo pipefail
           python3 -m tap.ci_triggers --base origin/main --head HEAD | tee triggers.txt
           grep -E '^(from_zero|upgrade)=(true|false)$' triggers.txt >> "$GITHUB_OUTPUT"
+      # A fork can name a branch anything, so the head repository must be this one.
+      - id: release-pr
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          release_pr=false
+          if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" = "$REPO" ] && [[ "$HEAD_REF" == release-please--* ]]; then
+            release_pr=true
+          fi
+          echo "release_pr=${release_pr}" >> "$GITHUB_OUTPUT"
+          echo "release PR: ${release_pr}"
 
   # Broad credential scan — the complement to the in-repo `secret-pattern` guard
   # (req-tap-cares-secrets-credential-patterns). The guard is exact and always-on over six
@@ -398,6 +416,72 @@ jobs:
       max_examples: 20
       fail_on_findings: true
 
+  # THE RELEASE PR'S CVE GATE (tap#1683, Q100). On every update of the release-please PR, the
+  # candidate's images are built from the PR's merge ref (the tree the release commit will carry;
+  # amd64, the platform the release gate's scan reads, with publish-images' build arguments and
+  # its registry cache, read-only) and scanned exactly as the release gate scans the published
+  # ones: the shared action's `release-gate` mode (HIGH,CRITICAL with a fix, `.trivyignore` from
+  # this checkout) and scripts/release_cve_gate.py's three verdicts. A finding, or a scan that did
+  # not happen, reds `gate`, so a release PR whose images would fail the release gate cannot be
+  # merged. The release gate still scans the published images after the merge; this job moves
+  # the same verdict to before the merge, where a red costs a fix instead of a version (v0.6.5).
+  #
+  # Read-only: nothing is pushed, no SARIF is uploaded (that needs security-events: write); the
+  # findings are named in the log by the classifier. The three images are named here rather than
+  # planned from the tree: a release PR is always on main's current tree, which carries all three,
+  # and a missing Dockerfile reds the build instead of skipping an image.
+  release-pr-cve:
+    name: release PR cve gate ${{ matrix.image }}
+    if: needs.setup.outputs.release_pr == 'true'
+    needs: [setup]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: tap-web
+            dockerfile: Dockerfile
+          - image: tap-db
+            dockerfile: docker/postgres/Dockerfile
+          - image: tap-nginx
+            dockerfile: docker/nginx/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The classifier is repo Python (req-dev-localexec-runner-interpreter).
+      - uses: ./.github/actions/setup-repo-python
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the candidate image (amd64, loaded locally, not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: release-pr-candidate/${{ matrix.image }}:${{ github.sha }}
+          provenance: false
+          build-args: |
+            TAP_FIPS=1
+          cache-from: type=registry,ref=ghcr.io/unified-systems-com/${{ matrix.image }}:buildcache-amd64
+      - name: Scan the candidate image
+        id: trivy
+        continue-on-error: true
+        uses: ./.github/actions/trivy-image-scan
+        with:
+          mode: release-gate
+          image-ref: release-pr-candidate/${{ matrix.image }}:${{ github.sha }}
+          output: trivy-release-pr-${{ matrix.image }}.sarif
+      - name: Findings, or a scan that did not happen (fail-closed)
+        env:
+          REPORT: trivy-release-pr-${{ matrix.image }}.sarif
+          OUTCOME: ${{ steps.trivy.outcome }}
+          SUBJECT: ${{ matrix.image }} built from release PR ${{ github.event.pull_request.number }} at ${{ github.sha }}
+        run: python3 scripts/release_cve_gate.py --report "$REPORT" --scanner-outcome "$OUTCOME" --subject "$SUBJECT"
+
   # The single stable required-check target — rulesets point ONLY at this name.
   # Lane check names are derived (a reusable-workflow call reports as
   # "line / core_ci line"; a matrix names instances from its data), so they change
@@ -408,7 +492,7 @@ jobs:
   # it demands `success` specifically, so skipped/cancelled upstream jobs FAIL the
   # gate.
   gate:
-    needs: [setup, secret-scan, dco, rids, pins, pr-title, line, cold-boot, lean-boot, api-fuzz, from-zero, upgrade]
+    needs: [setup, secret-scan, dco, rids, pins, pr-title, line, cold-boot, lean-boot, api-fuzz, from-zero, upgrade, release-pr-cve]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -435,10 +519,12 @@ jobs:
           R_FUZZ: ${{ needs.api-fuzz.result }}
           R_FROM_ZERO: ${{ needs.from-zero.result }}
           R_UPGRADE: ${{ needs.upgrade.result }}
+          R_RELEASE_PR_CVE: ${{ needs.release-pr-cve.result }}
           FROM_ZERO: ${{ needs.setup.outputs.from_zero }}
           UPGRADE: ${{ needs.setup.outputs.upgrade }}
+          RELEASE_PR: ${{ needs.setup.outputs.release_pr }}
         run: |
-          echo "tier=$TIER event=$EVENT_NAME setup=$R_SETUP secret-scan=$R_SECRET dco=$R_DCO rids=$R_RIDS pins=$R_PINS pr-title=$R_PRTITLE line=$R_LINE cold-boot=$R_COLD lean-boot=$R_LEAN api-fuzz=$R_FUZZ from-zero=$R_FROM_ZERO upgrade=$R_UPGRADE (triggers: from_zero=$FROM_ZERO upgrade=$UPGRADE)"
+          echo "tier=$TIER event=$EVENT_NAME setup=$R_SETUP secret-scan=$R_SECRET dco=$R_DCO rids=$R_RIDS pins=$R_PINS pr-title=$R_PRTITLE line=$R_LINE cold-boot=$R_COLD lean-boot=$R_LEAN api-fuzz=$R_FUZZ from-zero=$R_FROM_ZERO upgrade=$R_UPGRADE release-pr-cve=$R_RELEASE_PR_CVE (triggers: from_zero=$FROM_ZERO upgrade=$UPGRADE release_pr=$RELEASE_PR)"
           die() { echo "::error::$1"; exit 1; }
           [ "$R_SETUP" = "success" ] || die "setup finished '$R_SETUP'"
           [ "$R_SECRET" = "success" ] || die "secret-scan finished '$R_SECRET' (always required)"
@@ -516,6 +602,13 @@ jobs:
               esac
               ;;
             *) die "upgrade finished '$R_UPGRADE'" ;;
+          esac
+          # release-pr-cve runs on the release PR and only there (tap#1683): its skip passes only
+          # where setup said, positively, that this is not a release PR.
+          case "$R_RELEASE_PR_CVE" in
+            success) : ;;
+            skipped) [ "$RELEASE_PR" = "false" ] || die "release-pr-cve skipped where release_pr='$RELEASE_PR'" ;;
+            *) die "release-pr-cve finished '$R_RELEASE_PR_CVE'" ;;
           esac
           echo "gate GREEN (tier: $TIER)"
 

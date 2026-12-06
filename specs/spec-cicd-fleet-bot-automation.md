@@ -225,6 +225,15 @@ The human act this stage rests on is the merge, not the tag. Merging the release
 reviewed, attributed decision on the target repository; the tag that follows is the mechanical
 record of it, and is made within the hour without anyone having to remember.
 
+**A repository that tags itself is skipped.** `tap` is tagged last by its own release workflow,
+after its release gate passes (`req-boot-release-tagged-last` in `spec-tap-boot-v0.md`, tap#1683),
+so it must not be tagged here first. A repository declares that explicitly, with release-please's
+own key: `"skip-github-release": true` at the top level of its `release-please-config.json`. The run
+reads that key before `github-release` and skips the step for the repository by name; the pinned
+release-please CLI honours the same key itself, so the hand fallback cannot tag it either. Absence
+means the run tags as above; any value but `true` or `false` stops that repository's run, since a
+marker that cannot be read must not be guessed at. `release-pr` still runs for it.
+
 `scripts/cut-release.sh` — the same two steps from a maintainer's machine, with their own
 `gh auth token` — stays as the hand fallback for a repository the App cannot serve or a release
 that cannot wait for the next run. It is not the normal road.
@@ -235,7 +244,8 @@ that cannot wait for the next run. It is not the normal road.
 | --- | --- | :---: | --- | --- |
 | req-cicd-fleet-bot-release-phase2-1 | Cut-Release Is Unchanged | Retired | `scripts/cut-release.sh`'s behavior, invocation, and credential model are identical before and after this spec lands. | Retired 2026-11-19: cutting by hand is the fallback, not the road; `-2` and `-3` state the road |
 | req-cicd-fleet-bot-release-phase2-2 | Only A Human-Merged Release PR Is Tagged | Proposed | The scheduled run tags and publishes a release only for a release PR a human has merged; it never merges one itself. | |
-| req-cicd-fleet-bot-release-phase2-3 | The Tag Starts The Repository's Tag Workflows | Proposed | The tag is created with the App's installation token, not a `GITHUB_TOKEN`, so the target repository's tag-push workflows run on it. | `release-sbom.yml` is the consumer today |
+| req-cicd-fleet-bot-release-phase2-3 | The Tag Starts The Repository's Tag Workflows | Proposed | The tag is created with the App's installation token, not a `GITHUB_TOKEN`, so the target repository's tag-push workflows run on it. | `release-sbom.yml` is the consumer today, in the plugin repositories (the thin callers of tap's `plugin-release-sbom.yml`). tap itself is outside this criterion: it tags itself (`phase2-4`) with a `GITHUB_TOKEN`, and no tap workflow runs on a tag push or a release event (PR 1732 review). |
+| req-cicd-fleet-bot-release-phase2-4 | A Repository That Tags Itself Is Not Tagged Here | Proposed | The run skips `github-release` for a repository whose `release-please-config.json` sets `"skip-github-release": true` at its top level, names the skip in its log, and still runs `release-pr` for it; a value that is not a boolean fails that repository. | tap#1683 (Q100, Q103a): `tap` tags itself after its release gate. Built in `org-bots` |
 
 ### App Keys Live Only In `org-bots`
 

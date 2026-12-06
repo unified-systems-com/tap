@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/254058ecddee (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/28f764c97469 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1457,7 +1457,7 @@ def _check_requires_tap(manifest: Any, result: ValidationResult, *, core_version
 def _run_loads_checks(manifest: Any, result: ValidationResult) -> None:
     """Run loads-level checks: class-path validation via Django imports.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/f686a38bbee4 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-loads@536872f47b7b/1414080f01fe (derivation) — the
         loads level's import-and-contract checks.
     """
     _check_model_classes(manifest, result)
@@ -1467,6 +1467,7 @@ def _run_loads_checks(manifest: Any, result: ValidationResult) -> None:
     _check_falsifier_classes(manifest, result)
     _check_falsifier_coverage(manifest, result)
     _check_history_opt_outs(manifest, result)
+    _check_history_fields(manifest, result)
     _check_event_time_declarations(manifest, result)
     _check_edge_event_time(manifest, result)
     _check_model_version_records(manifest, result)
@@ -1613,6 +1614,32 @@ def _check_event_time_declarations(manifest: Any, result: ValidationResult) -> N
     if not undeclared and check.status == "pass":
         check.info("Every node model declares its event time or states that it has none")
     check.details = {"undeclared": undeclared, "required": required}
+    result.checks.append(check)
+
+
+def _check_history_fields(manifest: Any, result: ValidationResult) -> None:
+    """Every field of the plugin's node types reaches its history model (req-grid-history-fields-3).
+
+    A failure, not a warning: a field whose name the history model uses itself is never
+    recorded in history, with no other error anywhere (Issue# 1743 - tap). It compares the built
+    classes (``tap_grid.history.history_field_problems``); a class that does not import is
+    ``model-classes``' failure, not this check's.
+    """
+    if not manifest.models:
+        return
+
+    from django.utils.module_loading import import_string
+
+    from tap_grid.history import history_field_problems
+
+    check = CheckResult(id="history-fields", name="Every model field is recorded in history")
+    classes = [cls for entry in manifest.models if (cls := _import_or_none(import_string, entry.class_path)) is not None]
+    problems = history_field_problems(classes)
+    for problem in problems:
+        check.fail(str(problem) + ": rename the field; the history model defines that name itself")
+    if not problems:
+        check.info("Every field of every node type that keeps history reaches its history model")
+    check.details = {"problems": [str(p) for p in problems]}
     result.checks.append(check)
 
 

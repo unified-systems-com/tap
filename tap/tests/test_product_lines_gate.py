@@ -206,10 +206,11 @@ def test_core_ci_is_defined_once_and_fails_closed_on_an_unknown_lane() -> None:
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-11")
 def test_a_release_gates_on_core_ci_not_on_the_union() -> None:
-    """publish-release-tags.yml runs every core_ci lane on the tag's commit, and retag needs them.
+    """publish-release-tags.yml runs every core_ci lane on the release commit, and retag needs them.
 
     The from-zero and upgrade lanes since tap#1420: before it a release never migrated. The upgrade
-    starts from the release BEFORE the candidate, since "latest" already names the candidate.
+    starts from the newest tag behind the candidate, read from its own history; the candidate itself
+    is untagged until every gate has passed (tap#1683).
     """
     release = _load("publish-release-tags.yml")
     calls = _core_ci_calls(release)
@@ -217,7 +218,9 @@ def test_a_release_gates_on_core_ci_not_on_the_union() -> None:
     upgrade = next(job for job in calls.values() if job["with"]["lane"] == "upgrade")
     assert upgrade["with"]["upgrade_from"] == "previous-release"
     for job in calls.values():
-        assert job["with"]["ref"] == "${{ github.ref }}", "the release candidate is the tag's own commit"
+        assert (
+            job["with"]["ref"] == "${{ needs.release-commit.outputs.commit }}"
+        ), "the release candidate is the release commit release-commit resolved"
         assert job["permissions"] == {"contents": "read"}
     for gated in ("candidate", "retag"):
         needs = release["jobs"][gated]["needs"]
