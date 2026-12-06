@@ -375,7 +375,7 @@ class TestTheRunRecord:
             def run(self, ctx: Any) -> None:  # pragma: no cover - submit_grift is called on the context directly
                 raise NotImplementedError
 
-        ctx = CollectionContext(fake_config(), collector_class=_Collector, registry_key="")
+        ctx = CollectionContext(fake_config(), collector_class=_Collector, registry_key="", run=None)
         ids = _seed("target")
         result = ctx.submit_grift(
             _doc(edges=[_edge(from_key=_key("nobody"), to_entity_id=ids["target"])]), dangling_edge_mode="permissive"

@@ -639,8 +639,9 @@ class TestWrites:
         job = world.run(world.configure("conf"))
         assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
         assert set(result.objects.values_list("run_id", flat=True)) == {job.entity_id}
-        assert job.results_written == 3 == result.objects.count() and job.effects_recorded == 2
-        assert note.objects.count() == 1
+        assert result.objects.count() == 3 and note.objects.count() == 1 and job.effects_recorded == 2
+        # Every row the batches created, minted or persistent (owner ruling 2026-12-05, Q78a).
+        assert job.results_written == 4
         # Each batch the run produced is linked to its job (req-grid-edge-produced-batch).
         produced: list[Any] = list(Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id))
         assert sorted(str(e.to_entity_id) for e in produced) == sorted(batches)
@@ -680,7 +681,8 @@ class TestWrites:
         assert (first.status, second.status) == ("complete", "complete"), (first.failure, second.failure)
         row = note.objects.get()
         assert (row.name, row.body) == ("kept", "second")
-        assert not hasattr(row, "run_id") and (first.results_written, second.results_written) == (0, 0)
+        # The first run created the note and the second updated it: one row written each (Q78a).
+        assert not hasattr(row, "run_id") and (first.results_written, second.results_written) == (1, 1)
 
     @pytest.mark.spec("req-tap-cares-action-context-2")
     def test_a_rejected_batch_raises_by_default_writes_nothing_and_fails_the_run(
