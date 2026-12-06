@@ -352,8 +352,10 @@ class TestEffects:
                 with pytest.raises(ValueError, match="may not be written beside ActionJob.effects_recorded") as refused:
                     handle._add_listed("effects_recorded", 1, lambda row, c=column, v=value: {c: v, "effects": []})
                 refusals[column] = str(refused.value)
+            # Passed as a mapping, as tap_cares/tests/test_open_run.py does: `add` has no such parameter.
+            beside: dict[str, Any] = {"fields": lambda row: {"effects": []}}
             with pytest.raises(TypeError):
-                handle.add("effects_recorded", 1, fields=lambda row: {"effects": []})  # the public call takes none
+                handle.add("effects_recorded", 1, **beside)
             mine = ActionJob.objects.get(entity_id=ctx.job_entity_id)
             assert (mine.status, mine.effects_recorded, mine.effects, mine.secret_ref) == ("running", 0, [], "")
             handle._add_listed("effects_recorded", 1, lambda row: {"effects": [*row.effects, {"via": "test"}]})

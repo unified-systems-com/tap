@@ -87,10 +87,8 @@ def _standing_state() -> list[tuple[str, str, str, int]]:
     """Every standing greeting on the grid: (entity id, configuration, greeting, version)."""
     from tap_plugin.validation_sample.models import SampleStandingGreeting
 
-    return sorted(
-        (str(row.entity_id), str(row.run_configuration_id), row.greeting, row.entity.version)
-        for row in SampleStandingGreeting.objects.all()
-    )
+    rows: list[Any] = list(SampleStandingGreeting.objects.all())
+    return sorted((str(row.entity_id), str(row.run_configuration_id), row.greeting, row.entity.version) for row in rows)
 
 
 def _profile_document(name: str) -> dict[str, Any]:
@@ -150,7 +148,8 @@ def test_the_two_types_are_a_run_minted_result_and_a_persistent_node_marked_with
     assert SampleStandingGreeting.NATURAL_KEY == ("run_configuration_id",)
     assert GREETING_TYPE in _run_minted_types() and STANDING_TYPE not in _run_minted_types()
     assert not hasattr(SampleStandingGreeting, "run_id")
-    assert SampleStandingGreeting._meta.get_field("run_configuration_id").db_index is True
+    marked: Any = SampleStandingGreeting._meta.get_field("run_configuration_id")
+    assert marked.db_index is True
 
 
 @needs_the_plugin
@@ -240,7 +239,7 @@ def test_a_schedule_an_operator_creates_for_the_profiles_configuration_runs_it_a
     create_schedule(name="sample, every minute", cron_expression="* * * * *", run_configuration=config)
 
     [fire] = _tick(1)
-    first = ActionJob.objects.get()
+    first: Any = ActionJob.objects.get()
     assert ScheduleFire.objects.get(entity_id=fire.entity_id).status == "TRIGGERED"
     assert Edge.objects.filter(
         edge_type="TRIGGERED_ACTION", from_entity_id=fire.entity_id, to_entity_id=first.entity_id
@@ -249,15 +248,18 @@ def test_a_schedule_an_operator_creates_for_the_profiles_configuration_runs_it_a
     assert (first.manual_run, first.requested_by) == (False, get_builtin_actor(SCHEDULER).pk)
     [said] = _greetings(first)
     assert (said.greeting, said.previous_run_id) == (config.settings["greeting"], None)
-    assert first.results_written == 1
+    # The rows its landed batches wrote (req-tap-cares-run-results-written-6): its greeting, and the
+    # standing greeting it created. The second run writes its greeting only.
+    assert first.results_written == 2
     assert [s["status"] for s in first.report["scopes"]] == ["complete"]
 
     _tick(2)
-    second = ActionJob.objects.exclude(entity_id=first.entity_id).get()
+    second: Any = ActionJob.objects.exclude(entity_id=first.entity_id).get()
     assert (second.status, second.conclusion) == ("complete", "complete"), second.failure
     [said_again] = _greetings(second)
     assert said_again.previous_run_id == first.entity_id
     assert said_again.run_id == second.entity_id and len(_greetings(first)) == 1
+    assert second.results_written == 1
 
     # Read back as an operator would: each run minted exactly its one result, stamped with its own id.
     for job in (first, second):
@@ -278,8 +280,8 @@ def test_running_twice_over_an_unchanged_grid_leaves_the_persistent_node_as_one_
     after_one = _standing_state()
     [(_, marked, greeting, _version)] = after_one
     assert (marked, greeting) == (str(config.entity_id), "hello")
-    # Two effects announced: the greeting's batch and the standing node's.
-    assert (first.effects_recorded, first.results_written) == (2, 1)
+    # Two effects announced, two rows written: the greeting's batch and the standing node's.
+    assert (first.effects_recorded, first.results_written) == (2, 2)
 
     second = _run(sample, config)
     assert (second.status, second.conclusion) == ("complete", "complete"), second.failure
