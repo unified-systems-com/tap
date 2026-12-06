@@ -13,8 +13,11 @@ the nearest base class that can be built, constructed only from its scrubbed arg
 argument scrubbed by the masker and the run's redact values, a number or None kept (so a
 `SystemExit` keeps its integer code), anything else replaced by its scrubbed `repr`. A group's
 children are replaced the same way. The fresh exception carries scrubbed notes and nothing else:
-no traceback of the original, no cause or context, no attribute (instance dict, `__slots__`, or
-built-in fields such as `AttributeError.obj` or `OSError.filename`). It is delivered with its
+no traceback, no cause or context, no attribute (instance dict, `__slots__`, or built-in fields such
+as `AttributeError.obj` or `OSError.filename`). A constructor can attach a traceback, a cause or a
+context before it returns, so each copy, and each group child at every depth, has all three cleared
+(through BaseException's own descriptors) and its context suppressed, and a copy in which any of them
+is still set is withheld. It is delivered with its
 context cleared after the raise, so an exception the caller is handling is not attached to it
 either, and the boundary's own frame holds neither the boundary nor the original when it raises.
 
@@ -170,8 +173,42 @@ def _build(cls: type[BaseException], args: tuple[Any, ...]) -> BaseException | N
     return built
 
 
+#: BaseException's own descriptors for the traceback and the chain. Set and read through these, a
+#: subclass that overrides one of the names (a property, a `__setattr__`) cannot keep a value in place
+#: or hide one.
+_LINKS = tuple(BaseException.__dict__[name] for name in ("__traceback__", "__cause__", "__context__"))
+_SUPPRESS = BaseException.__dict__["__suppress_context__"]
+
+
+def _unlink(node: BaseException) -> None:
+    """Drop `node`'s traceback, cause and context, and suppress its context."""
+    for link in _LINKS:
+        link.__set__(node, None)
+    _SUPPRESS.__set__(node, True)
+
+
+def _linked(node: BaseException) -> bool:
+    """True when `node` holds a traceback, a cause or a context, read both ways a reader might."""
+    for link, name in zip(_LINKS, ("__traceback__", "__cause__", "__context__"), strict=True):
+        if link.__get__(node) is not None or getattr(node, name, None) is not None:
+            return True
+    return False
+
+
+def _bare(fresh: BaseException) -> bool:
+    """True when no exception in `fresh` (a group's children at every depth included) holds a
+    traceback, a cause or a context. `_graph` follows the chain too, so a link is found wherever it is."""
+    return not any(_linked(node) for node in _graph(fresh))
+
+
 def _strip(built: BaseException) -> None:
-    """Empty everything `built` holds besides its arguments: a constructor may have set any of it."""
+    """Empty everything `built` holds besides its arguments: a constructor may have set any of it,
+    its traceback, cause and context included. A group's children were stripped when each was built,
+    and are stripped again here, at every depth."""
+    _unlink(built)
+    if isinstance(built, BaseExceptionGroup):
+        for child in built.exceptions:
+            _strip_links_deep(child)
     if hasattr(built, "__dict__"):
         notes = built.__dict__.pop("__notes__", None)
         built.__dict__.clear()
@@ -183,6 +220,14 @@ def _strip(built: BaseException) -> None:
     for name in _FIELDS:
         if getattr(built, name, None) is not None:
             setattr(built, name, None)
+
+
+def _strip_links_deep(node: BaseException) -> None:
+    """Unlink `node` and, if it is a group, every child at every depth."""
+    _unlink(node)
+    if isinstance(node, BaseExceptionGroup):
+        for child in node.exceptions:
+            _strip_links_deep(child)
 
 
 def _builtin_of(exc: BaseException, message: str) -> BaseException:
@@ -259,6 +304,8 @@ def _fresh_node(exc: BaseException, values: list[Any]) -> BaseException:
                 break
     if fresh is None:
         return _withheld(exc)
+    # The group fallback above is built outside `_build`; every copy, and every child, is unlinked here.
+    _strip_links_deep(fresh)
     for note in getattr(exc, "__notes__", None) or []:
         fresh.add_note(scrub_text(str(note), values))
     return fresh
@@ -270,11 +317,11 @@ def scrubbed_for_queue(exc: BaseException, extra: Iterable[Any] = ()) -> BaseExc
     Of `exc`'s own class, or the nearest base class that can be built, from scrubbed arguments
     only, with scrubbed notes and nothing else held: no traceback, no chain, no attribute. A group's
     children are fresh copies too. Withheld under the nearest built-in class when the copy is not
-    clean.
+    clean, or when the copy or any child still holds a traceback, a cause or a context.
     """
     values = list(extra)
     fresh = _fresh_node(exc, values)
-    return fresh if _graph_clean(fresh, values) else _withheld(exc)
+    return fresh if _bare(fresh) and _graph_clean(fresh, values) else _withheld(exc)
 
 
 def _deliver(fresh: BaseException) -> NoReturn:
@@ -283,16 +330,17 @@ def _deliver(fresh: BaseException) -> NoReturn:
     try:
         raise fresh
     except BaseException as delivered:  # noqa: BLE001 - re-raised at once, with its context cleared
-        delivered.__cause__ = None
-        delivered.__context__ = None
-        delivered.__suppress_context__ = True
+        # Through BaseException's own descriptors, so a subclass's setter cannot refuse or divert them.
+        _LINKS[1].__set__(delivered, None)
+        _LINKS[2].__set__(delivered, None)
+        _SUPPRESS.__set__(delivered, True)
         raise
 
 
 def at_queue_boundary[T](body: Callable[[QueueBoundary], T]) -> T:
     """Run `body` with a fresh boundary; what escapes it reaches the queue as a fresh scrubbed copy.
 
-    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@e2c1bcb14018/0d758d32a980 (enforcement) — the one
+    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@4eca00b062e4/0d758d32a980 (enforcement) — the one
         boundary every CARES run task raises through, masking the text the queue records whatever
         the exception's class.
     """

@@ -568,8 +568,12 @@ def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -
     with _as_owner(model):
         row = model.objects.get(entity_id=run_id)
         try:
-            instance, secret_data = _construct(kind, cls, row)
+            envelope = _envelope(kind, row)
+            secret_data = envelope[3]
+            # Registered before the capability class is built: whatever its constructor raises, an
+            # interrupt included, reaches the queue masked with the envelope's values.
             boundary.redact(secret_data)
+            instance, _ = _construct(kind, cls, envelope)
         except Exception as exc:
             failure = safe_exception_text(exc, [secret_data])
             _patch_run(
@@ -591,24 +595,62 @@ def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -
     del key
 
 
-def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
-    """The capability class with its CURRENT configuration and envelope, as a run builds it.
+_KINDS = ("collector", "emitter", "action")
 
-    An action is built from what its run pinned instead (`_construct_action`).
+
+def _refuse_unknown_kind(kind: str) -> None:
+    if kind not in _KINDS:
+        raise ValueError(f"{kind!r} is not a capability kind (collector, emitter or action); nothing is constructed")
+
+
+def _envelope(kind: str, run: Any) -> tuple[Any, Any, str, dict[str, Any]]:
+    """(owner job, the configuration it runs under, the secret reference, the envelope's data) for `run`.
+
+    Resolved apart from `_construct`, so the clean-up registers the envelope's values with the queue
+    boundary before any capability code runs. A collector or an emitter runs under its configuration's
+    CURRENT row; an action under the history row its run pinned, with the envelope at the
+    `secret_ref` its job recorded (`_construct_action` says why). An unknown kind is refused before
+    anything is resolved.
     """
     from tap_cares.models import RunConfiguration
     from tap_cares.secrets.models import SecretRef
     from tap_cares.secrets.registry import resolve_secret
 
+    _refuse_unknown_kind(kind)
     owner = _owner(run)
     if kind == "action":
-        return _construct_action(cls, owner)
-    config = cast("Any", RunConfiguration.objects.get(entity_id=owner.run_configuration_id))
+        config = cast(
+            "Any",
+            RunConfiguration.history.model.objects.filter(
+                entity_id=owner.run_configuration_id, history_id=owner.run_configuration_history_id
+            ).first(),
+        )
+        if config is None:
+            raise LookupError(
+                f"action job {owner.entity_id} pinned revision {owner.run_configuration_history_id} of run "
+                f"configuration {owner.run_configuration_id}, and that history row does not exist; the clean-up "
+                "has no settings to run under"
+            )
+        ref = owner.secret_ref
+    else:
+        config = cast("Any", RunConfiguration.objects.get(entity_id=owner.run_configuration_id))
+        ref = getattr(owner, "secret_ref", "") or config.secret_ref
     secret_data: dict[str, Any] = {}
-    ref = getattr(owner, "secret_ref", "") or config.secret_ref
     if ref:
         scope, _, key = ref.partition(":")
         secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+    return owner, config, ref, secret_data
+
+
+def _construct(kind: str, cls: Any, envelope: tuple[Any, Any, str, dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
+    """The capability class with the configuration and envelope `_envelope` resolved, as a run builds it.
+
+    An action is built from what its run pinned instead (`_construct_action`).
+    """
+    _refuse_unknown_kind(kind)
+    if kind == "action":
+        return _construct_action(cls, envelope)
+    owner, config, ref, secret_data = envelope
     if kind == "emitter":
         from tap_cares.emitters.base import EmitterConfig
         from tap_grid.models import Edge
@@ -629,8 +671,6 @@ def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
             ),
             secret_data,
         )
-    if kind != "collector":
-        raise ValueError(f"{kind!r} is not a capability kind (collector, emitter or action); nothing is constructed")
     from tap_cares.collectors.config import CollectorConfig
     from tap_grid.models import Edge
 
@@ -651,38 +691,20 @@ def _construct(kind: str, cls: Any, run: Any) -> tuple[Any, dict[str, Any]]:
     )
 
 
-def _construct_action(cls: Any, owner: Any) -> tuple[Any, dict[str, Any]]:
+def _construct_action(cls: Any, envelope: tuple[Any, Any, str, dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
     """An action class for its clean-up, from what the abandoned run pinned (req-tap-cares-action-deadline).
 
     The settings are those of the history row the job names, and the envelope is the one at the
-    `secret_ref` the job recorded, resolved now, so a credential replaced at that ref is the one
-    used. The configuration's live row is not read: `_refusal` has refused a configuration whose
-    current revision or `secret_ref` differs from the job's, and an edit that commits after that
+    `secret_ref` the job recorded, resolved now (`_envelope`), so a credential replaced at that ref is
+    the one used. The configuration's live row is not read: `_refusal` has refused a configuration
+    whose current revision or `secret_ref` differs from the job's, and an edit that commits after that
     check cannot reach the hook, which acts under the run's own settings and envelope or not at all.
-    A job whose pinned revision has no history row is refused here, before the class is built.
+    A job whose pinned revision has no history row is refused by `_envelope`, before the class is built.
     """
     from tap_cares.actions.base import ActionConfig
-    from tap_cares.models import RunConfiguration
-    from tap_cares.secrets.models import SecretRef
-    from tap_cares.secrets.registry import resolve_secret
     from tap_grid.models import Edge
 
-    pinned = cast(
-        "Any",
-        RunConfiguration.history.model.objects.filter(
-            entity_id=owner.run_configuration_id, history_id=owner.run_configuration_history_id
-        ).first(),
-    )
-    if pinned is None:
-        raise LookupError(
-            f"action job {owner.entity_id} pinned revision {owner.run_configuration_history_id} of run configuration "
-            f"{owner.run_configuration_id}, and that history row does not exist; the clean-up has no settings to run "
-            "under"
-        )
-    secret_data: dict[str, Any] = {}
-    if owner.secret_ref:
-        scope, _, key = owner.secret_ref.partition(":")
-        secret_data = dict(resolve_secret(SecretRef(scope=scope, key=key)).data)
+    owner, pinned, ref, secret_data = envelope
     source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_ACTION_JOB").first())
     return (
         cls(
@@ -693,7 +715,7 @@ def _construct_action(cls: Any, owner: Any) -> tuple[Any, dict[str, Any]]:
                 run_configuration_history_id=owner.run_configuration_history_id,
                 run_configuration_version=owner.run_configuration_version,
                 settings=dict(pinned.settings or {}),
-                secret_ref=owner.secret_ref,
+                secret_ref=ref,
                 secret_data=secret_data,
             )
         ),

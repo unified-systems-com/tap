@@ -750,5 +750,8 @@ class TestUnknownKind:
 
     def test_nothing_is_constructed_for_an_unknown_kind(self, world: kit.ActionWorld):
         held = world.hold(world.configure("conf"))
+        # Refused before the envelope is resolved, and again where the class would be built.
         with pytest.raises(ValueError, match="nothing is constructed"):
-            run_lifecycle._construct("receiver", _NotAComponent, held)
+            run_lifecycle._envelope("receiver", held)
+        with pytest.raises(ValueError, match="nothing is constructed"):
+            run_lifecycle._construct("receiver", _NotAComponent, (None, None, "", {}))

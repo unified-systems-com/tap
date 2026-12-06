@@ -107,7 +107,8 @@ destructive or rare.
   `get-started`'s `uname` and `mkdir`, Q58a)
 
 A **committed** skill (its `.claude/skills/` link re-included in `.gitignore`; today only `get-started`) reaches
-anyone who clones, even in an untrusted `-p` run, so it may not pre-approve `scripts/dc up` in any form (Q63a).
+anyone who clones, even in an untrusted `-p` run, so it may not pre-approve any `scripts/` path at all, `scripts/dc`
+in any form included (Q63a, widened 2026-12-05): each one runs the clone's own copy of the script.
 
 Everything else prompts, WebFetch included.
 
@@ -166,7 +167,8 @@ metadata:
    form the grant covers. A command left to prompt is marked: a trailing `# prompts` comment on its line, or
    ` ```bash prompts ` on a fence whose every command prompts. The guard holds every fenced command, including those
    inside `$(…)`, conditions and `export`, to one of granted, read-only built-in, or marked; a read-only tool that
-   writes (`> file`, `sed -i`, `find -exec`, `git … --output`) is not read-only.
+   writes (`> file`, `sed -i`, a `sed` `w` command or `s///w` flag, `sed -f`, `find -exec`, `git … --output`) is
+   not read-only.
 7. **What this skill is not / never does**: the outward or destructive acts left to the human (`close-out-pr`,
    `submit-a-fix`).
 8. House rules in examples: never a constant named `SECRET*`, `TOKEN*`, `PASSWORD*` or `API_KEY*`; a planted value is

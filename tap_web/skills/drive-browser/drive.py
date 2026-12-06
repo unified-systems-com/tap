@@ -15,22 +15,34 @@ Two things make it useful for TAP specifically:
   ``America/New_York`` vs ``America/Los_Angeles`` and watch the display shift
   while the UTC ``title``/``datetime`` stay fixed).
 
-**It stays on the one origin it was given, port included.** ``--url`` must be
-``http(s)://localhost:<port>/…``. Nothing then reaches any other scheme, host or port, by three
-layers, each of which holds alone for a different path:
+**What keeps it on the one origin it was given, and what does not.** ``--url`` must be
+``http(s)://localhost:<port>/…``. Its HTTP(S) and WebSocket traffic is then held to that scheme,
+host and port by three in-browser layers:
 
-1. **The network.** Chromium's proxy is a closed local port, and the only bypass is
-   ``localhost:<port>`` itself; ``<-loopback>`` removes Chromium's implicit bypass of every loopback
-   address. So a request to another host, or to ``localhost`` on another port, fails to connect —
-   including a redirect hop no handler sees. A browser cookie is not port-scoped, so this is the layer
-   that keeps the minted session from reaching another local service.
-2. **The route.** Every request the context sees is checked against the origin; an off-origin one is
-   aborted, and a WebSocket off the origin is closed.
+1. **The proxy.** Chromium's proxy is a local port assumed closed (``127.0.0.1:9``, discard; nothing
+   reserves it or checks it is closed), and the only bypass is ``localhost:<port>`` itself;
+   ``<-loopback>`` removes Chromium's implicit bypass of every loopback address. So an HTTP(S) or
+   WebSocket request to another host, or to ``localhost`` on another port, fails to connect, including
+   a redirect hop no handler sees. A browser cookie is not port-scoped, so this is the layer that keeps
+   the minted session from reaching another local service over HTTP.
+2. **The route.** Every request Playwright's context routing sees is checked against the origin; an
+   off-origin one is aborted, and a WebSocket off the origin is closed.
 3. **Redirects.** Requests on the origin are fetched with redirects off, and a redirect whose target
    leaves the origin is answered with an abort, not followed.
 
-Every refused request is listed as ``blocked_requests`` and the run exits 3, whatever else it printed.
-Run it through ``scripts/drive-browser``.
+**This is not OS-level egress control.** The three layers govern what Chromium sends through its
+proxy and what Playwright's routes see: HTTP(S) and WebSockets. Traffic that takes neither path is not
+covered by them. For WebRTC, the launch flags set Chromium's IP-handling policy to
+``disable_non_proxied_udp`` (``--force-webrtc-ip-handling-policy``, read by the headless shell
+Playwright launches by default, and ``--webrtc-ip-handling-policy``, read by full Chromium), so WebRTC
+may use only the proxy, which is dead; that is Chromium's policy, not a check this file makes, and it
+has not been exercised against a live browser here. Anything else outside HTTP(S), WebSockets and
+WebRTC (a DNS lookup the browser makes, a socket a future API opens) is not confined. Exact
+confinement needs a network boundary outside Chromium; this driver does not provide one, which is why
+it only ever drives this developer's own local stack.
+
+Every request the layers refuse is listed as ``blocked_requests`` and the run exits 3, whatever else it
+printed. Run it through ``scripts/drive-browser``.
 
 Prints the text/title/datetime of every element matching ``--select`` (default
 ``time``) after JS runs, any console errors, and optionally a full-page
@@ -83,10 +95,19 @@ def check_start(url: str) -> tuple[str, str, int]:
     return origin
 
 
+#: WebRTC may use only the (dead) proxy, never UDP of its own. The headless shell Playwright launches by
+#: default reads the first switch; full Chromium reads the second as its preference; each ignores the other.
+WEBRTC_PROXY_ONLY = (
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+
+
 def launch_options(origin: tuple[str, str, int]) -> dict[str, Any]:
-    """Chromium launch options: every connection goes through a dead proxy except this exact host:port."""
+    """Chromium launch options: HTTP(S) and WebSockets go through a dead proxy except this exact
+    host:port, and WebRTC may use only that proxy. Not an OS-level egress boundary (module docstring)."""
     return {
-        "args": ["--no-sandbox"],
+        "args": ["--no-sandbox", *WEBRTC_PROXY_ONLY],
         "proxy": {"server": _DEAD_PROXY_SERVER, "bypass": f"<-loopback>,{origin[1]}:{origin[2]}"},
     }
 

@@ -4,11 +4,13 @@
 # exact name, so this file is the boundary: it does the session-mint and drive steps the skill
 # used to spell out with $(...), and nothing else (owner ruling 2026-12-04, Q58c).
 #
-#   scripts/drive-browser install                  NOT pre-approved; a human approves it. Creates the
-#                                                  Playwright venv OUTSIDE the worktree and installs the
+#   scripts/drive-browser install                  NOT pre-approved; a human approves it. Creates a FRESH
+#                                                  Playwright venv OUTSIDE the worktree, installs the
 #                                                  exact, hash-checked versions in
-#                                                  tap_web/skills/drive-browser/requirements.txt, then
-#                                                  that Playwright release's own Chromium build
+#                                                  tap_web/skills/drive-browser/requirements.txt, stamps
+#                                                  it (venv_check.py), then installs that Playwright
+#                                                  release's own Chromium build. An existing venv that is
+#                                                  not already the stamped install is refused, not reused
 #   scripts/drive-browser probe                    HTTP status of /auth/login/ on this session's port
 #   scripts/drive-browser drive <path> [flags]     mint a session, then drive.py against <path>;
 #                                                  flags: --tz ZONE --select CSS --shot NAME.png
@@ -20,11 +22,13 @@
 #
 # What it may do: run tap_web/skills/drive-browser/mint_session.py inside THIS worktree's web
 # container (it refuses unless settings.DEBUG is on); open http://localhost:<WEB_PORT> pages, with
-# drive.py aborting every request to any other origin; write new files into <worktree>/.drive-browser/
+# drive.py's Playwright routes and a dead proxy refusing HTTP(S) and WebSocket requests to any other
+# origin, and WebRTC limited to that proxy (in-browser controls, not OS-level egress: drive.py's
+# docstring says what they do not cover); write new files into <worktree>/.drive-browser/
 # only (gitignored). `install` alone reaches the network (PyPI and Playwright's browser CDN).
 #
 # What it may not do: install or upgrade anything outside `install` (`drive` refuses when the venv is
-# missing); take a URL from its arguments (a <path> starts with `/`); write outside .drive-browser/,
+# missing, or is not the stamped, pinned install: venv_check.py); take a URL from its arguments (a <path> starts with `/`); write outside .drive-browser/,
 # through a symlink, or over an existing file; print the minted session key (it is passed to the
 # browser and curl, never echoed); run anything in the container besides the mint.
 # TAP_DRIVE_USER picks the user (default admin); TAP_PLAYWRIGHT_VENV moves the venv.
@@ -78,19 +82,31 @@ cookie_curl() {
   printf 'cookie = "%s=%s"\n' "$SNAME" "$SKEY" | local_curl --config - "$@"
 }
 
+# Any executable python is not enough: a venv left over from the older, unpinned setup, or one
+# TAP_PLAYWRIGHT_VENV points at, could supply any Playwright to the pre-approved `drive`. venv_check.py
+# (run on the host's python, not the venv's) refuses unless the venv carries the marker `install` wrote
+# after its hash-checked pip install, and the pins, versions, RECORD hashes and .pth files still match it.
 require_venv() {
   [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
+  scripts/py "$SKILL_DIR/venv_check.py" check "$VENV" "$SKILL_DIR/requirements.txt" \
+    || die "the venv at $VENV is not the pinned install: remove it and run 'scripts/drive-browser install' (it prompts)"
 }
 
 install() {
-  if [[ ! -x "$VENV/bin/python" ]]; then
+  if [[ -e "$VENV" || -L "$VENV" ]]; then
+    # An existing venv is reused only when it is already the pinned install: pip would call an
+    # unpinned leftover "already satisfied" and never check its hashes.
+    scripts/py "$SKILL_DIR/venv_check.py" check "$VENV" "$SKILL_DIR/requirements.txt" \
+      || die "$VENV exists and is not the pinned, hash-checked install: remove it, or set TAP_PLAYWRIGHT_VENV to a new path, then install again"
+  else
     # A host python without ensurepip (Debian without python3-venv) cannot make a venv with pip;
     # uv can, seeded with its own pinned pip, when it is installed.
     scripts/py -m venv "$VENV" 2>/dev/null || { command -v uv >/dev/null && uv venv --seed --no-project --allow-existing "$VENV"; } \
       || die "cannot create $VENV: install python3-venv, or uv"
+    "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
+    "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
+    scripts/py "$SKILL_DIR/venv_check.py" stamp "$VENV" "$SKILL_DIR/requirements.txt"
   fi
-  "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
-  "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
   "$VENV/bin/python" -m playwright install chromium
 }
 
@@ -125,7 +141,6 @@ case "$cmd" in
     path="$1"; shift
     check_path "$path"
     port="$(web_port)"
-    require_venv
     flags=()
     public=0
     while [[ $# -gt 0 ]]; do
@@ -141,6 +156,8 @@ case "$cmd" in
         *) die "unknown flag: $1" ;;
       esac
     done
+    # Before the mint, so a refused venv never holds a session; after the flags, so a bad flag says so.
+    require_venv
     if [[ $public -eq 0 ]]; then
       mint
       # The key reaches drive.py on stdin, like curl's cookie: never on an argv `ps` can read.

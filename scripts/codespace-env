@@ -326,22 +326,65 @@ _mint_key() {
   echo "codespace-env: no generator (openssl, /app/.venv/bin/python, scripts/py) produced a valid signing key" >&2
   return 1
 }
+# Mints the key unless a valid one is already stored. Called only with the key lock held, so the
+# check is made again here, after the lock: a run that waited for another's mint finds its key
+# and keeps it, and two first runs end with ONE key, not two that each served a different one.
+_ensure_key() {
+  local stored="" key_tmp
+  [[ -f "$key_file" ]] && stored="$(cat "$key_file")"
+  _valid_key "$stored" && return 0
+  # Minted to a temp file and renamed only once its content is a valid key: a
+  # failed or interrupted mint never leaves a file the check above would trust.
+  key_tmp="$(umask 077; mktemp "${key_file}.XXXXXX")"
+  if ( umask 077; _mint_key > "$key_tmp" ) && _valid_key "$(cat "$key_tmp")"; then
+    mv -f "$key_tmp" "$key_file"
+  else
+    rm -f "$key_tmp"
+    echo "codespace-env: minting the signing key failed; nothing was written" >&2
+    return 1
+  fi
+}
+
+# Runs _ensure_key holding an exclusive lock on "$key_file.lock", a file kept beside the key (and
+# ignored with it). flock is in the image and the Codespace devbox (busybox) and on Linux hosts, and
+# the kernel drops its lock when the holder exits, however it exits. Without flock, `mkdir` is the
+# lock: atomic everywhere, holding the owner's PID, and broken only when that PID is gone. Neither
+# waits on a clock: a run waits exactly as long as the mint it is behind.
+_with_key_lock() {
+  local lock="${key_file}.lock" lockdir="${key_file}.lock.d" holder
+  if command -v flock >/dev/null 2>&1; then
+    (
+      umask 077
+      exec 9>>"$lock" || exit 1
+      flock 9 || exit 1
+      _ensure_key
+    )
+    return
+  fi
+  until mkdir "$lockdir" 2>/dev/null; do
+    holder="$(cat "$lockdir/pid" 2>/dev/null || true)"
+    if [[ "$holder" =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -f -- "$lockdir/pid"
+      rmdir -- "$lockdir" 2>/dev/null || true
+      continue
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$$" > "$lockdir/pid"
+  local status=0
+  _ensure_key || status=$?
+  rm -f -- "$lockdir/pid"
+  rmdir -- "$lockdir"
+  return "$status"
+}
+
 secret_line=""
 if [[ "$secret" == true ]]; then
   key_file=".codespace-secret-key"
   stored=""
   [[ -f "$key_file" ]] && stored="$(cat "$key_file")"
   if ! _valid_key "$stored"; then
-    # Minted to a temp file and renamed only once its content is a valid key: a
-    # failed or interrupted mint never leaves a file the check above would trust.
-    key_tmp="$(umask 077; mktemp "${key_file}.XXXXXX")"
-    if ( umask 077; _mint_key > "$key_tmp" ) && _valid_key "$(cat "$key_tmp")"; then
-      mv -f "$key_tmp" "$key_file"
-    else
-      rm -f "$key_tmp"
-      echo "codespace-env: minting the signing key failed; nothing was written" >&2
-      exit 1
-    fi
+    _with_key_lock || exit 1
   fi
   secret_line="SECRET_KEY=$(cat "$key_file")"
 fi
