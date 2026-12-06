@@ -38,19 +38,15 @@ class Workers(CollectorBase):
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
     PARALLEL_IMPORT: ClassVar[bool] = True
     ran: ClassVar[list[Any]] = []
-    #: The job each run's context named, as the pool-start check would read it.
-    jobs: ClassVar[list[Any]] = []
 
     def run(self, ctx: Any) -> None:
         ctx.report.declare_no_scopes()
         Workers.ran.append(self.config)
-        Workers.jobs.append(ctx.import_job_id())
 
 
 @pytest.fixture
 def collector(isolate_collector_registry: Any) -> Collector:
     Workers.ran.clear()
-    Workers.jobs.clear()
     register_collector(key="workers", cls=Workers, scope=SCOPE, name="workers", description="admission test")
     reconcile_collector_nodes()
     seed_test_configurations()
@@ -285,9 +281,6 @@ def test_the_pin_is_published_under_the_judgement(collector: Collector, monkeypa
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
 def test_a_database_below_the_budget_admits_no_worker(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
     """The total raises the connection budget; a database that was not given it is said so (Q185a)."""
-    from tap_cares import parallel_import
-    from tap_cares.exceptions import ParallelImportRefused
-
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
     budget = serving.connection_budget()
     monkeypatch.setattr(serving, "database_max_connections", lambda: budget - 1)
@@ -296,8 +289,6 @@ def test_a_database_below_the_budget_admits_no_worker(collector: Collector, monk
     refused = run_collection(collector, run_configuration=two)
     assert (refused.status, refused.refusal_reason) == ("failed", "import_workers_refused")
     assert f"max_connections = {budget - 1}" in report_summary(refused) and str(budget) in report_summary(refused)
-    with pytest.raises(ParallelImportRefused, match="max_connections"):
-        parallel_import.refuse_unadmitted_workers(2)
     inline = run_collection(collector, run_configuration=one)
     assert (inline.status, inline.refusal_reason) == ("complete", ""), "one worker asks the database for nothing"
 
@@ -338,135 +329,3 @@ def test_a_run_refused_for_import_workers_is_not_the_configurations_last_run(
     status = run_status_of([config])[config.entity_id]
     assert status.last_run_job_id == ran.entity_id, "the refused run is not the last run"
     assert status.failure_streak == 0
-
-
-@pytest.mark.parametrize("workers", [0, -1, 1, True, "2", 2.0, None])
-def test_a_count_that_is_not_a_count_of_workers_is_refused_by_name(
-    workers: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Never handed to the executor, which would raise a ValueError of its own mid-run (PR# 1715 - tap, Grok)."""
-    from tap_cares import parallel_import
-    from tap_cares.exceptions import ParallelImportRefused
-
-    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
-    with pytest.raises(ParallelImportRefused, match="not a count of workers"):
-        parallel_import.refuse_unadmitted_workers(workers)
-
-
-def _asking(workers: int, job: Any) -> Any:
-    """A run's context as core builds it, asking for ``workers`` as the run ``job``.
-
-    ``job`` is the id of the run the context is built with (a handle on it, as the runner holds),
-    or None for a context that is no run, which is what ``run=None`` states.
-    """
-    from tap_cares.run_context import CollectionContext
-    from tap_cares.run_lifecycle import RunHandle
-    from tap_cares.tests.fakes import fake_config
-
-    return CollectionContext(
-        fake_config(),
-        collector_class=Workers,
-        registry_key=f"{SCOPE}:workers",
-        # A handle by id, not `attach_run`: these stage runs that have ended or never existed too.
-        run=RunHandle(CollectionJob, uuid.UUID(str(job))) if job is not None else None,
-        import_workers=workers,
-    )
-
-
-@pytest.fixture
-def pool_started(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Record a pool the call was allowed to start, in place of starting worker processes."""
-    from tap_cares import parallel_import
-
-    started: list[int] = []
-
-    def record(_context: Any, _documents: Any, *, workers: int, **_: Any) -> Any:
-        started.append(workers)
-        return parallel_import.GriftBatchOutcomes([])
-
-    monkeypatch.setattr(parallel_import, "_pooled", record)
-    return started
-
-
-def _pin(job_id: uuid.UUID, config_id: uuid.UUID) -> None:
-    """Pin the run to its configuration's revision as it stands now, as a run's start does."""
-    from tap_cares.models import RunConfiguration
-
-    revision = RunConfiguration.history.model.objects.filter(entity_id=config_id).order_by("-history_id").first()
-    assert revision is not None
-    cast("Any", CollectionJob).all_objects.filter(entity_id=job_id).update(
-        run_configuration_history_id=revision.history_id
-    )
-
-
-@pytest.mark.spec("req-tap-cares-collector-parallel-8")
-def test_a_runs_context_names_the_job_admission_counted(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real path: the context core builds for a run carries that run's job (PR# 1715 - tap, Grok)."""
-    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
-    job = run_collection(collector, run_configuration=_configuration("two", 2))
-    assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
-    assert Workers.jobs == [job.entity_id]
-
-
-@pytest.mark.spec("req-tap-cares-collector-parallel-8")
-def test_a_pool_starts_with_the_count_admission_took(
-    collector: Collector, monkeypatch: pytest.MonkeyPatch, pool_started: list[int]
-) -> None:
-    """Through the call: the context's count is its run's pinned one and fits beside the others."""
-    from tap_cares.exceptions import ParallelImportRefused
-
-    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
-    mine = _live_run(_configuration("two", 2).entity_id)
-    _asking(2, mine).submit_grift_batches([], on_rejection="abort")
-    assert pool_started == [2]
-    with pytest.raises(ParallelImportRefused, match="admission counted 2"):
-        _asking(4, mine).submit_grift_batches([], on_rejection="abort")
-    _live_run(_configuration("three", 3).entity_id)
-    with pytest.raises(ParallelImportRefused, match="other live runs hold 3"):
-        _asking(2, mine).submit_grift_batches([], on_rejection="abort")
-    assert pool_started == [2], "a refused call starts no pool"
-
-
-@pytest.mark.spec("req-tap-cares-collector-parallel-8")
-def test_a_run_admitted_with_one_worker_cannot_start_two(
-    collector: Collector, monkeypatch: pytest.MonkeyPatch, pool_started: list[int]
-) -> None:
-    """Pinned to one worker, then its configuration is edited to two: the run has no workers held (Codex)."""
-    from tap_cares.exceptions import ParallelImportRefused
-    from tap_cares.services import update_run_configuration
-
-    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
-    config = _configuration("one", 1)
-    mine = _live_run(config.entity_id)
-    _pin(mine, config.entity_id)
-    update_run_configuration(config.entity_id, import_workers=2)
-
-    with pytest.raises(ParallelImportRefused, match="admission holds none for it"):
-        _asking(2, mine).submit_grift_batches([], on_rejection="abort")
-    assert pool_started == []
-
-
-@pytest.mark.spec("req-tap-cares-collector-parallel-8")
-def test_a_context_whose_run_is_not_live_starts_no_pool_and_one_that_is_no_run_is_judged_by_the_instance(
-    collector: Collector, monkeypatch: pytest.MonkeyPatch, pool_started: list[int]
-) -> None:
-    from tap_cares.exceptions import ParallelImportRefused
-
-    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
-    config = _configuration("two", 2)
-    closed = run_collection(collector, run_configuration=config)
-    assert closed.status == "complete", report_summary(closed)
-
-    with pytest.raises(ParallelImportRefused, match="admission holds none for it"):
-        _asking(2, closed.entity_id).submit_grift_batches([], on_rejection="abort")  # a run that has ended
-    with pytest.raises(ParallelImportRefused, match="admission holds none for it"):
-        _asking(2, uuid.uuid4()).submit_grift_batches([], on_rejection="abort")  # a job the grid does not hold
-    assert pool_started == []
-
-    # A context that is no run was built with `run=None`, which every caller states (the keyword
-    # has no default). It gets the instance's checks and no run's count.
-    _asking(2, None).submit_grift_batches([], on_rejection="abort")
-    assert pool_started == [2]
-    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "1")
-    with pytest.raises(ParallelImportRefused, match="more than this instance"):
-        _asking(2, None).submit_grift_batches([], on_rejection="abort")

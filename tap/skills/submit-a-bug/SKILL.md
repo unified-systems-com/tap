@@ -139,12 +139,14 @@ anything else.
      deadlock line in the database log, a run that ends without saying why, a batch nobody can
      account for. Find out whether any of these was in play when the behaviour happened, and say in
      the findings which you checked and what you found, including "not in play":
-       - **parallel import** (`req-tap-cares-collector-parallel`; `tap_cares/parallel_import.py`,
-         `tap_cares/parallel_worker.py`): whether the component declares `PARALLEL_IMPORT`, how
-         many import workers the run's configuration declares, and whether the instance sets
-         `TAP_IMPORT_WORKERS_TOTAL`. In the run's report, read the call's outcomes
-         (`committed_unreported`, `crashed`, `not_attempted`, a stop reason of `worker_death`) and
-         the refusal reason if the run never started (`import_workers_refused`);
+       - **parallel import** (`req-tap-cares-collector-parallel`; `tap_cares/parallel_import.py`):
+         whether the component declares `PARALLEL_IMPORT`, how many import workers the run's
+         configuration declares, and whether the instance sets `TAP_IMPORT_WORKERS_TOTAL`. Read
+         the spec's "Built so far" at the installed commit for whether worker processes exist
+         there at all: where they do not, more than one worker is refused and every import ran
+         in the run's own process. In the run's report, read each document's outcome and the
+         stop reason of a call that stopped early, and the refusal reason if the run never
+         started (`import_workers_refused`);
        - **runs live at the same moment**: another run of the same component, or another component
          writing the same types, by the job rows and their start and end times;
        - **the queue worker**: more than one worker process or thread, and a restart or a mop-up of

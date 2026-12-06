@@ -228,9 +228,9 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   serial on purpose. Give each worker its own client; a stalled call abandoned at a ceiling still
   holds its vendor slot until it really ends.
 - **Import in parallel only through `ctx.submit_grift_batches`.** Declare `PARALLEL_IMPORT = True`
-  on the class to use it. It is built for one worker and for worker processes; what it does when
-  a worker dies, at the run's deadline and on a cancel is not built yet (Issue# 1588 - tap), so
-  read the spec's "Built so far" before relying on those. One call is one phase of
+  on the class to use it. It is built for one worker, which imports in the run's own process.
+  Worker processes are not built yet (Issue# 1588 - tap): with more than one declared worker the
+  call refuses to run, so read the spec's "Built so far" before planning on them. One call is one phase of
   documents that do not depend on each other and that write no object in common; you declare
   that, and core does not check it. Ordered phases are separate calls in your order
   (shared records, then slices, then the run node or seal). Deduplicate shared records before
@@ -241,8 +241,8 @@ way by a plugin (tenable, anchore, qualys reviewed it, 2026-12-04):
   watermark on both things: the call did not stop early, and every outcome committed or was
   skipped. Never gate on the outcomes alone: an early stop can return only committed outcomes
   with the rest of your iterable unread. `import_workers` is declared on the run configuration;
-  1 runs inline, which is what your tests use, and more is admitted only on an instance that sets
-  `TAP_IMPORT_WORKERS_TOTAL`.
+  1 runs inline, which is what your tests use. More than 1 is counted against the instance's
+  `TAP_IMPORT_WORKERS_TOTAL` when a run starts, and the call then refuses until worker processes ship.
 - **Never** create a process pool, fork, open your own database connection, leave a thread
   running after `run()` returns (except one abandoned at a `run_with_ceiling` deadline), or hold
   a cross-run lock on your own database session while importing in parallel.

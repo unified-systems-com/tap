@@ -991,9 +991,7 @@ def _run_collection_job(
         config,
         collector_class=cls,
         registry_key=collector.collector_registry,
-        # The job every landed batch's rows are counted on (`results_written`, owner ruling Q78a),
-        # and the job admission counted import workers for: the pool-start check reads that count
-        # by this run's id (req-tap-cares-collector-parallel rule 20).
+        # The job every landed batch's rows are counted on (`results_written`, owner ruling Q78a).
         run=run,
         # Core's own reading of the configuration, not part of what the plugin is handed.
         import_workers=snapshot.import_workers if snapshot is not None else None,
@@ -1009,13 +1007,8 @@ def _run_collection_job(
         # Every batch the collector's code opens from here is recorded as this collector's, whether
         # it comes from `submit_grift` or from a service call of its own (req-grift-yield rule 1).
         # The key is the one on the Collector node core started, not anything the context carries.
-        try:
-            with collector_write_scope(collector.collector_registry):
-                cls(config).run(ctx)
-        finally:
-            # The run's import workers end with its code, however it ended (rule 7 of
-            # req-tap-cares-collector-parallel). A call returns only when nothing is in flight.
-            ctx.close_import_pool()
+        with collector_write_scope(collector.collector_registry):
+            cls(config).run(ctx)
     except Exception as exc:
         # Only the scrubbed text leaves the handler; the close happens below, outside it, so an error
         # there cannot chain the collector's exception into the queue's traceback.

@@ -72,9 +72,8 @@ class ParallelImportRefused(TapCaresError):
     """`submit_grift_batches` refused to run, or refused one document, before importing it.
 
     The component does not declare `PARALLEL_IMPORT = True`, the configuration declares no
-    `import_workers`, the instance sets no total for more than one worker or a smaller one,
-    `on_rejection` was not stated, or a document is not one batch
-    (req-tap-cares-collector-parallel rules 1, 11 and 20). Nothing of the refused document was
+    `import_workers`, `on_rejection` was not stated, or a document is not one batch
+    (req-tap-cares-collector-parallel rules 1 and 11). Nothing of the refused document was
     written. `outcomes` carries the documents the call had already imported, if any.
     """
 

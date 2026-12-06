@@ -202,14 +202,13 @@ def test_the_iterable_is_read_one_document_at_a_time() -> None:
         pytest.param(_Serial, 1, "does not declare PARALLEL_IMPORT = True", id="the component does not declare it"),
         pytest.param(_Parallel, None, "declares no import_workers", id="the configuration declares no workers"),
         pytest.param(
-            _Parallel, 4, "sets no TAP_IMPORT_WORKERS_TOTAL", id="more than one worker, and the instance sets no total"
+            _Parallel, 4, "worker processes are not built yet", id="more than one worker, before the pool exists"
         ),
+        pytest.param(_Parallel, 0, "worker processes are not built yet", id="a count that is not one: zero"),
+        pytest.param(_Parallel, -1, "worker processes are not built yet", id="a count that is not one: negative"),
     ],
 )
-def test_the_call_refuses_without_its_declarations(
-    cls: type, workers: int | None, complaint: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("TAP_IMPORT_WORKERS_TOTAL", raising=False)
+def test_the_call_refuses_without_its_declarations(cls: type, workers: int | None, complaint: str) -> None:
     document = _doc(_panel("refused"))
     with pytest.raises(ParallelImportRefused, match=complaint):
         _context(cls, workers=workers).submit_grift_batches([document], on_rejection="abort")
