@@ -3,7 +3,7 @@
 TAP-IMPLEMENTS: req-boot-profile@16f73031a630/9188015dc189 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/9188015dc189 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@08569e4a374d/9188015dc189 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a

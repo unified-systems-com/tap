@@ -129,6 +129,32 @@ class TestNotSecretFields:
         declare_kind_schema("test_kind", self.SCHEMA)
         assert mask("shared-value") == masked("other_kind.token")
 
+    def test_a_second_schema_for_the_kind_cannot_unmask_a_field_the_first_keeps_secret(self):
+        # tap#1782: the readable set is the intersection of every schema declared for a kind.
+        _envelope({"base_url": "https://api.example"})
+        declare_kind_schema("test_kind", {"properties": {"base_url": {"type": "string"}}})
+        declare_kind_schema("test_kind", self.SCHEMA)
+        assert mask("https://api.example") == masked("test_kind.base_url")
+
+    def test_a_later_stricter_schema_masks_a_field_again(self):
+        _envelope({"base_url": "https://api.example"})
+        declare_kind_schema("test_kind", self.SCHEMA)
+        assert mask("https://api.example") == "https://api.example"
+        declare_kind_schema("test_kind", {"properties": {"base_url": {"type": "string"}}})
+        assert mask("https://api.example") == masked("test_kind.base_url")
+
+    def test_an_explicit_empty_schema_masks_every_field_of_its_kind(self):
+        _envelope({"base_url": "https://api.example"})
+        declare_kind_schema("test_kind", self.SCHEMA)
+        declare_kind_schema("test_kind", {})
+        assert mask("https://api.example") == masked("test_kind.base_url")
+
+    def test_the_same_schema_declared_twice_keeps_its_field_readable(self):
+        _envelope({"base_url": "https://api.example"})
+        declare_kind_schema("test_kind", self.SCHEMA)
+        declare_kind_schema("test_kind", self.SCHEMA)
+        assert mask("https://api.example") == "https://api.example"
+
     def test_nested_marks_are_followed(self):
         schema = {"properties": {"tls": {"properties": {"ca": {"x-tap-secret": False}, "key": {}}}}}
         _envelope({"tls": {"ca": "CA-PEM", "key": "KEY-PEM"}})
