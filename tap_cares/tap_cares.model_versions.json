@@ -41,6 +41,28 @@
         },
         "fingerprint": "72501149ebe2763999603ac81707846fac6ed3ea9cb4568d6d4a638cc7c47421",
         "version": 2
+      },
+      {
+        "definition": {
+          "endpoint_rules": {
+            "sources": [
+              "run_configuration"
+            ],
+            "targets": [
+              "action",
+              "collector",
+              "emitter",
+              "receiver"
+            ]
+          },
+          "event_time": null,
+          "identity": {
+            "discriminators": []
+          },
+          "property_rules": null
+        },
+        "fingerprint": "529e3d56c1fc9d723544e3378fac54c94eb5af73835c9489e1232b16ac8933bc",
+        "version": 3
       }
     ],
     "EMITTED_PAYLOAD": [
@@ -5898,6 +5920,315 @@
         },
         "fingerprint": "bdff5a7da8333c505a4ad1e47b140864097e81f606de5560a0022c66ff07a3bf",
         "version": 1
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "HAS_RECEPTION_JOB"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "reception_job"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "actor_username": {
+              "max_length": 150,
+              "null": false,
+              "type": "CharField"
+            },
+            "authenticator": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "health_checked_at": {
+              "null": true,
+              "type": "DateTimeField"
+            },
+            "health_reason": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "last_self_test": {
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "observed_health": {
+              "choices": [
+                "degraded",
+                "failed",
+                "ok"
+              ],
+              "max_length": 16,
+              "null": true,
+              "type": "CharField"
+            },
+            "pending_changes": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "pending_reload": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "protocol": {
+              "max_length": 64,
+              "null": false,
+              "type": "CharField"
+            },
+            "protocol_config": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "receiver_registry": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField",
+              "unique": true
+            },
+            "receiver_version": {
+              "null": false,
+              "type": "PositiveIntegerField"
+            },
+            "role": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            }
+          },
+          "key": [
+            "receiver_registry"
+          ],
+          "service_schema": {
+            "create_required": [
+              "actor_username",
+              "authenticator",
+              "name",
+              "protocol",
+              "protocol_config",
+              "receiver_registry",
+              "receiver_version",
+              "role"
+            ],
+            "fields": {
+              "actor_username": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "authenticator": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "health_checked_at": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "health_reason": {
+                "type": "string"
+              },
+              "last_self_test": {
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "observed_health": {
+                "enum": [
+                  "ok",
+                  "degraded",
+                  "failed",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pending_changes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pending_reload": {
+                "type": "boolean"
+              },
+              "protocol": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "protocol_config": {
+                "type": "object"
+              },
+              "receiver_registry": {
+                "minLength": 3,
+                "type": "string"
+              },
+              "receiver_version": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "role": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "validation": {
+              "actor_username": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "authenticator": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "description": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "health_checked_at": {
+                "schema": {
+                  "format": "date-time",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "health_reason": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "last_self_test": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "observed_health": {
+                "schema": {
+                  "enum": [
+                    "ok",
+                    "degraded",
+                    "failed",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "pending_changes": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "validation": "jsonschema"
+              },
+              "pending_reload": {
+                "schema": {
+                  "type": "boolean"
+                },
+                "validation": "jsonschema"
+              },
+              "protocol": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "protocol_config": {
+                "schema": {
+                  "type": "object"
+                },
+                "validation": "jsonschema"
+              },
+              "receiver_registry": {
+                "schema": {
+                  "minLength": 3,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "receiver_version": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "validation": "jsonschema"
+              },
+              "role": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "246d1e6ee60a34dfdc4872a4085329f5e91529af99f4f759a7f592d802aad72f",
+        "version": 2
       }
     ],
     "reception_job": [
@@ -7167,6 +7498,375 @@
         },
         "fingerprint": "23c6ab20d1ecdc7d4641e16f128364760a79a2749ab3bdf07a6d3fd69e073733",
         "version": 3
+      },
+      {
+        "definition": {
+          "constraints": [],
+          "edge_rules": {
+            "inbound": [
+              {
+                "edges": [
+                  {
+                    "type": "SCHEDULED_TARGET"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "schedule"
+                  }
+                ]
+              }
+            ],
+            "outbound": [
+              {
+                "edges": [
+                  {
+                    "type": "CONFIGURES"
+                  }
+                ],
+                "nodes": [
+                  {
+                    "type": "collector"
+                  },
+                  {
+                    "type": "emitter"
+                  },
+                  {
+                    "type": "action"
+                  },
+                  {
+                    "type": "receiver"
+                  }
+                ]
+              }
+            ]
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "activated_dependencies": {
+              "null": false,
+              "type": "JSONField"
+            },
+            "activated_dependencies_digest": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "activated_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "activated_receiver_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "activated_secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "activated_source_hash": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "activated_tools_digest": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "activated_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "armed_emitter_version": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_history_id": {
+              "null": true,
+              "type": "BigIntegerField"
+            },
+            "armed_secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_source_hash": {
+              "max_length": 128,
+              "null": false,
+              "type": "CharField"
+            },
+            "armed_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "configurability": {
+              "choices": [
+                "configurable",
+                "not_configurable"
+              ],
+              "max_length": 32,
+              "null": false,
+              "type": "CharField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "desired_state": {
+              "choices": [
+                "active",
+                "inactive"
+              ],
+              "max_length": 16,
+              "null": false,
+              "type": "CharField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "import_workers": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "max_concurrent_runs": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "receiver_limits": {
+              "null": true,
+              "type": "JSONField"
+            },
+            "schema_id": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "schema_version": {
+              "null": true,
+              "type": "PositiveIntegerField"
+            },
+            "secret_ref": {
+              "max_length": 512,
+              "null": false,
+              "type": "CharField"
+            },
+            "seeded_by": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "send_authority": {
+              "null": false,
+              "type": "BooleanField"
+            },
+            "settings": {
+              "null": false,
+              "type": "JSONField"
+            }
+          },
+          "key": "keyless",
+          "service_schema": {
+            "create_required": [
+              "configurability",
+              "name"
+            ],
+            "fields": {
+              "activated_dependencies": {
+                "type": "object"
+              },
+              "activated_dependencies_digest": {
+                "type": "string"
+              },
+              "activated_history_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "activated_receiver_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "activated_secret_ref": {
+                "type": "string"
+              },
+              "activated_source_hash": {
+                "type": "string"
+              },
+              "activated_tools_digest": {
+                "type": "string"
+              },
+              "activated_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "armed_emitter_version": {
+                "type": "string"
+              },
+              "armed_history_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "armed_secret_ref": {
+                "type": "string"
+              },
+              "armed_source_hash": {
+                "type": "string"
+              },
+              "armed_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "configurability": {
+                "enum": [
+                  "configurable",
+                  "not_configurable"
+                ],
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "desired_state": {
+                "enum": [
+                  "active",
+                  "inactive"
+                ],
+                "type": "string"
+              },
+              "import_workers": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_concurrent_runs": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "receiver_limits": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "secret_ref": {
+                "type": "string"
+              },
+              "seeded_by": {
+                "type": "string"
+              },
+              "send_authority": {
+                "type": "boolean"
+              },
+              "settings": {
+                "type": "object"
+              }
+            },
+            "validation": {
+              "configurability": {
+                "schema": {
+                  "enum": [
+                    "configurable",
+                    "not_configurable"
+                  ],
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "description": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "import_workers": {
+                "schema": {
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "max_concurrent_runs": {
+                "schema": {
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "receiver_limits": {
+                "schema": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "validation": "jsonschema"
+              },
+              "secret_ref": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "seeded_by": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "settings": {
+                "schema": {
+                  "type": "object"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "ce430849337d113bd8bf3ca2d37725ddd2c6cafff306730d5b14f68de3b963c0",
+        "version": 4
       }
     ],
     "schedule": [

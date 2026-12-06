@@ -421,6 +421,17 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
                 dispatch_cleanups(model)
         except Exception:
             logger.exception("[90f3] clean-up dispatch failed for %s", _label(model))
+        if model is ReceptionJob:
+            # A reception the mop-up abandoned has no handler left to seal its lifecycle batch
+            # (#1741 review, round 3): the sweep seals it, as it does an action's.
+            try:
+                from tap_cares.receivers.context import seal_abandoned_reception_batches
+
+                seal_abandoned_reception_batches()
+            except Exception as exc:
+                logger.error(
+                    "[3585] mop-up: sealing abandoned receptions' lifecycle batches failed: %s", type(exc).__name__
+                )
         if model is ActionJob:
             swept_action_jobs = True
         elif model is CollectionJob or model is EmissionJob or model is ReceptionJob:

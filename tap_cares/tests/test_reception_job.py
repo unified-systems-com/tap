@@ -117,7 +117,6 @@ def test_a_denial_shares_the_request_s_correlation_id(rcv: None, caplog: Any) ->
 @pytest.mark.spec("req-tap-cares-receiver-context-3")
 def test_a_rejected_payload_writes_nothing(rcv: None, caplog: Any) -> None:
     capture(caplog)
-    batches_before = Batch.all_objects.count()
 
     def behaviour(_r: Any, ctx: Any) -> None:
         ctx.payload_rejected("bad_shape")
@@ -125,9 +124,10 @@ def test_a_rejected_payload_writes_nothing(rcv: None, caplog: Any) -> None:
 
     WriteReceiver.behaviour = behaviour
     with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        batches_before = Batch.all_objects.count()  # after the operator's activation, which is not the request's
         post(Client(), "/rcv-test")
+        assert Batch.all_objects.count() == batches_before
     assert ReceptionJob.objects.count() == 0
-    assert Batch.all_objects.count() == batches_before
     assert finished(caplog)[0]["reception_job_id"] is None
 
 
@@ -216,11 +216,11 @@ def _writes(*documents: Any, then: str = "answer") -> Any:
 @pytest.mark.spec("req-tap-cares-receiver-record-3")
 def test_a_read_leaves_no_run(rcv: None, caplog: Any) -> None:
     capture(caplog)
-    edges_before = Edge.all_objects.count()
     with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        edges_before = Edge.all_objects.count()  # after the operator's activation, which is not the request's
         post(Client(), "/rcv-test")
+        assert Edge.all_objects.count() == edges_before
     assert ReceptionJob.objects.count() == 0
-    assert Edge.all_objects.count() == edges_before
 
 
 @pytest.mark.spec("req-tap-cares-receiver-record-4")
@@ -283,6 +283,81 @@ def test_the_lifecycle_is_the_receiver_actor_s_and_the_writes_the_caller_s(rcv: 
     sender_reception = Batch.objects.get(entity_id=by_sender.batches_committed[0]).metadata["reception"]
     assert sender_reception["receiver_actor"] == "tap_cares.receiver"
     assert finished(caplog)[0]["receiver_actor"] == "rcv-writer"
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-6")
+@pytest.mark.parametrize(("given", "kept"), [("acct_9921_leak_canary", "error"), ("ingest", "ingest")])
+def test_a_handler_failure_keeps_only_a_declared_code(rcv: None, caplog: Any, given: str, kept: str) -> None:
+    """A handler exception's `failure_kind` is kept only as a declared label; never its text (#1741 review, round 3)."""
+    caplog.set_level("DEBUG")
+
+    class Failing(RuntimeError):
+        failure_kind = given
+
+    def behaviour(_r: Any, ctx: Any) -> None:
+        ctx.submit_grift(node_document("kept"))
+        raise Failing(f"payload text {given}")
+
+    WriteReceiver.behaviour = behaviour
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        post(Client(), "/rcv-test")
+    job = _job(finished(caplog)[0])
+    assert job.failure_kind == kept
+    assert job.failure == "the handler raised Failing"
+    if given != kept:
+        assert given not in json.dumps(
+            {"report": job.report, "failure": job.failure, "kind": job.failure_kind}, default=str
+        )
+        assert given not in caplog.text
+
+
+def test_a_failed_close_is_logged_by_its_class_only(rcv: None, caplog: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The close's own failure may carry the values it was writing: logged by class only (#1741 review, round 3)."""
+    caplog.set_level("DEBUG")
+    marker = "zq-canary-close-7d1e"
+
+    def broken_close(*_a: Any, **_k: Any) -> None:
+        raise ValueError(f"close broke writing {marker}")
+
+    monkeypatch.setattr(run_lifecycle.RunHandle, "close", broken_close)
+    WriteReceiver.behaviour = _writes(node_document("x"))
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        post(Client(), "/rcv-test")
+    failures = [r for r in caplog.records if "[3e71]" in r.getMessage()]
+    assert failures and "ValueError" in failures[0].getMessage()
+    assert marker not in caplog.text
+    assert all(r.exc_info is None for r in failures)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-6")
+def test_a_caught_denial_after_a_commit_is_never_complete(rcv: None, caplog: Any) -> None:
+    """A handler that commits, then catches ctx.authorize's denial and answers, is denied, not complete (#1741 review, round 3)."""
+    from tap_auth.errors import AuthzError
+
+    capture(caplog)
+
+    def behaviour(_r: Any, ctx: Any) -> None:
+        ctx.submit_grift(node_document("before-denial"))
+        try:
+            ctx.authorize("ingest", "grid.purge")
+        except AuthzError:
+            ctx.answer(403, b"", content_type="text/plain")
+
+    WriteReceiver.behaviour = behaviour
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        response = post(Client(), "/rcv-test")
+    assert response.status_code == 403
+    (record,) = finished(caplog)
+    assert record["outcome"] == "denied"
+    job = _job(record)
+    assert (job.status, job.conclusion, job.conclusion_reason, job.failure_kind) == (
+        "failed",
+        "failed",
+        "partial_effect",
+        "denied",
+    )
+    (committed,) = job.batches_committed
+    assert Batch.objects.filter(entity_id=committed).exists()
 
 
 @pytest.mark.spec("req-tap-cares-receiver-record-6")
@@ -359,13 +434,13 @@ def test_a_session_get_that_writes_is_refused_and_writes_nothing(rcv: None, capl
     capture(caplog)
     client = Client()
     client.force_login(make_admin_user("rcv-get-writer"))
-    batches_before = Batch.all_objects.count()
     SessionReceiver.behaviour = _writes(node_document("by-get"))
     with serving(SESSION_KEY, max_body_bytes=LIMIT):
+        batches_before = Batch.all_objects.count()  # after the operator's activation, which is not the request's
         response = kit.get(client, "/rcv-session")
+        assert Batch.all_objects.count() == batches_before
     assert response.status_code == 500
     assert ReceptionJob.objects.count() == 0
-    assert Batch.all_objects.count() == batches_before
     assert finished(caplog)[0]["outcome"] == "error"
 
 
@@ -531,6 +606,18 @@ def test_an_orphaned_reception_is_closed_by_the_flat_age_fallback(rcv: None) -> 
     orphan = ReceptionJob.objects.get(entity_id=old_id)
     assert (orphan.status, orphan.failure_kind) == ("abandoned", "abandoned")
     assert ReceptionJob.objects.get(entity_id=young_id).status == "running"
+    # The abandoned reception's lifecycle batch is sealed by the same mop-up; the young one's stays open
+    # for its handler's own close (#1741 review, round 3).
+    assert Batch.objects.get(entity_id=_lifecycle_batch(old_id)).status == "failed"
+    assert Batch.objects.get(entity_id=_lifecycle_batch(young_id)).status == "open"
+
+
+def _lifecycle_batch(job_id: Any) -> Any:
+    return (
+        ReceptionJob.history.model.objects.filter(entity_id=job_id, history_type="+")
+        .values_list("batch_id", flat=True)
+        .get()
+    )
 
 
 def _context(registration: Any, method: str = "POST") -> ReceptionContext:

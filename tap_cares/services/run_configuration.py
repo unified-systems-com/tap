@@ -23,7 +23,7 @@ import uuid
 from typing import Any, cast
 
 from tap_auth.enforcement import requires_capability
-from tap_cares.models import Action, Collector, Emitter, RunConfiguration
+from tap_cares.models import Action, Collector, Emitter, Receiver, RunConfiguration
 from tap_grid.caller_context import CallerContext
 from tap_grid.service_types import WriteOperation
 
@@ -39,8 +39,8 @@ class RunConfigurationRefused(Exception):
         super().__init__("; ".join(f"{f}: {m}" if f else m for f, m in errors) or "refused")
 
 
-def _component(registry_key: str) -> Collector | Emitter | Action:
-    """The collector, emitter or action registered as `registry_key` (req-tap-cares-runconfig-action).
+def _component(registry_key: str) -> Collector | Emitter | Action | Receiver:
+    """The collector, emitter, action or receiver registered as `registry_key` (req-tap-cares-runconfig-action).
 
     Each kind is looked up by its own registry field. A key no kind holds is refused, and so is a
     key more than one kind holds.
@@ -51,6 +51,7 @@ def _component(registry_key: str) -> Collector | Emitter | Action:
             Collector.objects.filter(collector_registry=registry_key).first(),
             Emitter.objects.filter(emitter_registry=registry_key).first(),
             Action.objects.filter(action_registry=registry_key).first(),
+            Receiver.objects.filter(receiver_registry=registry_key).first(),
         )
         if row is not None
     ]
@@ -61,17 +62,37 @@ def _component(registry_key: str) -> Collector | Emitter | Action:
         raise RunConfigurationRefused(
             [("component", f"{registry_key!r} is registered as more than one kind ({kinds}); it must name one")]
         )
-    component = cast("Collector | Emitter | Action | None", found[0] if found else None)
+    component = cast("Collector | Emitter | Action | Receiver | None", found[0] if found else None)
     if component is None:
         raise RunConfigurationRefused(
             [
                 (
                     "component",
-                    f"no collector, emitter or action is registered as {registry_key!r}; name it by its registry key",
+                    f"no collector, emitter, action or receiver is registered as {registry_key!r}; name it by its "
+                    "registry key",
                 )
             ]
         )
     return component
+
+
+def _note_staged(config_id: uuid.UUID) -> None:
+    """After an edit of a receiver's configuration, write its health when the edit left a change staged.
+
+    req-tap-cares-receiver-activation: health is written on change, including when a configuration
+    edit leaves a change staged (``pending_reload``). Nothing for any other component's configuration.
+    """
+    from tap_cares.receivers.activation import refresh_health_quietly
+    from tap_cares.receivers.registry import receiver_registry
+    from tap_cares.run_configuration_consistency import component_of
+
+    config = RunConfiguration.objects.filter(entity_id=config_id).first()
+    component = component_of(cast("RunConfiguration", config)) if config is not None else None
+    if component is None or component.entity_type != "receiver":
+        return
+    registration = receiver_registry.get_optional(component.registry_key)
+    if registration is not None:
+        refresh_health_quietly(registration)
 
 
 def _write(ops: list[WriteOperation], caller_context: CallerContext | None, what: str) -> Any:
@@ -108,6 +129,7 @@ def create_run_configuration(
     secret_ref: str = "",
     max_concurrent_runs: int | None = None,
     import_workers: int | None = None,
+    receiver_limits: dict[str, Any] | None = None,
     seeded_by: str = "",
     entity_id: uuid.UUID | None = None,
     caller_context: CallerContext | None = None,
@@ -115,6 +137,8 @@ def create_run_configuration(
     """Create a configurable configuration of `component` (a registry key such as `aws_core:aws`).
 
     `entity_id` is the author's UUIDv7 for a boot profile entry; omitted, the service mints one.
+    `receiver_limits` is a receiver's limits (req-tap-cares-receiver-limits); a configuration of any
+    other component carrying them is refused in the write path.
     """
     target = _component(component)
     config_id = entity_id or uuid.uuid7()
@@ -130,6 +154,8 @@ def create_run_configuration(
         payload["max_concurrent_runs"] = max_concurrent_runs
     if import_workers is not None:
         payload["import_workers"] = import_workers
+    if receiver_limits is not None:
+        payload["receiver_limits"] = receiver_limits
     _write(
         [
             WriteOperation(verb="create_node", type_slug="run_configuration", entity_id=config_id, payload=payload),
@@ -140,6 +166,7 @@ def create_run_configuration(
         caller_context,
         "create",
     )
+    _note_staged(config_id)
     return cast("RunConfiguration", RunConfiguration.objects.get(entity_id=config_id))
 
 
@@ -153,14 +180,16 @@ def update_run_configuration(
     secret_ref: Any = _UNSET,
     max_concurrent_runs: Any = _UNSET,
     import_workers: Any = _UNSET,
+    receiver_limits: Any = _UNSET,
     seeded_by: Any = _UNSET,
     caller_context: CallerContext | None = None,
 ) -> RunConfiguration:
     """Change the named fields of a configuration; fields not passed are left as they are.
 
     `max_concurrent_runs=None` clears the cap, and `import_workers=None` withdraws the declared
-    workers. The component, configurability, schema stamp and
-    arming fields are not parameters: none of them is the editor's to change.
+    workers. The component, configurability, schema stamp, arming and activation fields are not
+    parameters: none of them is the editor's to change. An edit of an active receiver's
+    configuration is staged until reload (req-tap-cares-receiver-activation), and its health says so.
     """
     changes = {
         k: v
@@ -171,6 +200,7 @@ def update_run_configuration(
             "secret_ref": secret_ref,
             "max_concurrent_runs": max_concurrent_runs,
             "import_workers": import_workers,
+            "receiver_limits": receiver_limits,
             "seeded_by": seeded_by,
         }.items()
         if v is not _UNSET
@@ -189,6 +219,7 @@ def update_run_configuration(
         caller_context,
         "edit",
     )
+    _note_staged(entity_id)
     return cast("RunConfiguration", RunConfiguration.objects.get(entity_id=entity_id))
 
 

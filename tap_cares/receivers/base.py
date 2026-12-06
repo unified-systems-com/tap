@@ -74,9 +74,12 @@ class CodeIdentity:
 class ReceiverConfig:
     """What a receiver is given: its ids, its bound configuration revision and its envelope's data.
 
-    Frozen; built by core once per activation binding, not per request. ``secret_data`` is never
-    printed and never persisted. The configuration ids are ``None`` until activation binds a
-    revision (req-tap-cares-receiver-activation).
+    Frozen; built by core for each request a serving receiver answers, from the bound revision, its
+    envelope resolved then. ``secret_data`` is never printed and never persisted.
+    ``required_settings`` holds the values of the settings the receiver declares it depends on as
+    activation bound them, never their live values: a change to one is staged until reload, and a
+    receiver reads them here, not from their source (req-tap-cares-receiver-activation-3, #1757 review).
+    The configuration ids are ``None`` until activation binds a revision.
     """
 
     receiver_entity_id: UUID | None
@@ -86,6 +89,7 @@ class ReceiverConfig:
     settings: dict[str, Any]
     secret_ref: str
     secret_data: dict[str, Any] = field(repr=False)
+    required_settings: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -41,6 +41,20 @@ def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
     )
     if not schedule_ids:
         return []
+    # A receiver is not schedulable (req-tap-cares-receiver-shape-3): a schedule whose target
+    # configuration CONFIGURES a Receiver is refused at the close of the write, whoever writes it.
+    unschedulable = [
+        ConsistencyFailure(
+            schedule_id,
+            CODE,
+            f"schedule {schedule_id} targets a receiver's run configuration; a receiver is answered when a request "
+            "arrives while it is active, never scheduled (req-tap-cares-receiver-shape-3)",
+        )
+        for schedule_id in sorted(schedule_ids)
+        if targets_a_receiver(schedule_id)
+    ]
+    if unschedulable:
+        return unschedulable
     if seeding_plugin() is not None:
         # A plugin seed may schedule a collector or an action; it never schedules an emitter, so an install never
         # schedules a send (req-tap-cares-runconfig-seed-guard-1, req-tap-cares-v0-emitter-4; PR# 1401 - tap
@@ -119,6 +133,33 @@ def configures_an_emitter(configuration_id: Any) -> bool:
         ).values_list("to_entity_id", flat=True)
     ) | set(pending_edges(from_id=configuration_id, edge_type="CONFIGURES"))
     return bool(targets) and Emitter.all_objects.filter(entity_id__in=targets).exists()
+
+
+def configures_a_receiver(configuration_id: Any) -> bool:
+    """Whether the run configuration `configuration_id` CONFIGURES a Receiver (live or pending edge)."""
+    from tap_cares.models import Receiver
+    from tap_grid.batch_consistency import pending_edges
+    from tap_grid.models import Edge
+
+    targets = set(
+        Edge.objects.filter(  # type: ignore[misc]
+            from_entity_id=configuration_id, edge_type="CONFIGURES", entity__deleted_at__isnull=True
+        ).values_list("to_entity_id", flat=True)
+    ) | set(pending_edges(from_id=configuration_id, edge_type="CONFIGURES"))
+    return bool(targets) and Receiver.all_objects.filter(entity_id__in=targets).exists()
+
+
+def targets_a_receiver(schedule_id: Any) -> bool:
+    """Whether schedule `schedule_id`'s live (or pending) SCHEDULED_TARGET ends at a receiver's configuration."""
+    from tap_grid.batch_consistency import pending_edges
+    from tap_grid.models import Edge
+
+    targets = set(
+        Edge.objects.filter(  # type: ignore[misc]
+            from_entity_id=schedule_id, edge_type="SCHEDULED_TARGET", entity__deleted_at__isnull=True
+        ).values_list("to_entity_id", flat=True)
+    ) | set(pending_edges(from_id=schedule_id, edge_type="SCHEDULED_TARGET"))
+    return any(configures_a_receiver(t) for t in targets)
 
 
 def targets_an_emitter(schedule_id: Any) -> bool:

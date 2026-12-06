@@ -153,6 +153,11 @@
       "risk": "high"
     },
     {
+      "name": "cares.activate_receivers",
+      "description": "Activate, deactivate or reload one run configuration of a receiver (req-tap-cares-receiver-activation): the operator's approval that this receiver code, its served code, this configuration revision, its limits and its secret ref may answer requests from outside. Modelled on cares.arm_emitters. Audited on its own batch naming who switched what. Human-assignable; no program actor holds it.",
+      "risk": "high"
+    },
+    {
       "name": "cares.schedule_emitters",
       "description": "Decide when an emitter sends: write a SCHEDULED_TARGET edge to an emitter's run configuration (create or retarget), or change cron_expression, enabled or max_active_runs on such a schedule (req-tap-cares-v0-emitter-22). Separate from cares.manage_schedules and cares.toggle_schedules because an emitter schedule decides when data leaves the box.",
       "risk": "high"
