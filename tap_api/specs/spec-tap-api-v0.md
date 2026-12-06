@@ -348,7 +348,9 @@ keeps this flag and drops the rest of the receiver activation machinery).
 - **Scope:** one switch per app mount registered under `req-tap-api-credentials`. It gates that
   mount's non-session access. A request on the session path (no explicit credential) to an
   operation that accepts session is not gated, whether the operation is session-only or mixed: that
-  caller already passed the login wall and CSRF. Only explicit credentials are held at the door.
+  caller already passed the login wall and CSRF. What the switch holds at the door is everything
+  else: any explicit credential, and any request with no credential to an operation that does not
+  accept session.
 - **Installs off:** a mount with no recorded state is off. Turning it on is an operator act, recorded
   with who and when.
 - **Off answers 404:** a gated operation of an off mount answers Ninja's plain `404 Not Found`, before
@@ -362,10 +364,12 @@ keeps this flag and drops the rest of the receiver activation machinery).
   app declares the schema, and required fields have no default. The route reads its configuration
   live on each request. A route with no settings has no configuration. The switch never carries
   settings, and settings never carry the switch. No route keeps its settings in a home of its own.
-- **Preflight before on:** an app may declare `api_route_preflight()` on its `AppConfig`, returning a
-  list of problems (for example, a required setting on its run configuration is unset).
-  `manage.py api_route on <label>` calls it and refuses to switch on while any problem remains,
-  naming each one. An app with nothing to check declares nothing. Turning a mount off never runs
+- **Preflight before on:** every app with a switched mount must declare `api_route_preflight()` on
+  its `AppConfig`, returning a list of problems (for example, a required setting on its run
+  configuration is unset). An app with nothing to check returns an empty list, and that is a
+  declaration, not a silent default. Boot is refused for a registered non-session mount whose app
+  lacks the hook. `manage.py api_route on <label>` calls it and refuses to switch on while any
+  problem remains, naming each one. Turning a mount off never runs
   the preflight.
 - **Read live:** `is_serving` reads the current state on every request, so switching off takes effect
   on the next request, with no restart and no reload.
@@ -380,6 +384,7 @@ keeps this flag and drops the rest of the receiver activation machinery).
 | req-tap-api-route-switch-1 | Installs Off | Proposed | On a fresh grid, a signed or bearer request to a gated operation answers 404 and writes nothing. | |
 | req-tap-api-route-switch-2 | Live | Proposed | Turning a mount on, then off, changes the answer of the next request each time, with no restart. | |
 | req-tap-api-route-switch-5 | Settings Have One Home | Proposed | A mount with required settings and no `RunConfiguration` on its `Receiver` node fails its preflight, so `api_route on` refuses it. Once the configuration is saved, the next request reads it with no restart. | Q7; "origins ok" |
+| req-tap-api-route-switch-7 | Preflight Required | Proposed | An app whose router registers a non-session mount but whose `AppConfig` has no `api_route_preflight()` stops boot naming the app. | AI review round 5 |
 | req-tap-api-route-switch-4 | Preflight Refuses On | Proposed | With the app's preflight reporting a problem, `api_route on <label>` exits non-zero naming it and leaves the mount off. | hard-things, r3 |
 | req-tap-api-route-switch-6 | Anonymous Off Is Absent | Proposed | On an off mount, a request with no credential to a token-only or signature-only operation answers 404, with no challenge header and no audit record. | AI review round 4 |
 | req-tap-api-route-switch-3 | Session Path Ungated | Proposed | In an off mount, a logged-in human with no explicit credential still reaches a session-only or mixed operation. A mixed operation called with a bearer or signed credential answers 404 and writes no audit. A session-only operation called with one answers 401 `invalid_token` and writes one audit record. | Precedence per `req-tap-api-credentials`; AI review round 1 |
