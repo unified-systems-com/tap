@@ -1080,6 +1080,13 @@ def _retained_key_problems(profile: BootProfile) -> list[str]:
     is enough: the entry's own kind may have no row yet on the first boot after the key changed
     kind, and its node, once written, would make the configuration service see two and refuse.
     This reads the same rows that service reads and says so before any population step writes.
+
+    Where it runs: once, at the start of `_phase_population`, the only place a profile's
+    configuration entries are applied (`_apply_profile_configurations` has no other caller). The
+    two other callers of `_resolve_steps` apply no entry: `check_profile` resolves and stops, and
+    the collections-only boot fires collectors from a profile a full boot already applied. It is
+    not in `_resolve_steps` because that runs with no database (`check_profile`, the
+    profile-resolution guard).
     """
     from tap_cares.models import Action, Collector, Emitter
 

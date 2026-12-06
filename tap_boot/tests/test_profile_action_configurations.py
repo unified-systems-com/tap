@@ -257,3 +257,24 @@ def test_a_boot_applies_an_action_entry_once(actions: None):
     revisions = config.history.count()
     run_boot(_profile(entry))
     assert RunConfiguration.objects.get(entity_id=config.entity_id).history.count() == revisions
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-runconfig-boot-2")
+def test_the_gates_check_finds_an_entry_the_boot_left_out_or_left_different(actions: None):
+    """What the cold-boot gate asks the grid after its boot: each stated configuration, as stated."""
+    from tap_boot.management.commands.cold_boot_gate import missing_profile_configurations
+    from tap_cares.services import update_run_configuration
+
+    entry = _entry()
+    profile = _profile(entry)
+    [absent] = missing_profile_configurations(profile)
+    assert entry.entity_id in absent and "no run configuration has this id" in absent
+    run_boot(profile)
+    assert missing_profile_configurations(profile) == []
+    # The same id configuring another component, or holding other settings, is not the profile's.
+    [other] = missing_profile_configurations(_profile(_entry(FIXED, settings={}, entity_id=entry.entity_id)))
+    assert f"it configures {CONF}" in other
+    update_run_configuration(uuid.UUID(entry.entity_id), settings={"greeting": "changed by hand"})
+    [differs] = missing_profile_configurations(profile)
+    assert "its settings are not the profile's" in differs

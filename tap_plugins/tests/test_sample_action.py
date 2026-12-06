@@ -99,13 +99,14 @@ def _profile_document(name: str) -> dict[str, Any]:
 def _apply_the_profiles_configurations() -> Any:
     """Apply the test profile's `configurations` section as boot does; return the sample's configuration."""
     from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
-    from tap_boot.orchestrator import _apply_profile_configurations, _configuration_problems
+    from tap_boot.orchestrator import _apply_profile_configurations, _configuration_problems, _retained_key_problems
     from tap_boot.profile import load_profile
     from tap_boot.record import NullBootRecord
     from tap_cares.models import RunConfiguration
 
     profile = load_profile(PROFILE)
     assert _configuration_problems(profile) == [], "the profile's entries pass boot's offline preflight"
+    assert _retained_key_problems(profile) == [], "and the check boot makes of the grid before it writes"
     [entry] = [e for e in profile.enabled_configurations if e.component == KEY]
     with acting_as(get_builtin_actor(BOOTLOADER)):
         assert _apply_profile_configurations(profile, lambda *_: None, NullBootRecord()) == []

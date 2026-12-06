@@ -376,16 +376,37 @@ class TestWhatARefusalTells:
         assert seen["missing"] == f"no {what} has id {targets[command]['missing']}"
 
     def test_everything_the_command_emits_is_the_same_whatever_the_target(
-        self, targets: dict[str, dict[str, str]], command: str, capfd: pytest.CaptureFixture[str]
+        self,
+        targets: dict[str, dict[str, str]],
+        command: str,
+        capfd: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
     ):
-        """Not only the error: standard output, standard error and every log record, at every level.
+        """What an operator's terminal receives, byte for byte, and every log record.
 
-        The denial log goes to the console, which is the operator's terminal when a command runs.
-        A caller with neither capability and a caller with the ordinary one alone each see the
-        same bytes for a missing id, an ordinary target and an emitter's, wherever they are refused.
+        The command is run as `manage.py` runs it (`BaseCommand.run_from_argv`): it writes to the
+        process's own standard output and standard error, renders its `CommandError` itself and
+        exits with a status. Those two streams are read at the file descriptors; a clock at the
+        head of a log line, were one written there, is replaced before comparing. Log records
+        are collected from every logger, at every level TAP's logging configuration emits at
+        (SQL statements are not among them: `django.db.backends` is at WARNING unless the
+        process's environment says otherwise), and compared too: on a real console they are
+        the lines the console handler adds to standard error.
+
+        A caller with neither capability and a caller with the ordinary one alone each get the
+        same bytes, the same exit status and the same records for a missing id, an ordinary
+        target and an emitter's, wherever they are refused.
         """
         import logging
+        import re
 
+        from django.core import management
+        from django.db import connections
+
+        # `run_from_argv` closes every database connection on its way out, as a process about to
+        # exit should; inside a test that would end the test's own transaction.
+        monkeypatch.setattr(connections, "close_all", lambda: None)
+        clock = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4} ", re.MULTILINE)
         records: list[tuple[str, int, str, str]] = []
 
         class Everything(logging.Handler):
@@ -395,20 +416,23 @@ class TestWhatARefusalTells:
 
         capture = Everything(level=logging.NOTSET)
         # The root, and every logger that does not propagate to it (TAP's own do not), so each
-        # record is seen exactly once.
+        # record is seen exactly once. Levels are left as the configuration set them.
         named = [entry for entry in list(logging.root.manager.loggerDict.values()) if isinstance(entry, logging.Logger)]
         loggers = [logging.root, *(logger for logger in named if not logger.propagate)]
-        saved = [(logger, logger.level) for logger in loggers]
         for logger in loggers:
             logger.addHandler(capture)
-            logger.setLevel(logging.DEBUG)
 
-        def emitted(target: str, operator: Any) -> tuple[str, str, str, list[tuple[str, int, str, str]]]:
+        def emitted(target: str, operator: Any) -> tuple[int, str, str, list[tuple[str, int, str, str]]]:
+            extra = ("--name", "probe", "--cron", EVERY_MINUTE) if command == "create_schedule" else ()
+            # `--skip-checks` is the CLI's own flag: the system checks judge the deployment's
+            # settings, which the test runner changes, and say nothing about the command.
+            argv = ["manage.py", command, target, *extra, "--as", operator.username, "--skip-checks"]
             records.clear()
             capfd.readouterr()
-            error = _outcome(command, target, operator)
+            with pytest.raises(SystemExit) as exited:
+                management.load_command_class("tap_cares", command).run_from_argv(argv)
             out, err = capfd.readouterr()
-            return error, out, err, list(records)
+            return int(exited.value.code or 0), out, clock.sub("<clock> ", err), list(records)
 
         try:
             neither = _operator("cares.run_actions")
@@ -417,15 +441,17 @@ class TestWhatARefusalTells:
             for_neither = {name: emitted(given[name], neither) for name in ("missing", "ordinary", "emitter")}
             for_ordinary = {name: emitted(given[name], ordinary) for name in ("missing", "emitter")}
         finally:
-            for logger, level in saved:
+            for logger in loggers:
                 logger.removeHandler(capture)
-                logger.setLevel(level)
 
         assert for_neither["missing"] == for_neither["ordinary"] == for_neither["emitter"], for_neither
         assert for_ordinary["missing"] == for_ordinary["emitter"], for_ordinary
-        error, out, _err, logged = for_neither["missing"]
-        assert error.startswith(GENERIC) and out == ""
-        # The refusal is still recorded, once, and the record says no more than the refusal does.
+        status, out, err, logged = for_neither["missing"]
+        assert status == 1 and out == ""
+        # Standard error is the rendered error, one line. The denial is a log record: under the
+        # test runner the console handler does not write to this process's standard error, so the
+        # line an operator's terminal would also show is held to account as the record below.
+        assert err.startswith(f"CommandError: {GENERIC}") and err.count("\n") == 1, err
         denials = [message for name, _level, message, _data in logged if name == "tap_auth.policy"]
         assert len(denials) == 1 and "schedule_target_refused" in denials[0]
         everything = repr(for_neither) + repr(for_ordinary)

@@ -411,6 +411,7 @@ class TestPhases:
 
     @pytest.mark.spec("req-tap-cares-action-execution-2")
     @pytest.mark.spec("req-tap-cares-action-secrets-1")
+    @pytest.mark.spec("req-tap-cares-action-job-2")
     @pytest.mark.parametrize("fault", ["missing", "undeclared_kind"])
     def test_a_bad_envelope_ends_misconfigured_before_any_plugin_code(self, world: kit.ActionWorld, fault: str):
         config = world.configure("tested", secret="main")
@@ -423,8 +424,13 @@ class TestPhases:
         assert job.failure_kind == "misconfigured" and "RUN_CONFIGURATION_INVALID" in codes(job, "error")
         assert kit.CONSTRUCTED == [] and kit.SELF_TESTED == [] and kit.ACTED == []
         assert kit.TOKEN not in str(job.report) + job.failure
-        # The task started, so the code that would have run is recorded; no revision was bound.
-        assert job.action_version == kit.TestedAction.ACTION_VERSION and job.run_configuration_history_id is None
+        # The task started, so the code that would have run is recorded; no revision was bound
+        # (req-tap-cares-action-job-2, the misconfigured case).
+        assert job.action_version == kit.TestedAction.ACTION_VERSION and job.source_hash
+        assert (job.run_configuration_history_id, job.run_configuration_version) == (None, None)
+        assert job.task_started_at is not None and job.deadline_at is not None
+        assert job.run_configuration_id == config.entity_id
+        assert Edge.objects.filter(edge_type="HAS_ACTION_JOB", to_entity_id=job.entity_id).count() == 1
         assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
 
     @pytest.mark.spec("req-tap-cares-action-execution-2")
@@ -440,18 +446,25 @@ class TestPhases:
         assert "do not validate" in job.failure and kit.CONSTRUCTED == []
 
     @pytest.mark.spec("req-tap-cares-action-execution-2")
+    @pytest.mark.spec("req-tap-cares-action-job-2")
     def test_a_class_this_worker_cannot_load_ends_misconfigured(
         self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
     ):
         from tap_cares.registry import action_registry
 
-        job = world.run(world.configure("conf"))
+        config = world.configure("conf")
+        job = world.run(config)
         action_registry._reset_for_testing({})
         run_action_job.func(*held_enqueue[0])
         job.refresh_from_db()
         assert (job.status, job.conclusion_reason) == ("failed", "misconfigured")
         assert "RUNNER_UNAVAILABLE" in codes(job, "error")
         assert job.task_started_at is not None and (job.deadline_at, job.action_version) == (None, None)
+        # No code identity could be read and no revision was bound; the job still names its
+        # configuration and its action (req-tap-cares-action-job-2, the misconfigured case).
+        assert (job.source_hash, job.run_configuration_history_id, job.run_configuration_version) == ("", None, None)
+        assert job.run_configuration_id == config.entity_id
+        assert Edge.objects.filter(edge_type="HAS_ACTION_JOB", to_entity_id=job.entity_id).count() == 1
 
     @pytest.mark.spec("req-tap-cares-action-execution-3")
     def test_a_self_test_that_reports_not_runnable_closes_not_ready(self, world: kit.ActionWorld):
