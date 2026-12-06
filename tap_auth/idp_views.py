@@ -1,0 +1,88 @@
+"""TAP's wrappers around allauth's authorize and token views: one audience per instance (AUD6).
+
+Contract #2 amendment AUD1-AUD6 (tap#1766; George, Q8): every token's audience is exactly
+``<canonical origin>/api/``. allauth 65.23 stores the ``resource`` the client REQUESTS on each code, access
+and refresh token and has no hook to issue another, and an MCP client requests the mount it discovered
+(``<origin>/api/mcp/``) at both steps. So before allauth reads the request:
+
+- every requested ``resource`` must be a bearer mount that is serving right now;
+- the request then reaches allauth with exactly one ``resource=<origin>/api/``, also when it named none,
+  which binds every token at issue;
+- anything else is refused as ``invalid_target``. At authorize the values are left in place and the
+  adapter's :meth:`~tap_auth.idp_adapter.TapOIDCAdapter.validate_resource_uris`, which accepts only the
+  instance audience, refuses them through allauth's own error page. At the token endpoint this module
+  answers RFC 8707's ``invalid_target`` itself, because allauth's token view lets a resource
+  ``ValidationError`` escape as a 500.
+
+A refresh that re-sends the mount (Claude Code does) becomes ``<origin>/api/`` and stays a subset of the
+grant, so it succeeds and the new tokens carry the same single audience.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+from typing import Any
+
+from django.http import HttpRequest, HttpResponse, JsonResponse, QueryDict
+
+from tap_auth.agent_tokens import instance_audience
+from tap_auth.bearer_routes import serving_bearer_paths
+from tap_auth.origin import canonical_origin
+
+
+def normalized_resources(params: QueryDict) -> QueryDict | None:
+    """``params`` with its ``resource`` values replaced by the one instance audience, or ``None``.
+
+    ``None`` when any requested value is not a serving bearer mount on the canonical origin.
+    """
+    origin = canonical_origin()
+    allowed = {origin + path for path in serving_bearer_paths()}
+    if any(value not in allowed for value in params.getlist("resource")):
+        return None
+    rewritten = params.copy()
+    rewritten.setlist("resource", [instance_audience()])
+    rewritten._mutable = False  # type: ignore[attr-defined]
+    return rewritten
+
+
+def wrap_authorization(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+    """The authorize view, its GET ``resource`` normalised; unknown values are left for allauth to refuse."""
+
+    @functools.wraps(view)
+    def authorization(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if request.method == "GET":
+            rewritten = normalized_resources(request.GET)
+            if rewritten is not None:
+                request.GET = rewritten  # type: ignore[misc]
+        return view(request, *args, **kwargs)
+
+    return authorization
+
+
+def wrap_token(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+    """The token view, its POST ``resource`` normalised; an unknown value is RFC 8707 ``invalid_target``."""
+
+    @functools.wraps(view)
+    def token(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if request.method == "POST":
+            rewritten = normalized_resources(request.POST)
+            if rewritten is None:
+                return JsonResponse(
+                    {
+                        "error": "invalid_target",
+                        "error_description": "The requested resource is invalid, missing, unknown, or malformed.",
+                    },
+                    status=400,
+                )
+            request.POST = rewritten  # type: ignore[assignment]
+        return view(request, *args, **kwargs)
+
+    return token
+
+
+#: The allauth route names whose views are wrapped, and the wrapper for each.
+WRAPPED_ROUTES: dict[str, Callable[[Callable[..., HttpResponse]], Callable[..., HttpResponse]]] = {
+    "authorization": wrap_authorization,
+    "token": wrap_token,
+}

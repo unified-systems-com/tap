@@ -88,6 +88,7 @@ from importlib import import_module
 from typing import Any, Final
 
 from django.apps import apps
+from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
@@ -285,6 +286,9 @@ def _closed_view(name: str, reason: str) -> Any:
     at request time so a route can never answer with another route's ruling.
     """
 
+    # Exempt from the login wall: the 403 is this view's own answer to every caller, also outside
+    # /auth/ (the idp routes at /identity/), where an anonymous caller would otherwise be sent to log in.
+    @login_not_required
     def closed(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         # The ruling goes to the LOG, not to the page. The reasons in the table are a
         # threat model — "this bypasses evaluate_access", "an insider can squat an
@@ -540,4 +544,18 @@ def tap_idp_urlpatterns() -> list[Any]:
     assert_allauth_apps_accounted()
     oidc_urls = import_module("allauth.idp.oidc.urls")
     ruled = apply_surface(list(oidc_urls.urlpatterns), IDP_SURFACE, source="allauth.idp.oidc.urls")
+    ruled = [_wrap_idp_route(pattern) for pattern in ruled]
     return [path("", include(([path("", include((ruled, "oidc")))], "idp")))]
+
+
+def _wrap_idp_route(pattern: Any) -> Any:
+    """``pattern`` with each view :data:`tap_auth.idp_views.WRAPPED_ROUTES` names wrapped, at any depth (AUD6)."""
+    from tap_auth.idp_views import WRAPPED_ROUTES
+
+    if isinstance(pattern, URLResolver):
+        children = [_wrap_idp_route(child) for child in pattern.url_patterns]
+        return URLResolver(pattern.pattern, children, pattern.default_kwargs, pattern.app_name, pattern.namespace)
+    wrapper = WRAPPED_ROUTES.get(getattr(pattern, "name", "") or "")
+    if wrapper is None or not isinstance(pattern, URLPattern):
+        return pattern
+    return URLPattern(pattern.pattern, wrapper(pattern.callback), pattern.default_args, pattern.name)

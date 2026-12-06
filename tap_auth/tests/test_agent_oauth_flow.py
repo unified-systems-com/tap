@@ -1,0 +1,269 @@
+"""The agent authorization server end to end: authorize, token, refresh, use (spec-tap-auth-agent-oauth-v0).
+
+Contract #2 amendment AUD1-AUD6 (tap#1766; George, Q8): a client names the mount it discovered, and every
+token it gets carries exactly the instance audience ``<origin>/api/``. mcp-build's condition on AUD6: a
+refresh that re-sends ``resource=<origin>/api/mcp/``-style mounts is not refused.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlencode, urlparse
+
+import pytest
+from django.test import Client
+
+from tap_auth import route_credentials
+
+pytestmark = pytest.mark.django_db
+
+ORIGIN = "http://localhost:8090"
+AUDIENCE = ORIGIN + "/api/"
+MOUNT = "/api/agentapp/"
+REDIRECT = "http://127.0.0.1:33418/callback"
+SCOPE = "grid.read"
+
+
+@pytest.fixture(scope="session")
+def signing_pem() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+
+
+@pytest.fixture(autouse=True)
+def server(settings: Any, tmp_path: Path, signing_pem: str) -> Iterator[dict[str, bool]]:
+    from tap_auth.idp_adapter import _configured_private_keys
+
+    (tmp_path / "agent-signing.secret.json").write_text(
+        json.dumps(
+            {
+                "scope": "auth",
+                "key": "agent-signing",
+                "kind": "oidc_signing_key",
+                "description": "test signing key",
+                "data": {"private_key_pem": signing_pem},
+            }
+        )
+    )
+    settings.TAP_SECRETS_ROOT = str(tmp_path)
+    settings.TAP_AGENT_OAUTH = {
+        "enabled": True,
+        "access_token_lifetime_seconds": 3600,
+        "refresh_token_lifetime_seconds": 2592000,
+        "signing_key_secret": "agent-signing",
+    }
+    settings.TAP_PASSKEY_ORIGIN = ORIGIN
+    settings.ROOT_URLCONF = "tap_auth.tests.oauth_urls"
+    _configured_private_keys.cache_clear()
+    switches = {MOUNT: True}
+    saved = route_credentials._reset_for_tests()
+    route_credentials.register_mount_credentials(
+        MOUNT, kinds=["oauth_bearer", "session"], is_serving=lambda: switches[MOUNT], signed_request=None
+    )
+    try:
+        yield switches
+    finally:
+        route_credentials._restore_for_tests(saved)
+        _configured_private_keys.cache_clear()
+
+
+@pytest.fixture
+def human(django_user_model: Any) -> Any:
+    return django_user_model.objects.create_user(username="operator", password="x")
+
+
+@pytest.fixture
+def oauth_client() -> Any:
+    from allauth.idp.oidc.models import Client as OAuthClient
+
+    client = OAuthClient(name="test agent", type=OAuthClient.Type.PUBLIC, skip_consent=True)
+    client.set_redirect_uris([REDIRECT])
+    client.set_scopes([SCOPE])
+    client.set_default_scopes([SCOPE])
+    client.set_grant_types(["authorization_code", "refresh_token"])
+    client.set_response_types(["code"])
+    client.save()
+    return client
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def _authorize(browser: Client, oauth_client: Any, challenge: str, resources: list[str]) -> Any:
+    params: list[tuple[str, str]] = [
+        ("response_type", "code"),
+        ("client_id", oauth_client.id),
+        ("redirect_uri", REDIRECT),
+        ("scope", SCOPE),
+        ("state", "s1"),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        *[("resource", r) for r in resources],
+    ]
+    return browser.get("/identity/o/authorize?" + urlencode(params))
+
+
+def _code(response: Any) -> str:
+    assert response.status_code == 302, response.content[:500]
+    location = urlparse(response["Location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == REDIRECT
+    return parse_qs(location.query)["code"][0]
+
+
+def _token_request(data: dict[str, Any]) -> Any:
+    return Client().post("/identity/o/api/token", data=data)
+
+
+def _tokens_for(browser: Client, oauth_client: Any, resources: list[str]) -> dict[str, Any]:
+    verifier, challenge = _pkce()
+    code = _code(_authorize(browser, oauth_client, challenge, resources))
+    data: dict[str, Any] = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": REDIRECT,
+        "client_id": oauth_client.id,
+        "code_verifier": verifier,
+    }
+    if resources:
+        data["resource"] = resources
+    response = _token_request(data)
+    assert response.status_code == 200, response.content
+    return response.json()
+
+
+def _stored_resources(value: str) -> list[str]:
+    from allauth.idp.oidc.models import Token
+
+    token = Token.objects.by_value(value).get()
+    return token.get_resources()
+
+
+@pytest.fixture
+def browser(human: Any) -> Client:
+    client = Client()
+    client.force_login(human)
+    return client
+
+
+def test_a_mount_resource_yields_an_instance_audience_token_that_works(browser: Client, oauth_client: Any) -> None:
+    tokens = _tokens_for(browser, oauth_client, [ORIGIN + MOUNT])
+    assert _stored_resources(tokens["access_token"]) == [AUDIENCE]
+    assert _stored_resources(tokens["refresh_token"]) == [AUDIENCE]
+    response = Client().get(MOUNT + "bearer", HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}")
+    assert response.status_code == 200, response.content
+    assert response.json() == {"user": "operator", "kind": "oauth_bearer"}
+
+
+def test_no_resource_is_bound_to_the_instance_at_issue(browser: Client, oauth_client: Any) -> None:
+    tokens = _tokens_for(browser, oauth_client, [])
+    assert _stored_resources(tokens["access_token"]) == [AUDIENCE]
+
+
+def test_refresh_that_resends_the_mount_succeeds_with_the_same_audience(browser: Client, oauth_client: Any) -> None:
+    """mcp-build's AUD6 condition: Claude Code re-sends the mount resource on refresh."""
+    tokens = _tokens_for(browser, oauth_client, [ORIGIN + MOUNT])
+    response = _token_request(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": oauth_client.id,
+            "resource": ORIGIN + MOUNT,
+        }
+    )
+    assert response.status_code == 200, response.content
+    fresh = response.json()
+    assert _stored_resources(fresh["access_token"]) == [AUDIENCE]
+    assert _stored_resources(fresh["refresh_token"]) == [AUDIENCE]
+    ok = Client().get(MOUNT + "bearer", HTTP_AUTHORIZATION=f"Bearer {fresh['access_token']}")
+    assert ok.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [ORIGIN + "/api/notserving/", "https://elsewhere.example" + MOUNT, AUDIENCE],
+)
+def test_refresh_naming_anything_but_a_serving_mount_is_invalid_target(
+    browser: Client, oauth_client: Any, resource: str
+) -> None:
+    tokens = _tokens_for(browser, oauth_client, [ORIGIN + MOUNT])
+    response = _token_request(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": oauth_client.id,
+            "resource": resource,
+        }
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_target"
+
+
+def test_a_switched_off_mount_cannot_be_requested(browser: Client, oauth_client: Any, server: dict[str, bool]) -> None:
+    server[MOUNT] = False
+    _verifier, challenge = _pkce()
+    response = _authorize(browser, oauth_client, challenge, [ORIGIN + MOUNT])
+    assert response.status_code != 302 or "code=" not in response["Location"]
+
+
+def test_an_unknown_resource_at_authorize_gets_no_code(browser: Client, oauth_client: Any) -> None:
+    _verifier, challenge = _pkce()
+    response = _authorize(browser, oauth_client, challenge, ["https://elsewhere.example/api/"])
+    assert response.status_code != 302 or "code=" not in response["Location"]
+
+
+def test_discovery_advertises_only_what_is_served() -> None:
+    response = Client().get("/.well-known/openid-configuration")
+    assert response.status_code == 200
+    doc = response.json()
+    assert doc["issuer"] == ORIGIN
+    assert doc["grant_types_supported"] == ["authorization_code", "refresh_token"]
+    assert doc["response_types_supported"] == ["code"]
+    assert doc["code_challenge_methods_supported"] == ["S256"]
+    for gone in ("device_authorization_endpoint", "end_session_endpoint", "userinfo_endpoint", "registration_endpoint"):
+        assert gone not in doc
+    assert SCOPE in doc["scopes_supported"]
+
+
+@pytest.mark.parametrize(
+    "path", ["/identity/o/device", "/identity/o/logout", "/identity/o/api/device/code", "/identity/o/api/userinfo"]
+)
+def test_closed_idp_routes_answer_403_to_everyone(path: str, browser: Client) -> None:
+    # A closed route answers 403 to every caller, signed in or not (tap_auth.allauth_surface).
+    assert browser.get(path).status_code == 403
+    assert browser.post(path).status_code == 403
+    assert Client().get(path).status_code == 403
+
+
+def test_protected_resource_metadata_serves_only_a_serving_mount(server: dict[str, bool]) -> None:
+    response = Client().get("/.well-known/oauth-protected-resource" + MOUNT)
+    assert response.status_code == 200
+    assert response.json() == {
+        "resource": ORIGIN + MOUNT,
+        "authorization_servers": [ORIGIN],
+        "scopes_supported": response.json()["scopes_supported"],
+        "bearer_methods_supported": ["header"],
+    }
+    assert SCOPE in response.json()["scopes_supported"]
+    assert Client().get("/.well-known/oauth-protected-resource/api/unknown/").status_code == 404
+    server[MOUNT] = False
+    assert Client().get("/.well-known/oauth-protected-resource" + MOUNT).status_code == 404
+
+
+def test_the_discovery_challenge_points_at_a_document_that_exists() -> None:
+    challenge = Client().get(MOUNT + "bearer")["WWW-Authenticate"]
+    url = challenge.split('resource_metadata="', 1)[1].split('"', 1)[0]
+    assert Client().get(url.removeprefix(ORIGIN)).status_code == 200

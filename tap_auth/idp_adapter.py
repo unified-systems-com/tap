@@ -11,9 +11,10 @@ spec's Prior Art lists:
   in settings. An RSA key below 2048 bits is refused, because allauth does not check key size.
 - **The scopes** are capability names (req-tap-auth-oauth-scopes): the capabilities that the
   registered ``tap_ai`` read tools declare, derived from the registry and never hand-listed.
-- **Resources** (RFC 8707): only ``canonical origin + path`` of a route that is serving right now in
-  :mod:`tap_auth.bearer_routes` is accepted, by exact match (rulings i, m; tap#1766 comment 7462234812).
-  ``tap_api`` registers the routes, so this module names no path.
+- **Resources** (RFC 8707; contract #2 AUD1-AUD6): a client may name any bearer mount serving right now
+  in :mod:`tap_auth.bearer_routes`; :mod:`tap_auth.idp_views` replaces it with the one instance audience
+  ``<canonical origin>/api/`` before allauth reads it, and this adapter accepts nothing else.
+- **Discovery** advertises only the authorization code with S256 PKCE and refresh.
 """
 
 from __future__ import annotations
@@ -38,11 +39,6 @@ _SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "oidc_signing_key.s
 
 class SigningKeyError(ImproperlyConfigured):
     """The signing-key secret is missing, malformed, not RSA, or too small. The message names no key material."""
-
-
-def resource_for_path(path: str) -> str:
-    """The resource identifier of the agent endpoint at ``path``."""
-    return canonical_origin() + path
 
 
 @functools.lru_cache(maxsize=1)
@@ -142,10 +138,31 @@ class TapOIDCAdapter(DefaultOIDCAdapter):  # type: ignore[misc,valid-type]
         return list(client.get_default_scopes() or client.get_scopes())
 
     def validate_resource_uris(self, *, uris: list[str], **kwargs: Any) -> None:
-        from tap_auth.bearer_routes import serving_bearer_paths
+        # By the time allauth asks, tap_auth.idp_views has replaced every serving mount with the one
+        # instance audience (AUD6). Anything still here was not a serving mount: refused.
+        from tap_auth.agent_tokens import instance_audience
 
-        origin = canonical_origin()
-        allowed = {origin + path for path in serving_bearer_paths()}
+        audience = instance_audience()
         for uri in uris:
-            if uri not in allowed:
+            if uri != audience:
                 raise ValidationError("unknown resource")
+
+    def populate_server_metadata(self, data: dict[str, Any]) -> None:
+        """Advertise only what TAP serves: the authorization code with S256 PKCE, and refresh (gap c).
+
+        allauth's document names every grant and endpoint it ships; the ones IDP_SURFACE closes are
+        removed so a client never discovers a route that answers 404.
+        """
+        for key in (
+            "device_authorization_endpoint",
+            "end_session_endpoint",
+            "userinfo_endpoint",
+            "introspection_endpoint",
+            "introspection_endpoint_auth_methods_supported",
+            "registration_endpoint",
+            "client_id_metadata_document_supported",
+        ):
+            data.pop(key, None)
+        data["grant_types_supported"] = ["authorization_code", "refresh_token"]
+        data["response_types_supported"] = ["code"]
+        data["code_challenge_methods_supported"] = ["S256"]
