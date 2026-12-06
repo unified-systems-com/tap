@@ -1,0 +1,90 @@
+# Add one of core's in-tree fixture plugins to a staged boot profile (tap#1730).
+#
+# The upgrade fixture (`tap_boot/upgrade_fixture.py`, FIXTURE_PLUGIN) writes `validation_sample`
+# data, so `--mint-fixture` refuses on a stack without that plugin and `--upgraded` cannot verify
+# without it. Core's lanes get it from `core_ci`; a plugin's ci record never names a core test
+# fixture, so plugin-ci's upgrade road declares it here, once for each composition it boots.
+#
+# The entry is the named tree's OWN `boot/core_ci.boot.json` entry for the slug, copied verbatim:
+# the release composition takes its release's entry, the harness the harness's. It must be an
+# in-tree editable source whose directory exists in that tree. No default, no skip: a tree whose
+# core_ci does not declare the plugin that way, or a profile that already declares the slug with
+# another source, fails with the reason. A profile already declaring the same source is left as
+# it is, and the log says so.
+name: ci-fixture-plugin
+description: "Add a core fixture plugin, as the tree's own core_ci declares it, to a staged boot profile."
+
+inputs:
+  plugin:
+    description: "The fixture plugin's slug, e.g. validation_sample."
+    required: true
+  profile:
+    description: "The staged profile id to add it to (boot/<id>.boot.json), e.g. _ext_ci__dev."
+    required: true
+  working-directory:
+    description: "The checkout whose boot/ holds both records, relative to the workspace (default: the workspace itself)."
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Add the fixture plugin ${{ inputs.plugin }} to ${{ inputs.profile }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PLUGIN: ${{ inputs.plugin }}
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        case "$PLUGIN" in
+          ''|*[!a-z0-9_]*) echo "::error::ci-fixture-plugin: plugin must be a plugin slug, got '$PLUGIN'"; exit 1 ;;
+        esac
+        case "$PROFILE" in
+          ''|*[!A-Za-z0-9_]*) echo "::error::ci-fixture-plugin: profile must be a profile id, got '$PROFILE'"; exit 1 ;;
+        esac
+        python3 - "$PLUGIN" "$PROFILE" <<'PY'
+        import json
+        import sys
+        from pathlib import Path, PurePosixPath
+
+        slug, profile = sys.argv[1:]
+
+
+        def fail(message: str) -> None:
+            print(f"::error::ci-fixture-plugin: {message}")
+            sys.exit(1)
+
+
+        declaring = Path("boot/core_ci.boot.json")
+        target = Path(f"boot/{profile}.boot.json")
+        if not declaring.is_file():
+            fail(f"{declaring} is missing from this tree, so nothing declares {slug}")
+        if not target.is_file():
+            fail(f"the staged profile {target} is missing")
+        found = [
+            entry
+            for entry in json.loads(declaring.read_text(encoding="utf-8"))["install"]["plugins"]
+            if entry.get("slug") == slug
+        ]
+        if len(found) != 1:
+            fail(f"{declaring} declares {slug} {len(found)} times; the fixture plugin needs exactly one entry")
+        entry = found[0]
+        source = entry.get("source") or {}
+        path = PurePosixPath(str(source.get("path", "")))
+        if source.get("type") != "editable" or path.is_absolute() or ".." in path.parts or not str(path):
+            fail(f"{declaring} declares {slug} as {source!r}, not an in-tree editable fixture")
+        if not Path(path).is_dir():
+            fail(f"{declaring} declares {slug} at {path}, which this tree does not have")
+        record = json.loads(target.read_text(encoding="utf-8"))
+        plugins = record.setdefault("install", {}).setdefault("plugins", [])
+        already = [p for p in plugins if p.get("slug") == slug]
+        if already:
+            if [p.get("source") for p in already] == [source]:
+                print(f"{target} already declares {slug} from {path}; left as it is")
+                sys.exit(0)
+            fail(f"{target} already declares {slug} as {[p.get('source') for p in already]!r}, not {source!r}")
+        plugins.append(entry)
+        target.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        print(f"added {slug} ({path}, from {declaring}) to {target}")
+        PY
