@@ -184,6 +184,14 @@ class TapCaresConfig(AppConfig):
         # (req-tap-cares-run-conclusion-1, req-tap-cares-run-report-1). Both checks are connected
         # to the run types and to no other model (req-grid-service-batch-setbased-21).
         connect_run_checks()
+
+        # The batch metadata keys that are core's statement about a run are reserved with the grid,
+        # which then refuses them in a caller context's `batch_metadata` outside this app's own
+        # scope (req-grid-service-batch-caller-metadata, req-tap-cares-action-context-6).
+        from tap_cares.run_record import BATCH_KEYS_OWNER, RESERVED_BATCH_KEYS
+        from tap_grid.caller_context import reserve_batch_metadata_keys
+
+        reserve_batch_metadata_keys(BATCH_KEYS_OWNER, RESERVED_BATCH_KEYS)
         from tap_cares.health import probe_secrets
 
         # Register the secrets health probe from tap_cares's own boundary so the

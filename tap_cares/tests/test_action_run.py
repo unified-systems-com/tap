@@ -615,6 +615,30 @@ class TestPhases:
         assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
 
     @pytest.mark.spec("req-tap-cares-action-execution-4")
+    def test_the_task_raises_a_scrubbed_exception_in_place_of_the_actions_own(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """What reaches the queue carries the redacted text only, and does not chain the original."""
+
+        class Refused(RuntimeError):
+            failure_kind = "invalid_output"
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            raise Refused(f"the destination said: bad token {action.config.secret_data['token']}")
+
+        kit.BODIES["tested"] = body
+        job = world.run(world.configure("tested", secret="main"))
+        with pytest.raises(action_run.ActionFailed) as raised:
+            run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        error = raised.value
+        assert not isinstance(error, Refused) and str(error) == job.failure
+        assert "the destination said" in str(error) and kit.TOKEN not in str(error)
+        assert error.__cause__ is None and error.__suppress_context__
+        assert (job.status, job.failure_kind) == ("failed", "invalid_output")
+
+    @pytest.mark.spec("req-tap-cares-action-execution-4")
     def test_an_exception_with_no_failure_kind_is_an_error(self, world: kit.ActionWorld):
         def body(action: Any, ctx: Any) -> None:
             raise RuntimeError("boom")

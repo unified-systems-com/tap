@@ -78,7 +78,7 @@ def admission_blocker(
 def schedule_target(
     schedule: Any, *, caller_context: CallerContext | None = None
 ) -> tuple[RunConfiguration | None, Any, str]:
-    """A schedule's run configuration, the collector or emitter it configures, and the problem if any.
+    """A schedule's run configuration, the collector, emitter or action it configures, and the problem if any.
 
     The non-raising form of the scheduler's own resolution: `(config, component, "")` when it
     resolves, else `(config or None, None, problem)` (req-tap-cares-runconfig-selection-1, -mode-switch-3).

@@ -74,6 +74,22 @@ class TestCli:
         code, err = _run("--user-id", admin_id, "call", "cares.run.inspect", "--input", missing)
         assert code == 1 and err["error"]["code"] == "not_found"
 
+    @pytest.mark.spec("req-tap-cares-action-surfaces-3")
+    def test_run_inspect_reads_an_action_run(self, admin_id: str) -> None:
+        """`manage.py agent_tools call cares.run.inspect` returns an action job by its job id."""
+        from tap_auth.actors import acting_as
+        from tap_cares.tests.action_kit import action_world
+
+        admin = get_user_model().objects.get(pk=admin_id)
+        with action_world() as world, acting_as(admin):
+            job = world.run(world.configure("conf"))
+        selector = json.dumps({"job_id": str(job.entity_id)})
+        code, result = _run("--user-id", admin_id, "call", "cares.run.inspect", "--input", selector)
+        assert code == 0
+        [run] = result["runs"]
+        assert (run["run_id"], run["run_type"]) == (str(job.entity_id), "action_job")
+        assert (run["status"], run["conclusion"]) == ("complete", "complete") and run["report"]
+
     def test_input_file(self, admin_id: str, tmp_path: Path) -> None:
         path = tmp_path / "q.json"
         path.write_text(json.dumps(QUERY))

@@ -49,6 +49,15 @@ class NoCallerContextError(Exception):
     pass
 
 
+class ReservedBatchMetadataKeyError(ValueError):
+    """Raised when a caller context's `batch_metadata` names a key a subsystem reserved for itself.
+
+    The key is that subsystem's statement about the batch, not the caller's. Raised before anything
+    is written, whether the write would mint its batch or join one
+    (req-grid-service-batch-caller-metadata).
+    """
+
+
 class ServiceValidationError(Exception):
     """Raised internally by the service layer when schema or model validation fails."""
 

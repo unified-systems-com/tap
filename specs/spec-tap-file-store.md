@@ -947,6 +947,11 @@ plumbing.
    and their containment edges, through the trusted-internal service path, in one grid batch, and
    return the `tap_file`'s identifier.
 
+The batch is the helper's own: it never joins one the caller's context holds. It is opened for the
+caller, so it carries the `batch_metadata` the caller's context asks for
+(`req-grid-service-batch-caller-metadata` in `tap_grid/specs/spec-grid-service-batch.md`), which is
+how an action run's file batch names its run.
+
 The helper is the only writer of these types (`req-tap-files-node`, ruled 2026-11-17). The caller
 then attaches what it knows about the bytes in its own batch: the format record and the
 `FILE_CONTENTS` edge pointing at the identifier the helper returned (`req-tap-files-format-record`).

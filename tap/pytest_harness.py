@@ -427,7 +427,12 @@ def default_caller_context(request: pytest.FixtureRequest) -> Iterator[CallerCon
     label = _default_batch_label(request) if labelled else {}
     db_fixture = _db_fixture_name(request)
     if db_fixture is None:
-        ctx = CallerContext(user=None, batch_id=str(uuid.uuid7()), **label)
+        ctx = CallerContext(
+            user=None,
+            batch_id=str(uuid.uuid7()),
+            batch_name=label.get("batch_name"),
+            batch_description=label.get("batch_description"),
+        )
         set_caller_context(ctx)
         yield ctx
         set_caller_context(None)
@@ -439,7 +444,12 @@ def default_caller_context(request: pytest.FixtureRequest) -> Iterator[CallerCon
     _ensure_core_catalog()
     actor = _resolve_test_actor()
     _ensure_test_dimensions()
-    ctx = CallerContext(user=actor, batch_id=str(uuid.uuid7()), **label)
+    ctx = CallerContext(
+        user=actor,
+        batch_id=str(uuid.uuid7()),
+        batch_name=label.get("batch_name"),
+        batch_description=label.get("batch_description"),
+    )
     set_caller_context(ctx)
     audit = _HarnessLabelAudit(request, ctx) if labelled else None
     if audit is not None:
@@ -505,12 +515,14 @@ class _HarnessLabelAudit:
             "functools",
         }
 
-        def audited(batch_id: str, user: Any, *, name: str, description: str) -> None:
+        def audited(
+            batch_id: str, user: Any, *, name: str, description: str, metadata: dict[str, Any] | None = None
+        ) -> None:
             # Name and description are judged independently: a production write that
             # supplies one and inherits the other from the harness still relies on it.
             if (name and name == self.label) or (description and description == self.description):
                 self._check(batch_id)
-            original(batch_id, user, name=name, description=description)
+            original(batch_id, user, name=name, description=description, metadata=metadata)
 
         setattr(services, "_ensure_batch", audited)  # noqa: B010 — swap the seam write_batch calls
         try:

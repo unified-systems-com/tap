@@ -68,6 +68,17 @@ class GriftRejectedError(TapCaresError):
         self.outcomes = outcomes
 
 
+class EffectInsideTransaction(TapCaresError):
+    """An action called a mutating context method inside a database transaction it opened itself.
+
+    `ctx.record_effect`, `ctx.submit_grift` and each `ctx.files` call commit the announcement of an
+    effect before the effect is made (req-tap-cares-action-context-4). Inside a transaction the
+    action opened, that announcement would be a savepoint: not committed when the call returns, and
+    rolled back with the action's transaction. The call is refused before anything is counted,
+    listed or written. Make the call outside the transaction.
+    """
+
+
 class ParallelImportRefused(TapCaresError):
     """`submit_grift_batches` refused to run, or refused one document, before importing it.
 
