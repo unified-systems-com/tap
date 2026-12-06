@@ -112,6 +112,66 @@ class TestMinted:
         assert Batch.objects.count() == before
 
 
+class TestValues:
+    """A value a batch's JSON column cannot store fails the write before anything is written."""
+
+    @staticmethod
+    def _unstorable() -> list[tuple[str, Any]]:
+        from datetime import UTC, datetime
+
+        circular: dict[str, Any] = {}
+        circular["itself"] = circular
+        return [
+            ("an object", object()),
+            ("a set", {"a", "b"}),
+            ("bytes", b"raw"),
+            ("a datetime", datetime(2026, 12, 5, tzinfo=UTC)),
+            ("NaN", float("nan")),
+            ("infinity", float("inf")),
+            ("nested, in a list", {"deep": [1, {"deeper": object()}]}),
+            ("a mapping keyed by a tuple", {("a", "b"): 1}),
+            ("a mapping that holds itself", circular),
+        ]
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+    @pytest.mark.parametrize("case", range(9))
+    def test_a_minting_write_is_refused_before_any_write(self, case: int):
+        what, value = self._unstorable()[case]
+        before = (Batch.objects.count(), Entity.objects.count())
+        with pytest.raises(TypeError, match="cannot store as JSON") as refused:
+            write_batch([_op()], caller_context=_minting(batch_metadata={"purpose": "fine", "bad": value}))
+        assert "nothing was written" in str(refused.value), what
+        assert (Batch.objects.count(), Entity.objects.count()) == before, what
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+    def test_a_joining_write_is_refused_too_and_the_joined_batch_is_untouched(self):
+        existing = create_batch(name="opened elsewhere", description="by its owner", metadata={"owner": "kept"})
+        joining = CallerContext(
+            user=_minting().user, batch_id=str(existing.entity_id), batch_metadata={"bad": object()}
+        )
+        with pytest.raises(TypeError, match="cannot store as JSON"):
+            write_batch([_op()], caller_context=joining)
+        assert _metadata(str(existing.entity_id)) == {"owner": "kept"}
+        assert not Entity.objects.filter(entity_type=TYPE).exists()
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+    def test_every_json_value_is_stored_as_given_whatever_its_size_or_depth(self):
+        deep: Any = "leaf"
+        for _ in range(60):
+            deep = {"down": [deep]}
+        metadata = {
+            "text": "x" * 200_000,
+            "number": 1.5,
+            "whole": 7,
+            "flag": True,
+            "nothing": None,
+            "list": list(range(5000)),
+            "deep": deep,
+        }
+        result = write_batch([_op()], caller_context=_minting(batch_metadata=metadata))
+        assert result.success and _metadata(result.batch_id) == metadata
+
+
 class TestJoined:
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-2")
     def test_a_write_that_joins_an_existing_batch_ignores_the_metadata(self):
@@ -146,13 +206,29 @@ class TestReserved:
         assert Batch.objects.count() == before and not Entity.objects.filter(entity_type=TYPE).exists()
 
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
-    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector", "job", "receiver", "reception"])
+    @pytest.mark.parametrize(
+        "key", ["action", "run_configuration", "collector", "job", "emitter", "receiver", "reception", "arm_reconcile"]
+    )
     def test_the_run_identity_keys_are_reserved_when_the_apps_load(self, key: str):
         """`tap_cares` reserves them at `ready()`: no test fixture put them there.
 
-        `job`, `receiver` and `reception` are reserved ahead of the code that writes them, so no
-        caller can set one in the meantime, on a batch it mints or on one it joins.
+        `job`, `emitter`, `receiver` and `reception` are reserved ahead of the code that writes them, so no
+        caller can set one in the meantime, on a batch it mints or on one it joins. `arm_reconcile`
+        is the arming's audit record, which core writes on a batch of its own.
         """
+        from tap_cares import run_record, services
+
+        assert set(run_record.RESERVED_BATCH_KEYS) == {
+            "action",
+            "run_configuration",
+            "collector",
+            "job",
+            "emitter",
+            "receiver",
+            "reception",
+            "arm_reconcile",
+        }, "this test's list is the whole tuple"
+        assert run_record.ARM_RECONCILE_KEY == services.ARM_RECONCILE_AUDIT_KEY
         assert reserved_batch_metadata_keys()[key] == "tap_cares"
         with pytest.raises(ReservedBatchMetadataKeyError):
             write_batch([_op()], caller_context=_minting(batch_metadata={key: {"entity_id": "x"}}))

@@ -77,7 +77,9 @@ class TestBatchIdentity:
     @pytest.mark.spec("req-tap-cares-action-context-1")
     @pytest.mark.spec("req-tap-cares-runconfig-action-2")
     @pytest.mark.spec("req-tap-cares-runconfig-traceability-7")
-    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector", "job", "receiver", "reception"])
+    @pytest.mark.parametrize(
+        "key", ["action", "run_configuration", "collector", "job", "emitter", "receiver", "reception", "arm_reconcile"]
+    )
     def test_a_document_that_sets_a_reserved_key_is_refused_before_anything_is_announced(
         self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], key: str
     ):
@@ -652,6 +654,45 @@ class TestWrites:
         produced: list[Any] = list(Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id))
         assert sorted(str(e.to_entity_id) for e in produced) == sorted(batches)
         assert {e.properties["disposition"] for e in produced} == {"imported"}
+
+    @pytest.mark.spec("req-tap-cares-action-writes-1")
+    @pytest.mark.spec("req-tap-cares-run-results-written-6")
+    def test_results_written_counts_rows_created_updated_or_removed_and_not_a_row_left_unchanged(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        """One row per batch here, so the count after each batch says what that batch added."""
+        from tap_grid.tests.test_grift import _batch_entity_id, _container_with_removals, _minimal_doc, _remove_target
+
+        _result, note, _run = action_types
+        counts: list[int] = []
+
+        def written(ctx: Any) -> int:
+            return int(ActionJob.objects.get(entity_id=ctx.job_entity_id).results_written)
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.submit_grift(kit.doc(kit.note_node("kept", "as first written")))  # created
+            counts.append(written(ctx))
+            ctx.submit_grift(kit.doc(kit.note_node("kept", "changed")))  # updated
+            counts.append(written(ctx))
+            ctx.submit_grift(kit.doc(kit.note_node("kept", "changed")))  # the same again: nothing written
+            counts.append(written(ctx))
+            kept = note.objects.get(name="kept")
+            deletes = {
+                "on_missing": "error",
+                "on_tombstoned": "ignore",
+                "edges": [],
+                "nodes": [_remove_target(str(kept.entity_id), kit.NOTE_TYPE, "no longer asserted")],
+            }
+            ctx.submit_grift(_minimal_doc([_container_with_removals(_batch_entity_id(), deletes=deletes)]))  # removed
+            counts.append(written(ctx))
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        assert counts == [1, 2, 2, 3]
+        assert (job.results_written, job.effects_recorded) == (3, 4), "four batches announced, three rows written"
+        assert not note.objects.filter(name="kept").exists()
 
     @pytest.mark.spec("req-tap-cares-action-writes-1")
     def test_a_node_naming_another_run_is_refused_with_its_whole_batch(

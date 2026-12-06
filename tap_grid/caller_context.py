@@ -215,13 +215,29 @@ def checked_batch_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any]
     """A context's `batch_metadata` as a plain dict, or None when it carries none; refused if it may not be set.
 
     Raises:
-        TypeError: the value is not a mapping with string keys.
+        TypeError: the value is not a mapping with string keys, or holds a value the batch's JSON
+            column cannot store.
         ReservedBatchMetadataKeyError: it names a reserved key outside that key's owner's scope.
     """
     if metadata is None:
         return None
     if not isinstance(metadata, Mapping) or any(not isinstance(key, str) for key in metadata):
         raise TypeError("CallerContext.batch_metadata is a mapping with string keys")
+    # Encoded here as the batch's own column would encode it, so a value that cannot be stored is
+    # refused before anything is written, and not when the batch is minted, part-way into the
+    # write. NaN and the infinities are refused too: Python's encoder emits them, and they are not
+    # JSON the database accepts. No size and no depth is checked.
+    import json
+
+    from tap_grid.models import Batch
+
+    try:
+        json.dumps(dict(metadata), cls=Batch._meta.get_field("metadata").encoder, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise TypeError(
+            f"CallerContext.batch_metadata holds a value a batch's metadata cannot store as JSON ({exc}); "
+            "nothing was written (req-grid-service-batch-caller-metadata)"
+        ) from None
     supplying = _reserved_batch_metadata_owner.get()
     refused = sorted(
         key
