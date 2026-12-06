@@ -1387,7 +1387,7 @@ class RunConfigurationDesiredState(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/a2cdb1f1d8a2 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/c09a6202dcec (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1567,7 +1567,14 @@ class RunConfiguration(BaseModel):
             cached = (
                 type(self)
                 .objects.filter(entity_id=self.entity_id)
-                .values("settings", "schema_id", "schema_version", *self.ARMING_FIELDS, *self.ACTIVATION_FIELDS)
+                .values(
+                    "settings",
+                    "schema_id",
+                    "schema_version",
+                    *self._CONTENT_FIELDS,
+                    *self.ARMING_FIELDS,
+                    *self.ACTIVATION_FIELDS,
+                )
                 .first()
             )
             self._stored_row = cached
@@ -1576,6 +1583,28 @@ class RunConfiguration(BaseModel):
     def _settings_written(self) -> bool:
         stored = self._stored()
         return stored is None or stored["settings"] != self.settings
+
+    #: The fields an operator's edit, a seed or a run's migration writes: what a deactivation leaves alone.
+    _CONTENT_FIELDS: ClassVar[tuple[str, ...]] = (
+        "name",
+        "description",
+        "configurability",
+        "secret_ref",
+        "seeded_by",
+        "max_concurrent_runs",
+        "import_workers",
+        "receiver_limits",
+    )
+
+    def _deactivation_only(self, stored: dict[str, Any] | None) -> bool:
+        """Whether this write is `deactivate_receiver`'s: activation fields only, to `inactive`, in its scope."""
+        if stored is None or not _activation_write_allowed(self.entity_id):
+            return False
+        if self.desired_state != RunConfigurationDesiredState.INACTIVE:
+            return False
+        return stored["settings"] == self.settings and all(
+            stored[name] == getattr(self, name) for name in self._CONTENT_FIELDS
+        )
 
     def prepare_for_write(self) -> None:
         """Stamp `schema_id` / `schema_version` from the component's declaration (-validation-2).
@@ -1643,6 +1672,14 @@ class RunConfiguration(BaseModel):
                 )
                 if getattr(self, name) != before:
                     errors.setdefault(name, []).append(f"{name} is written only by activate_receiver")
+
+        if self._deactivation_only(stored):
+            # Turning a receiver off never depends on it being ready to serve (#1757 review): a write
+            # that changes nothing but the activation fields, to `inactive`, inside the writer's own
+            # scope, is not judged against the component's present schemas, limits or envelope.
+            if errors:
+                raise ValidationError(errors)
+            return
 
         component = component_of(self)
         if self.receiver_limits is not None:

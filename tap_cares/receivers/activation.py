@@ -288,6 +288,7 @@ def build_config(
     history_id: int,
     version: int | None,
     *,
+    required: Mapping[str, Any],
     resolve_secret: bool = True,
 ) -> ReceiverConfig:
     """The ``ReceiverConfig`` of one revision: its settings, and the data of its envelope when it names one.
@@ -295,6 +296,8 @@ def build_config(
     Built per use, never held: the envelope is resolved at each call, so a rotated or revoked secret
     takes effect at the next one (#1757 review). ``resolve_secret=False`` builds it without the
     envelope's data, for judging the served code, which names code and never needs a credential.
+    ``required`` is the required settings' values it carries: the bound ones when serving, the
+    present ones when activation checks what it is about to bind.
     """
     from tap_cares.receivers.base import ReceiverConfig
     from tap_cares.secrets.models import SecretRef
@@ -313,6 +316,7 @@ def build_config(
         settings=dict(row.get("settings") or {}),
         secret_ref=secret_ref,
         secret_data=secret_data,
+        required_settings=dict(required),
     )
 
 
@@ -326,12 +330,15 @@ def observe_health(
 ) -> dict[str, Any]:
     """The receiver's health fields as core observes them now (req-tap-cares-receiver-activation).
 
-    ``failed`` when it cannot serve: no configuration, an authenticator that does not resolve, a
-    required setting unset, a limit unset, a stale binding, or a last self-test that reported
-    ``misconfigured`` or ``unconfigured``. ``degraded`` when it serves but its last self-test reported
-    ``error``. ``ok`` otherwise. ``pending_reload`` is apart from all three: true while a change is
-    staged on an active binding. An inactive receiver has a health too, so an operator sees whether
-    it is ready before activating it. ``stale`` is passed by a caller that has just judged it.
+    ``failed`` when it cannot serve: a stale binding (named first, since a code change is the cause
+    an operator needs to see, #1757 review), no configuration, an authenticator that does not
+    resolve, a required setting unset, a limit unset, or a last self-test that reported
+    ``misconfigured`` or ``unconfigured``; and an inactive receiver whose last self-test reported
+    ``error``, which cannot be activated. ``degraded`` only when it serves (active, not stale) and its
+    last self-test reported ``error``: a reload refused for it left the old binding serving. ``ok``
+    otherwise. ``pending_reload`` is apart from all three: true while a change is staged on an active
+    binding. An inactive receiver has a health too, so an operator sees whether it is ready before
+    activating it. ``stale`` is passed by a caller that has just judged it.
     """
     from tap_cares.models import ReceiverHealth, RunConfigurationDesiredState
     from tap_cares.receivers.authenticators import authenticator_problem, resolve_authenticator
@@ -341,7 +348,17 @@ def observe_health(
     configuration = configuration_of(receiver) if receiver is not None else None
     active = configuration is not None and configuration.desired_state == RunConfigurationDesiredState.ACTIVE
     reason = ""
-    if configuration is None:
+    if active:
+        if stale is None:
+            from tap_cares.receivers.serving import serving_state
+
+            try:
+                stale = serving_state(registration).reason == "stale"
+            except Exception:
+                stale = False  # a binding that is not stale but cannot serve (its envelope) is judged below
+        if stale:
+            reason = REASON_ACTIVATION_STALE
+    if not reason and configuration is None:
         reason = REASON_NO_CONFIGURATION
     if not reason:
         try:
@@ -360,15 +377,10 @@ def observe_health(
             limits = bound.get("receiver_limits") if bound is not None else None
         if limits_problems(registration.key, limits, require_all=True):
             reason = REASON_LIMITS_UNSET
-    if not reason and active:
-        if stale is None:
-            from tap_cares.receivers.serving import serving_state
-
-            stale = serving_state(registration).reason == "stale"
-        if stale:
-            reason = REASON_ACTIVATION_STALE
     if not reason and self_test in ("misconfigured", "unconfigured"):
         reason = SELF_TEST_REASON_PREFIX + self_test
+    if not reason and self_test == "error" and not active:
+        reason = SELF_TEST_REASON_PREFIX + self_test  # not serving, and not activatable while it reports error
     if reason:
         health = ReceiverHealth.FAILED.value
     elif self_test == "error":

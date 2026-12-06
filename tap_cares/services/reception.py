@@ -79,7 +79,7 @@ def deactivate_receiver(
 def _switch(run_configuration_id: uuid.UUID | str, mode: str, caller_context: CallerContext | None) -> dict[str, Any]:
     """The one writer of the activation fields, behind the three gated verbs, on an audit batch of its own.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@404266797412/02a8f8f17ee7 (enforcement) — the one writer of the
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@f35a0ee1b86a/02a8f8f17ee7 (enforcement) — the one writer of the
         activation fields: every check before the binding moves, in one write, audited on its own batch.
     """
     import getpass
@@ -229,14 +229,16 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
         except Exception as exc:
             problems.append(f"the authenticator does not resolve ({type(exc).__name__})")
     try:
-        receiver_config = activation.build_config(receiver, config, row, latest, version)
+        receiver_config = activation.build_config(receiver, config, row, latest, version, required=values)
     except Exception as exc:
         problems.append(f"the configuration's envelope does not resolve ({type(exc).__name__})")
         return {}, problems, None
     tools_digest = ""
     try:
         # Judged without the envelope's data, exactly as the serving decision judges it.
-        unsealed = activation.build_config(receiver, config, row, latest, version, resolve_secret=False)
+        unsealed = activation.build_config(
+            receiver, config, row, latest, version, required=values, resolve_secret=False
+        )
         tools_digest = activation.served_code_digest(registration, unsealed)
     except Exception as exc:
         problems.append(f"the served code cannot be named ({type(exc).__name__})")

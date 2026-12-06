@@ -561,7 +561,8 @@ def test_activation_is_refused_naming_every_reason(rcv: None, monkeypatch: pytes
 @pytest.mark.spec("req-tap-cares-receiver-activation-4")
 @pytest.mark.parametrize(
     ("status", "health", "reason"),
-    [("misconfigured", "failed", "self_test_misconfigured"), ("error", "degraded", "self_test_error")],
+    # An inactive receiver is not serving, so it is never `degraded`: its refused self-test fails it.
+    [("misconfigured", "failed", "self_test_misconfigured"), ("error", "failed", "self_test_error")],
 )
 def test_a_self_test_not_runnable_refuses_activation(rcv: None, status: str, health: str, reason: str) -> None:
     config = kit.seed_configuration(SELF_TESTED_KEY, limits={"max_body_bytes": LIMIT})
@@ -815,3 +816,75 @@ def test_the_amended_specs_name_receivers_and_the_scheduler_does_not() -> None:
     assert "`Receiver`" in run_configuration
     # No schedule target list names a receiver: the scheduler spec is not amended to admit one.
     assert "`Receiver`" not in scheduler and "receiver_registry" not in scheduler
+
+
+# ---------------------------------------------------------------------------
+# #1757 review, round 2
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-2")
+def test_deactivation_never_depends_on_readiness(rcv: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the handler's limits schema tightened so the stored limits fail it, --off still records inactive."""
+    from tap_cares.receivers.protocols import get_protocol_handler
+
+    config = kit.activate(WRITE_KEY, max_body_bytes=LIMIT)
+    bound = {
+        f: getattr(RunConfiguration.objects.get(entity_id=config.entity_id), f)
+        for f in RunConfiguration.ACTIVATION_FIELDS
+    }
+    handler = get_protocol_handler("https").cls
+    tightened = {**handler.LIMITS_SCHEMA, "properties": {"max_body_bytes": {"type": "integer", "maximum": 1}}}
+    monkeypatch.setattr(handler, "LIMITS_SCHEMA", tightened)
+    with pytest.raises(ActivationRefused, match="max_body_bytes"):
+        _as_operator(reload_receiver, config)  # the tightened schema bites a reload
+    _as_operator(deactivate_receiver, config)
+    stored = RunConfiguration.objects.get(entity_id=config.entity_id)
+    assert stored.desired_state == "inactive"
+    assert stored.receiver_limits == {"max_body_bytes": LIMIT}  # untouched
+    assert {f: getattr(stored, f) for f in RunConfiguration.ACTIVATION_FIELDS} == {**bound, "desired_state": "inactive"}
+    assert _post("/rcv-test").status_code == 302
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-3")
+def test_a_stale_binding_is_the_reason_named_first(rcv: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code change that also leaves a required setting unset reports activation_stale, the cause to act on."""
+    DEPENDENCIES["bound_value"] = 5
+    kit.activate(DEPENDENT_KEY, max_body_bytes=LIMIT)
+    DEPENDENCIES["bound_value"] = UNSET
+    monkeypatch.setattr(DependentReceiver, "RECEIVER_VERSION", 2)
+    assert _post("/rcv-deps").status_code == 302
+    node = _node(DEPENDENT_KEY)
+    assert (node.observed_health, node.health_reason) == ("failed", activation.REASON_ACTIVATION_STALE)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-3")
+@pytest.mark.spec("req-tap-cares-receiver-activation-7")
+def test_the_handler_sees_the_bound_required_settings_until_reload(rcv: None) -> None:
+    def answer_bound(receiver: Any, ctx: Any) -> None:
+        ctx.answer(200, str(receiver.config.required_settings["bound_value"]).encode(), content_type="text/plain")
+
+    HANDLERS["DependentReceiver"] = answer_bound
+    DEPENDENCIES["bound_value"] = 5
+    config = kit.activate(DEPENDENT_KEY, max_body_bytes=LIMIT)
+    assert _post("/rcv-deps").content == b"5"
+    DEPENDENCIES["bound_value"] = 6  # the live value changes: staged, not served
+    assert _post("/rcv-deps").content == b"5"
+    _as_operator(reload_receiver, config)
+    assert _post("/rcv-deps").content == b"6"
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-5")
+def test_degraded_only_while_serving(rcv: None) -> None:
+    """A reload refused for a self-test error leaves the old binding serving: degraded, not failed."""
+    config = kit.seed_configuration(SELF_TESTED_KEY, limits={"max_body_bytes": LIMIT})
+    _as_operator(activate_receiver, config)
+    SELF_TEST["status"] = "error"
+    with pytest.raises(ActivationRefused, match="not runnable"):
+        _as_operator(reload_receiver, config)
+    assert _post("/rcv-selftest").status_code == 200  # the old binding keeps serving
+    node = _node(SELF_TESTED_KEY)
+    assert (node.observed_health, node.health_reason) == ("degraded", "self_test_error")
+    _as_operator(deactivate_receiver, config)
+    node = _node(SELF_TESTED_KEY)
+    assert (node.observed_health, node.health_reason) == ("failed", "self_test_error")  # not serving

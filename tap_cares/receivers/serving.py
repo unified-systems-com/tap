@@ -71,7 +71,7 @@ class ServingSnapshot:
 def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     """The receiver's serving decision from its run configuration and binding, with no side effect.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@404266797412/9a6ba351b57b (derivation) — serving is the desired state
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@f35a0ee1b86a/12aef4ce31fa (derivation) — serving is the desired state
         active with a binding that is not stale, served from the bound history row, never the latest.
     """
     from tap_cares.models import RunConfigurationDesiredState
@@ -98,10 +98,16 @@ def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     ):
         return stale
     bound = {**row, "secret_ref": configuration.activated_secret_ref}
+    # The required settings the handler sees are the bound values, never the live ones: a change
+    # is staged until reload (req-tap-cares-receiver-activation-3, #1757 review).
+    dependencies = dict(configuration.activated_dependencies or {})
+    version = configuration.activated_version
     try:
         # The served code names code, not credentials: it is judged on the bound revision without
         # its envelope, and on every decision, since what it names may be read from the grid.
-        unsealed = activation.build_config(receiver, configuration, bound, history_id, configuration.activated_version, resolve_secret=False)
+        unsealed = activation.build_config(
+            receiver, configuration, bound, history_id, version, required=dependencies, resolve_secret=False
+        )
         tools_digest = activation.served_code_digest(registration, unsealed)
     except Exception:
         return stale  # the served code cannot be named: nothing shows it is the bound code
@@ -109,7 +115,7 @@ def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
         return stale
     # Serving: the envelope is resolved now, on every request, as a collector's is on every run, so
     # a rotated or revoked secret takes effect on the next request (#1757 review). Nothing holds it.
-    config = activation.build_config(receiver, configuration, bound, history_id, configuration.activated_version)
+    config = activation.build_config(receiver, configuration, bound, history_id, version, required=dependencies)
     return ServingSnapshot(
         receiver_key=key,
         serving=True,

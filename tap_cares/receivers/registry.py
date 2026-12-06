@@ -142,7 +142,7 @@ def _role_problem(role: Any) -> str:
 def receiver_class_problems(cls: Any) -> list[str]:
     """Every reason registration refuses ``cls`` as a receiver, all at once (req-tap-cares-receiver-class-1..4).
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-class@5da7a71c7fa1/25d1553b4b0d (enforcement) — every declaration of the receiver
+    TAP-IMPLEMENTS: req-tap-cares-receiver-class@9b0cecf2c357/25d1553b4b0d (enforcement) — every declaration of the receiver
         class contract checked at registration, each missing or doubled choice named.
     """
     from tap_cares.emitters.base import NO_SELF_TEST
