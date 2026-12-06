@@ -176,10 +176,14 @@ def write(version: int = FIXTURE_VERSION) -> None:
     bootloader = get_builtin_actor(BOOTLOADER)
     import_dimension_vocabulary(actor=bootloader)
     # As boot does before any seed (tap_boot.orchestrator._reconcile_collectors): the plugin's run
-    # configuration seed names its collector's node, which only the reconcile writes.
+    # configuration seeds name their collector's and receiver's nodes, which only the reconciles
+    # write. The receiver reconcile runs as the shared receiver actor, which it binds itself.
+    from tap_cares.receivers.registry import reconcile_receiver_nodes
+
     with acting_as(bootloader):
         reconcile_collector_nodes()
         reconcile_emitter_nodes()
+    reconcile_receiver_nodes()
     try:
         plugin = resolve_tap_plugin(FIXTURE_PLUGIN)
     except PluginNotFound as exc:

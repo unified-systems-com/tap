@@ -55,3 +55,19 @@ class ValidationSampleConfig(TapPluginConfig):
                 "and keeps its configuration's standing greeting current. Reads and writes the grid only."
             ),
         )
+        # The sample receiver (req-tap-cares-receiver-sample): registered here, materialized by boot's
+        # reconcile, inactive until an operator activates it. Only the test profile installs this plugin.
+        from tap_plugin.validation_sample.receivers.sample import SampleReceiver
+
+        from tap_cares.receivers.registry import register_receiver
+
+        register_receiver(
+            "sample_receiver",
+            SampleReceiver,
+            scope="validation_sample",
+            name="Validation sample receiver",
+            description=(
+                "The sample receiver: a POST signed with an HMAC of its body mints one node holding its message. "
+                "Test profile only."
+            ),
+        )
