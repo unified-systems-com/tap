@@ -534,6 +534,10 @@ def action_class_problems(cls: type) -> list[str]:
 
     Each missing declaration is named, and so is each choice made both ways: nothing is inferred
     from silence. The run-configuration and overlap declarations are `check_declaration`'s.
+
+    TAP-IMPLEMENTS: req-tap-cares-action-class@d86c6c45cb0c/22c2bff79c7b (enforcement) —
+        the registration-time check of an action class's declarations: every missing one named,
+        both halves of a choice refused.
     """
     from datetime import timedelta
 
@@ -646,6 +650,10 @@ def reconcile_action_nodes() -> dict[str, int]:
     `action_registry` is identity and never patched. Idempotent: a second call with nothing changed
     writes nothing. Returns `created` / `updated` / `unchanged` counts. Never retires a row: an
     action whose plugin is gone keeps its node and its run history, as collectors and emitters do.
+
+    TAP-IMPLEMENTS: req-tap-cares-action-node@1add58f2f1a8/cc68c8b91c43 (derivation) —
+        the sole writer of `Action` rows: one node per registered key, carrying the table's fields,
+        converged idempotently.
     """
     from dataclasses import replace
 

@@ -798,6 +798,10 @@ def previous_action_job(job_entity_id: Any) -> Any:
     Returned is the most recently finished `ActionJob` of that configuration pinned inside the
     series with `status = complete` and `conclusion = complete`, other than this run. A
     `self_test_only` run is never one (-series-2). A run that has pinned no revision has no series.
+
+    TAP-IMPLEMENTS: req-tap-cares-action-series@5ffd2612fc7b/ff9d31c4e636 (derivation) —
+        the one lookup behind `ctx.previous_run()`: the series read from the configuration's
+        history as of the run's pinned revision.
     """
     from tap_cares.models import ActionJob, RunConfiguration
     from tap_cares.runs import RunConclusion, RunStatus

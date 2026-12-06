@@ -41,7 +41,7 @@ The sample action in core's in-tree test plugin is the one to copy (`req-tap-car
 
 ## Step 0: Is it an action?
 
-An action is a processing step: its inputs are on the grid and its outputs go to the grid or to TAP's own file store (`req-tap-cares-action-shape`, "The convention").
+An action is inward-facing by convention: a processing step whose inputs are on the grid and whose outputs go to the grid or to TAP's own file store (`req-tap-cares-action-shape`, "The convention"). When the work is to gather data the grid does not hold, the first choice is a collector; when a result has to leave TAP, the first choice is an emitter.
 
 | The work is… | Build |
 | --- | --- |
