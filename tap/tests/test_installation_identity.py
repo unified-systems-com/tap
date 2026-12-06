@@ -96,7 +96,7 @@ def test_a_malformed_declaration_is_refused(identity: Any, match: str) -> None:
 @pytest.mark.spec("req-tap-bake-identity-declared-2")
 def test_a_pointer_must_name_a_secrets_entry_of_the_key_kind() -> None:
     pointer = {"grid_id": "mint", "secret_key": {"secret": POINTER_REF}}
-    with pytest.raises(ii.IdentityError, match="does not declare"):
+    with pytest.raises(ii.IdentityError, match="declares no such entry"):
         ii.parse_declaration(_record(pointer, secrets=[]), "acme")
     with pytest.raises(ii.IdentityError, match="of kind 'github_pat'"):
         ii.parse_declaration(_record(pointer, secrets=[_entry("github_pat")]), "acme")
@@ -495,4 +495,4 @@ def test_a_reference_that_matches_no_entry_is_refused_without_echoing_it() -> No
     assert ii._SECRET_REF.match(shaped), "the canary must take the reference grammar's shape, or this test is vacuous"
     with pytest.raises(ii.IdentityError) as refused:
         ii.parse_declaration(_record({"grid_id": "mint", "secret_key": {"secret": shaped}}, secrets=[]), "x1")
-    assert shaped not in str(refused.value) and "does not declare" in str(refused.value)
+    assert shaped not in str(refused.value) and "declares no such entry" in str(refused.value)
