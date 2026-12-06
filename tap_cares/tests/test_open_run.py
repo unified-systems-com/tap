@@ -272,8 +272,11 @@ def test_add_writes_only_the_count_and_no_run_type_but_an_action_job_lists_a_col
     owner = _owner()
     with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
         run.report.declare_no_scopes()
+        # Passed as a mapping so the call is made as a plugin might make it, without a static checker
+        # refusing the test's own line: `add` has no such parameter, which is the point.
+        beside: dict[str, Any] = {"fields": lambda row: {"name": "renamed"}}
         with pytest.raises(TypeError):
-            run.add("findings", 1, fields=lambda row: {"name": "renamed"})  # type: ignore[call-arg]
+            run.add("findings", 1, **beside)
         for column in ("name", "status", "closed_by", "cleanup_status", "report", "findings", "effects"):
 
             def forged(row: Any, name: str = column) -> dict[str, Any]:
