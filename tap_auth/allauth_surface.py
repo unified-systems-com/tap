@@ -226,6 +226,58 @@ SOCIALACCOUNT_SURFACE: Final[dict[str, Disposition]] = {
 }
 
 
+#: ``allauth.idp.oidc.urls`` — TAP as an OAuth authorization server for agents
+#: (spec-tap-auth-agent-oauth-v0; owner ruling 2026-12-06, Q2). Mounted at the origin root, and only
+#: when the boot profile's ``auth.agent_oauth`` enables the server (the mount lands with the server, P2;
+#: the app is installed in the test runner now, so its routes are ruled now). The grant TAP serves is the
+#: authorization code with S256 PKCE, plus refresh; everything a client needs for that is served, and
+#: every other endpoint allauth ships is closed by name.
+IDP_SURFACE: Final[dict[str, Disposition]] = {
+    # -- served ---------------------------------------------------------------
+    "configuration": Disposition(
+        SERVE,
+        "RFC 8414 / OIDC discovery: one document per instance, trimmed by TapOIDCAdapter to what is served",
+    ),
+    "jwks": Disposition(SERVE, "the public half of the install's signing key, which discovery names"),
+    "authorization": Disposition(
+        SERVE,
+        "the authorization-code step: the human logs in on the canonical origin and consents for the agent",
+    ),
+    "token": Disposition(SERVE, "code-for-token exchange (S256 PKCE) and refresh-token rotation"),
+    "revoke": Disposition(SERVE, "RFC 7009 revocation, so a client can end its own grant"),
+    # -- closed ---------------------------------------------------------------
+    "device_authorization": Disposition(
+        CLOSED,
+        "the device grant's user step; step 2 serves the authorization code only, and a device grant is a "
+        "second way to mint a token nobody has ruled on",
+    ),
+    "device_code": Disposition(CLOSED, "the device grant's client step; closed with its user step"),
+    "logout": Disposition(
+        CLOSED,
+        "RP-initiated logout from an agent client; TAP's logout is account_logout, and letting a client end "
+        "the human's session is a feature nobody has ruled on",
+    ),
+    "userinfo": Disposition(
+        CLOSED,
+        "OIDC userinfo; TAP's scopes are capabilities, not identity claims, so an agent token has no "
+        "profile to read",
+    ),
+    "introspect": Disposition(
+        CLOSED,
+        "RFC 7662 introspection; IDP_OIDC_INTROSPECTION_ENABLED is off, and the bearer check is in-process "
+        "(tap_auth.agent_tokens), so no resource server needs it",
+    ),
+    "client_registration": Disposition(
+        CLOSED,
+        "dynamic client registration; IDP_OIDC_DCR_ENABLED is off and clients are pre-registered "
+        "(D11, Q35a); CIMD replaces it in step 3 (Q5b)",
+    ),
+}
+
+#: The allauth app that carries :data:`IDP_SURFACE`. Accounted only while it is the app TAP mounts.
+IDP_APP: Final = "allauth.idp.oidc"
+
+
 def _closed_view(name: str, reason: str) -> Any:
     """Build the refusing view for one closed route.
 
@@ -408,7 +460,7 @@ def assert_allauth_apps_accounted() -> None:
     the wholesale include, have silently added an authentication surface; here it is a
     boot-time error naming the app, so the decision is made by a person.
     """
-    accounted = {"allauth", "allauth.account", "allauth.socialaccount"}
+    accounted = {"allauth", "allauth.account", "allauth.socialaccount", IDP_APP}
     unaccounted = sorted(
         config.name
         for config in apps.get_app_configs()
@@ -466,3 +518,4 @@ def tap_allauth_urlpatterns() -> list[Any]:
         source="allauth.urls.build_provider_urlpatterns",
     )
     return patterns
+

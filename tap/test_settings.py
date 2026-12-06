@@ -125,3 +125,15 @@ del _entry
 # virtual authenticator signs for this exact origin (req-tap-auth-passkey-webauthn-7).
 TAP_PASSKEY_RP_ID = "localhost"
 TAP_PASSKEY_ORIGIN = "http://localhost:8090"
+
+# The agent authorization server's tables (spec-tap-auth-agent-oauth-v0). The test runner INSTALLS
+# allauth.idp.oidc always, so its Token and Client tables exist in the test database (the DB is built
+# from the models of the installed apps) and the bearer resolver can be tested, but the server stays
+# OFF: TAP_AGENT_OAUTH is the empty block, so tap_auth.agent_tokens.server_enabled() is false and no
+# token resolves. A test that needs a token to resolve sets TAP_AGENT_OAUTH itself. No deployment
+# setting is implied: the server, its adapter and its lifetimes come with the boot profile (P2).
+from tap.settings import INSTALLED_APPS as _INSTALLED_APPS  # noqa: E402
+
+if "allauth.idp.oidc" not in _INSTALLED_APPS:
+    INSTALLED_APPS = [*_INSTALLED_APPS, "allauth.idp.oidc"]
+TAP_AGENT_OAUTH: dict[str, object] = {}
