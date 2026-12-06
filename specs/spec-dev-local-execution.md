@@ -54,7 +54,7 @@ TAP's contribution is not novelty. It is applying the rule to *agent* configurat
 | req-dev-localexec-host-syntax-floor | [Host Code Parses On A Host Interpreter](#host-code-parses-on-a-host-interpreter) | Implemented | The container is 3.14; the machine running the code is not |
 | req-dev-localexec-runner-interpreter | [CI Runs Repo Python On The Repo's Interpreter](#ci-runs-repo-python-on-the-repos-interpreter) | Implemented | A workflow job installs the interpreter `requires-python` names before it runs repo code; the floor is never CI's safety net |
 | req-dev-localexec-prepush | [The Push Is Gated Locally](#the-push-is-gated-locally) | Implemented | A pre-push hook refuses a push whose bookkeeping CI would reject; skipped-with-a-warning when no stack is up |
-| req-dev-localexec-skill-grants | [Skill Grants Follow Their Audience](#skill-grants-follow-their-audience) | Implemented | Every repo skill declares its audience; its `allowed-tools` pre-approves only what that audience may, and nothing outward or arbitrary |
+| req-dev-localexec-skill-grants | [Skill Grants Follow Their Audience](#skill-grants-follow-their-audience) | Implemented | Every repo skill declares its audience; its `allowed-tools` pre-approves only what that audience may: nothing outward, and no arbitrary execution beyond the owner-accepted pinned exec in the web container |
 
 ---
 
@@ -86,8 +86,6 @@ RID: `req-dev-localexec-consent`
 
 Status: `Implemented`
 
-Trace: `non-python` — scripts/hooks-install
-
 Installing repository-supplied hooks is a deliberate act by the person whose machine will run them, taken after being shown what will run. It is never a side effect of a command issued for another purpose.
 
 #### Implementation
@@ -102,6 +100,8 @@ Installing repository-supplied hooks is a deliberate act by the person whose mac
 #### Why the default flipped
 
 `CONTRIBUTING.md` requires that the named human signer "personally review the contribution and deliberately authorize the `Signed-off-by` certification," and that "an automated system must not certify the DCO." A silently-armed hook that stamps that trailer from `git config` contradicted the repository's own published policy. The policy was right; the default was wrong.
+
+**2026-12-05 — the install prompt's answer defaults to yes** (owner ruling, George, in the mop-up of the #1674/#1675/#1687 review findings). `scripts/hooks-install` now asks `Install these hooks for this clone? [Y/n]`, and a blank answer installs. That does not bring back the silent arming this section retired: the hooks are still described before the question (`-2`, `-3`), the question is still asked and a `n` still declines (`-1`), a run with no TTY still installs nothing and says how to install deliberately, spawn's `TAP_SPAWN_HOOKS=0` still skips, `--uninstall` still withdraws (`-6`), and the plain-clone and spawn paths still share one command (`-5`). What changed is only which answer Enter gives, at a terminal where the person has just read what the hooks do. The re-approval prompt after the hooks change (`req-dev-localexec-reconsent`) stays `[y/N]`: changed code is never re-approved by pressing Enter. So `req-dev-localexec-consent-1` through `-6` hold as written.
 
 #### Acceptance Criteria
 
@@ -473,8 +473,9 @@ RID: `req-dev-localexec-skill-grants`
 Status: `Implemented`
 
 Every repo skill (`<app>/skills/<name>/SKILL.md`) declares who runs it, and its `allowed-tools` grant
-pre-approves only what that audience may run without a prompt. Nothing outward, consent-gated or
-arbitrary is ever pre-approved.
+pre-approves only what that audience may run without a prompt. Nothing outward or consent-gated is
+ever pre-approved, and the one arbitrary execution a grant may carry is the pinned exec, which runs any program inside the session's web container and which the owner accepted
+for development skills (Q57c, below).
 
 #### Implementation
 
@@ -514,10 +515,13 @@ they can be checked:
   even when it is a canonical file under `scripts/`); local `git add|commit|switch -c`; the tools `Read`, `Grep`, `Glob`, `Write`,
   `Edit`, `WebSearch` (Q58f) and `Task`, `Skill`, `AskUserQuestion`, which run nothing themselves; and a
   named per-skill addition an owner ruling made, today only `get-started`'s `uname` and `mkdir` (Q58a).
-  **A committed skill may not pre-approve `scripts/dc up` in any form** (Q63a, narrowing Q58a): its grant
-  reaches anyone who clones, even in an untrusted `-p` run, and `up` starts the services that checkout
-  defines. `get-started`, the one committed skill (its link is the `.gitignore` re-include), therefore
-  pre-approves only `scripts/dc logs`, `uname` and `mkdir`; starting containers prompts.
+  **A committed skill may not pre-approve any repo script** (Q63a, narrowing Q58a, widened from
+  `scripts/dc up` to every `scripts/` path in the 2026-12-05 mop-up of the #1675 review): its grant
+  reaches anyone who clones, even in an untrusted `-p` run, and a `scripts/` path runs that checkout's
+  own copy of the script, which the clone controls. `scripts/dc logs` is as much the checkout's code as
+  `scripts/dc up`. `get-started`, the one committed skill (its link is the `.gitignore` re-include),
+  therefore pre-approves only `Read`, `Grep`, `Glob`, `uname` and `mkdir`; starting containers and
+  reading their logs prompt.
   Everything else prompts, WebFetch included. In particular every `gh` call and every remote `git` read
   (`gh issue list`, `gh repo list`, `git ls-remote`) prompts: they reach GitHub with the developer's
   credentials, and Q58e keeps outward acts prompting for everyone. The pinned exec fixes the container
@@ -532,7 +536,14 @@ they can be checked:
   is the gate on that act, and only to read: today `scripts/bug-fix-intake` (one GitHub issue,
   author-gated, read as data) and `scripts/verify-openssl-release` (public OpenSSL release metadata
   and signatures; it edits nothing) for development, and the operator wrapper below. None pushes,
-  opens a PR, releases, spawns or records a consent.
+  opens a PR, releases, spawns or records a consent. `scripts/drive-browser drive` runs page JavaScript
+  in a headless Chromium against this session's own stack; what holds that browser to the one
+  `http://localhost:<WEB_PORT>` origin is in-browser, not an OS-level egress boundary: Playwright routes
+  and a dead proxy refuse HTTP(S) and WebSocket requests to any other origin, and Chromium's WebRTC
+  policy `disable_non_proxied_udp` leaves WebRTC only that dead proxy. Other non-HTTP traffic is not
+  confined. `drive` also refuses a Playwright venv that is not the stamped, hash-checked install of
+  `tap_web/skills/drive-browser/requirements.txt` (`venv_check.py`), so a leftover or hand-made venv
+  never supplies the code it runs.
 - **Operator and both** (Q57d) may pre-approve only `Read`, `Grep`, `Glob`, `scripts/dc ps|logs`, their
   own vetted wrapper granted **by subcommand**, and file writes into **one registered directory**
   (`Write(<dir>/*)`). They may not pre-approve exec, a restart, a grid write or anything touching a
@@ -558,7 +569,10 @@ backlog was drained in the change that added them, so they fail hard.
 The fence scan judges what each command runs: it splits at `&&`, `||`, `;`, `|` and `&`, scans the
 commands inside `$(…)`, backticks, `if`/`while`/`until` conditions and `export`, matches a rule without
 `*` exactly, and does not count a read-only tool as read-only when it writes (an output redirection to a
-file, `sed -i`, `find -exec`/`-delete`, `sort -o`, `git … --output`).
+file, `sed -i`, `find -exec`/`-delete`, `sort -o`, `git … --output`). `sed` is read-only only when its
+program is provably so: a `w`/`W` command or an `s///w` flag writes a file without `-i`, GNU's `e`
+command and `s///e` flag execute, and a `-f` script, an option or a command the scan does not know
+counts as a write.
 
 **What it does not do.** It reads ` ```bash ` fences, not prose or indented code, so a command written
 inline is reviewed by `verify-skill` rather than the guard. It is a scanner, not a shell parser: a
@@ -576,9 +590,9 @@ that keeps the common path prompt-free; that stays a reviewer's judgement.
 | req-dev-localexec-skill-grants-5 | Source Of Truth Resolves | Implemented | A skill without a `Skill source-of-truth` note naming its own path, saying the spec wins, and citing a spec path that exists fails. | |
 | req-dev-localexec-skill-grants-6 | Listed Where Agents Look | Implemented | `CLAUDE.md` § Skills names every skill in its table, and its "TAP ships N repo skills" equals the number of skills. | |
 | req-dev-localexec-skill-grants-7 | House Rules In Skill Text | Implemented | A skill assigning a `SECRET*`/`TOKEN*`/`PASSWORD*`/`API_KEY*`-named constant, or hedging on whether `allowed-tools` restricts, fails. | Codacy matches secret-shaped names; the docs settle the hedge. |
-| req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash rule appears in the body, and every command in a ` ```bash ` fence (including substitutions, conditions and `export`) is granted (a rule without `*` exactly), a read-only built-in that writes nothing, or marked `# prompts`. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
+| req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash rule appears in the body, and every command in a ` ```bash ` fence (including substitutions, conditions and `export`) is granted (a rule without `*` exactly), a read-only built-in that writes nothing, or marked `# prompts`; a `sed` with a `w`/`W` or `e` command, an `s///w` or `s///e` flag, `-i`, a `-f` script or an option it does not know is a write. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
 | req-dev-localexec-skill-grants-9 | Nothing Runs Outside The Grant | Implemented | A skill whose frontmatter carries `hooks`, `shell` or `agent`, or whose body uses `!`-command preprocessing, fails. | Each runs something before or beside `allowed-tools`. |
-| req-dev-localexec-skill-grants-10 | A Committed Skill Starts Nothing | Implemented | A skill whose `.claude/skills/` link is committed (a `.gitignore` re-include) and that pre-approves `scripts/dc up` in any form fails. | Owner ruling 2026-12-05, Q63a: the grant reaches an untrusted `-p` clone, and `up` starts the checkout's services. |
+| req-dev-localexec-skill-grants-10 | A Committed Skill Runs No Repo Script | Implemented | A skill whose `.claude/skills/` link is committed (a `.gitignore` re-include) and that pre-approves any `scripts/` path (`scripts/dc` in any form, a registered script, `./scripts/…` or an absolute path into a `scripts/` directory) fails. | Owner rulings 2026-12-05: Q63a for `scripts/dc up`, widened to every repo script in the mop-up of the #1675 review: the grant reaches an untrusted `-p` clone, and every `scripts/` path runs that clone's own code. |
 
 ---
 

@@ -1448,6 +1448,12 @@ ADMIN_EMAIL="admin@$SESSION_NAME.tap.localhost"
 # file (created 0600; the chmod states it rather than trusting mktemp), then moved
 # over any older copy, which also replaces an earlier, wider-mode file.
 # BEGIN dev-credentials write
+# `mv -f tmp .dev-credentials` onto an existing directory moves the file INTO it and reports success, and
+# onto a symlink it replaces the link, not what the caller expects. Refuse before anything is written.
+if [[ -L .dev-credentials || ( -e .dev-credentials && ! -f .dev-credentials ) ]]; then
+  echo "spawn-session: .dev-credentials exists and is not a regular file (a directory or a symlink); remove it and spawn again" >&2
+  exit 1
+fi
 CREDS_TMP="$(mktemp .dev-credentials.XXXXXX)"
 chmod 600 "$CREDS_TMP"
 cat > "$CREDS_TMP" <<EOF

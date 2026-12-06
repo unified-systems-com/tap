@@ -177,9 +177,13 @@ fi
 
 describe
 echo
-prompt "Install these hooks for this clone? [y/N]"
+# The default is yes (owner ruling 2026-12-05, recorded under "Why the default flipped" in
+# specs/spec-dev-local-execution.md): the hooks are described above before the question, a blank
+# answer at this TTY installs, and any answer other than yes or blank declines. The re-approval
+# prompt above stays [y/N]: changed code is never re-approved by pressing Enter.
+prompt "Install these hooks for this clone? [Y/n]"
 read -r ans
-if [[ "${ans:-N}" =~ ^[Yy] ]]; then
+if [[ -z "$ans" || "$ans" =~ ^[Yy] ]]; then
   arm
   info "Installed: core.hooksPath=.githooks (clone-wide)."
 else

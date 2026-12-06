@@ -17,7 +17,7 @@ scripts/*
 **/.env.*.local
 **/.codespace-secret-key
 **/.codespace-secret-key.*
-tap_secrets/
+tap_secrets
 **/*.secret.json
 **/.bug-reports/
 **/.drive-browser/

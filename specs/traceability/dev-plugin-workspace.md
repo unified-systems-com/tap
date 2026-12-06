@@ -13,4 +13,4 @@
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
-| `req-dev-workspace-release` | Implemented | Tested | — | `req-dev-workspace-release-7` |
+| `req-dev-workspace-release` | Implemented | Tested | — | `req-dev-workspace-release-7`, `req-dev-workspace-release-8` |

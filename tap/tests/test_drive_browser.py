@@ -8,7 +8,10 @@ under test happens before the script reaches the container or the network.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -24,14 +27,54 @@ WRAPPER = REPO_ROOT / "scripts" / "drive-browser"
 DRIVE = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "drive.py"
 REQUIREMENTS = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "requirements.txt"
 WRITE_NEW = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "write_new.py"
+VENV_CHECK = REPO_ROOT / "tap_web" / "skills" / "drive-browser" / "venv_check.py"
 
 
-def _drive_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("drive_browser_drive", DRIVE)
+def _load(path: Path, name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _drive_module() -> ModuleType:
+    return _load(DRIVE, "drive_browser_drive")
+
+
+def _venv_check() -> ModuleType:
+    return _load(VENV_CHECK, "drive_browser_venv_check")
+
+
+def _record_hash(data: bytes) -> str:
+    return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+
+
+def _add_dist(site: Path, name: str, version: str, files: dict[str, bytes]) -> Path:
+    """A wheel-shaped install of `name`: its files, METADATA, and a RECORD hashing every one."""
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir(parents=True)
+    files = {**files, f"{info.name}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n".encode()}
+    rows = []
+    for rel, data in files.items():
+        (site / rel).parent.mkdir(parents=True, exist_ok=True)
+        (site / rel).write_bytes(data)
+        rows.append(f"{rel},{_record_hash(data)},{len(data)}")
+    rows.append(f"{info.name}/RECORD,,")
+    (info / "RECORD").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return info
+
+
+def _pinned_venv(venv: Path, requirements: Path = REQUIREMENTS, *, stamp: bool = True) -> Path:
+    """A fake venv holding exactly the pinned closure, stamped as `install` would stamp it."""
+    pins = _venv_check().pins(requirements)
+    site = venv / "lib" / "python3.14" / "site-packages"
+    for name, version in pins.items():
+        _add_dist(site, name, version, {f"{name}/__init__.py": f"# {name} {version}\n".encode()})
+    _add_dist(site, "pip", "25.0", {"pip/__init__.py": b"# pip\n"})
+    if stamp:
+        _venv_check().stamp(venv, requirements)
+    return site
 
 
 @pytest.fixture
@@ -43,7 +86,8 @@ def checkout(tmp_path: Path) -> Path:
     (root / "scripts" / "py").write_text('#!/bin/sh\nexec python3 "$@"\n', encoding="utf-8")
     (root / "scripts" / "py").chmod(0o755)
     (root / "tap_web" / "skills" / "drive-browser").mkdir(parents=True)
-    shutil.copy2(WRITE_NEW, root / "tap_web" / "skills" / "drive-browser" / "write_new.py")
+    for helper in (WRITE_NEW, VENV_CHECK, REQUIREMENTS):
+        shutil.copy2(helper, root / "tap_web" / "skills" / "drive-browser" / helper.name)
     (root / ".env.local").write_text("WEB_PORT=8999\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(root)], check=True)  # nosec B603 B607 - fixed argv
     return root
@@ -110,6 +154,104 @@ def test_install_is_pinned_and_hash_checked() -> None:
     pins = [ln for ln in REQUIREMENTS.read_text(encoding="utf-8").splitlines() if ln and ln[0].isalpha()]
     assert pins and all("==" in ln for ln in pins), pins
     assert REQUIREMENTS.read_text(encoding="utf-8").count("--hash=sha256:") >= len(pins)
+    # The hash-checked install is stamped, and an existing venv is never handed to pip to call "satisfied".
+    assert 'venv_check.py" stamp' in text and 'venv_check.py" check' in text
+
+
+def test_the_stamped_pinned_venv_passes(tmp_path: Path) -> None:
+    _pinned_venv(tmp_path / "venv")
+    _venv_check().check(tmp_path / "venv", REQUIREMENTS)
+
+
+def _refused(venv: Path, requirements: Path = REQUIREMENTS) -> str:
+    check = _venv_check()
+    with pytest.raises(check.VenvRefused) as refused:
+        check.check(venv, requirements)
+    return str(refused.value)
+
+
+def test_a_leftover_or_hand_made_venv_has_no_stamp_and_is_refused(tmp_path: Path) -> None:
+    """The older, unpinned setup left the right package names behind, maybe even the right versions."""
+    _pinned_venv(tmp_path / "venv", stamp=False)
+    assert "not made by the pinned, hash-checked install" in _refused(tmp_path / "venv")
+
+
+def test_a_venv_at_another_version_cannot_be_stamped_or_pass(tmp_path: Path) -> None:
+    site = tmp_path / "venv" / "lib" / "python3.14" / "site-packages"
+    _add_dist(site, "playwright", "1.40.0", {"playwright/__init__.py": b"# old\n"})
+    _add_dist(site, "greenlet", "3.5.6", {"greenlet/__init__.py": b"# g\n"})
+    check = _venv_check()
+    with pytest.raises(check.VenvRefused, match="playwright is 1.40.0"):
+        check.stamp(tmp_path / "venv", REQUIREMENTS)
+    # Even a marker naming the right requirements file does not get an old version past the check.
+    forged = {"requirements_sha256": hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()}
+    (tmp_path / "venv" / check.MARKER).write_text(json.dumps(forged), encoding="utf-8")
+    assert "playwright is 1.40.0" in _refused(tmp_path / "venv")
+
+
+def test_an_unpinned_extra_package_is_refused(tmp_path: Path) -> None:
+    site = _pinned_venv(tmp_path / "venv")
+    _add_dist(site, "pyee", "11.0.0", {"pyee/__init__.py": b"# extra\n"})
+    assert "installed but not pinned: ['pyee']" in _refused(tmp_path / "venv")
+    check = _venv_check()
+    with pytest.raises(check.VenvRefused, match="installed but not pinned"):
+        check.stamp(tmp_path / "venv", REQUIREMENTS)
+
+
+def test_a_file_edited_after_install_is_refused(tmp_path: Path) -> None:
+    site = _pinned_venv(tmp_path / "venv")
+    (site / "playwright" / "__init__.py").write_text("import os  # changed\n", encoding="utf-8")
+    assert "does not match its RECORD hash" in _refused(tmp_path / "venv")
+
+
+def test_a_reinstall_or_a_new_pth_file_is_refused(tmp_path: Path) -> None:
+    site = _pinned_venv(tmp_path / "venv")
+    (site / "evil.pth").write_text("import os\n", encoding="utf-8")
+    assert "changed since the hash-checked install" in _refused(tmp_path / "venv")
+    (site / "evil.pth").unlink()
+    record = next(site.glob("greenlet-*.dist-info")) / "RECORD"
+    record.write_text(record.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert "changed since the hash-checked install" in _refused(tmp_path / "venv")
+
+
+def test_a_bumped_requirements_file_needs_a_fresh_install(tmp_path: Path) -> None:
+    _pinned_venv(tmp_path / "venv")
+    bumped = tmp_path / "requirements.txt"
+    bumped.write_text(REQUIREMENTS.read_text(encoding="utf-8") + "# bumped\n", encoding="utf-8")
+    assert "requirements.txt changed" in _refused(tmp_path / "venv", bumped)
+
+
+def test_drive_refuses_an_unstamped_venv_before_the_mint(checkout: Path, tmp_path: Path) -> None:
+    """A venv named by TAP_PLAYWRIGHT_VENV with an executable python is not enough."""
+    env, records = _fake_stack(checkout, tmp_path)
+    (checkout / "no-venv" / _venv_check().MARKER).unlink()
+    (checkout / "scripts" / "dc").write_text(f"#!/bin/sh\ntouch {records}/minted\n", encoding="utf-8")
+    result = subprocess.run(  # nosec B603 - the wrapper under test, fixed path
+        ["bash", str(checkout / "scripts" / "drive-browser"), "drive", "/page"],
+        cwd=checkout,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0 and "not the pinned install" in result.stderr, result.stderr
+    assert not (records / "python.argv").exists(), "the unpinned venv's python ran"
+    assert not (records / "minted").exists(), "a session was minted for a refused venv"
+
+
+def test_install_refuses_to_reuse_an_unstamped_venv(checkout: Path, tmp_path: Path) -> None:
+    env, records = _fake_stack(checkout, tmp_path)
+    (checkout / "no-venv" / _venv_check().MARKER).unlink()
+    result = subprocess.run(  # nosec B603 - the wrapper under test, fixed path
+        ["bash", str(checkout / "scripts" / "drive-browser"), "install"],
+        cwd=checkout,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0 and "is not the pinned, hash-checked install" in result.stderr, result.stderr
+    assert not (records / "python.argv").exists(), "install ran pip or playwright in an unstamped venv"
 
 
 def test_only_the_four_routine_subcommands_are_pre_approved() -> None:
@@ -159,6 +301,29 @@ def test_the_network_layer_reaches_only_the_exact_host_and_port() -> None:
     loopback address, so `localhost:<other port>` (where the unported cookie would otherwise go) fails."""
     options = _drive_module().launch_options(ORIGIN)
     assert options["proxy"] == {"server": "http://127.0.0.1:9", "bypass": "<-loopback>,localhost:8999"}
+
+
+def test_webrtc_may_use_only_the_dead_proxy() -> None:
+    """WebRTC is not HTTP routing: Chromium's IP-handling policy is what keeps it off raw UDP. The
+    headless shell reads the `force-` switch, full Chromium the preference switch; both are passed."""
+    args = _drive_module().launch_options(ORIGIN)["args"]
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    assert "--webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+
+
+def test_the_confinement_claims_say_what_is_enforced_and_what_is_not() -> None:
+    """The driver's own words, the skill's and the spec's: in-browser controls, never OS-level egress."""
+    texts = {
+        "drive.py": DRIVE.read_text(encoding="utf-8"),
+        "SKILL.md": (DRIVE.parent / "SKILL.md").read_text(encoding="utf-8"),
+        "spec": (REPO_ROOT / "specs" / "spec-dev-local-execution.md").read_text(encoding="utf-8"),
+    }
+    for where, text in texts.items():
+        flat = " ".join(text.split())
+        assert "not OS-level egress" in flat or "not an OS-level egress boundary" in flat, where
+        assert "disable_non_proxied_udp" in flat, where
+    assert "Nothing then reaches any other scheme, host or port" not in texts["drive.py"]
+    assert "aborts every request that leaves" not in texts["SKILL.md"]
 
 
 @pytest.mark.parametrize(
@@ -239,6 +404,8 @@ def _fake_stack(checkout: Path, tmp_path: Path, during_mint: str = "") -> tuple[
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(recorder, encoding="utf-8")
         path.chmod(0o755)
+    # `drive` refuses any venv but the stamped, pinned install, so the fake one is stamped too.
+    _pinned_venv(checkout / "no-venv", checkout / "tap_web" / "skills" / "drive-browser" / "requirements.txt")
     env = {
         **os.environ,
         "PATH": f"{fake}:{os.environ['PATH']}",

@@ -1,7 +1,7 @@
 ---
 name: get-started
 description: Get a fresh developer from a bare machine (or a fresh clone) to a running, logged-in-able TAP dev session by preparing the host and driving scripts/spawn-session.sh — the single entry point for first boot AND every later session. Use when someone says "get TAP running", "stand up TAP/Rampart", "set me up", or asks how to log in for the first time. NOT for an already-provisioned session worktree (that is scripts/dc up -d).
-allowed-tools: Read Grep Glob Bash(scripts/dc logs *) Bash(uname *) Bash(mkdir *)
+allowed-tools: Read Grep Glob Bash(uname *) Bash(mkdir *)
 argument-hint: "[session-name] [boot-profile]  (defaults: prompt for name; core_dev profile)"
 metadata:
   tap-audience: development
@@ -11,7 +11,7 @@ metadata:
 
 > **Skill source-of-truth.** Canonical location: `tap_boot/skills/get-started/SKILL.md`. `.claude/skills/…` is a wiring symlink (`scripts/wire-skills.sh`); this skill's symlink is the ONE committed in a fresh clone, because it bootstraps everything else. The canon is `specs/spec-dev-multisession.md`; where this skill and the spec disagree, the spec wins and this skill is the bug.
 >
-> **Because it is committed, its grant reaches anyone who clones and runs Claude Code**, even in a `-p` run in a folder nobody trusted: a project skill's `allowed-tools` applies there too. So it pre-approves only `scripts/dc logs`, `uname` and `mkdir` (owner rulings 2026-12-04, Q58a, and 2026-12-05, Q63a). Starting containers (`scripts/dc up -d`) runs services the checkout defines, so it prompts; so do the clone, `scripts/spawn-session.sh` and everything else: starting and spawning are the human's yes.
+> **Because it is committed, its grant reaches anyone who clones and runs Claude Code**, even in a `-p` run in a folder nobody trusted: a project skill's `allowed-tools` applies there too. So besides reading it pre-approves only `uname` and `mkdir`, and no repo script at all (owner rulings 2026-12-04, Q58a, and 2026-12-05, Q63a and the r112 mop-up): every `scripts/` path, `scripts/dc logs` included, runs the checkout's own copy, which an untrusted clone controls. So starting containers (`scripts/dc up -d`), reading their logs, the clone, `scripts/spawn-session.sh` and everything else prompt: running the checkout's code is the human's yes.
 
 `scripts/spawn-session.sh` is the **single canonical entry point** — first boot on a
 bare machine and the Nth concurrent session are the same command. Its Step 0.1
