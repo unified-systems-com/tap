@@ -156,7 +156,7 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
         ctx.report.declare_no_scopes()
         bound = get_caller_context()
         assert bound is not None
-        for key in ("action", "run_configuration", "collector"):
+        for key in ("action", "run_configuration", "collector", "job", "receiver", "reception"):
             forged = replace(bound, batch_metadata={key: {"entity_id": str(uuid.uuid4())}})
             try:
                 hold_file("/reports/forged.txt", io.BytesIO(b"x"), caller_context=forged)
@@ -169,7 +169,7 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
     kit.BODIES["conf"] = body
     job = world.run(world.configure("conf"))
     assert job.status == "complete", job.failure
-    assert len(refused) == 3 and all("reserved for tap_cares" in text for text in refused)
+    assert len(refused) == 6 and all("reserved for tap_cares" in text for text in refused)
     assert len(stored) == 1 and not TapFile.objects.filter(path="/reports/forged.txt").exists()
     direct = _batch_of("/reports/direct.txt").metadata
     assert direct["author_key"] == "mine" and "action" not in direct and "run_configuration" not in direct

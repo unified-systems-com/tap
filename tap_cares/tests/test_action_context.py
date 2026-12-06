@@ -11,6 +11,8 @@ calls in `test_action_files.py`.
 from __future__ import annotations
 
 import contextvars
+import inspect
+import operator
 import threading
 import uuid
 from datetime import datetime
@@ -74,7 +76,8 @@ class TestBatchIdentity:
 
     @pytest.mark.spec("req-tap-cares-action-context-1")
     @pytest.mark.spec("req-tap-cares-runconfig-action-2")
-    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector"])
+    @pytest.mark.spec("req-tap-cares-runconfig-traceability-7")
+    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector", "job", "receiver", "reception"])
     def test_a_document_that_sets_a_reserved_key_is_refused_before_anything_is_announced(
         self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], key: str
     ):
@@ -352,8 +355,11 @@ class TestEffects:
                 with pytest.raises(ValueError, match="may not be written beside ActionJob.effects_recorded") as refused:
                     handle._add_listed("effects_recorded", 1, lambda row, c=column, v=value: {c: v, "effects": []})
                 refusals[column] = str(refused.value)
+            # The public call takes no field. Called by name, so no checker reads a bad keyword here.
+            assert list(inspect.signature(type(handle).add).parameters) == ["self", "name", "n"]
+            with_a_field = operator.methodcaller("add", "effects_recorded", 1, fields=lambda row: {"effects": []})
             with pytest.raises(TypeError):
-                handle.add("effects_recorded", 1, fields=lambda row: {"effects": []})  # the public call takes none
+                with_a_field(handle)
             mine = ActionJob.objects.get(entity_id=ctx.job_entity_id)
             assert (mine.status, mine.effects_recorded, mine.effects, mine.secret_ref) == ("running", 0, [], "")
             handle._add_listed("effects_recorded", 1, lambda row: {"effects": [*row.effects, {"via": "test"}]})
