@@ -1,5 +1,73 @@
 # Changelog
 
+## [0.6.9](https://github.com/unified-systems-com/tap/compare/v0.6.8...v0.6.9) (2026-12-06)
+
+
+### Features
+
+* **ai:** run inspection returns the configuration revision a run pinned ([b9409c2](https://github.com/unified-systems-com/tap/commit/b9409c27bb515b1d5c4588861ad27629077621db))
+* **cares:** a batch a worker commits is counted on the run once; a context names its run one way ([2acc530](https://github.com/unified-systems-com/tap/commit/2acc530a50d1b5054184cac3ab70c67f88eb412e))
+* **cares:** an action's effects are listed on its job, ctx.files, and no announcement inside the action's own transaction ([3dd930a](https://github.com/unified-systems-com/tap/commit/3dd930abde47e90e977ed29230813f753546ec4e))
+* **cares:** import-worker admission, the unrecorded-version repair and its guard; the worker pool deferred to slice 3 [via make-it-fast] ([81d36a2](https://github.com/unified-systems-com/tap/commit/81d36a2cfece81825503ced82508283bfcc99c14))
+* **cares:** manage.py run_action, and the run inspection read and its agent tool know an action job ([deff7d0](https://github.com/unified-systems-com/tap/commit/deff7d00357280765f1feb1dff3e6a5b80aac105))
+* **cares:** run_action command, effects listed on the job, ctx.files, and the rulings of 2026-12-05 [via action-packed] ([83084b9](https://github.com/unified-systems-com/tap/commit/83084b9ab7971e595a0dd7fb160aac924439d265))
+* **cares:** the receiver gate, ReceptionContext, reception records and ReceptionJob ([b59766d](https://github.com/unified-systems-com/tap/commit/b59766d2e99e32c8cdda3f87e9d76183ea8af876))
+* **cares:** the receiver gate, ReceptionContext, reception records and ReceptionJob [via hard-things-receivers] ([9263c61](https://github.com/unified-systems-com/tap/commit/9263c61510a2408910e768c867ed42b581e6900a))
+* **ci:** tag tap releases last, after the release gate; CVE-scan the release PR ([02603a8](https://github.com/unified-systems-com/tap/commit/02603a8c40ecb14b3c9ff41ca72ceee064d0ad46))
+* **grid:** a caller context may carry metadata for the batch a write mints for it ([943d256](https://github.com/unified-systems-com/tap/commit/943d25617b92a4343365e3aa577ac369fca7d053))
+* **grid:** refuse a model field that never reaches its history model ([5326f95](https://github.com/unified-systems-com/tap/commit/5326f95aa8f0b98e7346a5ed6d850f3fbcf83dc2))
+* **grid:** refuse a model field that never reaches its history model [via anchore] ([088f00a](https://github.com/unified-systems-com/tap/commit/088f00ae773eadc53c6cbae049ae86a461a2be1a))
+
+
+### Bug Fixes
+
+* [#1739](https://github.com/unified-systems-com/tap/issues/1739) review round 1 (key-lock break, key symlink, interpreter-check wording, promote sync prose) ([79ba1da](https://github.com/unified-systems-com/tap/commit/79ba1da1ec5c4a2df33adc03f22e952571e4dfae))
+* **cares:** [#1741](https://github.com/unified-systems-com/tap/issues/1741) review round 1 (safe-method writes, CSRF form token, credential-safe failures, rejected imports, snapshot route, $ref targets, scopes) and Q84 ([1f5a7d0](https://github.com/unified-systems-com/tap/commit/1f5a7d0b5a7bca40a0b8849ef2cd96812388041e))
+* **cares:** [#1741](https://github.com/unified-systems-com/tap/issues/1741) review round 2 (frame protection, batch-id validation, no_answer job, resolver failure, safe-method bar) ([a713f84](https://github.com/unified-systems-com/tap/commit/a713f84c0d3b995850bb7712840d081b3a135624))
+* **cares:** [#1741](https://github.com/unified-systems-com/tap/issues/1741) scanner findings and the keyed-types test ([13c2f3a](https://github.com/unified-systems-com/tap/commit/13c2f3a42179d6f5db2ef46d78cd9ee2576d7705))
+* **cares:** a pooled submit_grift_batches call has one way out; a worker names its databases before Django is set up ([e4303d8](https://github.com/unified-systems-com/tap/commit/e4303d8c255b0bf29b2d51e6a7234ae49503876d))
+* **cares:** a run's pin is written only where its task's start is claimed ([32ab9c0](https://github.com/unified-systems-com/tap/commit/32ab9c0b8a9e2dc7b1ab353c1feb322ed41cfa75))
+* **cares:** answers to the review of the action effects change ([08dc4e9](https://github.com/unified-systems-com/tap/commit/08dc4e98dd0f823eec6ac44d7f09ffc8692cbc59))
+* **cares:** parallel import review round 2: the pool-start check on the real path, a document copied at dispatch ([b85b507](https://github.com/unified-systems-com/tap/commit/b85b507adeea1c0a1569c1284628a776509e6703))
+* **cares:** renumber the reception migration after main's 0011 ([3f90ef5](https://github.com/unified-systems-com/tap/commit/3f90ef528ec8886a03fc8638e0acbec93ffdd31c))
+* **cares:** results_written counts the rows every run's batches landed ([e01f0d4](https://github.com/unified-systems-com/tap/commit/e01f0d4d227a0cabbf5da398570b052771e7e713))
+* **cares:** results_written counts the rows every run's batches landed [via hard-things-receivers] ([4b61e50](https://github.com/unified-systems-com/tap/commit/4b61e501a40f0aa3050d2cc25a4d53d98178cdb0))
+* **cares:** round 2 of the review: job is a reserved batch key, and no call with a refused keyword ([dd2003d](https://github.com/unified-systems-com/tap/commit/dd2003d9db548cf9758caaa763ad56e1a76bed45))
+* **cares:** round 4 of the review: the database's own refusals, the run's own actor, and a count never ahead of its list ([ab4b432](https://github.com/unified-systems-com/tap/commit/ab4b4322e7e5a872db5a2184fc339c9cf3138339))
+* **cares:** the action job's two migrations follow main's 0010 and 0011 ([5f4038c](https://github.com/unified-systems-com/tap/commit/5f4038c0ad95d46039822e09869910c16279fc82))
+* **ci:** bind the release to one scanned digest, tag before releasing, forward-only versions (PR 1732 round 2) ([9ec6eaa](https://github.com/unified-systems-com/tap/commit/9ec6eaa1871b34a6f6b55f30dd56428359989e70))
+* **ci:** ci-fixture-plugin refuses a disabled entry and a path that resolves outside the checkout ([a127191](https://github.com/unified-systems-com/tap/commit/a127191ac701743c17a4d9bee4f1a653fb011738))
+* **ci:** hand the CVE-scanned digest to the retag as an artifact (PR 1732 round 3) ([fe0960a](https://github.com/unified-systems-com/tap/commit/fe0960a45f7b99c3d9e12a1c6763dd23b3756bd7))
+* **ci:** release_candidate reads the commit from git; no CLI path names a file (PR 1732 round 1) ([c4cd78f](https://github.com/unified-systems-com/tap/commit/c4cd78f002933f33aab53adaa191e5fbc75aadb1))
+* **ci:** the plugin upgrade road installs the fixture plugin the upgrade fixture writes ([999fe5c](https://github.com/unified-systems-com/tap/commit/999fe5ca2257c8c16550e3d01d83c7636f05b6fb))
+* **ci:** the plugin upgrade road installs the fixture plugin the upgrade fixture writes [via hard-things-runs] ([0864c5c](https://github.com/unified-systems-com/tap/commit/0864c5cf0896ae07ccf834489ec67784f1742759))
+* **grid:** a carried version dates a FLIP entry by the write, not the batch; the guard counts only a call every run reaches ([3e60b80](https://github.com/unified-systems-com/tap/commit/3e60b80601282e5d2b5abe2e4d74938d9b0a5b0c))
+* **grid:** a carried version moves FLIP entries one by one; the version guard counts only a call Django runs ([367bb44](https://github.com/unified-systems-com/tap/commit/367bb44c986b6d71b2b0d5ff1ee66d70f7ab0b6d))
+* **grid:** check history fields by column, by the builder that ran, without touching its fields ([5046aa1](https://github.com/unified-systems-com/tap/commit/5046aa1b540629109f9547b61dfe0649b8409d5f))
+* **grid:** history field check names its builder scope and proves the boot path ([917e05f](https://github.com/unified-systems-com/tap/commit/917e05fb26b41573b08b5c0652e934e75db77b96))
+* **grid:** keep the history builder record off the class; report a field named as the manager ([8407d5b](https://github.com/unified-systems-com/tap/commit/8407d5b9c1aae8e72bd30b575d35e0de5c5b225c))
+* **grid:** round 3 of the review: unstorable batch metadata is refused first, and the reserved keys match the specs ([33e713c](https://github.com/unified-systems-com/tap/commit/33e713c1c0c4b176203b992f43e74cc0cb09c58d))
+* **grid:** the version repair says what it moved and left; the guard stops counting after a statement that can leave ([cf007a5](https://github.com/unified-systems-com/tap/commit/cf007a59c838c95010136c1708762e5e7fea0654))
+* mop-up of the fourth-round review findings on [#1674](https://github.com/unified-systems-com/tap/issues/1674), [#1675](https://github.com/unified-systems-com/tap/issues/1675) and [#1687](https://github.com/unified-systems-com/tap/issues/1687) ([9c2c13e](https://github.com/unified-systems-com/tap/commit/9c2c13ead08b46c027a42202f8b4dafe926ac6ac))
+* mop-up of the fourth-round review findings on [#1674](https://github.com/unified-systems-com/tap/issues/1674), [#1675](https://github.com/unified-systems-com/tap/issues/1675) and [#1687](https://github.com/unified-systems-com/tap/issues/1687) [via hard-things] ([20e20e0](https://github.com/unified-systems-com/tap/commit/20e20e0f2e5fec4e32739fb0199772f9916259b3))
+* **release:** release-plugin.sh publishes the tag as the latest GitHub Release ([79b380e](https://github.com/unified-systems-com/tap/commit/79b380ef5ea6997986385d7b1f6aac2c671458a8))
+* **release:** release-plugin.sh publishes the tag as the latest GitHub Release [via hard-things-runs] ([a12c98a](https://github.com/unified-systems-com/tap/commit/a12c98a5f2221bfd076deace502f25be4f5d8530))
+* **skills:** drive-browser finds its checkout from its own path ([167c082](https://github.com/unified-systems-com/tap/commit/167c082f0481a6656176a39a04a4c93bdf187718))
+* **skills:** drive-browser install clears a failed venv before the uv fallback ([aae61c3](https://github.com/unified-systems-com/tap/commit/aae61c3249aa721eb5d4c9992d16d0764edbd021))
+* **skills:** drive-browser install clears a failed venv before the uv fallback [via hard-things] ([8d8f5e6](https://github.com/unified-systems-com/tap/commit/8d8f5e6149ceee6d16977f8e7ef7ca701c55d040))
+* **skills:** drive-browser refuses a relative venv path and checks each lookup ([34ba34b](https://github.com/unified-systems-com/tap/commit/34ba34b4eb67e6daf3b3cf989d3bdb617c3058da))
+* **skills:** drive-browser reserves the venv path before any fallback cleanup ([7a21115](https://github.com/unified-systems-com/tap/commit/7a21115f4fa69b32b1cc8e28b5adb1a45fd343b1))
+* the [#1724](https://github.com/unified-systems-com/tap/issues/1724) and [#1726](https://github.com/unified-systems-com/tap/issues/1726) review leftovers (drive-browser interpreter, key lock, queue boundary, dockerignore overlap, release recovery) ([e729af2](https://github.com/unified-systems-com/tap/commit/e729af250be5f34c1ef27319c2f9cf2395a89385))
+* the [#1724](https://github.com/unified-systems-com/tap/issues/1724) and [#1726](https://github.com/unified-systems-com/tap/issues/1726) review leftovers (drive-browser interpreter, key lock, queue boundary, dockerignore overlap, release recovery) [via hard-things] ([5b33065](https://github.com/unified-systems-com/tap/commit/5b33065cb74d255220656835398e3b8fa6d70e11))
+
+
+### Documentation
+
+* **cares:** spec and docstring names brought in step with the merged action code ([57d10ef](https://github.com/unified-systems-com/tap/commit/57d10ef9e25269833095321f272a335dfa657484))
+* **cares:** the abort clean-up is built from the revision the run pinned, with the current credential ([726cacd](https://github.com/unified-systems-com/tap/commit/726cacd39201ae1b49b99ed9176d1db7b0f18d97))
+* **release:** the fix for a version whose gate can never pass (Q111b) ([7c81d2b](https://github.com/unified-systems-com/tap/commit/7c81d2b602a5fdfc77c0c1c52cef2c5fbff3dc49))
+* **serving:** the ceiling is read when a run is admitted and when it starts; two claims re-stamped ([6186348](https://github.com/unified-systems-com/tap/commit/6186348ad06822356354aa6824a8c20d00b1146c))
+
 ## [0.6.8](https://github.com/unified-systems-com/tap/compare/v0.6.7...v0.6.8) (2026-12-05)
 
 
