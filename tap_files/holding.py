@@ -84,6 +84,8 @@ def _write(operations: list[WriteOperation], caller_context: CallerContext | Non
 
     The helper's write is one unit (`req-tap-files-hold`), so it mints its own batch rather than
     joining one the caller's context holds, and names it (`req-grid-service-batch-label-required`).
+    The batch is opened for the caller, so it carries the `batch_metadata` the caller's context
+    asked for (`req-grid-service-batch-caller-metadata`); the grid refuses a reserved key there.
     """
     from tap_grid.caller_context import CallerContext
     from tap_grid.services import write_batch
@@ -92,6 +94,7 @@ def _write(operations: list[WriteOperation], caller_context: CallerContext | Non
         user=caller_context.user if caller_context is not None else None,
         batch_name=label,
         batch_description="The file store's holding helper (req-tap-files-hold).",
+        batch_metadata=caller_context.batch_metadata if caller_context is not None else None,
     )
     # Reached only from hold_file, which is gated on grid.write; write_batch re-checks the actor too.
     result = write_batch(  # TAP-AUTHZ-COV: gated by hold_file
@@ -154,7 +157,7 @@ def hold_file(
 ) -> HeldFile:
     """Hold the bytes in *stream* as the file at *path*, and return what was written.
 
-    TAP-IMPLEMENTS: req-tap-files-hold@97567898abd3/2fa7aa5d4175 (enforcement) — bytes are stored
+    TAP-IMPLEMENTS: req-tap-files-hold@97b532c9c57a/a1553e3908cb (enforcement) — bytes are stored
         before any node, the node carries only what the store returned, and a replacement drops the
         old bytes' format record in the same write.
 
@@ -166,6 +169,11 @@ def hold_file(
     """
     ctx = _resolve_actor(caller_context)
     assert_program_actor(ctx, operation="hold_file")
+    # A reserved batch metadata key is refused here, before any bytes are stored, and not only when
+    # the batch is minted (req-grid-service-batch-caller-metadata).
+    from tap_grid.caller_context import checked_batch_metadata
+
+    checked_batch_metadata(ctx.batch_metadata if ctx is not None else None)
     dirs, name = _split(path)
     existing = cast("TapFile | None", TapFile.objects.filter(path=path).select_related("entity").first())
     if existing is None:

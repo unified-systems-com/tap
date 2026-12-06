@@ -448,6 +448,10 @@ RUN_CONFIGURATION_KEY = "run_configuration"
 COLLECTOR_KEY = "collector"
 ACTION_KEY = "action"
 RESERVED_BATCH_KEYS = (RUN_CONFIGURATION_KEY, COLLECTOR_KEY, ACTION_KEY)
+# The name these keys are reserved under with the grid (`tap_grid.caller_context`), at app load.
+# Only core's own code opens `supplying_reserved_batch_metadata(BATCH_KEYS_OWNER)`, around the one
+# call that mints a batch its stamp belongs on (the action context's file calls).
+BATCH_KEYS_OWNER = "tap_cares"
 
 
 class ReservedBatchKeyError(ValueError):

@@ -33,6 +33,7 @@ Batch records should also be legible as first-class change events. They need eno
 | req-grid-service-batch-occ | [Optimistic Concurrency Per Operation](#optimistic-concurrency-per-operation) | Approved for Development | `WriteOperation.entity_expected_version` declares the local `Entity.version` an op expects; the verb performs an atomic check-and-mutate and surfaces `entity_version_conflict` |
 | req-grid-service-batch-caller-name | [Caller-Named Service Batches](#caller-named-service-batches) | Implemented | `write_batch` and every single-operation verb accept `batch_name` / `batch_description` for the batch the call mints; made mandatory by `req-grid-service-batch-label-required` |
 | req-grid-service-batch-label-required | [A Minted Batch Must Say What The Change Is](#a-minted-batch-must-say-what-the-change-is) | Implemented | A service write that mints its batch without a name and description is refused with `batch_label_required`, nothing written; joining an existing batch is exempt |
+| req-grid-service-batch-caller-metadata | [Caller Context Batch Metadata](#caller-context-batch-metadata) | Implemented | A `CallerContext` may carry `batch_metadata` for the batch a service write mints for it; ignored on a join, as the context's label is; a key a subsystem reserved is refused outside that subsystem's own scope |
 | req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | In Development | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
 | req-grid-service-batch-matrix | [The Write Matrix](#the-write-matrix) | In Development | A corpus of write-path scenarios as data, each run under `per_row` and under the buffered engine from the same grid and held to the same results and rows; the scenarios for parallel import and cancel are data until those features exist |
 
@@ -335,6 +336,33 @@ Status: `Implemented`
 | req-grid-service-batch-label-required-5 | The Web UI Supplies A Default | Implemented | A save through the web UI's panel editor or object editor mints a batch named `"Web edit: <subject>"` with a description naming the user and surface, including when the save is made by a registered editor's own `handle_save`. | |
 | req-grid-service-batch-label-required-6 | The REST Edge Create Requires A Label | Deprecated | `POST /api/v1/edges/` without a non-empty `batch_name` and `batch_description` is rejected with no edge created; with them, the minted batch carries them. | The endpoint was removed with the entity and edge routers (Issue# 957 - tap). |
 | req-grid-service-batch-label-required-7 | The Harness Scope Cannot Stand In For Production | Implemented | Under the test harness's default label, a write whose first caller outside the service layer is production code under the rootdir, and which relies on the harness batch or label, fails the test naming the call site; test code, a labelled production write, and code outside the rootdir are not flagged. | `_HarnessLabelAudit` in `tap/pytest_harness.py`. |
+
+### Caller Context Batch Metadata
+----
+RID: `req-grid-service-batch-caller-metadata`
+
+Status: `Implemented`
+
+A boundary that binds a `CallerContext` for a known purpose can already label the batches minted under it (`req-grid-service-batch-label-required`, "Where the label comes from"). Some boundaries also need a minted batch to carry structured keys in its `metadata`: a run's identity on the batch a core helper opens on the run's behalf, when that helper mints its own batch and so cannot join the run's. Without a seam, such a batch is attributed to nothing.
+
+#### Implementation
+
+- **The field.** `CallerContext.batch_metadata`, an optional mapping with string keys, default `None`. When `write_batch` mints its batch, the minted `Batch.metadata` starts as a copy of it. Every single-operation verb routes through `write_batch` and behaves the same.
+- **Which context.** Only the context the write resolves: the one it was passed, or the ambient one when it was passed none. A context passed explicitly without `batch_metadata` does not inherit the ambient context's. This is narrower than the label, on purpose: a label is a default every minted batch needs, and metadata is a statement about one batch. A service that mints a batch of its own on a caller's behalf passes the caller's `batch_metadata` on in the context it builds, by name; the file store's holding helper does (`req-tap-files-hold`).
+- **Joining ignores it.** When the write joins an existing batch (`caller_context.batch_id`, explicit or ambient, names a `Batch` row), `batch_metadata` is ignored and the existing batch's `metadata` is unchanged, exactly as the context's `batch_name` is ignored on a join. The batch belongs to whoever opened it.
+- **Reserved keys.** A subsystem that owns a metadata key as its own statement about a batch reserves it by name when its app loads (`tap_grid.caller_context.reserve_batch_metadata_keys(owner, keys)`). The grid defines no reserved key and imports no owner; a key held by one owner cannot be reserved by another. `tap_cares` reserves `run_configuration`, `collector` and `action` (`req-tap-cares-runconfig-traceability-2`).
+- **A caller setting a reserved key is refused.** `write_batch` raises `ReservedBatchMetadataKeyError` (a `ValueError`) naming the keys, before anything is written, and whether the write would mint or join. A `batch_metadata` that is not a mapping with string keys raises `TypeError` at the same point.
+- **How the owner supplies its own.** The owner's code opens `supplying_reserved_batch_metadata(owner)` around the one call that mints the batch. While it is open in that execution context, a `batch_metadata` may carry that owner's keys, and still no other owner's. This follows the lifecycle batch's precedent, where core stamps the batch itself under a named below-pipeline writer after refusing the same keys in a component's document (`req-tap-cares-collector-version`): the component's input is checked, and core's statement arrives by a door only core's code opens. The scope is a named, deliberate act, found by a search for its name. It keeps a component from setting core's key by mistake or habit. It is not an anti-forgery control against code running in the same process, and is not claimed as one.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-service-batch-caller-metadata-1 | A Minted Batch Carries It | Implemented | `write_batch` with a caller context carrying `batch_metadata`, minting its batch, leaves a `Batch` whose `metadata` holds those keys; with none, the minted batch's `metadata` is unchanged from before this requirement. | |
+| req-grid-service-batch-caller-metadata-2 | A Joined Batch Ignores It | Implemented | With `caller_context.batch_id` naming an existing `Batch`, a `batch_metadata` on the context is ignored: the write succeeds and the existing batch's `metadata` is unchanged. | As `batch_name` on a context is ignored on a join. |
+| req-grid-service-batch-caller-metadata-3 | A Reserved Key Is Refused | Implemented | A caller context whose `batch_metadata` names a reserved key raises `ReservedBatchMetadataKeyError` from `write_batch` and writes nothing, on a minting write and on a joining one; the same key reserved again by another owner is refused at reservation. | |
+| req-grid-service-batch-caller-metadata-4 | The Owner Supplies Its Own | Implemented | Inside `supplying_reserved_batch_metadata(owner)`, a `batch_metadata` naming that owner's reserved keys is accepted and lands on the minted batch; a key reserved by a different owner is still refused there; after the block the refusal applies again. | |
+| req-grid-service-batch-caller-metadata-5 | An Explicit Context Does Not Inherit | Implemented | With an ambient context carrying `batch_metadata`, a write passed its own context without it mints a batch with none of the ambient keys. | |
 
 ### Batch ID As Infrastructure
 ----

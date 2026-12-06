@@ -1,0 +1,183 @@
+"""`CallerContext.batch_metadata`: the metadata a service write's minted batch carries.
+
+Spec: tap_grid/specs/spec-grid-service-batch.md (req-grid-service-batch-caller-metadata).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from tap_grid import caller_context as seam
+from tap_grid.batch import create_batch, get_batch
+from tap_grid.caller_context import (
+    CallerContext,
+    get_caller_context,
+    reserve_batch_metadata_keys,
+    reserved_batch_metadata_keys,
+    set_caller_context,
+    supplying_reserved_batch_metadata,
+)
+from tap_grid.exceptions import ReservedBatchMetadataKeyError
+from tap_grid.models import Batch, Entity
+from tap_grid.service_types import WriteOperation
+from tap_grid.services import create_node, write_batch
+
+pytestmark = pytest.mark.django_db
+
+OWNER, OTHER = "test_owner", "test_other_owner"
+TYPE = "grid_fixtures__constrained_source"
+
+
+@pytest.fixture
+def reserved(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Two owners with one key each, for this test only."""
+    monkeypatch.setattr(seam, "_reserved_batch_metadata_keys", dict(seam._reserved_batch_metadata_keys))
+    reserve_batch_metadata_keys(OWNER, ["owner_statement"])
+    reserve_batch_metadata_keys(OTHER, ["other_statement"])
+    yield
+
+
+def _op(name: str = "A") -> WriteOperation:
+    return WriteOperation(verb="create_node", type_slug=TYPE, payload={"name": name})
+
+
+def _minting(**fields: Any) -> CallerContext:
+    """A context of the test's actor that mints: no batch id, a label of its own, and `fields`."""
+    prior = get_caller_context()
+    assert prior is not None
+    return CallerContext(user=prior.user, batch_name="metadata test", batch_description="a minted batch", **fields)
+
+
+def _metadata(batch_id: str) -> dict[str, Any]:
+    batch = get_batch(batch_id)
+    assert batch is not None
+    return dict(batch.metadata)
+
+
+class TestMinted:
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-1")
+    def test_a_minted_batch_carries_the_contexts_metadata(self):
+        given = {"purpose": "a report", "nested": {"n": 1, "list": [1, "two"]}}
+        result = write_batch([_op()], caller_context=_minting(batch_metadata=given))
+        assert result.success, result.errors
+        assert _metadata(result.batch_id) == given
+        given["purpose"] = "changed after the write"
+        assert _metadata(result.batch_id)["purpose"] == "a report"
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-1")
+    def test_a_context_with_none_mints_a_batch_with_no_metadata(self):
+        result = write_batch([_op()], caller_context=_minting())
+        assert result.success and _metadata(result.batch_id) == {}
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-1")
+    def test_a_single_operation_verb_carries_it_too(self):
+        result = create_node(TYPE, {"name": "A"}, caller_context=_minting(batch_metadata={"purpose": "one node"}))
+        assert result.success, result.errors
+        assert result.entity_id is not None
+        batch_id = Entity.objects.get(pk=result.entity_id).last_changed_batch_id
+        assert _metadata(str(batch_id)) == {"purpose": "one node"}
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-1")
+    def test_the_ambient_context_is_the_writes_own_when_it_is_passed_none(self):
+        prior = get_caller_context()
+        assert prior is not None
+        set_caller_context(replace(_minting(batch_metadata={"purpose": "ambient"}), batch_id=None))
+        try:
+            result = write_batch([_op()])
+        finally:
+            set_caller_context(prior)
+        assert result.success and _metadata(result.batch_id) == {"purpose": "ambient"}
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-5")
+    def test_an_explicit_context_does_not_inherit_the_ambient_metadata(self):
+        prior = get_caller_context()
+        assert prior is not None
+        set_caller_context(replace(prior, batch_metadata={"purpose": "ambient"}))
+        try:
+            result = write_batch([_op()], caller_context=_minting())
+        finally:
+            set_caller_context(prior)
+        assert result.success and _metadata(result.batch_id) == {}
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-1")
+    @pytest.mark.parametrize("bad", [["a"], "text", {1: "a"}])
+    def test_metadata_that_is_not_a_mapping_with_string_keys_is_refused(self, bad: Any):
+        before = Batch.objects.count()
+        with pytest.raises(TypeError, match="mapping with string keys"):
+            write_batch([_op()], caller_context=_minting(batch_metadata=bad))
+        assert Batch.objects.count() == before
+
+
+class TestJoined:
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-2")
+    def test_a_write_that_joins_an_existing_batch_ignores_the_metadata(self):
+        existing = create_batch(name="opened elsewhere", description="by its owner", metadata={"owner": "kept"})
+        joining = replace(_minting(batch_metadata={"purpose": "ignored", "owner": "overwritten?"}), batch_id=None)
+        joining = replace(joining, batch_id=str(existing.entity_id), batch_name=None, batch_description=None)
+        result = write_batch([_op()], caller_context=joining)
+        assert result.success and result.batch_id == str(existing.entity_id)
+        assert _metadata(result.batch_id) == {"owner": "kept"}
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
+    def test_a_reserved_key_is_refused_on_a_join_as_well(self, reserved: None):
+        existing = create_batch(name="opened elsewhere", description="by its owner")
+        joining = CallerContext(
+            user=_minting().user, batch_id=str(existing.entity_id), batch_metadata={"owner_statement": "forged"}
+        )
+        with pytest.raises(ReservedBatchMetadataKeyError):
+            write_batch([_op()], caller_context=joining)
+        assert _metadata(str(existing.entity_id)) == {} and not Entity.objects.filter(entity_type=TYPE).exists()
+
+
+class TestReserved:
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
+    def test_a_caller_setting_a_reserved_key_is_refused_and_nothing_is_written(self, reserved: None):
+        before = Batch.objects.count()
+        with pytest.raises(ReservedBatchMetadataKeyError) as refused:
+            write_batch(
+                [_op()], caller_context=_minting(batch_metadata={"owner_statement": "forged", "purpose": "fine"})
+            )
+        assert "owner_statement" in str(refused.value) and OWNER in str(refused.value)
+        assert "forged" not in str(refused.value)
+        assert Batch.objects.count() == before and not Entity.objects.filter(entity_type=TYPE).exists()
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
+    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector"])
+    def test_the_run_identity_keys_are_reserved_when_the_apps_load(self, key: str):
+        """`tap_cares` reserves them at `ready()`: no test fixture put them there."""
+        assert reserved_batch_metadata_keys()[key] == "tap_cares"
+        with pytest.raises(ReservedBatchMetadataKeyError):
+            write_batch([_op()], caller_context=_minting(batch_metadata={key: {"entity_id": "x"}}))
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
+    def test_a_key_one_owner_holds_cannot_be_reserved_by_another(self, reserved: None):
+        with pytest.raises(ValueError, match="already reserved by 'test_owner'"):
+            reserve_batch_metadata_keys(OTHER, ["fresh_key", "owner_statement"])
+        assert "fresh_key" not in reserved_batch_metadata_keys(), "a refused reservation reserves nothing"
+        reserve_batch_metadata_keys(OWNER, ["owner_statement"])  # the same owner again changes nothing
+        assert reserved_batch_metadata_keys()["owner_statement"] == OWNER
+        for bad_owner, bad_keys in (("", ["k"]), (OWNER, [""]), (OWNER, [None])):
+            with pytest.raises(ValueError):
+                reserve_batch_metadata_keys(bad_owner, bad_keys)  # type: ignore[arg-type]
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-4")
+    def test_the_owner_supplies_its_own_keys_inside_its_scope_and_only_there(self, reserved: None):
+        own = _minting(batch_metadata={"owner_statement": {"run": 7}, "purpose": "fine"})
+        with supplying_reserved_batch_metadata(OWNER):
+            result = write_batch([_op("A")], caller_context=own)
+            with pytest.raises(ReservedBatchMetadataKeyError, match=OTHER):
+                write_batch([_op("B")], caller_context=_minting(batch_metadata={"other_statement": "not this owner's"}))
+        assert result.success and _metadata(result.batch_id) == {"owner_statement": {"run": 7}, "purpose": "fine"}
+        with pytest.raises(ReservedBatchMetadataKeyError):
+            write_batch([_op("C")], caller_context=own)
+        assert list(Entity.objects.filter(entity_type=TYPE).values_list("name", flat=True)) == ["A"]
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-4")
+    def test_a_name_that_reserved_nothing_opens_no_scope(self, reserved: None):
+        with pytest.raises(ValueError, match="has reserved no batch metadata key"):
+            with supplying_reserved_batch_metadata("nobody"):
+                pass

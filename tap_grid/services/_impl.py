@@ -750,7 +750,9 @@ def _record_write_engine(batch_id: str, engine: str, reason: str) -> None:
     Batch.all_objects.filter(entity_id=batch_id).update(metadata=merged)  # type: ignore[misc]  # the BaseModel manager's stub
 
 
-def _ensure_batch(batch_id: str, user: Any, *, name: str, description: str) -> None:
+def _ensure_batch(
+    batch_id: str, user: Any, *, name: str, description: str, metadata: dict[str, Any] | None = None
+) -> None:
     """Create the named Batch for batch_id if one does not already exist.
 
     Runs inside the service layer's transaction so the row participates in
@@ -769,6 +771,10 @@ def _ensure_batch(batch_id: str, user: Any, *, name: str, description: str) -> N
     minting write that has none before it gets here
     (req-grid-service-batch-label-required), so both are always present. ``source``
     stays the service layer: it is the producer, whoever named the change.
+
+    ``metadata`` is what the write's caller context asked a minted batch to carry
+    (req-grid-service-batch-caller-metadata), already checked by `write_batch`. A batch that
+    exists is left alone, so a write that joins one adds nothing to its metadata.
     """
     from tap_grid.batch import AUTO_BATCH_SOURCE, create_batch
     from tap_grid.models import Batch
@@ -782,6 +788,7 @@ def _ensure_batch(batch_id: str, user: Any, *, name: str, description: str) -> N
         source=AUTO_BATCH_SOURCE,
         description=description,
         actor=user,
+        metadata=metadata,
     )
 
 

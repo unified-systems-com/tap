@@ -22,7 +22,9 @@ See: req-grid-service-pipeline-context
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -59,12 +61,19 @@ class CallerContext:
             a program actor's scope — labels its writes once here instead of at
             every call. Ignored when the write joins an existing batch.
         batch_description: The description that goes with `batch_name`.
+        batch_metadata: Keys the `metadata` of a batch minted for this context carries
+            (req-grid-service-batch-caller-metadata). Read only from the context the write
+            resolves: the one it was passed, or the ambient one when it was passed none. Ignored
+            when the write joins an existing batch, as `batch_name` is. A key an owner has reserved
+            (`reserve_batch_metadata_keys`) is refused unless that owner's
+            `supplying_reserved_batch_metadata` scope is open.
     """
 
     user: AbstractUser | None = None
     batch_id: str | None = None
     batch_name: str | None = None
     batch_description: str | None = None
+    batch_metadata: Mapping[str, Any] | None = None
 
 
 def get_caller_context() -> CallerContext | None:
@@ -111,6 +120,98 @@ def require_caller_context() -> CallerContext:
             "(req-grid-service-pipeline-context)"
         )
     return ctx
+
+
+# ---------------------------------------------------------------------------
+# Reserved batch metadata keys (req-grid-service-batch-caller-metadata)
+# ---------------------------------------------------------------------------
+#
+# A batch's `metadata` holds keys that are a subsystem's own statement about the batch: which run
+# wrote it, under which configuration revision. The subsystem that owns such a key reserves it
+# here, by name, when its app loads. The grid knows no key of its own and imports no owner.
+#
+# A `CallerContext.batch_metadata` naming a reserved key is refused, whoever the caller is, unless
+# the key's owner has opened `supplying_reserved_batch_metadata` around the write. That scope is
+# the same kind of door as `below_pipeline_write(name)`: a named, deliberate act in the owner's own
+# code, found by a search for its name. It guards against a component setting core's key by
+# mistake or by habit; it is not an anti-forgery control against code in the same process.
+
+_reserved_batch_metadata_keys: dict[str, str] = {}
+
+_reserved_batch_metadata_owner: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "reserved_batch_metadata_owner",
+    default=None,
+)
+
+
+def reserve_batch_metadata_keys(owner: str, keys: Iterable[str]) -> None:
+    """Reserve batch `metadata` keys for `owner`; the same owner reserving a key again changes nothing.
+
+    Raises:
+        ValueError: `owner` or a key is empty, or a key is already reserved by another owner.
+    """
+    if not isinstance(owner, str) or not owner:
+        raise ValueError("a reserved batch metadata key needs a named owner")
+    wanted = list(keys)
+    for key in wanted:
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"a reserved batch metadata key is a non-empty string; got {key!r}")
+        held_by = _reserved_batch_metadata_keys.get(key)
+        if held_by is not None and held_by != owner:
+            raise ValueError(f"batch metadata key {key!r} is already reserved by {held_by!r}; {owner!r} cannot take it")
+    for key in wanted:
+        _reserved_batch_metadata_keys[key] = owner
+
+
+def reserved_batch_metadata_keys() -> dict[str, str]:
+    """Each reserved batch `metadata` key and the owner that reserved it (a copy)."""
+    return dict(_reserved_batch_metadata_keys)
+
+
+@contextlib.contextmanager
+def supplying_reserved_batch_metadata(owner: str) -> Iterator[None]:
+    """While open, a context's `batch_metadata` may carry the keys `owner` reserved, and no other owner's.
+
+    For the owner's own code, around the one call that mints the batch its statement belongs on.
+
+    Raises:
+        ValueError: `owner` has reserved no key.
+    """
+    if owner not in _reserved_batch_metadata_keys.values():
+        raise ValueError(f"{owner!r} has reserved no batch metadata key; there is nothing for it to supply")
+    token = _reserved_batch_metadata_owner.set(owner)
+    try:
+        yield
+    finally:
+        _reserved_batch_metadata_owner.reset(token)
+
+
+def checked_batch_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A context's `batch_metadata` as a plain dict, or None when it carries none; refused if it may not be set.
+
+    Raises:
+        TypeError: the value is not a mapping with string keys.
+        ReservedBatchMetadataKeyError: it names a reserved key outside that key's owner's scope.
+    """
+    if metadata is None:
+        return None
+    if not isinstance(metadata, Mapping) or any(not isinstance(key, str) for key in metadata):
+        raise TypeError("CallerContext.batch_metadata is a mapping with string keys")
+    supplying = _reserved_batch_metadata_owner.get()
+    refused = sorted(
+        key
+        for key in metadata
+        if key in _reserved_batch_metadata_keys and _reserved_batch_metadata_keys[key] != supplying
+    )
+    if refused:
+        from tap_grid.exceptions import ReservedBatchMetadataKeyError
+
+        raise ReservedBatchMetadataKeyError(
+            f"batch_metadata sets {', '.join(refused)}, reserved for "
+            f"{', '.join(sorted({_reserved_batch_metadata_keys[key] for key in refused}))}; a caller does not set a "
+            "reserved batch metadata key (req-grid-service-batch-caller-metadata)"
+        )
+    return dict(metadata)
 
 
 # ---------------------------------------------------------------------------
