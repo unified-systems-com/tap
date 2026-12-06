@@ -443,6 +443,16 @@ def test_two_first_runs_at_once_end_with_one_key(tmp_path: Path) -> None:
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
 def test_without_flock_the_mkdir_lock_still_ends_with_one_key(tmp_path: Path) -> None:
     """A PATH holding every program the system has except flock: the mkdir lock takes over."""
+    path = _slow_openssl(tmp_path).replace(os.environ["PATH"], _no_flock_bin(tmp_path))
+    assert shutil.which("flock", path=path) is None
+    reported = _race_two_first_mints(tmp_path, path)
+    stored = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
+    assert reported[0] == reported[1] == stored
+    assert _lock_leftovers(tmp_path) == [], "the mkdir lock was not released"
+
+
+def _no_flock_bin(tmp_path: Path) -> str:
+    """A directory linking every program on PATH except flock, so the script takes its mkdir lock."""
     nofl = tmp_path / "no-flock-bin"
     nofl.mkdir()
     for directory in os.environ["PATH"].split(os.pathsep):
@@ -452,9 +462,160 @@ def test_without_flock_the_mkdir_lock_still_ends_with_one_key(tmp_path: Path) ->
             target = os.path.join(directory, name)
             if name != "flock" and not (nofl / name).exists() and os.access(target, os.X_OK):
                 (nofl / name).symlink_to(target)
-    path = _slow_openssl(tmp_path).replace(os.environ["PATH"], str(nofl))
-    assert shutil.which("flock", path=path) is None
-    reported = _race_two_first_mints(tmp_path, path)
-    stored = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
-    assert reported[0] == reported[1] == stored
-    assert not (tmp_path / "tree" / ".codespace-secret-key.lock.d").exists(), "the mkdir lock was not released"
+    return str(nofl)
+
+
+def _lock_leftovers(tmp_path: Path) -> list[str]:
+    return sorted(p.name for p in (tmp_path / "tree").iterdir() if p.name.startswith(".codespace-secret-key.lock"))
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])  # nosec B603 B607 - fixed argv; its PID is used once it has exited
+    proc.wait()
+    return proc.pid
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.parametrize("left", ["empty", "dead-pid"])
+def test_without_flock_an_interrupted_lock_is_broken_not_waited_on(tmp_path: Path, left: str) -> None:
+    """An older run interrupted between mkdir and its PID left an empty lock; a killed run left its dead PID."""
+    lockdir = tmp_path / "tree" / ".codespace-secret-key.lock.d"
+    lockdir.mkdir(parents=True)
+    if left == "dead-pid":
+        (lockdir / "pid").write_text(f"{_dead_pid()}\n")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-stale"))
+    proc = _derive(tmp_path, str(ident), PATH=_no_flock_bin(tmp_path))
+    assert proc.returncode == 0, proc.stderr
+    key = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
+    assert len(key) >= 86 and set(key) <= _URLSAFE
+    assert _lock_leftovers(tmp_path) == []
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_without_flock_a_run_interrupted_holding_the_lock_releases_it(tmp_path: Path) -> None:
+    """SIGTERM while the mint runs under the mkdir lock: the trap releases it, so the next run proceeds."""
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    shutil.copy2(REPO / "scripts" / "codespace-env", tree / "scripts" / "codespace-env")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-term"))
+    real = shutil.which("openssl")
+    path = _stub_openssl(tmp_path, f'sleep 2\nexec "{real}" "$@"').replace(os.environ["PATH"], _no_flock_bin(tmp_path))
+    env = {
+        "PATH": path,
+        "HOME": str(tmp_path),
+        "CODESPACES": "true",
+        "CODESPACE_NAME": "",
+        "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN": "app.github.dev",
+        "GITHUB_API_URL": "http://127.0.0.1:9",
+        "TAP_CODESPACE_NAME_WAIT": "3",
+        "TAP_CODESPACE_OWNER_WAIT": "0",
+        "TAP_CODESPACE_IDENTITY": str(ident),
+    }
+    run = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — running the committed script IS the test; fixed argv  # nosec B603  # noqa: S603
+        ["bash", str(tree / "scripts" / "codespace-env"), "--output", str(tmp_path / "out.env"), "--force"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    lockdir = tree / ".codespace-secret-key.lock.d"
+    deadline = time.monotonic() + 30
+    while not list(lockdir.glob(f"holder.{run.pid}.*")) and run.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert list(lockdir.glob(f"holder.{run.pid}.*")), "the lock never appeared with the run's PID in it"
+    run.terminate()
+    _out, err = run.communicate(timeout=60)
+    assert run.returncode != 0, err
+    assert _lock_leftovers(tmp_path) == [], "the interrupted run left its lock behind"
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.parametrize("shape", ["directory", "symlink-to-directory", "dangling-symlink"])
+def test_the_key_is_never_moved_onto_a_directory_or_symlink(tmp_path: Path, shape: str) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    key_file = tree / ".codespace-secret-key"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if shape == "directory":
+        key_file.mkdir()
+    elif shape == "symlink-to-directory":
+        key_file.symlink_to(elsewhere)
+    else:
+        key_file.symlink_to(tmp_path / "missing")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-mv"))
+    proc = _derive(tmp_path, str(ident))
+    assert proc.returncode != 0
+    assert "symlink or not a regular file" in proc.stderr, proc.stderr
+    assert list(elsewhere.iterdir()) == []
+    if shape == "directory":
+        assert list(key_file.iterdir()) == []
+    assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "no-flock"])
+def test_a_symlink_to_a_valid_key_is_refused_not_served(tmp_path: Path, flock: bool) -> None:
+    """`[[ -f ]]` and `cat` follow a symlink: the path is refused before the key is ever read from it."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    target = tmp_path / "elsewhere-key"
+    planted = "A" * 86
+    target.write_text(planted + "\n")
+    (tree / ".codespace-secret-key").symlink_to(target)
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-link"))
+    if flock:
+        proc = _derive(tmp_path, str(ident))
+    else:
+        proc = _derive(tmp_path, str(ident), PATH=_no_flock_bin(tmp_path))
+    assert proc.returncode != 0, proc.stdout
+    assert "symlink or not a regular file" in proc.stderr, proc.stderr
+    assert target.read_text() == planted + "\n"
+    out = tmp_path / "out.env"
+    assert not out.exists() or planted not in out.read_text()
+
+
+def _lock_functions() -> str:
+    """The script's key and lock functions alone, so a test can call them in an order it chooses."""
+    text = (REPO / "scripts" / "codespace-env").read_text()
+    return text[text.index("_valid_key() {") : text.index('secret_line=""\n')]
+
+
+@pytest.mark.spec("req-tap-bake-hosts-6")
+@pytest.mark.parametrize("observed", ["dead-holder", "same-pid-older-token", "no-holder"])
+def test_breaking_a_stale_lock_never_breaks_one_retaken_in_between(tmp_path: Path, observed: str) -> None:
+    """Two runs read the same stale lock; the first breaks it and a live run re-takes it; then the second
+    breaks what it read. The live run's lock survives: the break removes only the entry it observed."""
+    script = _lock_functions() + r"""
+key_file="$TREE/.codespace-secret-key"
+lockdir="$key_file.lock.d"
+mkdir -p "$lockdir"
+case "$OBSERVED" in
+  dead-holder) : > "$lockdir/holder.$DEAD.aaaaaa" ;;
+  same-pid-older-token) : > "$lockdir/holder.$$.aaaaaa" ;;
+  no-holder) mkdir "$lockdir/$(basename "$key_file").lock.d.new.zzzzzz" ;;
+esac
+stale="$(_key_lock_observe)"
+second_read="$(_key_lock_observe)"
+[[ "$stale" == "$second_read" ]] || { echo "the two reads differ" >&2; exit 3; }
+_key_lock_break "$stale" || { echo "the first break left the lock" >&2; exit 3; }
+# A live run takes the lock before the second breaker acts on its stale read.
+stage="$(mktemp -d "$lockdir.new.XXXXXX")"
+: > "$stage/holder.$$.bbbbbb"
+mv -- "$stage" "$lockdir"
+if _key_lock_break "$stale"; then echo "BROKE"; else echo "HELD"; fi
+ls -A "$lockdir"
+"""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    proc = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the script's own functions, fixed argv  # nosec B603 B607  # noqa: S603
+        ["bash", "-c", "set -euo pipefail\n" + script],
+        env={"PATH": os.environ["PATH"], "TREE": str(tree), "DEAD": str(_dead_pid()), "OBSERVED": observed},
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    verdict, *left = proc.stdout.split()
+    assert verdict == "HELD"
+    assert len(left) == 1 and left[0].startswith("holder.") and left[0].endswith(".bbbbbb"), left
