@@ -11,16 +11,20 @@ version 6).
 
 This guard reads each core app's links (`<app>/model_links.py`) and its migrations, and fails for
 a step version that no migration of the app carries the type to through
-`tap_grid.version_migration.apply_version`. It reads the migrations' source. A call counts only where Django runs
-it: inside the module-level function a `RunPython` in the migration's `operations` names as its
-forward callable. There it is read in the two forms the migrations use:
+`tap_grid.version_migration.apply_version`. It reads the migrations' source. A call counts only where every run
+of the migration reaches it: as a statement of the body of the module-level function a `RunPython`
+in the migration's `operations` names as its forward callable. There it is read in the two forms
+the migrations use:
 
-- a call that states the type and the version, `apply_version(apps, schema_editor, "widget", to_version=2)`;
-- a loop over a module-level table of them, `for slug, version in _VERSIONS: apply_version(..., slug, to_version=version)`.
+- the call as a statement, stating the type and the version: `apply_version(apps, schema_editor, "widget", to_version=2)`;
+- a loop, itself a statement of that body, over a module-level table of them, whose body is the
+  call and nothing else: `for slug, version in _VERSIONS: apply_version(..., slug, to_version=version)`.
 
 Anything else fails the guard, so nothing it cannot follow passes unread: a call in another
-form, a call in a helper or in the reverse callable (which a migrating grid never runs), and a
-forward callable that is not a module-level function.
+form; a call under a condition, in a `try` or a `with`, after a `return` or `raise`, or inside a
+function, class or lambda defined within the forward callable (called or not: the guard does not
+trace calls); a call in a helper or in the reverse callable (which a migrating grid never runs);
+and a forward callable that is not a module-level function.
 
 It covers core's apps only, as the fingerprint guard does: a plugin's migrations are in the
 plugin's repository.
@@ -54,6 +58,13 @@ def _is_adapter_call(node: ast.AST) -> bool:
     return (isinstance(func, ast.Name) and func.id == ADAPTER) or (
         isinstance(func, ast.Attribute) and func.attr == ADAPTER
     )
+
+
+def _statement_call(stmt: ast.stmt) -> ast.Call | None:
+    """The adapter call a statement is, when the statement is nothing but that call."""
+    if isinstance(stmt, ast.Expr) and _is_adapter_call(stmt.value):
+        return stmt.value  # type: ignore[return-value]
+    return None
 
 
 def _adapter_calls(node: ast.AST) -> list[ast.Call]:
@@ -137,35 +148,44 @@ def applied_in_source(source: str) -> tuple[set[tuple[str, int]], int]:
         return None
 
     for function in forwards:
-        in_loops: set[int] = set()
-        # A loop over a module-level table: each row binds the loop's names.
-        for loop in (n for n in ast.walk(function) if isinstance(n, ast.For)):
-            rows = tables.get(loop.iter.id, _UNREAD) if isinstance(loop.iter, ast.Name) else _UNREAD
+        # Only a statement of the function's own body counts, and only one every run reaches:
+        # the call itself as a statement, or a plain loop over a module-level table whose body
+        # is that statement. A call under a condition, in a `try` or `with`, in a function, class
+        # or lambda defined inside, after a `return` or `raise`, or used as a value, is left
+        # unreached below: the guard cannot say that Django runs it, so it does not count it.
+        for stmt in function.body:
+            if isinstance(stmt, (ast.Return, ast.Raise)):
+                break
+            call = _statement_call(stmt)
+            if call is not None:
+                reached.add(id(call))
+                pair = read(call, {})
+                if pair is None:
+                    uncounted += 1
+                else:
+                    applied.add(pair)
+                continue
+            if not isinstance(stmt, ast.For) or stmt.orelse:
+                continue
+            calls = [_statement_call(inner) for inner in stmt.body]
+            rows = tables.get(stmt.iter.id, _UNREAD) if isinstance(stmt.iter, ast.Name) else _UNREAD
             names = (
-                [t.id for t in loop.target.elts if isinstance(t, ast.Name)]
-                if isinstance(loop.target, ast.Tuple)
+                [t.id for t in stmt.target.elts if isinstance(t, ast.Name)]
+                if isinstance(stmt.target, ast.Tuple)
                 else []
             )
-            if rows is _UNREAD or not isinstance(rows, (tuple, list)) or not names:
+            # Every statement of the loop is the call: nothing in it can skip a row or leave early.
+            if not calls or any(c is None for c in calls) or not isinstance(rows, (tuple, list)) or not names:
                 continue
-            for call in _adapter_calls(loop):
-                pairs = [
-                    read(call, dict(zip(names, row, strict=False)))
-                    for row in rows
-                    if isinstance(row, (tuple, list)) and len(row) == len(names)
-                ]
-                if pairs and all(pair is not None for pair in pairs) and len(pairs) == len(rows):
+            if not rows or any(not isinstance(row, (tuple, list)) or len(row) != len(names) for row in rows):
+                continue
+            for call in (c for c in calls if c is not None):
+                pairs = [read(call, dict(zip(names, row, strict=True))) for row in rows]
+                reached.add(id(call))
+                if all(pair is not None for pair in pairs):
                     applied.update(pair for pair in pairs if pair is not None)
-                    in_loops.add(id(call))
-        for call in _adapter_calls(function):
-            reached.add(id(call))
-            if id(call) in in_loops:
-                continue
-            pair = read(call, {})
-            if pair is None:
-                uncounted += 1
-            else:
-                applied.add(pair)
+                else:
+                    uncounted += 1
     # A call no forward callable reaches applies nothing, however complete it reads.
     uncounted += sum(1 for call in _adapter_calls(tree) if id(call) not in reached)
     return applied, uncounted

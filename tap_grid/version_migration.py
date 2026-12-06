@@ -403,10 +403,10 @@ def _carry_flip(flip: Any, step: version_links.Step) -> dict[str, Any]:
 def _carried_at(type_slug: str, carried_by: str, using: str) -> datetime:
     """When the migration ``carried_by`` names was applied on this database (rule 34).
 
-    That moment divides a row's FLIP entries: a batch opened before it asserted a value of the
-    version before, and one opened at or after it was written by code that already knew the
-    version. A name the database has no record of applying is refused, so the repair never
-    guesses which side an entry is on.
+    That moment divides a row's FLIP entries: a write recorded before it asserted a value of the
+    version before, and one recorded at or after it was made by code that already knew the
+    version (:class:`_EntryAges`). A name the database has no record of applying is refused, so
+    the repair never guesses which side an entry is on.
     """
     from django.db.migrations.recorder import MigrationRecorder
 
@@ -425,41 +425,55 @@ def _carried_at(type_slug: str, carried_by: str, using: str) -> datetime:
     return cast("datetime", applied)
 
 
+#: The events by which a batch wrote a row. A re-observation changed nothing, a skip and an
+#: authority proposal wrote nothing, and a maintenance event is the grid's own re-derivation: none
+#: of them asserted a field, so none of them dates a FLIP entry.
+_WRITING_EVENTS = ("create", "update", "delete", "link", "unlink", "force_reimport")
+
+
 class _EntryAges:
     """Which FLIP entries a carried version still has to move: those asserted before it (rule 34).
 
-    A FLIP entry is the id of the batch that asserted the field. The batch's own creation time
-    places the entry before or after the migration that carried the rows. An entry whose batch
-    the grid no longer holds cannot be placed, and is left where it is and counted.
+    A FLIP entry is the id of the batch that asserted the field on this row. The batch's own
+    creation time does not date the assertion: a run opens one batch at its kickoff and writes
+    through it until it ends, so a batch opened before the conversion can have asserted a field
+    after it (PR# 1715 - tap, Codex). What dates it is the record of the write: the batch's events
+    on this row. An entry is moved only when every write its batch made to the row is before the
+    conversion. Where the batch wrote the row on both sides, or the grid holds no event of that
+    batch writing the row, the time of the assertion cannot be established: the entry is left
+    where it is and counted, and nothing is inferred from the batch's age.
     """
 
     def __init__(self, carried_at: datetime, using: str) -> None:
         self.carried_at = carried_at
         self.using = using
-        self.opened: dict[str, datetime | None] = {}
         self.unplaced = 0
 
-    def before(self, flip: Mapping[str, Any]) -> dict[str, Any]:
-        """The entries of ``flip`` whose batch was opened before the version was carried."""
-        from tap_grid.models import Entity
+    def before(self, flip: Mapping[str, Any], entity_id: Any) -> dict[str, Any]:
+        """The entries of ``flip`` that every write of their batch to this row places before the conversion."""
+        from django.db.models import Max, Min
 
-        ids = {value for value in flip.values() if isinstance(value, str)}
-        unknown = [value for value in ids if value not in self.opened]
-        if unknown:
-            found: dict[str, datetime] = {}
-            for entity_id, created_at in (
-                Entity._base_manager.using(self.using).filter(pk__in=_uuids(unknown)).values_list("pk", "created_at")
+        from tap_grid.models import BatchEvent
+
+        ids = _uuids(sorted({value for value in flip.values() if isinstance(value, str)}))
+        wrote: dict[str, tuple[datetime, datetime]] = {}
+        if ids:
+            for found in (
+                BatchEvent.objects.using(self.using)
+                .filter(entity_id=entity_id, batch__entity_id__in=ids, event_type__in=_WRITING_EVENTS)
+                .values("batch__entity_id")
+                .annotate(first=Min("timestamp"), last=Max("timestamp"))
             ):
-                found[str(entity_id)] = created_at
-            for value in unknown:
-                self.opened[value] = found.get(value)
+                wrote[str(found["batch__entity_id"])] = (found["first"], found["last"])
         legacy: dict[str, Any] = {}
         for name, value in flip.items():
-            opened = self.opened.get(value) if isinstance(value, str) else None
-            if opened is None:
-                self.unplaced += 1
-            elif opened < self.carried_at:
+            span = wrote.get(value) if isinstance(value, str) else None
+            if span is None:
+                self.unplaced += 1  # no record of that batch writing this row, or not an id
+            elif span[1] < self.carried_at:
                 legacy[name] = value
+            elif span[0] < self.carried_at:
+                self.unplaced += 1  # the batch wrote the row on both sides of the conversion
         return legacy
 
 
@@ -474,7 +488,7 @@ def _uuids(values: list[str]) -> list[uuid.UUID]:
     return out
 
 
-def _carry_flip_asserted_before(flip: Any, step: version_links.Step, ages: _EntryAges) -> dict[str, Any]:
+def _carry_flip_asserted_before(flip: Any, step: version_links.Step, ages: _EntryAges, entity_id: Any) -> dict[str, Any]:
     """A row's FLIP map after a version carried earlier, decided entry by entry (rule 34).
 
     The entries asserted before the version was carried are moved by the step's declaration, as
@@ -483,7 +497,7 @@ def _carry_flip_asserted_before(flip: Any, step: version_links.Step, ages: _Entr
     names the source of the value the field holds now.
     """
     whole: dict[str, Any] = dict(flip) if isinstance(flip, dict) else {}
-    legacy = ages.before(whole)
+    legacy = ages.before(whole, entity_id)
     standing = {name: value for name, value in whole.items() if name not in legacy}
     return {**_carry_flip(legacy, step), **standing}
 
@@ -642,7 +656,7 @@ def apply_version(
             report.note = f"the rows' values were carried by {carried_by}; the version and the FLIP maps are recorded here"
             if ages is not None and ages.unplaced:
                 report.flip_unplaced = ages.unplaced
-                report.note += f"; {ages.unplaced} FLIP entr(ies) name no batch the grid holds and were left as they are"
+                report.note += f"; {ages.unplaced} FLIP entr(ies) could not be dated (no record of their batch writing the row, or one on both sides of the conversion) and were left as they are"
         _settle_deferred_checks(schema_editor, using)
     logger.info(
         "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s",
@@ -815,7 +829,7 @@ def _carry_rows(
         elif ages is None:
             flip = _carry_flip(row.flip_map, step)
         else:
-            flip = _carry_flip_asserted_before(row.flip_map, step, ages)
+            flip = _carry_flip_asserted_before(row.flip_map, step, ages, row.entity_id)
         if not values and flip == row.flip_map:
             continue  # a row the step returns unchanged is not written
 

@@ -8,9 +8,10 @@ it. Migration 0010 records the three versions through the adapter's ``carried_by
 
 The rows here are what such a grid holds: version 5 values under a catalog that says 3. Such a
 grid has kept running since, so it also holds jobs written after the upgrade, whose FLIP entries
-already mean what the fields mean now. The repair moves an entry only when the batch that
-asserted it was opened before the carrying migration was applied (rule 34); the batches here are
-real ones, dated on either side of that moment.
+already mean what the fields mean now. The repair moves an entry only when every write its batch
+made to the row is recorded before the carrying migration was applied (rule 34). The batches and
+their events here are real ones, dated on either side of that moment; a batch's own age is varied
+separately, because a run's lifecycle batch is opened once and written through for the whole run.
 """
 
 from __future__ import annotations
@@ -36,6 +37,19 @@ VERSION_6 = import_module("tap_cares.migrations.0011_collection_job_version_6")
 pytestmark = pytest.mark.django_db
 
 
+def _upgraded_at() -> Any:
+    """When the earliest of the carrying migrations (0003, 0005) was applied on this database."""
+    applied = (
+        MigrationRecorder(connection)
+        .migration_qs.filter(app="tap_cares", name__in=[name.partition(".")[2] for _, _, name in RECORDED._CARRIED])
+        .order_by("applied")
+        .values_list("applied", flat=True)
+        .first()
+    )
+    assert applied is not None
+    return applied
+
+
 def _batch(label: str, *, before_the_upgrade: bool) -> str:
     """A batch a FLIP entry can name, opened before or after 0003 and 0005 were applied here."""
     from tap_auth.actors import BOOTLOADER, get_builtin_actor
@@ -43,17 +57,24 @@ def _batch(label: str, *, before_the_upgrade: bool) -> str:
 
     batch = create_batch(source="test:run-versions", actor=get_builtin_actor(BOOTLOADER), name=f"flip {label}")
     if before_the_upgrade:
-        applied = (
-            MigrationRecorder(connection)
-            .migration_qs.filter(app="tap_cares", name__in=[name.partition(".")[2] for _, _, name in RECORDED._CARRIED])
-            .order_by("applied")
-            .values_list("applied", flat=True)
-            .first()
-        )
-        assert applied is not None
         with below_pipeline_write(version_migration.WRITER):
-            Entity._base_manager.filter(pk=batch.entity_id).update(created_at=applied - timedelta(days=1))
+            Entity._base_manager.filter(pk=batch.entity_id).update(created_at=_upgraded_at() - timedelta(days=1))
     return str(batch.entity_id)
+
+
+def _wrote(batch_id: str, job_id: uuid.UUID, *, before_the_upgrade: bool, event_type: str = "update") -> None:
+    """The record of ``batch_id`` writing the job: the event that dates what it asserted there."""
+    from tap_grid.models import Batch
+
+    event = BatchEvent.objects.create(
+        batch=cast("Any", Batch).all_objects.get(entity_id=uuid.UUID(batch_id)),
+        event_type=event_type,
+        entity_id=job_id,
+        entity_type="collection_job",
+        model_name="CollectionJob",
+    )
+    if before_the_upgrade:
+        BatchEvent.objects.filter(pk=event.pk).update(timestamp=_upgraded_at() - timedelta(hours=1))
 
 
 @pytest.fixture
@@ -96,6 +117,8 @@ def _job_from_before_the_run_convention(historical: Any, legacy: dict[str, str])
             "summary": legacy["summary"],
         }
     )
+    for batch_id in legacy.values():
+        _wrote(batch_id, job_id, before_the_upgrade=True)
     return job_id
 
 
@@ -115,6 +138,9 @@ def _job_written_since_the_upgrade(historical: Any, flip_map: dict[str, Any]) ->
     assert result.success, result.errors
     job_id = uuid.UUID(str(result.entity_id))
     historical.get_model("tap_cares", "CollectionJob").objects.filter(entity_id=job_id).update(flip_map=flip_map)
+    held = {str(pk) for pk in Entity._base_manager.filter(entity_type="batch").values_list("pk", flat=True)}
+    for batch_id in sorted({value for value in flip_map.values() if value in held}):
+        _wrote(batch_id, job_id, before_the_upgrade=False)
     return job_id
 
 
@@ -192,6 +218,8 @@ def test_a_job_from_before_that_was_written_again_since_is_carried_entry_by_entr
     historical.get_model("tap_cares", "CollectionJob").objects.filter(entity_id=job_id).update(
         flip_map={"started_at": legacy["started"], "enqueued_at": legacy["enqueued"], **closed}
     )
+    for batch_id in closed.values():
+        _wrote(batch_id, job_id, before_the_upgrade=False)
     _lag("collection_job", 3)
 
     with transaction.atomic():
@@ -205,6 +233,60 @@ def test_a_job_from_before_that_was_written_again_since_is_carried_entry_by_entr
         "status": closed["status"],
         "conclusion": closed["conclusion"],
     }
+
+
+@pytest.mark.spec("req-grid-entity-model-version-34")
+def test_a_batch_opened_before_the_upgrade_that_wrote_the_row_after_it_keeps_its_entries(historical: Any) -> None:
+    """A batch's age is not the age of what it asserted (PR# 1715 - tap, Codex).
+
+    A run opens its lifecycle batch at kickoff and writes through it until it ends. Here that
+    batch is from before the upgrade and its only write to the job is after it: the entries were
+    written under today's field names and must stand, whatever the batch's own creation time.
+    """
+    lifecycle = _batch("lifecycle, opened before", before_the_upgrade=True)
+    current = {"started_at": lifecycle, "task_started_at": lifecycle, "status": lifecycle, "conclusion": lifecycle}
+    job_id = _job_written_since_the_upgrade(historical, dict(current))
+    _lag("collection_job", 3)
+
+    with transaction.atomic():
+        RECORDED.forwards(historical, None)
+
+    assert _row(job_id).flip_map == current, "an old batch that wrote after the upgrade asserted today's fields"
+
+
+@pytest.mark.spec("req-grid-entity-model-version-34")
+def test_a_batch_that_wrote_the_row_on_both_sides_of_the_upgrade_is_not_dated(
+    historical: Any, legacy: dict[str, str]
+) -> None:
+    """The lifecycle batch of a job open across the upgrade: its entries are left, and counted.
+
+    The same batch asserted the job's fields before the conversion and again after it. Nothing
+    on the grid says which of its entries is from which write, so none is moved; the entries of
+    the batches that wrote only before still are.
+    """
+    job_id = _job_from_before_the_run_convention(historical, legacy)
+    # The batch behind `started_at` and `status` writes the job once more, after the upgrade.
+    historical.get_model("tap_cares", "CollectionJob").objects.filter(entity_id=job_id).update(
+        flip_map={"started_at": legacy["started"], "status": legacy["started"], "enqueued_at": legacy["enqueued"]}
+    )
+    _wrote(legacy["started"], job_id, before_the_upgrade=False)
+    _lag("collection_job", 3)
+
+    with transaction.atomic():
+        report = version_migration.apply_version(
+            historical, None, "collection_job", to_version=4, carried_by="tap_cares.0003_collection_job_run_states"
+        )
+
+    assert _row(job_id).flip_map == {
+        # Left exactly as they were: the batch wrote the job before and after.
+        "started_at": legacy["started"],
+        "status": legacy["started"],
+        # The kickoff's batch wrote only before, so its entry is carried: version 4 derives nothing
+        # onto `enqueued_at`, and `started_at` keeps the standing entry over the derived one.
+        "enqueued_at": legacy["enqueued"],
+    }
+    assert report.flip_unplaced == 2
+    assert "could not be dated" in report.note
 
 
 @pytest.mark.spec("req-grid-entity-model-version-34")

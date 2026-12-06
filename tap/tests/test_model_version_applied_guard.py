@@ -57,6 +57,39 @@ IN_A_HELPER = (
     'def _carry(apps, schema_editor):\n    apply_version(apps, schema_editor, "widget", to_version=2)\n'
     "def forwards(apps, schema_editor):\n    _carry(apps, schema_editor)\n" + RUNS.format("forwards")
 )
+#: The call is in a function defined inside the forward callable, which nothing calls.
+NESTED_UNCALLED = (
+    "def forwards(apps, schema_editor):\n"
+    "    def _later():\n"
+    '        apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: The same nested function, called: the guard does not trace calls, so it still does not count it.
+NESTED_CALLED = (
+    "def forwards(apps, schema_editor):\n"
+    "    def _now():\n"
+    '        apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    "    _now()\n" + RUNS.format("forwards")
+)
+#: The call is under a condition no reader of the source can settle.
+CONDITIONAL = (
+    "def forwards(apps, schema_editor):\n"
+    "    if schema_editor.connection.vendor == 'sqlite':\n"
+    '        apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: The call follows a return: it is in the function and never runs.
+AFTER_RETURN = (
+    "def forwards(apps, schema_editor):\n"
+    "    return\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: A loop that can skip a row: the table names the version and the loop need not reach it.
+LOOP_THAT_SKIPS = (
+    '_VERSIONS = (("widget", 2),)\n'
+    "def forwards(apps, schema_editor):\n"
+    "    for slug, version in _VERSIONS:\n"
+    "        if slug.startswith('g'):\n"
+    "            apply_version(apps, schema_editor, slug, to_version=version)\n" + RUNS.format("forwards")
+)
 #: The forward callable is not a module-level function the guard can open.
 A_LAMBDA = RUNS.format('lambda apps, schema_editor: apply_version(apps, schema_editor, "widget", to_version=2)')
 
@@ -91,8 +124,28 @@ def test_a_call_the_guard_cannot_read_fails_it(tmp_path: Path) -> None:
 @pytest.mark.spec("req-grid-entity-model-version-35")
 @pytest.mark.parametrize(
     "source",
-    [NEVER_RUN, ONLY_REVERSE, IN_A_HELPER, A_LAMBDA],
-    ids=["operations-do-not-run-it", "only-in-the-reverse", "in-a-helper", "forward-is-a-lambda"],
+    [
+        NEVER_RUN,
+        ONLY_REVERSE,
+        IN_A_HELPER,
+        A_LAMBDA,
+        NESTED_UNCALLED,
+        NESTED_CALLED,
+        CONDITIONAL,
+        AFTER_RETURN,
+        LOOP_THAT_SKIPS,
+    ],
+    ids=[
+        "operations-do-not-run-it",
+        "only-in-the-reverse",
+        "in-a-helper",
+        "forward-is-a-lambda",
+        "nested-function-never-called",
+        "nested-function-called",
+        "under-a-condition",
+        "after-a-return",
+        "loop-that-can-skip-a-row",
+    ],
 )
 def test_a_call_django_does_not_run_forwards_applies_nothing(tmp_path: Path, source: str) -> None:
     """A call that exists is not a call that runs: the version stays unapplied, and the file is named."""
