@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/f0db29a17724 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/01ba8c48fae5 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/f0db29a17724 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/01ba8c48fae5 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -657,6 +657,19 @@ def _phase_population(
     # mutation, including the collector-node reconcile below (req-boot-population-4).
     plan = _resolve_steps(profile, say)
 
+    # The one check of the profile's entries that reads the grid (req-tap-cares-action-node-4): a key
+    # a retained row of another kind holds. It runs here, in the real boot, still before any
+    # population step writes, and not in `_resolve_steps`, which `check_profile` and the
+    # profile-resolution guard run with no database at all.
+    retained = _retained_key_problems(profile)
+    if retained:
+        raise BootError(
+            "configurations: the profile's run configuration entries are refused "
+            "(req-tap-cares-runconfig-boot-1):\n"
+            + "\n".join(f"  {p}" for p in retained)
+            + "\nAborting before any population step runs."
+        )
+
     _reconcile_collectors(say)
 
     # The profile's run configurations are seeded after the offline secret check and before the
@@ -1032,7 +1045,6 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     )
     # The profile's own configurations, offline, before any grid write (req-tap-cares-runconfig-boot-1).
     entry_problems = _configuration_problems(profile)
-    entry_problems += _retained_key_problems(profile)
     sections = []
     if problems:
         sections.append(

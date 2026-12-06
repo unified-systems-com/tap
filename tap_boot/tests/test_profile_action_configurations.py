@@ -204,6 +204,38 @@ class TestOfflinePreflight:
         assert not RunConfiguration.all_objects.exists()
         assert not Action.all_objects.filter(action_registry__startswith=f"{ACTION_SCOPE}:").exists()
 
+    @pytest.mark.spec("req-tap-cares-runconfig-boot-1")
+    def test_resolving_a_profile_with_a_configuration_entry_reads_no_database(self, actions: None):
+        """No database mark: any query here raises. The resolve-only check and its guard run this way.
+
+        The one check of an entry that reads the grid, the retained key, belongs to the real boot.
+        """
+        from tap_boot.orchestrator import _resolve_steps
+
+        assert _resolve_steps(_profile(_entry()), lambda *_: None) == []
+
+    @pytest.mark.django_db
+    @pytest.mark.spec("req-tap-cares-action-node-4")
+    def test_a_real_boot_refuses_a_retained_key_of_another_kind_before_population_writes(self, actions: None):
+        from types import SimpleNamespace
+
+        from tap_cares.models import Action, Collector, RunConfiguration
+
+        real = Collector.objects.filter
+
+        def held(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("collector_registry") == CONF:
+                return SimpleNamespace(exists=lambda: True)
+            return real(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Collector.objects, "filter", held)
+            with pytest.raises(BootError, match="held on the grid as collector") as refused:
+                run_boot(_profile(_entry()))
+        assert "Aborting before any population step runs" in str(refused.value)
+        assert not RunConfiguration.all_objects.exists()
+        assert not Action.all_objects.filter(action_registry__startswith=f"{ACTION_SCOPE}:").exists()
+
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-tap-cares-runconfig-action-1")
