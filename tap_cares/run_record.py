@@ -426,12 +426,34 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
         )
     live: Any
     # Each kind is matched explicitly: nothing falls through to the collector's count.
+    #
+    # Import workers are judged only where they are counted (rule 20): `held_import_workers`
+    # counts live collection runs, and only a collection run's start judges again. A kind whose
+    # runs are not counted is not admitted on a count that leaves it out; it is refused by name,
+    # here, before any overlap rule is read: an overlap refusal returned first would let the caller
+    # record a refused job for a configuration that must be rejected with nothing written
+    # (Codex on PR# 1752 - tap). `RunConfiguration.validate` refuses such a configuration when it
+    # is written, so these two refusals are reached only by a row stored some other way.
     kind = component.entity_type if component is not None else ""
     if kind == "collector":
         live = occupying_collection_jobs()
     elif kind == "emitter":
+        if fresh.import_workers is not None:
+            raise RunConfigurationSelectionError(
+                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
+                f"emitter {registry_key_of(collector)}; an emitter's run cannot hold import workers yet: only "
+                "collection runs are counted against the instance's import workers "
+                "(req-tap-cares-collector-parallel rule 20)"
+            )
         live = live_emission_jobs()
     elif kind == "action":
+        if fresh.import_workers is not None:
+            raise RunConfigurationSelectionError(
+                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
+                f"action {registry_key_of(collector)}; an action's run cannot hold import workers yet: only "
+                "collection runs are counted against the instance's import workers "
+                "(req-tap-cares-collector-parallel rule 20)"
+            )
         live = live_action_jobs()
     else:
         raise RunConfigurationSelectionError(
@@ -453,7 +475,11 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
         first = across.first()
         if first is not None:
             return AdmissionRefusal(first, "across")
-    return admit_import_workers(fresh, declaration)
+    # The count of import workers is a collection run's only: an emitter's or an action's
+    # configuration that declares them was refused above, before the overlap rules.
+    if kind == "collector":
+        return admit_import_workers(fresh, declaration)
+    return None
 
 
 #: The admission rule for in-run import workers (req-tap-cares-collector-parallel rule 20).
@@ -500,7 +526,10 @@ def held_import_workers(*, besides: uuid.UUID | None = None) -> list[tuple[uuid.
 
 
 def admit_import_workers(configuration: RunConfiguration, declaration: Any) -> AdmissionRefusal | None:
-    """Count a run's declared import workers against the instance's total (rule 20, Q175a).
+    """Count a collection run's declared import workers against the instance's total (rule 20, Q175a).
+
+    For a collector's configuration only: the count it is judged against (`held_import_workers`)
+    is of collection runs, so `judge_admission` calls this on that branch and no other.
 
     The total is one required instance setting with no default (`tap.serving.import_workers_total`):
     the import workers every live run may hold together. A run that declares one worker imports in
