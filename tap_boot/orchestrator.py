@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5f8acc1e850e (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/ee68c41618e2 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/5f8acc1e850e (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/ee68c41618e2 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -663,6 +663,19 @@ def _phase_population(
     # mutation, including the collector-node reconcile below (req-boot-population-4).
     plan = _resolve_steps(profile, say)
 
+    # The one check of the profile's entries that reads the grid (req-tap-cares-action-node-4): a key
+    # a retained row of another kind holds. It runs here, in the real boot, still before any
+    # population step writes, and not in `_resolve_steps`, which `check_profile` and the
+    # profile-resolution guard run with no database at all.
+    retained = _retained_key_problems(profile)
+    if retained:
+        raise BootError(
+            "configurations: the profile's run configuration entries are refused "
+            "(req-tap-cares-runconfig-boot-1):\n"
+            + "\n".join(f"  {p}" for p in retained)
+            + "\nAborting before any population step runs."
+        )
+
     _reconcile_collectors(say)
 
     # The profile's run configurations are seeded after the offline secret check and before the
@@ -1038,7 +1051,6 @@ def _resolve_steps(profile: BootProfile, say: Echo) -> list[PopulationStep]:
     )
     # The profile's own configurations, offline, before any grid write (req-tap-cares-runconfig-boot-1).
     entry_problems = _configuration_problems(profile)
-    entry_problems += _retained_key_problems(profile)
     sections = []
     if problems:
         sections.append(
@@ -1068,6 +1080,13 @@ def _retained_key_problems(profile: BootProfile) -> list[str]:
     is enough: the entry's own kind may have no row yet on the first boot after the key changed
     kind, and its node, once written, would make the configuration service see two and refuse.
     This reads the same rows that service reads and says so before any population step writes.
+
+    Where it runs: once, at the start of `_phase_population`, the only place a profile's
+    configuration entries are applied (`_apply_profile_configurations` has no other caller). The
+    two other callers of `_resolve_steps` apply no entry: `check_profile` resolves and stops, and
+    the collections-only boot fires collectors from a profile a full boot already applied. It is
+    not in `_resolve_steps` because that runs with no database (`check_profile`, the
+    profile-resolution guard).
     """
     from tap_cares.models import Action, Collector, Emitter
 

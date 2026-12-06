@@ -38,10 +38,23 @@
           "type": "editable",
           "path": "tap_plugins/tests/fixtures/validation_sample"
         },
-        "note": "Fixture: the in-tree validate_plugin test target (tap_plugin.validation_sample); ships one GRIFT bundle (seeded below) so the seed path and the GRIFT contract run on a fixture; no deps."
+        "note": "Fixture: the in-tree validate_plugin test target (tap_plugin.validation_sample); ships one GRIFT bundle (seeded below) so the seed path and the GRIFT contract run on a fixture; also the sample action (validation_sample:hello), whose one configuration is in `configurations` below; no deps."
       }
     ]
   },
+  "configurations": [
+    {
+      "entity_id": "01a248ed-1966-7a70-a702-2a7ceca011c2",
+      "action": "validation_sample:hello",
+      "name": "Validation sample action",
+      "description": "The sample action's one configuration in the test profile (req-tap-cares-action-sample). The sample is configurable, so no plugin bundle may seed this; the profile does.",
+      "settings": {
+        "greeting": "hello"
+      },
+      "enabled": true,
+      "note": "Seeds the configuration only. No schedule is seeded and no step fires the action: an operator creates the schedule (owner ruling 2026-12-04), so the cold-boot gate never runs it."
+    }
+  ],
   "population": {
     "on_failure": "abort",
     "steps": [

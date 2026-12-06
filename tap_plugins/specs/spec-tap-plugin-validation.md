@@ -210,6 +210,7 @@ All `runs`-level checks execute inside an atomic database transaction that rolls
 **Auto-payload generation:** For each model type, the validator builds a minimal payload from `CREATE_REQUIRED` and `FIELD_CRUD_SCHEMA`. It generates synthetic values by JSON Schema type:
 
 - `"string"` → `"test"` (or `"t" * minLength` if minLength is specified)
+- `"string"` with `"format": "uuid"` → a generated UUID, as text (a run-minted type's required `run_id` is one, `req-tap-cares-run-id`); any other `format` is not read
 - `"integer"` → `1`
 - `"boolean"` → `false`
 - `"object"` → `{}`
