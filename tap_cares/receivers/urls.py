@@ -26,7 +26,12 @@ def _receiver_view(request: HttpRequest, receiver_key: str) -> HttpResponse:
     raise RuntimeError(f"receiver {receiver_key} is served only through the receiver gate")
 
 
-_EXEMPT_VIEW = csrf_exempt(_receiver_view)
+# CSRF is not skipped, it is moved: Django's CsrfViewMiddleware cannot run for a request the gate
+# answers itself, so the gate runs the CSRF check for a `tap_auth.session` receiver at its step 3a
+# (req-tap-cares-receiver-gate-12), and every other authenticator is denied the Cookie header
+# outright, so a cross-site cookie can never authenticate it. This route is only reached if the gate
+# was bypassed, and it refuses.
+_EXEMPT_VIEW = csrf_exempt(_receiver_view)  # NOSONAR python:S4502 — CSRF enforced by the gate, step 3a
 
 
 class _ServingReceiverPattern:

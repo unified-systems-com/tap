@@ -138,7 +138,7 @@ class _ReceptionHandle(RunHandle):
 class ReceptionContext:
     """One request's context. Built by the gate; handed to the authenticator and then the handler.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-context@1afd50ce9008/7bc35b90c03f (enforcement) — the fixed vocabulary of a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-context@1afd50ce9008/e7886ac9d453 (enforcement) — the fixed vocabulary of a
         reception, every label held to the declared vocabulary and the label pattern.
     """
 
@@ -481,7 +481,8 @@ class ReceptionContext:
         from tap_grid.caller_context import CallerContext
         from tap_grid.models import Batch
 
-        assert self._job is not None
+        if self._job is None:
+            raise RuntimeError("the reception has no open ReceptionJob to close")
         handle = self._job
         outcome = HandlerOutcome.ERROR.value if handler_raised is not None else HandlerOutcome.OK.value
         committed, rejected = list(self.batches_committed), list(self.batches_rejected)

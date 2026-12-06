@@ -171,7 +171,8 @@ class ReceiverGateMiddleware:
         methods = list(cls.PROTOCOL_CONFIG["methods"])
         if request.method not in methods:  # req-tap-cares-receiver-protocol-3
             record.outcome = rc.OUTCOME_METHOD_NOT_ALLOWED
-            return HttpResponseNotAllowed(methods)
+            # The Allow list is the receiver class's own declared methods, never request data.
+            return HttpResponseNotAllowed(methods)  # nosemgrep: python.django.security.audit.xss.direct-use-of-httpresponse.direct-use-of-httpresponse
 
         # Step 2: limits, through the protocol handler's body reader. Nothing of a refused body is parsed.
         try:
@@ -261,8 +262,12 @@ class ReceiverGateMiddleware:
 
 def ctx_answer(ctx: rc.ReceptionContext) -> HttpResponse:
     answer = ctx.answer_given
-    assert answer is not None
-    return HttpResponse(answer.body, status=answer.status, content_type=answer.content_type)
+    if answer is None:
+        raise RuntimeError("ctx_answer called before the handler answered")
+    # The handler's own reply, with the content type it declared; the gate does not template it.
+    return HttpResponse(  # nosemgrep: python.django.security.audit.xss.direct-use-of-httpresponse.direct-use-of-httpresponse
+        answer.body, status=answer.status, content_type=answer.content_type
+    )
 
 
 def _handler_labels(protocol: str) -> frozenset[str]:

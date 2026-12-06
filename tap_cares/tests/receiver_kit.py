@@ -86,7 +86,7 @@ class _Declared(ReceiverBase):
         if behaviour is None:
             ctx.answer(204, content_type="text/plain")
             return
-        behaviour(self, ctx)
+        behaviour(self, ctx)  # pylint: disable=not-callable  # None was handled above
 
 
 class WriteReceiver(_Declared):
