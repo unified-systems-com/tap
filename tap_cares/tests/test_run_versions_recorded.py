@@ -285,8 +285,9 @@ def test_a_batch_that_wrote_the_row_on_both_sides_of_the_upgrade_is_not_dated(
         # onto `enqueued_at`, and `started_at` keeps the standing entry over the derived one.
         "enqueued_at": legacy["enqueued"],
     }
-    assert report.flip_unplaced == 2
+    assert (report.flip_moved, report.flip_unplaced) == (1, 2)
     assert "could not be dated" in report.note
+    assert "2 whose batch wrote the row on both sides" in report.note
 
 
 @pytest.mark.spec("req-grid-entity-model-version-34")
@@ -301,8 +302,52 @@ def test_an_entry_that_names_no_batch_the_grid_holds_is_left_and_counted(histori
         )
 
     assert _row(job_id).flip_map == {"started_at": gone, "enqueued_at": "not an id"}
-    assert report.flip_unplaced == 2
+    assert (report.flip_moved, report.flip_unplaced) == (0, 2)
     assert "left as they are" in report.note
+    assert "2 with no record of their batch writing the row" in report.note
+
+
+@pytest.mark.spec("req-grid-entity-model-version-34")
+def test_the_migration_says_what_it_moved_and_what_it_left(
+    historical: Any, legacy: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The repair's report reaches the log, one line per version recorded (PR# 1715 - tap, Codex).
+
+    The migration used to drop what the adapter returned, so entries it could not date were left
+    with no word to the operator. An undated entry does not fail the migration: it is counted, and
+    its line is a warning.
+    """
+    import logging
+
+    job_id = _job_from_before_the_run_convention(historical, legacy)
+    # The batch behind `started_at` and `status` writes the job once more, after the upgrade.
+    historical.get_model("tap_cares", "CollectionJob").objects.filter(entity_id=job_id).update(
+        flip_map={"started_at": legacy["started"], "status": legacy["started"], "enqueued_at": legacy["enqueued"]}
+    )
+    _wrote(legacy["started"], job_id, before_the_upgrade=False)
+    _lag("collection_job", 3)
+    _lag("emission_job", 1)
+
+    with caplog.at_level(logging.INFO), transaction.atomic():
+        RECORDED.forwards(historical, None)
+
+    said = {
+        (r.args[0], r.args[1]): r  # type: ignore[index]
+        for r in caplog.records
+        if r.name == RECORDED.__name__ and r.getMessage().startswith("[bd6e]")
+    }
+    assert sorted(said) == [("collection_job", 4), ("collection_job", 5), ("emission_job", 2)]
+    to_4 = said["collection_job", 4]
+    assert to_4.levelno == logging.WARNING, "an entry left undated is a warning"
+    assert "1 row(s) read" in to_4.getMessage()
+    assert "1 FLIP entr(ies) moved, 2 left undated" in to_4.getMessage()
+    assert "whose batch wrote the row on both sides of the conversion" in to_4.getMessage()
+    assert said["emission_job", 2].levelno == logging.INFO
+    assert "0 FLIP entr(ies) moved, 0 left undated" in said["emission_job", 2].getMessage()
+    # The adapter's own line carries the same counts and the note.
+    own = [r.getMessage() for r in caplog.records if r.name == version_migration.__name__ and "[5f1a]" in r.getMessage()]
+    assert any("FLIP entries moved 1, left undated 2" in line and "could not be dated" in line for line in own), own
+    assert model_version.applied_version("collection_job") == 5, "undated entries do not fail the migration"
 
 
 @pytest.mark.spec("req-grid-entity-model-version-34")

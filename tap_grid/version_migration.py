@@ -102,6 +102,8 @@ class MigrationReport:
     note: str = ""
     # FLIP entries a carried version could not place before or after it (rule 34); left as they were.
     flip_unplaced: int = 0
+    # FLIP entries a carried version dated before the conversion and moved by its declaration (rule 34).
+    flip_moved: int = 0
 
 
 @dataclass(frozen=True)
@@ -448,6 +450,12 @@ class _EntryAges:
         self.carried_at = carried_at
         self.using = using
         self.unplaced = 0
+        #: Entries dated before the conversion, which the step's declaration moves.
+        self.moved = 0
+        #: Of the unplaced: no event of the entry's batch writing the row (or the entry is no id),
+        #: and a batch that wrote the row on both sides of the conversion.
+        self.undated = 0
+        self.straddling = 0
 
     def before(self, flip: Mapping[str, Any], entity_id: Any) -> dict[str, Any]:
         """The entries of ``flip`` that every write of their batch to this row places before the conversion."""
@@ -470,10 +478,13 @@ class _EntryAges:
             span = wrote.get(value) if isinstance(value, str) else None
             if span is None:
                 self.unplaced += 1  # no record of that batch writing this row, or not an id
+                self.undated += 1
             elif span[1] < self.carried_at:
                 legacy[name] = value
+                self.moved += 1
             elif span[0] < self.carried_at:
                 self.unplaced += 1  # the batch wrote the row on both sides of the conversion
+                self.straddling += 1
         return legacy
 
 
@@ -654,17 +665,26 @@ def apply_version(
         report.applied = True
         if carried_by:
             report.note = f"the rows' values were carried by {carried_by}; the version and the FLIP maps are recorded here"
+            if ages is not None:
+                report.flip_moved = ages.moved
             if ages is not None and ages.unplaced:
                 report.flip_unplaced = ages.unplaced
-                report.note += f"; {ages.unplaced} FLIP entr(ies) could not be dated (no record of their batch writing the row, or one on both sides of the conversion) and were left as they are"
+                report.note += (
+                    f"; {ages.unplaced} FLIP entr(ies) could not be dated and were left as they are: "
+                    f"{ages.undated} with no record of their batch writing the row, "
+                    f"{ages.straddling} whose batch wrote the row on both sides of the conversion"
+                )
         _settle_deferred_checks(schema_editor, using)
     logger.info(
-        "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s",
+        "[5f1a] %s carried from %s: %s row(s) read, %s changed, batch %s, FLIP entries moved %s, left undated %s%s",
         type_slug,
         where,
         report.rows,
         report.changed,
         report.batch_id,
+        report.flip_moved,
+        report.flip_unplaced,
+        f" ({report.note})" if report.note else "",
     )
     return report
 

@@ -19,21 +19,29 @@ This migration records the three versions. The steps' functions are not run agai
 values are already what the steps produce, and a version-3 step would refuse a version-5 row.
 What the earlier migrations left undone is done, entry by entry (rule 34). Such a grid has kept
 running, so it holds jobs from before the upgrade beside jobs written since, and the catalog's
-version says nothing about which a row is. A FLIP entry names the batch that asserted the field:
-an entry whose batch was opened before 0003 or 0005 was applied here is carried by its step's
-declaration (rule 31), and every later entry is left exactly as it is. A grid created at v0.6.4
-or later registered the types at the versions their classes declare, and is left alone, as is a
-grid that has never held or catalogued them.
+version says nothing about which a row is. A FLIP entry names the batch that asserted the field.
+What dates the assertion is the record of that batch writing the row (its batch events), never
+the time the batch was opened: a run opens one batch and writes through it until it ends. An
+entry is carried by its step's declaration (rule 31) only when every write its batch made to the
+row is before 0003 or 0005 was applied here. Every other entry is left exactly as it is, and one
+whose assertion cannot be dated (no record of its batch writing the row, or writes on both sides)
+is left too and counted. The counts are logged for each type, so an operator sees how much was
+moved and how much was left. A grid created at v0.6.4 or later registered the types at the
+versions their classes declare, and is left alone, as is a grid that has never held or catalogued
+them.
 
 A migration of its own because one that rewrites rows does nothing else
 (req-boot-upgrade-parity-9).
 """
 
+import logging
 from typing import Any
 
 from django.db import migrations
 
 from tap.migration_transforms import Transform
+
+logger = logging.getLogger(__name__)
 
 # Type slug, the version recorded, and the migration that carried the rows' values to it.
 _CARRIED = (
@@ -48,7 +56,23 @@ def forwards(apps: Any, schema_editor: Any) -> None:
     from tap_grid.version_migration import apply_version
 
     for type_slug, to_version, carried_by in _CARRIED:
-        apply_version(apps, schema_editor, type_slug, to_version=to_version, carried_by=carried_by)
+        report = apply_version(apps, schema_editor, type_slug, to_version=to_version, carried_by=carried_by)
+        # What the repair did and what it left, said here because nothing else reads the report:
+        # an entry it could not date is left as it is, and the operator is told how many.
+        logger.log(
+            logging.WARNING if report.flip_unplaced else logging.INFO,
+            "[bd6e] %s recorded at model version %s (values carried by %s): applied %s, %s row(s) read, "
+            "%s changed, %s FLIP entr(ies) moved, %s left undated. %s",
+            type_slug,
+            to_version,
+            carried_by,
+            report.applied,
+            report.rows,
+            report.changed,
+            report.flip_moved,
+            report.flip_unplaced,
+            report.note,
+        )
 
 
 class Migration(migrations.Migration):

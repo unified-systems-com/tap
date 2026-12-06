@@ -82,6 +82,90 @@ AFTER_RETURN = (
     "    return\n"
     '    apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
 )
+#: An early return under a condition: the call is a statement of the body and some runs never reach it.
+AFTER_A_CONDITIONAL_RETURN = (
+    "def forwards(apps, schema_editor):\n"
+    "    if schema_editor.connection.vendor == 'sqlite':\n"
+    "        return\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: A raise under a condition before the call.
+AFTER_A_CONDITIONAL_RAISE = (
+    "def forwards(apps, schema_editor):\n"
+    "    if not apps:\n"
+    "        raise RuntimeError('no')\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: A handler that returns: the try can leave the function before the call.
+AFTER_A_TRY_THAT_RETURNS = (
+    "def forwards(apps, schema_editor):\n"
+    "    try:\n"
+    "        apps.get_model('an_app', 'Widget')\n"
+    "    except LookupError:\n"
+    "        return\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: A loop before the call whose body returns.
+AFTER_A_LOOP_THAT_RETURNS = (
+    "def forwards(apps, schema_editor):\n"
+    "    for name in ('a', 'b'):\n"
+    "        if name == 'b':\n"
+    "            return\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n' + RUNS.format("forwards")
+)
+#: A table loop that leaves a row out with `continue`, before the call.
+LOOP_THAT_CONTINUES = (
+    '_VERSIONS = (("widget", 2),)\n'
+    "def forwards(apps, schema_editor):\n"
+    "    for slug, version in _VERSIONS:\n"
+    "        if slug.startswith('w'):\n"
+    "            continue\n"
+    "        apply_version(apps, schema_editor, slug, to_version=version)\n" + RUNS.format("forwards")
+)
+#: A table loop that stops after its first row.
+LOOP_THAT_BREAKS = (
+    '_VERSIONS = (("gadget", 2), ("widget", 2))\n'
+    "def forwards(apps, schema_editor):\n"
+    "    for slug, version in _VERSIONS:\n"
+    "        apply_version(apps, schema_editor, slug, to_version=version)\n"
+    "        break\n" + RUNS.format("forwards")
+)
+#: A table loop that names another type before the call.
+LOOP_THAT_REBINDS = (
+    '_VERSIONS = (("widget", 2),)\n'
+    "def forwards(apps, schema_editor):\n"
+    "    for slug, version in _VERSIONS:\n"
+    "        slug = 'gadget'\n"
+    "        apply_version(apps, schema_editor, slug, to_version=version)\n" + RUNS.format("forwards")
+)
+#: A forward callable that yields is a generator: Django calls it and nothing in it runs.
+A_GENERATOR = (
+    "def forwards(apps, schema_editor):\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    "    yield\n" + RUNS.format("forwards")
+)
+#: The report kept under a name and said afterwards, directly and in a table loop: both still count.
+REPORT_KEPT = (
+    "def forwards(apps, schema_editor):\n"
+    "    from tap_grid.version_migration import apply_version\n"
+    '    report = apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    "    print(report)\n" + RUNS.format("forwards")
+)
+REPORT_KEPT_IN_A_TABLE_LOOP = (
+    '_VERSIONS = (("widget", 3, "an_app.0002"), ("gadget", 2, "an_app.0002"))\n'
+    "def forwards(apps, schema_editor):\n"
+    "    for slug, version, carried_by in _VERSIONS:\n"
+    "        report = apply_version(apps, schema_editor, slug, to_version=version, carried_by=carried_by)\n"
+    "        if report.flip_unplaced:\n"
+    "            print(slug, report.note)\n" + RUNS.format("forwards")
+)
+#: A return under a condition AFTER the call skips nothing before it.
+RETURN_AFTER_THE_CALL = (
+    "def forwards(apps, schema_editor):\n"
+    '    apply_version(apps, schema_editor, "widget", to_version=2)\n'
+    "    if not apps:\n"
+    "        return\n" + RUNS.format("forwards")
+)
 #: A loop that can skip a row: the table names the version and the loop need not reach it.
 LOOP_THAT_SKIPS = (
     '_VERSIONS = (("widget", 2),)\n'
@@ -134,6 +218,14 @@ def test_a_call_the_guard_cannot_read_fails_it(tmp_path: Path) -> None:
         CONDITIONAL,
         AFTER_RETURN,
         LOOP_THAT_SKIPS,
+        AFTER_A_CONDITIONAL_RETURN,
+        AFTER_A_CONDITIONAL_RAISE,
+        AFTER_A_TRY_THAT_RETURNS,
+        AFTER_A_LOOP_THAT_RETURNS,
+        LOOP_THAT_CONTINUES,
+        LOOP_THAT_BREAKS,
+        LOOP_THAT_REBINDS,
+        A_GENERATOR,
     ],
     ids=[
         "operations-do-not-run-it",
@@ -145,6 +237,14 @@ def test_a_call_the_guard_cannot_read_fails_it(tmp_path: Path) -> None:
         "under-a-condition",
         "after-a-return",
         "loop-that-can-skip-a-row",
+        "after-a-conditional-return",
+        "after-a-conditional-raise",
+        "after-a-try-whose-handler-returns",
+        "after-a-loop-that-returns",
+        "table-loop-that-continues",
+        "table-loop-that-breaks",
+        "table-loop-that-rebinds-the-type",
+        "forward-is-a-generator",
     ],
 )
 def test_a_call_django_does_not_run_forwards_applies_nothing(tmp_path: Path, source: str) -> None:
@@ -153,6 +253,21 @@ def test_a_call_django_does_not_run_forwards_applies_nothing(tmp_path: Path, sou
     problems = guard.app_problems("an_app", links, _migrations(tmp_path, **{"0002_widget": source}))
     assert any("widget declares a step to version 2" in p for p in problems), problems
     assert any("0002_widget.py" in p and "cannot count" in p for p in problems), problems
+
+
+@pytest.mark.spec("req-grid-entity-model-version-35")
+def test_a_call_whose_report_is_kept_still_counts(tmp_path: Path) -> None:
+    """The report under a name, statements after the call, a return after it: every run reached the call."""
+    links = {
+        "widget": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}),
+        "gadget": TypeLinks({2: Step(_unchanged)}),
+    }
+    migrations = _migrations(tmp_path, **{"0002_widget": REPORT_KEPT, "0003_table": REPORT_KEPT_IN_A_TABLE_LOOP})
+    assert guard.app_problems("an_app", links, migrations) == []
+    only = {"widget": TypeLinks({2: Step(_unchanged)})}
+    later = tmp_path / "later"
+    later.mkdir()
+    assert guard.app_problems("an_app", only, _migrations(later, **{"0002_widget": RETURN_AFTER_THE_CALL})) == []
 
 
 @pytest.mark.spec("req-grid-entity-model-version-35")

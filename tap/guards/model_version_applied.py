@@ -16,15 +16,25 @@ of the migration reaches it: as a statement of the body of the module-level func
 in the migration's `operations` names as its forward callable. There it is read in the two forms
 the migrations use:
 
-- the call as a statement, stating the type and the version: `apply_version(apps, schema_editor, "widget", to_version=2)`;
+- the call as a statement, stating the type and the version: `apply_version(apps, schema_editor, "widget", to_version=2)`,
+  or that call with its report kept under a name: `report = apply_version(...)`;
 - a loop, itself a statement of that body, over a module-level table of them, whose body is the
-  call and nothing else: `for slug, version in _VERSIONS: apply_version(..., slug, to_version=version)`.
+  call and statements that can neither skip a row nor change what the call is given:
+  `for slug, version in _VERSIONS: apply_version(..., slug, to_version=version)`.
+
+A call counts only while nothing before it can leave the function without running it. From the
+first statement of the forward callable that holds a `return` or a `raise` anywhere in it (an
+`if` that returns early, a `try` whose handler returns, a loop that raises), no later call is
+counted: the guard cannot say which runs reach it, so it says none does (PR# 1715 - tap, Codex).
+In a loop over a table the same holds for `break` and `continue`, and for a statement that binds
+one of the loop's names. A forward callable that yields is a generator, which Django calls and
+never runs; none of its calls counts.
 
 Anything else fails the guard, so nothing it cannot follow passes unread: a call in another
-form; a call under a condition, in a `try` or a `with`, after a `return` or `raise`, or inside a
-function, class or lambda defined within the forward callable (called or not: the guard does not
-trace calls); a call in a helper or in the reverse callable (which a migrating grid never runs);
-and a forward callable that is not a module-level function.
+form; a call under a condition, in a `try` or a `with`, after a statement that can return or
+raise, or inside a function, class or lambda defined within the forward callable (called or
+not: the guard does not trace calls); a call in a helper or in the reverse callable (which a
+migrating grid never runs); and a forward callable that is not a module-level function.
 
 It covers core's apps only, as the fingerprint guard does: a plugin's migrations are in the
 plugin's repository.
@@ -61,10 +71,50 @@ def _is_adapter_call(node: ast.AST) -> bool:
 
 
 def _statement_call(stmt: ast.stmt) -> ast.Call | None:
-    """The adapter call a statement is, when the statement is nothing but that call."""
+    """The adapter call a statement is, when the statement is nothing but that call.
+
+    Either the bare call, or the call with its report kept under one plain name.
+    """
     if isinstance(stmt, ast.Expr) and _is_adapter_call(stmt.value):
         return stmt.value  # type: ignore[return-value]
+    if (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and _is_adapter_call(stmt.value)
+    ):
+        return stmt.value  # type: ignore[return-value]
     return None
+
+
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _own(node: ast.AST) -> list[ast.AST]:
+    """``node`` and everything in it that runs as part of it: not the body of a function, class or lambda it defines."""
+    found: list[ast.AST] = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        found.append(current)
+        pending.extend(child for child in ast.iter_child_nodes(current) if not isinstance(child, _NESTED))
+    return found
+
+
+def _holds(stmt: ast.AST, *kinds: type) -> bool:
+    return any(isinstance(node, kinds) for node in _own(stmt))
+
+
+def _binds(stmt: ast.AST, names: list[str]) -> bool:
+    """Whether a statement can bind one of ``names``: an assignment, a loop target, an import, a deletion."""
+    for node in _own(stmt):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and node.id in names:
+            return True
+        if isinstance(node, ast.alias) and (node.asname or node.name.partition(".")[0]) in names:
+            return True
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and set(node.names) & set(names):
+            return True
+    return False
 
 
 def _adapter_calls(node: ast.AST) -> list[ast.Call]:
@@ -151,11 +201,11 @@ def applied_in_source(source: str) -> tuple[set[tuple[str, int]], int]:
         # Only a statement of the function's own body counts, and only one every run reaches:
         # the call itself as a statement, or a plain loop over a module-level table whose body
         # is that statement. A call under a condition, in a `try` or `with`, in a function, class
-        # or lambda defined inside, after a `return` or `raise`, or used as a value, is left
-        # unreached below: the guard cannot say that Django runs it, so it does not count it.
+        # or lambda defined inside, or used as a value, is left unreached below: the guard cannot
+        # say that Django runs it, so it does not count it.
+        if any(_holds(stmt, ast.Yield, ast.YieldFrom, ast.Await) for stmt in function.body):
+            continue  # a generator: Django calls it and its body never runs
         for stmt in function.body:
-            if isinstance(stmt, (ast.Return, ast.Raise)):
-                break
             call = _statement_call(stmt)
             if call is not None:
                 reached.add(id(call))
@@ -165,21 +215,37 @@ def applied_in_source(source: str) -> tuple[set[tuple[str, int]], int]:
                 else:
                     applied.add(pair)
                 continue
+            if _holds(stmt, ast.Return, ast.Raise):
+                # This statement can leave the function, on every run or on some: an early
+                # `return` under a condition, a `raise`, a handler that returns. Which runs go
+                # on to the statements after it cannot be read from here, so none of their
+                # calls counts (PR# 1715 - tap, Codex).
+                break
             if not isinstance(stmt, ast.For) or stmt.orelse:
                 continue
-            calls = [_statement_call(inner) for inner in stmt.body]
             rows = tables.get(stmt.iter.id, _UNREAD) if isinstance(stmt.iter, ast.Name) else _UNREAD
             names = (
                 [t.id for t in stmt.target.elts if isinstance(t, ast.Name)]
                 if isinstance(stmt.target, ast.Tuple)
                 else []
             )
-            # Every statement of the loop is the call: nothing in it can skip a row or leave early.
-            if not calls or any(c is None for c in calls) or not isinstance(rows, (tuple, list)) or not names:
+            calls = [c for c in (_statement_call(inner) for inner in stmt.body) if c is not None]
+            others = [inner for inner in stmt.body if _statement_call(inner) is None]
+            # Every statement of the loop is the call, or one that cannot skip a row (`break`,
+            # `continue`), change what a later call is given (a loop name bound again), or hold a
+            # call of its own in a form this guard does not read.
+            if not calls or not isinstance(rows, (tuple, list)) or not names:
+                continue
+            if isinstance(stmt.target, ast.Tuple) and len(names) != len(stmt.target.elts):
+                continue
+            if any(
+                _holds(inner, ast.Break, ast.Continue) or _binds(inner, names) or _adapter_calls(inner)
+                for inner in others
+            ) or any(_binds(inner, names) for inner in stmt.body if _statement_call(inner) is not None):
                 continue
             if not rows or any(not isinstance(row, (tuple, list)) or len(row) != len(names) for row in rows):
                 continue
-            for call in (c for c in calls if c is not None):
+            for call in calls:
                 pairs = [read(call, dict(zip(names, row, strict=True))) for row in rows]
                 reached.add(id(call))
                 if all(pair is not None for pair in pairs):
