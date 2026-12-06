@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/17d9dbcfee23 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/ded6d66d92c6 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/17d9dbcfee23 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/ded6d66d92c6 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -138,8 +138,9 @@ class FireCollectorStep:
 class ProfileConfiguration:
     """One entry of the profile's `configurations` section (req-tap-cares-runconfig-boot).
 
-    A run configuration of a configurable collector, emitter or action, applied by `entity_id` at
-    every boot. `component_type` is "collector", "emitter" or "action", `component` its registry key.
+    A run configuration of a configurable collector, emitter, action or receiver, applied by `entity_id`
+    at every boot. `component_type` is "collector", "emitter", "action" or "receiver", `component` its
+    registry key. An entry never activates a receiver: activation is an operator act.
     """
 
     entity_id: str
@@ -260,11 +261,11 @@ def load_profile(profile_id: str) -> BootProfile:
     return _parse(profile_id, data)
 
 
-_COMPONENT_KEYS = ("collector", "emitter", "action")
+_COMPONENT_KEYS = ("collector", "emitter", "action", "receiver")
 
 
 def _component_key(profile_id: str, entry: dict[str, Any]) -> str:
-    """Which of `collector`, `emitter` or `action` a configurations entry names its component with.
+    """Which of `collector`, `emitter`, `action` or `receiver` a configurations entry names its component with.
 
     The schema requires exactly one (req-tap-cares-runconfig-boot, req-tap-cares-runconfig-action); an
     entry that reaches here with none or several is refused, never read as one of the kinds.
@@ -273,7 +274,7 @@ def _component_key(profile_id: str, entry: dict[str, Any]) -> str:
     if len(named) != 1:
         raise BootProfileError(
             f"Boot profile '{profile_id}': configurations entry {entry.get('entity_id')!r} names its component "
-            f"with {', '.join(named) or 'none'} of collector, emitter, action; it names exactly one "
+            f"with {', '.join(named) or 'none'} of collector, emitter, action, receiver; it names exactly one "
             "(req-tap-cares-runconfig-boot)."
         )
     return named[0]

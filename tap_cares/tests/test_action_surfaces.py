@@ -245,15 +245,15 @@ class TestInspection:
         [run] = inspect_runs(run_id=refused.entity_id)
         assert (run.run_configuration_history_id, run.run_configuration_version) == (None, None)
 
-    def test_a_job_id_that_is_no_job_of_any_of_the_three_kinds_is_refused(self, world: kit.ActionWorld):
+    def test_a_job_id_that_is_no_job_of_any_kind_is_refused(self, world: kit.ActionWorld):
         absent = uuid.uuid4()
         assert not CollectionJob.objects.filter(entity_id=absent).exists()
         assert not EmissionJob.objects.filter(entity_id=absent).exists()
-        with pytest.raises(ServiceNotFoundError, match="no collection, emission or action job has id"):
+        with pytest.raises(ServiceNotFoundError, match="no collection, emission, action or reception job has id"):
             inspect_runs(job_id=absent)
         # A configuration is a node, and not a job of any kind: it is not read as one.
         config = world.configure("conf")
-        with pytest.raises(ServiceNotFoundError, match="no collection, emission or action job has id"):
+        with pytest.raises(ServiceNotFoundError, match="no collection, emission, action or reception job has id"):
             inspect_runs(job_id=config.entity_id)
 
 

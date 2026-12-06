@@ -1,8 +1,9 @@
-"""Test receivers, a test authenticator, and the test-only way to make a receiver serve.
+"""Test receivers, a test authenticator, and the way a test makes a receiver serve.
 
-Activation is not built yet, so in production nothing serves (``serving._nothing_serves``). Tests
-stand a receiver up as serving by replacing the one resolver, ``serving._RESOLVER``, through
-:func:`serving`: the test-only registration path the receiver build named for this step.
+A test makes a receiver serve exactly as an operator does (req-tap-cares-receiver-activation): its
+plugin's seed writes its one run configuration with the limits the test names, and an operator
+holding ``cares.activate_receivers`` activates it through the one writer, ``activate_receiver``
+(:func:`serving`). There is no test seam in the serving decision.
 """
 
 from __future__ import annotations
@@ -15,10 +16,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, ClassVar
 
-import pytest
-
 from tap.pytest_harness import isolated_registry
-from tap_cares.receivers import serving as serving_module
 from tap_cares.receivers.base import (
     NO_REQUIRED_SETTINGS,
     NO_SECRETS,
@@ -29,8 +27,7 @@ from tap_cares.receivers.base import (
     InboundRequest,
     ReceiverBase,
 )
-from tap_cares.receivers.registry import ReceiverRegistration, receiver_registry, register_receiver
-from tap_cares.receivers.serving import REASON_INACTIVE, ServingSnapshot
+from tap_cares.receivers.registry import receiver_registry, register_receiver
 from tap_grid.grift.upgrade import build_header
 
 SCOPE = "tap_cares.tests.rcv"
@@ -114,29 +111,115 @@ def registered() -> Iterator[None]:
         yield
 
 
-@contextmanager
-def serving(
-    *keys: str, max_body_bytes: int, flip: Callable[[ReceiverRegistration], bool] | None = None
-) -> Iterator[list[str]]:
-    """Make ``keys`` serve with the given body limit, by replacing the one resolver (tests only).
+#: The operator a test activates receivers as: a human holding ``cares.activate_receivers`` (and
+#: ``cares.configure`` with ``grid.write``, to edit a configurable receiver's configuration).
+OPERATOR = "rcv-operator"
 
-    Yields the list of receiver keys the resolver was asked about, one per request. ``flip``, when
-    given, decides per call whether the receiver serves.
+
+def operator() -> Any:
+    """The test operator, created on first use (after ``sync_auth``, which mints the capabilities)."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group, Permission
+    from django.contrib.contenttypes.models import ContentType
+
+    from tap_auth import capabilities as caps
+    from tap_auth.models import Capability
+
+    user_model = get_user_model()
+    user = user_model.objects.filter(username=OPERATOR).first()
+    if user is not None:
+        return user
+    user = user_model.objects.create_user(username=OPERATOR)
+    group = Group.objects.create(name=f"grp-{OPERATOR}")
+    content_type = ContentType.objects.get_for_model(Capability)
+    for name in ("cares.activate_receivers", "cares.configure", "grid.read", "grid.write"):
+        group.permissions.add(Permission.objects.get(content_type=content_type, codename=caps.codename_for(name)))
+    user.groups.add(group)
+    return user
+
+
+def seed_configuration(key: str, *, limits: dict[str, Any] | None) -> Any:
+    """Write receiver ``key``'s one not-configurable run configuration as its plugin's seed would.
+
+    Created on first use, its ``receiver_limits`` replaced after; written inside the plugin's seed
+    scope (``tap_grid.seed_scope``), so the not-configurable write rule holds as in production.
     """
-    asked: list[str] = []
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.models import Receiver, RunConfiguration
+    from tap_cares.receivers.activation import configuration_of
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.seed_scope import plugin_seed_scope
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
 
-    def resolver(registration: ReceiverRegistration) -> ServingSnapshot:
-        asked.append(registration.key)
-        on = registration.key in keys if flip is None else flip(registration)
-        if not on:
-            return ServingSnapshot(receiver_key=registration.key, serving=False, reason=REASON_INACTIVE)
-        return ServingSnapshot(
-            receiver_key=registration.key, serving=True, reason="", limits={"max_body_bytes": max_body_bytes}
+    receiver = Receiver.objects.get(receiver_registry=key)
+    existing = configuration_of(receiver)
+    if existing is not None:
+        config_id = existing.entity_id
+        ops = [WriteOperation(verb="patch_node", target=config_id, payload={"receiver_limits": limits})]
+    else:
+        config_id = uuid.uuid7()
+        ops = [
+            WriteOperation(
+                verb="create_node",
+                type_slug="run_configuration",
+                entity_id=config_id,
+                payload={"name": key, "configurability": "not_configurable", "settings": {}, "receiver_limits": limits},
+            ),
+            WriteOperation(
+                verb="create_edge", from_target=config_id, to_target=receiver.entity_id, edge_type="CONFIGURES"
+            ),
+        ]
+    actor = get_builtin_actor(BOOTLOADER)
+    with acting_as(actor), plugin_seed_scope(key.split(":", 1)[0]):
+        result = write_batch(
+            ops,
+            caller_context=CallerContext(user=actor),
+            batch_name=f"test seed: {key}",
+            batch_description="The configuration a receiver's plugin seed would ship (tap_cares tests)",
         )
+    if not result.success:
+        raise AssertionError(f"seeding {key}'s configuration failed: {[r.errors for r in result.results]}")
+    return RunConfiguration.objects.get(entity_id=config_id)
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(serving_module, "_RESOLVER", resolver)
-        yield asked
+
+def activate(key: str, *, max_body_bytes: int) -> Any:
+    """Seed ``key``'s configuration with the body limit and activate it through the one writer; the configuration."""
+    from tap_auth.actors import acting_as
+    from tap_cares.services import activate_receiver
+
+    config = seed_configuration(key, limits={"max_body_bytes": max_body_bytes})
+    with acting_as(operator()):
+        activate_receiver(config.entity_id)
+    return config
+
+
+def deactivate(key: str) -> None:
+    """Deactivate ``key`` through the one writer."""
+    from tap_auth.actors import acting_as
+    from tap_cares.models import Receiver
+    from tap_cares.receivers.activation import configuration_of
+    from tap_cares.services import deactivate_receiver
+
+    config = configuration_of(Receiver.objects.get(receiver_registry=key))
+    assert config is not None
+    with acting_as(operator()):
+        deactivate_receiver(config.entity_id)
+
+
+@contextmanager
+def serving(*keys: str, max_body_bytes: int) -> Iterator[None]:
+    """Make ``keys`` serve with the given body limit, activated through the real writer; deactivated after.
+
+    No seam: each receiver's configuration is seeded and activated by an operator holding
+    ``cares.activate_receivers``, as in production (req-tap-cares-receiver-activation). A test body
+    that raises leaves the receivers active; its database is rolled back with the test.
+    """
+    for key in keys:
+        activate(key, max_body_bytes=max_body_bytes)
+    yield
+    for key in keys:
+        deactivate(key)
 
 
 def body_extra(body: bytes) -> dict[str, Any]:

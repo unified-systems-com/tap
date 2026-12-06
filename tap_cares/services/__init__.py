@@ -92,6 +92,10 @@ __all__ = [
     # Emitter ops (defined in services/emission.py, re-exported below)
     "run_emission",
     "arm_emitter",
+    # Receiver activation ops (defined in services/reception.py, re-exported below)
+    "activate_receiver",
+    "deactivate_receiver",
+    "reload_receiver",
     # Action ops (defined in services/action.py, re-exported below)
     "run_action",
     # Scheduler ops (defined in services/scheduler.py, re-exported below)
@@ -887,6 +891,11 @@ def fire_collector_and_await(
 # `run_collection` import resolves against a fully-initialized package.
 from tap_cares.services.action import run_action  # noqa: E402
 from tap_cares.services.emission import arm_emitter, run_emission  # noqa: E402
+from tap_cares.services.reception import (  # noqa: E402
+    activate_receiver,
+    deactivate_receiver,
+    reload_receiver,
+)
 from tap_cares.services.run_configuration import (  # noqa: E402
     create_run_configuration,
     delete_run_configuration,

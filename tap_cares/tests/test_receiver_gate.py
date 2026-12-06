@@ -1,8 +1,8 @@
 """The receiver gate, the route, the login wall and CSRF (req-tap-cares-receiver-gate, -node, -protocol-3,
 -limits-2, -authenticators, -actor).
 
-Receivers are made to serve by the test-only resolver in ``receiver_kit.serving``; activation is not
-built yet, so in production nothing serves.
+Receivers are made to serve by ``receiver_kit.serving``, which activates them through the one writer,
+``activate_receiver``, as an operator does.
 """
 
 from __future__ import annotations
@@ -123,9 +123,15 @@ def test_the_first_anonymous_request_to_a_serving_receiver_gets_its_own_answer(r
     assert "Location" not in response
 
 
-def test_in_production_nothing_serves(rcv: None) -> None:
-    """Activation is not built: the one resolver answers every receiver inactive (installs inactive)."""
-    snapshot = serving_module.resolve_serving(receiver_registry.get(WRITE_KEY))
+@pytest.mark.spec("req-tap-cares-receiver-activation-1")
+def test_a_receiver_not_activated_does_not_serve(rcv: None) -> None:
+    """A receiver installs inactive: with no configuration, and with one seeded but never activated."""
+    registration = receiver_registry.get(WRITE_KEY)
+    snapshot = serving_module.resolve_serving(registration)
+    assert (snapshot.serving, snapshot.reason) == (False, "inactive")
+    config = kit.seed_configuration(WRITE_KEY, limits={"max_body_bytes": LIMIT})
+    assert config.desired_state == "inactive"
+    snapshot = serving_module.resolve_serving(registration)
     assert (snapshot.serving, snapshot.reason) == (False, "inactive")
 
 
@@ -367,18 +373,24 @@ def test_no_receiver_path_is_written_by_hand() -> None:
 
 
 @pytest.mark.spec("req-tap-cares-receiver-gate-10")
-def test_one_snapshot_per_request(rcv: None, caplog: Any) -> None:
+def test_one_snapshot_per_request(rcv: None, caplog: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     capture(caplog)
-    state = {"on": True}
+    asked: list[str] = []
+    real = serving_module.resolve_serving
+
+    def counting(registration: Any) -> ServingSnapshot:
+        asked.append(registration.key)
+        return real(registration)
 
     def deactivate_mid_request(_receiver: Any, ctx: Any) -> None:
-        state["on"] = False  # deactivated after step 1: this request is unchanged
+        kit.deactivate(WRITE_KEY)  # deactivated by the operator after step 1: this request is unchanged
         ctx.answer(200, b"ok", content_type="text/plain")
 
+    kit.activate(WRITE_KEY, max_body_bytes=LIMIT)
     WriteReceiver.behaviour = deactivate_mid_request
-    with serving(WRITE_KEY, max_body_bytes=LIMIT, flip=lambda _r: state["on"]) as asked:
-        first = post(Client(), "/rcv-test")
-        second = post(Client(), "/rcv-test")
+    monkeypatch.setattr("tap_cares.receivers.gate.resolve_serving", counting)
+    first = post(Client(), "/rcv-test")
+    second = post(Client(), "/rcv-test")
     assert first.status_code == 200
     assert second.status_code == 302  # unmounted now: the login redirect
     assert asked == [WRITE_KEY, WRITE_KEY]  # one decision per request
@@ -516,7 +528,8 @@ def test_a_resolver_failure_still_gets_a_sanitized_500_and_its_finished_record(
         # resolve_serving's own validation raises on an answer for another receiver.
         return ServingSnapshot(receiver_key=f"{registration.key}-{marker}", serving=False, reason="inactive")
 
-    monkeypatch.setattr(serving_module, "_RESOLVER", resolver)
+    # A fault injected into the serving decision's read, not a seam: production has no other path.
+    monkeypatch.setattr(serving_module, "serving_state", resolver)
     response = post(Client(), "/rcv-test")
     assert response.status_code == 500
     assert marker.encode() not in response.content
@@ -658,9 +671,10 @@ def test_a_no_user_sender_runs_as_the_receiver_actor_only_after_authentication(
         bound.append(actor.username)
         return real(actor, **kwargs)
 
-    monkeypatch.setattr(actors, "acting_as", watching)
-    set_caller_context(None)
     with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        # Watched from here: the operator's activation above is not the request's.
+        monkeypatch.setattr(actors, "acting_as", watching)
+        set_caller_context(None)
         post(Client(), "/rcv-test", sender="someone-else")
         assert bound == [] and seen == []  # nothing ran as anyone
         post(Client(), "/rcv-test")

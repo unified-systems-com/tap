@@ -7,7 +7,8 @@ receiver so records read alike:
 - ``authorize``: authorizes the bound caller through ``tap_auth.policy``, once, at the top of
   whatever the handler is about to do;
 - ``operation``: names what the request is doing;
-- ``payload_rejected``: the handler refuses the payload, and answers ``400`` or ``422``;
+- ``payload_rejected``: the handler refuses the request on what it carries, and answers a ``4xx`` of its
+  choosing (``400`` or ``422`` for the payload, ``403`` for a header it refuses);
 - ``answer``: the handler's reply (status, body, content type), sent by the protocol handler;
 - ``respond``: what was answered, as sizes; called by the protocol handler, not by plugin code;
 - ``submit_grift``: the only grid-write path; opens the request's ``ReceptionJob`` on first use;
@@ -153,7 +154,7 @@ class _ReceptionHandle(RunHandle):
 class ReceptionContext:
     """One request's context. Built by the gate; handed to the authenticator and then the handler.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-context@4c2ce41d0ec6/61dd79b0e4b0 (enforcement) — the fixed vocabulary of a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-context@f62c2e2d48ae/1c76ef9639d5 (enforcement) — the fixed vocabulary of a
         reception, every label held to the declared vocabulary and the label pattern.
     """
 
@@ -258,7 +259,7 @@ class ReceptionContext:
         self.operations.append(self.label(label))
 
     def payload_rejected(self, reason: Any) -> None:
-        """The handler refuses the payload; it then answers ``400`` or ``422`` and writes nothing."""
+        """The handler refuses the request on what it carries; it then answers a ``4xx`` and writes nothing."""
         self._require_phase("handle", "payload_rejected")
         self.rejection = self.label(reason)
 
@@ -332,7 +333,7 @@ class ReceptionContext:
         receiver: Django's CSRF check exempts safe methods, so a write on one would be a cross-site
         write for a session receiver (#1741 review).
 
-        TAP-IMPLEMENTS: req-tap-cares-receiver-record@ca326c8b061a/4ff6bd620103 (enforcement) — a request that writes gets one
+        TAP-IMPLEMENTS: req-tap-cares-receiver-record@dd2f5563f15d/4ff6bd620103 (enforcement) — a request that writes gets one
             ReceptionJob, opened by its first submission and locked through each batch's commit.
         """
         from tap_cares.exceptions import GriftRejectedError
@@ -499,26 +500,49 @@ class ReceptionContext:
         self._job = _ReceptionHandle(ReceptionJob, run_id, actor=actor, lifecycle_batch_id=batch_id)
         return self._job
 
-    def close_job(self, *, handler_raised: BaseException | None, no_answer: bool) -> None:
+    def close_job(self, *, handler_raised: BaseException | None, no_answer: bool, denied: bool = False) -> None:
         """Close the request's ``ReceptionJob``, if one opened, when the handler returns or raises.
 
         The conclusions (req-tap-cares-receiver-record): every batch committed and the handler
         returned ``ok``: ``complete``. A batch committed and then the handler raised, returned
-        without answering (``no_answer``), or a later batch was rejected: ``failed`` /
+        without answering (``no_answer``), was denied by ``ctx.authorize`` (``denied``, whether or not
+        the handler caught the denial and answered), or a later batch was rejected: ``failed`` /
         ``partial_effect``. Nothing committed and the handler failed or a batch was rejected:
         ``failed`` with the handler's outcome (``error``) or ``batch_rejected``. The gate decides
-        ``no_answer`` before calling this, so the job and the finished record agree. Written as the
-        receiver actor on the lifecycle batch, which is closed on ``complete`` and failed otherwise.
-        Never raises: a close that fails is logged.
+        ``no_answer`` and ``denied`` before calling this, so the job and the finished record agree.
+        Written as the receiver actor on the lifecycle batch, which is closed on ``complete`` and
+        failed otherwise. Never raises: a close that fails is logged by its exception's class only,
+        since a write's error can carry the values being written (#1741 review, round 3).
         """
         if self._job is None:
             return
         try:
-            self._close_job(handler_raised, no_answer=no_answer)
-        except Exception:
-            logger.exception("[3e71] reception %s: closing ReceptionJob %s failed", self.correlation_id, self._job.run_id)
+            self._close_job(handler_raised, no_answer=no_answer, denied=denied)
+        except Exception as exc:
+            logger.error(
+                "[3e71] reception %s: closing ReceptionJob %s failed: %s",
+                self.correlation_id,
+                self._job.run_id,
+                type(exc).__name__,
+            )
 
-    def _close_job(self, handler_raised: BaseException | None, *, no_answer: bool) -> None:
+    def _failure_kind(self, handler_raised: BaseException) -> str:
+        """The failure code a handler's exception may set, kept only when it is a declared label.
+
+        An exception's ``failure_kind`` is plugin data: recorded as given only when it is in the
+        receiver's ``LABELS`` or core's conventions and label-shaped, as every reason a receiver
+        reports is (req-tap-cares-receiver-context); anything else is recorded ``error``. The
+        exception's message and any other text are never kept (#1741 review, round 3).
+        """
+        from tap_cares.runs import FAILURE_ERROR
+
+        given = getattr(handler_raised, "failure_kind", None)
+        if not given:
+            return FAILURE_ERROR
+        recorded = self.label(given)
+        return FAILURE_ERROR if recorded == INVALID_LABEL else recorded
+
+    def _close_job(self, handler_raised: BaseException | None, *, no_answer: bool, denied: bool = False) -> None:
         from tap_auth.actors import acting_as
         from tap_auth.capabilities import WRITE_CAPABILITY
         from tap_auth.enforcement import authorized
@@ -533,7 +557,9 @@ class ReceptionContext:
         if self._job is None:
             raise RuntimeError("the reception has no open ReceptionJob to close")
         handle = self._job
-        handler_failed = handler_raised is not None or no_answer
+        # A denial the handler caught is still a failed step: what it was denied did not happen
+        # (#1741 review, round 3), so the job is never `complete` after one.
+        handler_failed = handler_raised is not None or no_answer or denied
         outcome = HandlerOutcome.ERROR.value if handler_failed else HandlerOutcome.OK.value
         committed, rejected = list(self.batches_committed), list(self.batches_rejected)
         if not handler_failed and not rejected and not self.import_rejected:
@@ -546,8 +572,11 @@ class ReceptionContext:
                 reason = outcome
             else:
                 reason = REASON_BATCH_REJECTED
-            if handler_raised is not None:
-                failure_kind = str(getattr(handler_raised, "failure_kind", "") or FAILURE_ERROR)
+            if denied:
+                failure_kind = OUTCOME_DENIED
+                failure = "the handler was denied by ctx.authorize"
+            elif handler_raised is not None:
+                failure_kind = self._failure_kind(handler_raised)
                 # The handler's exception class only: its message may carry payload text, and the job
                 # is durable (#1741 review). The traceback stays out of the record too.
                 failure = f"the handler raised {type(handler_raised).__name__}"
@@ -599,6 +628,65 @@ class ReceptionContext:
                         close_batch(batch)
                     else:
                         fail_batch(batch, f"Reception {status} / {reason}")
+
+
+def seal_abandoned_reception_batches() -> list[str]:
+    """Fail each open reception lifecycle batch whose one ``ReceptionJob`` the mop-up closed; the ids sealed.
+
+    A reception's lifecycle batch is sealed by ``close_job`` when its handler returns. A job its dead
+    web worker left running is closed ``abandoned`` by the mop-up (req-tap-cares-receiver-record-10),
+    and nothing else is left to seal its batch, so the mop-up does it here, after its sweep of
+    ``ReceptionJob`` (#1741 review, round 3; copied from the action's
+    ``seal_closed_action_batches``). Only a batch in which exactly one ``ReceptionJob`` was created,
+    and that job closed by the mop-up, is sealed: a job its own handler closed is its own close's to
+    seal. Written as the shared receiver actor, authorized at its top for ``cares.record_receptions``.
+    """
+    from tap_auth.actors import RECEIVER, acting_as, get_builtin_actor
+    from tap_auth.capabilities import READ_CAPABILITY, WRITE_CAPABILITY
+    from tap_auth.enforcement import authorized
+    from tap_cares.models import ReceptionJob
+    from tap_cares.receivers.registry import RECORD_RECEPTIONS
+    from tap_cares.runs import ClosedBy, RunStatus
+    from tap_grid.batch import fail_batch
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.models import Batch, BatchStatus
+
+    actor = get_builtin_actor(RECEIVER)
+    caller = CallerContext(user=actor)
+    sealed: list[str] = []
+    with acting_as(actor), authorized(caller, READ_CAPABILITY, operation="tap_cares.reception.seal"):
+        open_ids = [
+            str(entity_id)
+            for entity_id in Batch.objects.filter(
+                source=LIFECYCLE_BATCH_SOURCE, status=BatchStatus.OPEN
+            ).values_list("entity_id", flat=True)
+        ]
+        abandoned: list[tuple[str, Any]] = []
+        for batch_id in open_ids:
+            created = ReceptionJob.history.model.objects.filter(batch_id=batch_id, history_type="+")
+            job_ids = sorted({str(entity_id) for entity_id in created.values_list("entity_id", flat=True)})
+            if len(job_ids) != 1:
+                continue
+            closed = ReceptionJob.objects.filter(entity_id=job_ids[0], closed_by=ClosedBy.MOP_UP.value)
+            job = cast(
+                "Any",
+                closed.exclude(status=RunStatus.RUNNING.value).first(),  # type: ignore[misc]  # django-stubs: BaseModel manager
+            )
+            if job is not None:
+                abandoned.append((batch_id, job))
+    for batch_id, job in abandoned:
+        with (
+            acting_as(actor),
+            authorized(caller, RECORD_RECEPTIONS, operation="tap_cares.reception.seal"),
+            authorized(caller, WRITE_CAPABILITY, operation="tap_cares.reception.seal"),
+            transaction.atomic(),
+        ):
+            batch = cast("Batch | None", Batch.objects.select_for_update().filter(entity_id=batch_id).first())
+            if batch is None or batch.status != BatchStatus.OPEN:
+                continue
+            fail_batch(batch, f"Reception {job.status} / {job.failure_kind or 'abandoned'}, closed by the mop-up")
+            sealed.append(batch_id)
+    return sealed
 
 
 def replace_batch(caller: Any, batch_id: str) -> Any:

@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5f8acc1e850e (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/ca0d0762e7ea (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/5f8acc1e850e (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/ca0d0762e7ea (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -1095,12 +1095,14 @@ def _retained_key_problems(profile: BootProfile) -> list[str]:
 def _configuration_problems(profile: BootProfile) -> list[str]:
     """Every problem with the profile's enabled configurations, checked offline (req-tap-cares-runconfig-boot-1).
 
-    The component must be a registered, configurable collector, emitter or action of the type the
-    entry names (req-tap-cares-runconfig-action); the settings must pass its CONFIG_SCHEMA; and a
-    named secret must be loaded, of a kind both the profile declares and the component accepts. Each
-    problem names the entry and field.
+    The component must be a registered, configurable collector, emitter, action or receiver of the
+    type the entry names (req-tap-cares-runconfig-action, req-tap-cares-receiver-amendments); the
+    settings must pass its CONFIG_SCHEMA; and a named secret must be loaded, of a kind both the
+    profile declares and the component accepts. Each problem names the entry and field. An entry
+    never activates a receiver: the schema admits no activation field (req-tap-cares-receiver-activation-1).
     """
     from tap_cares.exceptions import SecretError
+    from tap_cares.receivers.registry import receiver_declaration, receiver_registry
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration, validation_errors
     from tap_cares.secrets import SecretRef, resolve_secret
@@ -1115,10 +1117,12 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
             registry = emitter_registry
         elif entry.component_type == "action":
             registry = action_registry
+        elif entry.component_type == "receiver":
+            registry = receiver_registry
         else:
             raise BootError(
-                f"{entry.label}: component type {entry.component_type!r} is not collector, emitter or action "
-                "(req-tap-cares-runconfig-boot-1)"
+                f"{entry.label}: component type {entry.component_type!r} is not collector, emitter, action or "
+                "receiver (req-tap-cares-runconfig-boot-1)"
             )
         held_by = [
             kind
@@ -1126,6 +1130,7 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
                 ("collector", collector_registry),
                 ("emitter", emitter_registry),
                 ("action", action_registry),
+                ("receiver", receiver_registry),
             )
             if entry.component in candidate.keys()
         ]
@@ -1144,7 +1149,13 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
             )
             continue
         try:
-            declaration = check_declaration(registry.get(entry.component))
+            registered = registry.get(entry.component)
+            # A receiver's registry holds its registration; its class carries the declaration.
+            declaration = (
+                receiver_declaration(registered.cls)
+                if entry.component_type == "receiver"
+                else check_declaration(registered)
+            )
         except Exception as exc:  # noqa: BLE001 - a refused declaration is reported, not raised
             from tap.secret_masker import safe_exception_text
 

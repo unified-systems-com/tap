@@ -549,11 +549,11 @@ class TestRunInspect:
             assert name in run_schema["required"]
             assert run_schema["properties"][name]["type"] == ["integer", "null"]
 
-    def test_the_declaration_names_all_three_kinds(self) -> None:
+    def test_the_declaration_names_every_kind(self) -> None:
         described = registry.get_tool("cares.run.inspect").describe()
         text = json.dumps(described)
-        assert "collector, emitter or action run" in described["description"]
-        for kind in ("collection", "emission", "action"):
+        assert "collector, emitter, action or receiver run" in described["description"]
+        for kind in ("collection", "emission", "action", "reception"):
             assert kind in described["input_schema"]["properties"]["job_id"]["description"]
             assert f"{kind}_job" in text
 

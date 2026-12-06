@@ -185,8 +185,8 @@ class TestOfflinePreflight:
         assert _configuration_problems(profile) == []  # the registries alone cannot see it
 
     def test_an_unknown_component_type_is_refused_not_read_as_an_emitter(self, actions: None):
-        with pytest.raises(BootError, match="is not collector, emitter or action"):
-            _configuration_problems(_profile(_entry(component_type="receiver")))
+        with pytest.raises(BootError, match="is not collector, emitter, action or receiver"):
+            _configuration_problems(_profile(_entry(component_type="listener")))
 
     @pytest.mark.django_db
     @pytest.mark.parametrize(

@@ -298,7 +298,7 @@ Status: `Implemented`
 
 #### Implementation
 
-- **Selectors:** a run id, a collection, emission or action job id, or a run configuration id with a count of its most recent runs to return, newest first. The count is subject to the row bound; there is no paging in phase 1.
+- **Selectors:** a run id, a collection, emission, action or reception job id, or a run configuration id with a count of its most recent runs to return, newest first. The count is subject to the row bound; there is no paging in phase 1.
 - **The report:** the run's lifecycle status, conclusion and conclusion reason, and its sealed report as stored: per-scope status, authoritative counts, the diagnostics sample with its truncation marker, plugin extension blocks, and the pointers the report carries (the lifecycle batch, produced batches, the owner job). The report is sanitized at seal, so the tool returns it as stored and derives nothing from it.
 - **The configuration revision:** the revision of its run configuration the run pinned at its start, as the job holds it: `run_configuration_history_id` and `run_configuration_version`, under those names. A collection job, an emission job and an action job each record it. Both are null for a job that bound no revision (one refused at admission, or closed before its task started) and for a run type that pins none (a plugin's own run node). Maintainer ruling 2026-12-05: the action spec's `req-tap-cares-action-surfaces-3` reads the revision from this tool.
 - **Run-minted results:** the nodes the run created that carry its `run_id` (`req-tap-cares-run-id`), found by that field through the read path, under the bound rule of `grid.query`. Nothing is inferred from timestamps.
@@ -322,7 +322,7 @@ Status: `Implemented`
 | req-tap-ai-run-inspect-2 | Run-Minted Results | Implemented | The tool returns exactly the nodes carrying the run's `run_id`, within the bounds, or `result_too_large` with a remedy. | Changed 2026-12-01 (Q119d): was created, re-observed and retired counts per batch. |
 | req-tap-ai-run-inspect-3 | By Configuration | Implemented | Given a run configuration id and a count, the tool returns that many of the configuration's most recent runs, newest first, within the row bound. | Changed 2026-12-01 (Q119b): was paged. |
 | req-tap-ai-run-inspect-4 | No Persistent History Claimed | Implemented | The tool's output schema has no field for created, re-observed or retired persistent entities, and inspecting run A after run B has re-observed A's assets returns A's report and minted results unchanged. | Added 2026-12-01 (Q119d). |
-| req-tap-ai-run-inspect-5 | The Configuration Revision | Implemented | For a collection, emission or action job that pinned a revision, the tool returns `run_configuration_history_id` and `run_configuration_version` equal to the job's own; both are null for a job that bound no revision and for a run type that pins none; the output schema declares both fields. | Added 2026-12-05 (maintainer ruling). |
+| req-tap-ai-run-inspect-5 | The Configuration Revision | Implemented | For a collection, emission, action or reception job that pinned a revision (a reception job's is the revision its receiver's activation bound), the tool returns `run_configuration_history_id` and `run_configuration_version` equal to the job's own; both are null for a job that bound no revision and for a run type that pins none; the output schema declares both fields. | Added 2026-12-05 (maintainer ruling). |
 
 ---
 
