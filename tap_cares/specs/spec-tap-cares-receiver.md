@@ -57,7 +57,7 @@ Surveyed 2026-12-04 from documentation; no code copied.
 | req-tap-cares-receiver-activation | [Activation And Health](#activation-and-health) | Implemented | Operator-set desired state on the run configuration, bound like emitter arming; system-reported health kept apart |
 | req-tap-cares-receiver-actions | [Handing Work To An Action](#handing-work-to-an-action) | Backlog | Receivers are self-contained in this version; hand-off through `ctx.start_action` and `run_action`, with an edge from the `ReceptionJob`, is kept as unbuilt design (owner ruling 2026-12-04, owner review of #1619) |
 | req-tap-cares-receiver-mcp | [The `/mcp` Receiver](#the-mcp-receiver) | Backlog | The intended first receiver (`https`, `/mcp`, the OAuth bearer authenticator, a read-only role, listed tools only); each `tools/call` runs as the token's human, the tool's whole declared capability set, the token's scopes and `ai.delegate` checked once per call (owner ruling 2026-12-05, Q72a; #1711 review); moves to the MCP plugin's own spec, kept here until then as the contract it inherits (owner ruling 2026-12-04, owner review of #1619) |
-| req-tap-cares-receiver-sample | [The Sample Receiver](#the-sample-receiver) | Proposed | A second HTTP receiver in a test profile only, writing to the grid through its own authenticator |
+| req-tap-cares-receiver-sample | [The Sample Receiver](#the-sample-receiver) | In Development | A second HTTP receiver in a test profile only, writing to the grid through its own authenticator |
 | req-tap-cares-receiver-amendments | [Amendments To Other Specs](#amendments-to-other-specs) | Implemented | The run and run-configuration specs name receivers; the scheduler is not amended, because receivers are not schedulable |
 | req-tap-cares-receiver-lockdown | [Locking Down Receivers](#locking-down-receivers) | Backlog | Per-receiver actors, the role ceiling and the bookkeeping path, kept unbuilt: lock down after receivers work (owner direction 2026-12-05) |
 | req-tap-cares-receiver-backlog | [Deferred Receiver Work](#deferred-receiver-work) | Backlog | Other protocols, signed webhooks, several configurations per receiver, operator pages; the serving lockdown of admission, leases, deadlines, disconnects and serving guarantees (owner ruling 2026-12-05, Q70) |
@@ -671,16 +671,18 @@ It reaches tools only through `tap_ai.registry`. **Each `tools/call` runs as the
 ----
 RID: `req-tap-cares-receiver-sample`
 
-Status: `Proposed`
+Status: `In Development`
 
 Core's fixture vocabulary ships one small HTTP receiver, enabled only by a test profile (Q26b). It accepts `POST` on its own path, supplies its own `Authenticator` (an HMAC over the raw body with a key from its envelope, compared in constant time) so the own-authenticator path is exercised, declares a role holding `grid.write` (which narrows nothing until lockdown; its writes run as the shared receiver actor, tap#1718, point 6), validates a small JSON body, and writes one run-minted node per accepted request through `ctx.submit_grift`. It is the second consumer that proves the layer is not shaped around `/mcp`, and the reference an author copies.
+
+**As built** (tap#1662). The sample is `validation_sample:sample_receiver`, in core's in-tree fixture plugin `validation_sample` (`tap_plugins/tests/fixtures/validation_sample`), beside the sample collector and emitter; only the `core_ci` test profile installs that plugin. It serves `POST /sample-receiver`. Its authenticator reads `X-Sample-Signature: sha256=<hex>`, an HMAC-SHA256 of the raw body keyed by the `hmac_key` of its envelope (kind `validation_sample_hmac_key`), compared with `hmac.compare_digest`; a missing, malformed or wrong signature answers `401` with a `WWW-Authenticate` challenge, and an envelope with no key answers `500` and accepts nothing. Its body is exactly `{"message": "<non-empty string>"}`, else `400` and nothing written; an accepted one mints one `validation_sample__sample_reception` (natural key `run_id`) and answers `201` naming the `ReceptionJob` and the node. It is not configurable: the plugin's seed ships its one configuration, with its `max_body_bytes` and the envelope ref `validation_sample:sample_receiver` (`req-tap-cares-runconfig-not-configurable-1`), so the boot profile carries no entry for it and no secret; it installs inactive, and an operator provisions the envelope and runs `manage.py activate_receiver --on`. Boot reconciles receiver nodes before any seed, so `validate_plugin`'s runs level and the upgrade fixture, which seed the plugin outside a boot, reconcile them too.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-receiver-sample-1 | End To End | Proposed | On a stack booted with the test profile and the sample activated, a signed POST answers `2xx`, leaves one `ReceptionJob` `complete` and one node stamped with its id; an unsigned POST answers `401` and writes nothing; before activation the same POST gets what an unmounted path gets. | The done-test for the subsystem. |
-| req-tap-cares-receiver-sample-2 | Not In A Production Profile | Proposed | No shipped production boot profile registers or enables the sample receiver. | |
+| req-tap-cares-receiver-sample-1 | End To End | In Development | On a stack booted with the test profile and the sample activated, a signed POST answers `2xx`, leaves one `ReceptionJob` `complete` and one node stamped with its id; an unsigned POST answers `401` and writes nothing; before activation the same POST gets what an unmounted path gets. | The done-test for the subsystem. `tap_plugins/tests/test_sample_receiver.py`, on the seeded configuration and the real `activate_receiver` command. |
+| req-tap-cares-receiver-sample-2 | Not In A Production Profile | In Development | No shipped production boot profile registers or enables the sample receiver. | A profile not marked `dev_local` counts as production. `tap_plugins/tests/test_sample_receiver.py`. |
 
 ## Amendments To Other Specs
 ----
