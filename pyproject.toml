@@ -264,6 +264,7 @@ target-version = "py314"
 # fails the moment a module becomes host-run without its entry here.
 ".githooks/precommit_secret_scan.py" = "py312"
 "docker/seed_manifest.py" = "py312"
+"scripts/release_candidate.py" = "py312"
 "scripts/release_cve_gate.py" = "py312"
 "scripts/sbom/declared_cdx.py" = "py312"
 "scripts/sbom/sarif_locate.py" = "py312"
