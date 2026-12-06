@@ -1,7 +1,7 @@
 """Which credential kinds each API mount accepts (tap_auth; ruling k; contract #2).
 
-The contract is unified-systems-com/tap#1766, comment 7462514241 (contract #2) and its amendments, agreed
-by tap-api, tap-auth and mcp-build. Change the contract first, then this code.
+Governed by ``tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`` (req-tap-auth-oauth-middleware); the spec wins over this code.
+Its working history is contract #2 on unified-systems-com/tap#1766 (comment 7462514241).
 
 ``tap_api`` mounts one router per app at ``/api/<app_label>/`` and, for every app whose operations accept
 any kind besides ``session``, calls :func:`register_mount_credentials` once with the union of those kinds
@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from tap_auth import bearer_routes
@@ -114,18 +114,36 @@ class ResolvedCredential:
     user: object
     client_id: str
     scopes: tuple[str, ...]
-    credential_handle: str
+    # A token row's id or a key's secret reference, never material; out of repr all the same.
+    credential_handle: str = field(repr=False)
+
+
+_FORM: Final = "application/x-www-form-urlencoded"
+
+
+def token_outside_header(request: object) -> bool:
+    """Whether ``request`` carries ``access_token`` in its query, or in a form-encoded body (RFC 6750 §2.2-2.3).
+
+    Only a form-encoded body is parsed: that is the one body RFC 6750 defines a token field for, and
+    Django has already bounded it by ``DATA_UPLOAD_MAX_MEMORY_SIZE``.
+    """
+    if "access_token" in getattr(request, "GET", {}):
+        return True
+    meta = getattr(request, "META", {})
+    content_type = str(meta.get("CONTENT_TYPE", "")).split(";", 1)[0].strip().lower()
+    return content_type == _FORM and "access_token" in getattr(request, "POST", {})
 
 
 def explicit_kind(request: object, mount: MountCredentials | None) -> str | None:
     """The explicit credential kind ``request`` presents, or ``None`` for the session path.
 
-    Any ``Authorization`` header, or an ``access_token`` query parameter, is an ``oauth_bearer`` attempt:
-    a header this module does not understand is still an explicit credential and is never ignored in
-    favour of the session cookie (contract 1). The mount's signed-request header is ``signed_request``.
+    Any ``Authorization`` header, even an empty one, or an ``access_token`` query parameter or
+    form-encoded body field, is an ``oauth_bearer`` attempt: a header this module does not understand is
+    still an explicit credential and is never ignored in favour of the session cookie (contract 1). The
+    mount's signed-request header is ``signed_request``.
     """
     meta = getattr(request, "META", {})
-    if meta.get("HTTP_AUTHORIZATION") or "access_token" in getattr(request, "GET", {}):
+    if "HTTP_AUTHORIZATION" in meta or token_outside_header(request):
         return "oauth_bearer"
     if mount is not None and mount.signed_request is not None and mount.signed_request.meta_key in meta:
         return "signed_request"

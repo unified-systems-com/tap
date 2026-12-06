@@ -27,7 +27,7 @@ import hashlib
 import hmac
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -84,7 +84,8 @@ class SignedRequestScheme:
     header: str
     prefix: str
     challenge: str
-    key_secret: str
+    # The secret's reference (scope:key), never the key; out of repr all the same.
+    key_secret: str = field(repr=False)
     key_kind: str
     key_field: str
     max_body_bytes: int
@@ -122,7 +123,7 @@ class SignedVerdict:
 
     ok: bool
     user: AbstractBaseUser | None
-    credential_handle: str
+    credential_handle: str = field(repr=False)
     reason: str
     status: int
 
@@ -132,7 +133,8 @@ class SignedVerdict:
 
 
 def _fail(reason: str, handle: str) -> SignedVerdict:
-    assert reason in SIGNED_REQUEST_REASONS, reason  # programming error, not a request outcome
+    if reason not in SIGNED_REQUEST_REASONS:  # a programming error, not a request outcome
+        raise ValueError(f"unknown signed-request reason {reason!r}")
     return SignedVerdict(ok=False, user=None, credential_handle=handle, reason=reason, status=_STATUS[reason])
 
 

@@ -47,9 +47,10 @@ The doctrine:
 | req-tap-auth-oauth-server | [TAP As Authorization Server](#tap-as-authorization-server) | Proposed | `allauth.idp.oidc` enabled; issuer is the instance's canonical origin; signing key an install secret; FIPS confirmed before enabling |
 | req-tap-auth-oauth-grants | [Grants](#grants) | Proposed | Authorization code with PKCE (S256) and refresh with rotation; client credentials, implicit and password grants off |
 | req-tap-auth-oauth-clients | [Client Registration](#client-registration) | Proposed | CIMD or admin-registered clients; dynamic registration off; one pre-registered public client for step 2, CIMD the standard from step 3; registered by command or boot profile, none by default, no generic shared client (owner rulings 2026-12-04, D11, Q34a, Q34b, Q35a, Q35b) |
-| req-tap-auth-oauth-middleware | [Token Middleware](#token-middleware) | Proposed | The token step ahead of `CallerContextMiddleware`, on `tap_ai`'s token-only agent endpoints: since 2026-12-04 the CARES receiver gate with `tap_auth.oauth_bearer`; whether bearer tokens reach `/api/` is an OAuth-phase open item, and until it is ruled `/api/` stays session-only; Ninja auth runs too late (changed 2026-12-01) |
+| req-tap-auth-oauth-middleware | [Token Middleware](#token-middleware) | Proposed | Pluggable credentials on `/api/<app_label>/` mounts: `tap_auth.middleware.CredentialMiddleware` resolves an explicit credential (OAuth bearer, signed request) ahead of `CallerContextMiddleware`, and each operation declares the kinds it accepts with `tap_auth.ninja_auth.Accepts` (changed 2026-12-06: receivers became `tap_api` routes, ruling l1; contract #2 on tap#1766) |
 | req-tap-auth-oauth-scopes | [Scopes Are Capabilities](#scopes-are-capabilities) | Proposed | Scope strings are capability names; effective permission is the user's live capabilities intersected with the token's scopes and `ai.delegate`, checked once at the top of each tool call over the full capability set the tool declares, `403 insufficient_scope` naming the missing scopes only for a tool the user holds; default scopes set explicitly, only read scopes advertised (owner ruling 2026-12-05, Q72a) |
-| req-tap-auth-oauth-audience | [Audience-Bound Tokens](#audience-bound-tokens) | Proposed | Tokens bound to this instance's `/mcp` endpoint through resource indicators and refused outside it; the concrete resource identifier is an OAuth-phase open item (changed 2026-12-01, Q119c) |
+| req-tap-auth-oauth-audience | [Audience-Bound Tokens](#audience-bound-tokens) | Proposed | One audience per instance, `<canonical origin>/api/`, bound at issue and matched exactly on every call (changed 2026-12-06, owner ruling Q8; contract #2 AUD1-AUD6) |
+| req-tap-auth-signed-request | [Signed Requests](#signed-requests) | Proposed | A mount may accept an HMAC-SHA256 signature over the raw body, in the sender's own header convention, declared field by field by the mount's owner (added 2026-12-06; contract #2 SR1-SR7) |
 | req-tap-auth-oauth-delegated-actor | [Delegated Agent Actor](#delegated-agent-actor) | Proposed | A token call runs as the human, bound by the receiver gate; the client and scopes are carried as attribution; it never exceeds the human (owner ruling 2026-12-05, Q72a: replaces the delegated program actor built per call) |
 | req-tap-auth-oauth-agent-role | [Agent Reader Role](#agent-reader-role) | Proposed | A new human-assignable role holding `grid.read`, `grid.discover`, `plugins.read` and `ai.delegate`; the viewer role is unchanged |
 | req-tap-auth-oauth-login-wall | [Machine Endpoints Answer Machines](#machine-endpoints-answer-machines) | Proposed | Discovery, token, JWKS and revocation endpoints and agent endpoints are exempt from the login wall and answer with JSON or 401; an agent endpoint that is not serving is treated as an unmounted path |
@@ -149,32 +150,58 @@ An agent is an OAuth client. TAP learns about it in one of two ways, and neither
 ---
 
 ### Token Middleware
-----
+
 RID: `req-tap-auth-oauth-middleware`
 
 Status: `Proposed`
 
-`CallerContextMiddleware` binds the caller from `request.user` before any view runs. Ninja's authentication, including allauth's `TokenAuth`, runs inside the view, after that bind, so the service layer would see an anonymous caller. The token step therefore runs ahead of `CallerContextMiddleware`. Since 2026-12-04 it is not a middleware of its own: it is the CARES receiver gate (`req-tap-cares-receiver-gate`) calling `tap_auth`'s OAuth bearer authenticator, `tap_auth.oauth_bearer` (`req-tap-cares-receiver-authenticators`). The authenticator is `tap_auth`'s; the gate is `tap_cares`'.
+`CallerContextMiddleware` binds the caller from `request.user` before any view runs, and Ninja's authentication runs inside the view, after that bind. So an explicit credential is resolved by a middleware of its own, `tap_auth.middleware.CredentialMiddleware`, directly after `AuthenticationMiddleware`, and each Ninja operation then states which credential kinds it accepts with `tap_auth.ninja_auth.Accepts`. Since 2026-12-06 agent endpoints are `tap_api` routes, not CARES receivers (ruling l1). The working contract between `tap_auth` and `tap_api` is contract #2 on unified-systems-com/tap#1766; this section is its canonical statement.
 
 #### Implementation
 
-- **Where:** the agent endpoints, which are CARES receivers that name `tap_auth.oauth_bearer` as their authenticator (`/mcp`, served by the planned MCP plugin on `tap_ai`'s registry, and any later agent route). Everywhere else, `/api/` included, a bearer token is ignored and the request is handled exactly as today.
-- **Not serving first:** an agent endpoint whose receiver is not serving (inactive, stale, or on a serving layer that lacks a required feature) is treated exactly as an unmounted path, before any authentication: it is not login-wall exempt, so an anonymous request gets the login redirect any unmatched path gets, and an authenticated one gets what an unmatched path gets; the token is not examined.
-- **`/api/` is an open item, not a phase 1 route.** An earlier draft also authenticated bearer tokens on `/api/`. The tool bounds, schema validation and one-record-per-call log of `spec-tap-ai-v0.md` apply to registry tools, not to `/api/` routes, and a token's audience was never defined for `/api/`, so admitting it there would widen what a token reaches beyond the bounded, audited surface (AI review of 0ef9423f). Whether any `/api/` route ever accepts a bearer token, under which resource identifier and with which bounds and audit, is decided in the OAuth phase with the resource identifier (`req-tap-auth-oauth-phase-order`). Until then `/api/` is session-only, and its session authentication and CSRF are unchanged.
-- **Agent routes are token-only:** on an active agent endpoint, a request without a bearer token is refused, whatever cookies it carries.
-- **What the authenticator does with a bearer token:** validate it through allauth's server (the same check `TokenAuth` makes), check its resource against the receiver's own (`req-tap-auth-oauth-audience`), resolve its user and client, and report the token's human as caller (`principal_kind = tap_user`; `req-tap-auth-oauth-delegated-actor`), with the OAuth client as client and the token's scopes. The gate binds `acting_as(<the human>)` around the handler (`req-tap-cares-receiver-gate`, step 4), so the service layer sees the human, and records the client and the scopes as attribution; no new `CallerContext` field carries them (owner ruling 2026-12-05, Q72a). `CallerContextMiddleware` leaves the gate's binding alone on receiver paths. A request is authenticated by its token alone: session cookies are not consulted, so an invalid token never falls back to a cookie. Receiver paths are not subject to CSRF.
-- **Refusals:** on an active agent endpoint, an expired, revoked, malformed or wrong-audience bearer token gets `401`, and so does a missing one. Each `401` carries a `WWW-Authenticate` header pointing at the protected-resource metadata (`resource_metadata`, RFC 9728, https://www.rfc-editor.org/rfc/rfc9728) and naming, in `scope=`, the scopes the endpoint's tools need, so a client asks for them at authorization rather than for every supported scope (`req-tap-auth-oauth-scopes`; owner ruling 2026-12-05, Q72a). A token in a query parameter is refused.
+- **Mounts.** `tap_api` mounts one router per app at `/api/<app_label>/`. An app whose operations accept any kind besides `session` registers the union of its kinds and its live on/off reader with `tap_auth.route_credentials.register_mount_credentials`; a bearer mount is also registered in `tap_auth.bearer_routes`. A session-only app registers nothing. The kinds are `session`, `oauth_bearer` and `signed_request`, closed in code.
+- **Explicit credentials.** Any `Authorization` header, whatever its scheme and even when empty, an `access_token` query parameter or form-encoded body field, and a mount's signed-request header are explicit credentials. An explicit credential is never ignored in favour of the session cookie: it is resolved, or refused.
+- **On a serving mount**, the middleware resolves an explicit credential before anything evaluates the lazy session user. Success makes the credential's principal `request.user`, ignores the session for the request, turns CSRF off for that request only, and sets `request.tap_credential`. A kind the mount does not accept, or a credential that fails, is answered by the middleware and no view runs. With no explicit credential the request continues on the session path, cookies and CSRF unchanged.
+- **Per operation.** `Accepts(*kinds)` admits the resolved credential only when its kind is one the operation accepts, and otherwise refuses it. With no explicit credential, an operation that accepts `session` runs Ninja's session check with CSRF; one that does not answers `401` with its kind's challenge. For a bearer operation that challenge names the mount's protected-resource metadata and carries no `error` (RFC 6750 §3.1), which is how an MCP client discovers the authorization server.
+- **A mount that is off** answers `404` to everything except a session caller of an operation that accepts the session. An explicit credential sent to a session-only operation there, or anywhere no mount resolved it, is refused `401`.
+- **Refusals** carry no detail in the body and set no cookie: `400` for a malformed bearer header or a token in a query or body, `401` with the challenge for every other bearer failure, `413` for an oversize signed body, and a sanitized `500` for an infrastructure fault, which logs only the exception's class.
+- **Audit.** Every refused presented credential writes one log record, message code `tap_auth.auth_failed` (owner ruling 2026-12-06, TA-Q2: a log record, no table): request id, method, path, mount, kind, reason, credential handle and status. It never carries the token, the signature or the body. An anonymous request to a session route is not audited, because nothing was presented.
+- **Scopes.** How a token's scopes limit the operations it reaches is `req-tap-auth-oauth-scopes`, ruled before any bearer mount serves.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-oauth-middleware-1 | Caller Bound Before Views | Proposed | On an active agent endpoint, a valid token makes the service layer see the token's human as the actor, not an anonymous caller and not `tap_cares.receiver`, after `CallerContextMiddleware` has run; the client and the token's scopes are on the request's record. | Changed 2026-12-04: bound by the receiver gate. Changed 2026-12-05: the human, not a delegated agent actor, and no scopes on `CallerContext` (owner ruling Q72a). |
-| req-tap-auth-oauth-middleware-2 | Scoped Paths Only | Proposed | A valid bearer token on any path outside the agent endpoints (receivers using `tap_auth.oauth_bearer`), `/api/` included, authenticates nothing: an `/api/` request carrying only that token is anonymous. | Changed 2026-12-01: `/api/` removed from the covered paths pending the OAuth-phase open item. Changed 2026-12-04: agent endpoints are receivers. |
-| req-tap-auth-oauth-middleware-3 | Typed 401, Not Serving Unmounted | Proposed | On a serving agent endpoint, an expired, revoked, wrong-audience or missing bearer token gets `401` with a `WWW-Authenticate` header naming the resource metadata, and no cookie fallback; a query-parameter token is refused. On one that is not serving, every request, valid token or not, gets a response byte-identical to the same request to an unmounted path, and the token is not examined. | Changed 2026-12-01: agent routes only. Changed 2026-12-04: the not-serving case (round 4 of PR #1619: was `404`). |
-| req-tap-auth-oauth-middleware-4 | Session API Unchanged | Proposed | A cookie-authenticated `/api/` request behaves exactly as before, CSRF included, with or without a bearer header; the receiver gate does nothing on paths no receiver owns. | Review finding, PR 1453. Changed 2026-12-01: holds with a bearer header too, since `/api/` ignores it. |
+| req-tap-auth-oauth-middleware-1 | Credential Before Session | Proposed | On a serving mount, a valid explicit credential makes the request's user the credential's principal without the session user ever being evaluated, and CSRF is not enforced for that request. | Changed 2026-12-06: middleware on `/api` mounts (ruling l1). |
+| req-tap-auth-oauth-middleware-2 | Never Ignored | Proposed | An explicit credential that no mount resolves, or that the operation does not accept, is refused `401` and audited; it never falls back to the session cookie. | Changed 2026-12-06: replaces "Scoped Paths Only". |
+| req-tap-auth-oauth-middleware-3 | Typed Refusals | Proposed | A malformed bearer header or a query or body token gets `400`; an expired, revoked, wrong-audience or unknown-principal token gets `401` with a challenge naming the mount's resource metadata; an anonymous request to a bearer operation gets `401` with that metadata and no `error`. | Changed 2026-12-06. |
+| req-tap-auth-oauth-middleware-4 | Session API Unchanged | Proposed | A cookie-only request behaves exactly as before, CSRF included, and the middleware does nothing on a path under no registered mount. | Review finding, PR 1453. |
+| req-tap-auth-oauth-middleware-5 | Off Mount | Proposed | On a mount that is off, an operation that does not accept the session answers `404`, a session caller of one that does is served, and an explicit credential on a session-only operation gets `401`. | Added 2026-12-06 (contract #2 AM1, AM2). |
+| req-tap-auth-oauth-middleware-6 | Audited Without Secrets | Proposed | Each refused presented credential writes exactly one `tap_auth.auth_failed` record that carries no token, signature or body. | Added 2026-12-06 (TA-Q2). |
 
-**Note, 2026-12-04 (owner rulings Q24c, Q26a, Q28b):** agent endpoints are receivers; the token step is the receiver gate with `tap_auth.oauth_bearer` (`tap_cares/specs/spec-tap-cares-receiver.md`).
+---
+
+### Signed Requests
+
+RID: `req-tap-auth-signed-request`
+
+Status: `Proposed`
+
+#### Implementation
+
+- **What it is.** The webhook convention: the sender signs the raw body with HMAC-SHA256 under a shared key and sends `<prefix><64 lowercase hex>` in a header of its own naming, as GitHub's `X-Hub-Signature-256` does. TAP verifies what the sender's convention sends and adds nothing of its own.
+- **Declared by the owner, every field.** A mount that accepts `signed_request` declares one `tap_auth.signed_request.SignedRequestScheme`: the header, the prefix, the `WWW-Authenticate` challenge, the install secret holding the key (`scope:key`) with its envelope kind and field, the largest body accepted, and the built-in program actor a verified request runs as. None has a default.
+- **Bounded read.** A declared `Content-Length` over the cap is refused before the body is read, and the read itself never takes more than the cap plus one byte, so a chunked body or an understated header cannot exceed it.
+- **What the signature covers.** The body only, not the method, the path or the time. A signed-request key therefore belongs to one mount, whose operations act only on the signed body. Replay protection is not built (owner ruling 2026-12-06, Q5: a TAP-made window would be bespoke); a sender that needs it brings a published scheme.
+- **Refusals.** A missing, malformed or wrong signature is `401` with the scheme's challenge; an oversize body is `413`; a key or actor that cannot be used is a sanitized `500`. Each is audited with the key's secret reference as its handle, never the key.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-auth-signed-request-1 | Verified As The Declared Actor | Proposed | A request whose header carries the HMAC-SHA256 of its raw body under the declared key runs as the scheme's built-in actor, with no CSRF check. | |
+| req-tap-auth-signed-request-2 | Bounded Before And During The Read | Proposed | A body over the cap is refused `413` whether its length is declared, absent or understated, and no more than the cap plus one byte is read. | hard-things' condition on SR. |
+| req-tap-auth-signed-request-3 | Unusable Key Fails Closed | Proposed | A missing key secret, one of the wrong kind, or an empty key answers a sanitized `500` and never verifies a request. | |
 
 ---
 
@@ -214,24 +241,24 @@ Status: `Proposed`
 ---
 
 ### Audience-Bound Tokens
-----
+
 RID: `req-tap-auth-oauth-audience`
 
 Status: `Proposed`
 
 #### Implementation
 
-- **Resource indicators.** A token is issued for this instance's `/mcp` endpoint, named as its resource, and its stored resources are checked on every call. allauth's check lives only in its Ninja and DRF classes, matches by URL prefix, and passes a token that has no resource, so TAP's middleware makes the check itself and refuses a token with no resource (inventory 2026-12-04).
-- **The concrete identifier is settled in the OAuth phase** (owner ruling 2026-12-01, Q119c): the exact resource URI for `/mcp` (scheme, origin, path, trailing slash, which 65.21.1 began accepting), what the protected-resource metadata advertises, and whether any later agent route shares it or has its own. This spec says only that there is one and that a token is refused outside it.
-- **Refused elsewhere.** A token presented to a resource it was not issued for is refused with `401`, so a token leaked from one instance or endpoint cannot be replayed at another.
-- **Unverified:** whether the targeted MCP clients send resource indicators is not documented; the thin-slice step of the OAuth phase confirms it against a real client, and if one does not, the instance binds the token to `/mcp` at issue.
+- **One audience per instance** (owner ruling 2026-12-06, Q8; contract #2 AUD1-AUD6): every access token's audience is `<canonical origin>/api/`, the origin being `TAP_PASSKEY_ORIGIN`, never the request's host. The instance is the token boundary; capabilities and scopes are the permission system. A token for any other instance or server is refused everywhere.
+- **Matched exactly.** The middleware checks every call with the instance audience by exact element match against the token's stored resources, never by prefix (allauth's own check matches by prefix and passes a token with no resource).
+- **Bound at issue.** A client names the mount it discovered as its `resource` (RFC 8707), and the authorization server issues the token with the instance audience; a request naming no resource is bound to it too. A `resource` that is not a serving bearer mount is refused with `invalid_target`.
+- **Discovery is per mount.** Each serving bearer mount has its RFC 9728 document at `/.well-known/oauth-protected-resource<mount>`, whose `resource` is the mount the client asked about; an unknown or switched-off mount answers `404`.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-auth-oauth-audience-1 | Bound At Issue | Proposed | Every issued access token carries this instance's `/mcp` resource identifier as its resource. | Changed 2026-12-01 (Q119c): was "agent endpoints"; the identifier itself is fixed in the OAuth phase. |
-| req-tap-auth-oauth-audience-2 | Refused Elsewhere | Proposed | A token presented outside its resources is refused with `401`. | |
+| req-tap-auth-oauth-audience-1 | Bound At Issue | Proposed | Every issued code, access and refresh token carries exactly `<canonical origin>/api/` as its resource, also when the client named a mount or none, and also after a refresh that re-sends the mount. | Changed 2026-12-06 (Q8): was this instance's `/mcp` identifier. |
+| req-tap-auth-oauth-audience-2 | Refused Elsewhere | Proposed | A token whose resources do not include the instance audience exactly is refused `401` (`wrong_audience`). | |
 
 ---
 
@@ -373,7 +400,7 @@ This spec was written against django-allauth 65.20.1, and two later releases cha
 - **Step 3: the rest,** with the open items below settled first, each by amending this spec.
 - **Open items, to be settled in the OAuth phase:**
   - *Delegated execution context.* Partly settled by owner ruling 2026-12-05, Q72a: the call runs as the human, bound by `acting_as`, so nested service calls see the human, and the client and scopes are attribution (`req-tap-auth-oauth-delegated-actor`). Still open: how the human, the client and the scopes carry through nested service calls' records; whether and how they cross a worker boundary (a task enqueued during a delegated call); what concurrent calls on one token share; and how revocation, or loss of `ai.delegate`, reaches a call already in flight.
-  - *The `/mcp` resource identifier* (`req-tap-auth-oauth-audience`), and whether any `/api/` route ever accepts a bearer token, under what identifier and with what bounds and audit (`req-tap-auth-oauth-middleware`).
+  - *Settled 2026-12-06:* the resource identifier is the instance audience `<canonical origin>/api/` (`req-tap-auth-oauth-audience`, Q8), and any `/api/` mount may accept a bearer token once the authorization server serves (`req-tap-auth-oauth-middleware`, Q8b).
   - *Refresh-token family revocation* (`req-tap-auth-oauth-grants`): what counts as replay evidence, how rotation is made atomic, and whether a family is one grant or the user and client pair.
   - *CIMD fetch binding* (`req-tap-auth-oauth-clients`): whether the upgraded fetcher binds resolution to connection, or TAP must.
 

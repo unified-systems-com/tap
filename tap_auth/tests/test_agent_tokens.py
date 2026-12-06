@@ -109,3 +109,11 @@ def test_server_off_never_resolves(settings: Any, user: Any) -> None:
     verdict = _resolve()
     assert not verdict.ok and verdict.challenge == SERVER_OFF_CHALLENGE
     assert bearer_challenge("missing", metadata_resource=MOUNT_RESOURCE) == SERVER_OFF_CHALLENGE
+
+
+def test_a_token_with_no_expiry_is_refused(user: Any) -> None:
+    """Grok review, PR #1785: a null expiry never means valid forever."""
+    token = _token(user)
+    token.expires_at = None
+    token.save()
+    assert _resolve().reason == "expired"

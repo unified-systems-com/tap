@@ -545,3 +545,26 @@ def test_a_body_within_the_cap_is_kept_for_the_view(actor: Any, scheme: SignedRe
     request.META = {"HTTP_X_TEST_SIGNATURE": sign(_KEY_CANARY, body, prefix="sha256=")}
     assert verify(request, scheme).ok
     assert request.body == body
+
+
+def test_an_empty_authorization_header_is_still_an_explicit_credential(human: Any) -> None:
+    """Codex review, PR #1785: an empty header must not fall back to the session."""
+    client = Client()
+    client.force_login(human)
+    assert client.get(AGENT + "mixed", HTTP_AUTHORIZATION="").status_code == 401
+    assert client.get("/api/plainapp/thing", HTTP_AUTHORIZATION="").status_code == 401
+
+
+def test_a_form_body_token_is_malformed_and_never_falls_back(
+    agent_user: Any, human: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Codex and Grok review, PR #1785: a token in a form body is refused, with or without a header."""
+    _token(agent_user)
+    client = Client()
+    client.force_login(human)
+    form: dict[str, Any] = {"data": f"access_token={_LEAK_CANARY}", "content_type": "application/x-www-form-urlencoded"}
+    assert client.post(AGENT + "bearer", **form).status_code == 400
+    assert client.post(AGENT + "bearer", **form, **_bearer()).status_code == 400
+    # The mount accepts bearer, so the middleware refuses the body token before any operation runs.
+    assert client.post(AGENT + "session", **form).status_code == 400
+    assert _LEAK_CANARY not in caplog.text

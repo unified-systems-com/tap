@@ -1,7 +1,7 @@
 """The registry of routes that accept OAuth bearer tokens (tap_auth; rulings f, m, i).
 
-The contract is unified-systems-com/tap#1766, comment 7462234812, agreed by hard-things and mcp-build on
-2026-12-06. Change that comment first, then this code.
+Governed by ``tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`` (req-tap-auth-oauth-middleware, req-tap-auth-oauth-audience); the
+spec wins over this code. Its working history is on unified-systems-com/tap#1766 (comment 7462234812).
 
 ``tap_api`` registers each route whose declared credential kinds include ``oauth_bearer`` when it mounts a
 router, giving the route's exact path and a live on/off reader. ``tap_auth`` reads the registry for two

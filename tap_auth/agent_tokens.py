@@ -1,8 +1,8 @@
 """The OAuth bearer resolver: validate an agent's access token for one resource (tap_auth; ruling k1).
 
-The contract is defined on unified-systems-com/tap#1766, comments 7462168069 and 7462181855, agreed by
-hard-things and mcp-build on 2026-12-06. This module implements it and must not drift from it. Change
-those comments first, with both sessions agreeing, then this code.
+Governed by ``tap_auth/specs/spec-tap-auth-agent-oauth-v0.md`` (req-tap-auth-oauth-middleware, req-tap-auth-oauth-audience); the
+spec wins over this code. Its working history is on unified-systems-com/tap#1766 (comments 7462168069,
+7462181855).
 
 It is host-neutral: it takes the raw ``Authorization`` value and the exact resource of the route being
 served, and returns a :class:`BearerVerdict`. It imports no Django request and nothing from ``tap_cares``
@@ -17,7 +17,7 @@ failure from ``reason`` and ``credential_handle``.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from django.apps import apps
@@ -65,7 +65,8 @@ class BearerVerdict:
     user: AbstractBaseUser | None
     client_id: str
     scopes: tuple[str, ...]
-    credential_handle: str
+    # A token row's id, never the token; kept out of repr all the same (secret-flow guard).
+    credential_handle: str = field(repr=False)
     reason: str
     challenge: str
 
@@ -93,6 +94,11 @@ def instance_audience() -> str:
     return canonical_origin() + "/api/"
 
 
+def _check_reason(reason: str) -> None:
+    if reason not in BEARER_REASONS:  # a programming error, not a request outcome
+        raise ValueError(f"unknown bearer reason {reason!r}")
+
+
 def bearer_challenge(reason: str, *, metadata_resource: str) -> str:
     """The ``WWW-Authenticate`` value for a bearer failure of ``reason``.
 
@@ -103,7 +109,7 @@ def bearer_challenge(reason: str, *, metadata_resource: str) -> str:
     the one named (AUD3), even though the token's audience is the instance's (AUD1).
     When this install runs no authorization server it is :data:`SERVER_OFF_CHALLENGE`, with no metadata.
     """
-    assert reason in BEARER_REASONS, reason  # programming error, not a request outcome
+    _check_reason(reason)
     if not server_enabled():
         return SERVER_OFF_CHALLENGE
     value = f'Bearer resource_metadata="{metadata_url(metadata_resource)}"'
@@ -114,7 +120,7 @@ def bearer_challenge(reason: str, *, metadata_resource: str) -> str:
 
 
 def _fail(reason: str, metadata_resource: str, *, handle: str = "", challenge: str | None = None) -> BearerVerdict:
-    assert reason in BEARER_REASONS, reason  # programming error, not a request outcome
+    _check_reason(reason)
     return BearerVerdict(
         ok=False,
         credential_kind=CREDENTIAL_KIND,
@@ -174,7 +180,8 @@ def validate_access_token(
     if token is None:
         return _fail("revoked", m)
     handle = str(token.pk)
-    if token.expires_at is not None and token.expires_at <= timezone.now():
+    # A token with no expiry is refused, never valid forever (allauth sets one on every access token).
+    if token.expires_at is None or token.expires_at <= timezone.now():
         return _fail("expired", m, handle=handle)
     if resource not in token.get_resources():
         return _fail("wrong_audience", m, handle=handle)

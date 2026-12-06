@@ -216,7 +216,7 @@ class CredentialMiddleware:
         try:
             refused = self._resolve(request)
         except Exception as exc:  # an infrastructure fault: never a request outcome
-            logger.error("[c7d0] credential resolution failed: %s", type(exc).__name__)
+            logger.error("[c7d0] authentication infrastructure fault: %s", type(exc).__name__)
             return _refusal(500, None)
         if refused is not None:
             return refused
@@ -245,13 +245,13 @@ class CredentialMiddleware:
         from tap_auth.agent_tokens import instance_audience, validate_access_token
         from tap_auth.audit import record_auth_failure
         from tap_auth.origin import canonical_origin
-        from tap_auth.route_credentials import ResolvedCredential
+        from tap_auth.route_credentials import ResolvedCredential, token_outside_header
 
         verdict = validate_access_token(
             request.META.get("HTTP_AUTHORIZATION"),
             resource=instance_audience(),
             metadata_resource=canonical_origin() + mount.mount,
-            query_has_token="access_token" in request.GET,
+            query_has_token=token_outside_header(request),
         )
         if not verdict.ok:
             status = 400 if verdict.reason == "malformed" else 401

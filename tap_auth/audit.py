@@ -47,8 +47,11 @@ def record_auth_failure(
     request: HttpRequest, *, kind: str, reason: str, credential_handle: str, mount: str, status: int
 ) -> None:
     """Write the one audit record for a refused presented credential."""
-    assert kind in AUDIT_KINDS, kind  # programming error, not a request outcome
-    assert reason in AUDIT_REASONS, reason
+    # A programming error, not a request outcome: raised, never stripped like an assert under -O.
+    if kind not in AUDIT_KINDS:
+        raise ValueError(f"unknown audit kind {kind!r}")
+    if reason not in AUDIT_REASONS:
+        raise ValueError(f"unknown audit reason {reason!r}")
     data = {
         "request_id": request_id(request),
         "method": request.method,
