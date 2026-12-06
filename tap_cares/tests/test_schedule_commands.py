@@ -186,6 +186,81 @@ class TestCreate:
         assert not Schedule.all_objects.exists()
 
 
+class TestWhoWroteAndWhoAsked:
+    """The scheduler program actor writes; the batch says who asked (req-tap-cares-scheduler-command-5)."""
+
+    @staticmethod
+    def _batch_of(schedule: Any) -> Any:
+        from tap_grid.models import Batch
+
+        return Batch.objects.get(entity_id=schedule.entity.last_changed_batch_id)
+
+    @pytest.mark.spec("req-tap-cares-scheduler-command-5")
+    def test_each_verb_is_written_by_the_scheduler_actor_on_a_batch_naming_the_operator(self, world: kit.ActionWorld):
+        from tap_auth.actors import SCHEDULER, get_builtin_actor
+
+        scheduler = get_builtin_actor(SCHEDULER)
+        creator = _operator("cares.manage_schedules")  # holds no grid.write: the write is not theirs to make
+        toggler = _operator("cares.toggle_schedules")
+        _create(world.configure("conf"), creator)
+        schedule = _only_schedule()
+        seen = []
+        created = self._batch_of(schedule)
+        seen.append(("create_schedule", creator, created))
+        # The schedule and its target edge are one change, in the one batch.
+        edge = Edge.objects.get(edge_type="SCHEDULED_TARGET", from_entity_id=schedule.entity_id)
+        assert edge.entity.last_changed_batch_id == schedule.entity.last_changed_batch_id
+        _run("disable_schedule", str(schedule.entity_id), "--as", toggler.username)
+        seen.append(("disable_schedule", toggler, self._batch_of(_only_schedule())))
+        _run("enable_schedule", str(schedule.entity_id), "--as", toggler.username)
+        seen.append(("enable_schedule", toggler, self._batch_of(_only_schedule())))
+        assert len({str(batch.entity_id) for _, _, batch in seen}) == 3, "each write has a batch of its own"
+        for operation, operator, batch in seen:
+            assert batch.actor_id == scheduler.pk and batch.actor_id != operator.pk, operation
+            record = batch.metadata["schedule_write"]
+            assert (record["operation"], record["requested_by"], record["requested_by_id"]) == (
+                operation,
+                operator.username,
+                operator.pk,
+            )
+            assert record["at"] and f"Requested by {operator.username!r}" in batch.description, operation
+
+    @pytest.mark.spec("req-tap-cares-scheduler-command-5")
+    def test_a_caller_cannot_put_the_record_on_a_batch_of_its_own(self, world: kit.ActionWorld):
+        from tap_grid.caller_context import CallerContext, get_caller_context
+        from tap_grid.exceptions import ReservedBatchMetadataKeyError
+        from tap_grid.service_types import WriteOperation
+        from tap_grid.services import write_batch
+
+        ambient = get_caller_context()
+        assert ambient is not None
+        forged = CallerContext(
+            user=ambient.user,
+            batch_name="forged",
+            batch_description="claims an operator asked",
+            batch_metadata={"schedule_write": {"operation": "create_schedule", "requested_by": "someone"}},
+        )
+        op = WriteOperation(verb="create_node", type_slug="grid_fixtures__constrained_source", payload={"name": "A"})
+        with pytest.raises(ReservedBatchMetadataKeyError):
+            write_batch([op], caller_context=forged)
+
+    @pytest.mark.spec("req-tap-cares-scheduler-command-5")
+    def test_the_service_called_in_process_records_its_authorized_caller_and_still_writes_as_the_scheduler(
+        self, world: kit.ActionWorld
+    ):
+        """No command: the service's own callers keep the scheduler as the writer, and gain the record."""
+        from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
+        from tap_cares.services import create_schedule
+
+        operator = _operator("cares.manage_schedules")
+        config = world.configure("conf")
+        with acting_as(operator):
+            schedule = create_schedule(name="in process", cron_expression=EVERY_MINUTE, run_configuration=config)
+        batch = self._batch_of(schedule)
+        assert batch.actor_id == get_builtin_actor(SCHEDULER).pk
+        assert batch.metadata["schedule_write"]["requested_by"] == operator.username
+
+
 class TestToggle:
     @pytest.mark.spec("req-tap-cares-scheduler-command-2")
     def test_disable_then_enable_set_the_flag_and_print_the_state(self, world: kit.ActionWorld):

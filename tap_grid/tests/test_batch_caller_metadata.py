@@ -308,7 +308,18 @@ class TestReserved:
 
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
     @pytest.mark.parametrize(
-        "key", ["action", "run_configuration", "collector", "job", "emitter", "receiver", "reception", "arm_reconcile"]
+        "key",
+        [
+            "action",
+            "run_configuration",
+            "collector",
+            "job",
+            "emitter",
+            "receiver",
+            "reception",
+            "arm_reconcile",
+            "schedule_write",
+        ],
     )
     def test_the_run_identity_keys_are_reserved_when_the_apps_load(self, key: str):
         """`tap_cares` reserves them at `ready()`: no test fixture put them there.
@@ -328,6 +339,7 @@ class TestReserved:
             "receiver",
             "reception",
             "arm_reconcile",
+            "schedule_write",
         }, "this test's list is the whole tuple"
         assert run_record.ARM_RECONCILE_KEY == services.ARM_RECONCILE_AUDIT_KEY
         assert reserved_batch_metadata_keys()[key] == "tap_cares"

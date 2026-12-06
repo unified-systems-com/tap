@@ -654,7 +654,7 @@ def reconcile_action_nodes() -> dict[str, int]:
     writes nothing. Returns `created` / `updated` / `unchanged` counts. Never retires a row: an
     action whose plugin is gone keeps its node and its run history, as collectors and emitters do.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-node@1add58f2f1a8/cc68c8b91c43 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-node@50ec083c5021/cc68c8b91c43 (derivation) —
         the sole writer of `Action` rows: one node per registered key, carrying the table's fields,
         converged idempotently.
     """

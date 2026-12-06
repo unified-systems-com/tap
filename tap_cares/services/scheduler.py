@@ -260,6 +260,41 @@ def _entity_id(value: Any, what: str) -> uuid.UUID:
         raise SchedulerError(f"{value!r} is not a {what} entity id") from None
 
 
+def _requester(caller_context: CallerContext | None) -> Any:
+    """The user whose authority a schedule write is made on: the caller's own, or the ambient one."""
+    from tap_auth.enforcement import _resolve_caller_context
+
+    resolved = _resolve_caller_context({"caller_context": caller_context})
+    return resolved.user if resolved is not None else None
+
+
+def _as_requested(ctx: CallerContext, requested_by: Any, operation: str, description: str) -> CallerContext:
+    """`ctx` with the batch it mints saying who asked for the write (req-tap-cares-scheduler-command).
+
+    A schedule write is made as the scheduler program actor after the caller was authorized, so
+    an operator holding only a schedule capability needs no `grid.write`; the batch's actor is
+    therefore the scheduler. Who asked rides on that batch, as an arming's operator rides on its
+    audit batch: in the description, and under the reserved `schedule_write` metadata key, which
+    only core supplies. A write that joins a batch the caller bound adds nothing to it.
+    """
+    from tap_cares.run_record import SCHEDULE_WRITE_KEY
+
+    if requested_by is None:
+        return replace(ctx, batch_description=description)
+    username = getattr(requested_by, "username", None) or ""
+    record = {
+        "operation": operation,
+        "requested_by": username,
+        "requested_by_id": getattr(requested_by, "pk", None),
+        "at": datetime.now(UTC).isoformat(),
+    }
+    return replace(
+        ctx,
+        batch_description=f"{description} Requested by {username!r}.",
+        batch_metadata={**dict(ctx.batch_metadata or {}), SCHEDULE_WRITE_KEY: record},
+    )
+
+
 class ScheduleTargetRefused(CapabilityDenied):
     """A schedule write by entity id, refused without saying whether the target exists.
 
@@ -374,6 +409,7 @@ def create_schedule(
             operation="create_schedule",
         )
     )
+    requested_by = _requester(caller_context)
     with _schedule_gate(caller_context, target.entity_id, "cares.manage_schedules", "create_schedule"):
         return _create_schedule(
             name=name,
@@ -383,6 +419,7 @@ def create_schedule(
             enabled=enabled,
             max_active_runs=max_active_runs,
             caller_context=caller_context,
+            requested_by=requested_by,
         )
 
 
@@ -395,6 +432,7 @@ def _create_schedule(
     enabled: bool = True,
     max_active_runs: int = 1,
     caller_context: CallerContext | None = None,
+    requested_by: Any = None,
 ) -> Schedule:
     """Create a Schedule and its SCHEDULED_TARGET edge to one run configuration.
 
@@ -421,16 +459,21 @@ def _create_schedule(
     # batch: the node write mints it (or joins a batch the caller bound) and the edge
     # write joins it. The label rides on the context, so it names a minted batch and
     # is ignored by a joined one (req-grid-service-batch-label-required).
-    result = create_node(
-        "schedule",
-        payload,
-        caller_context=replace(
-            ctx,
-            batch_name=f"Create schedule: {name}",
-            batch_description=f"Scheduler: create schedule {name!r} ({cron_expression}) "
-            f"targeting run configuration {run_configuration.name!r}.",
-        ),
-    )
+    from tap_cares.run_record import BATCH_KEYS_OWNER
+    from tap_grid.caller_context import supplying_reserved_batch_metadata
+
+    with supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
+        result = create_node(
+            "schedule",
+            payload,
+            caller_context=_as_requested(
+                replace(ctx, batch_name=f"Create schedule: {name}"),
+                requested_by,
+                "create_schedule",
+                f"Scheduler: create schedule {name!r} ({cron_expression}) "
+                f"targeting run configuration {run_configuration.name!r}.",
+            ),
+        )
     if not result.success:
         raise SchedulerError(f"create_schedule failed: {[(e.code, e.message) for e in result.errors]}")
 
@@ -500,8 +543,9 @@ def set_schedule_enabled(
             operation="set_schedule_enabled",
         )
     )
+    requested_by = _requester(caller_context)
     with _schedule_gate(caller_context, target, "cares.toggle_schedules", "set_schedule_enabled"):
-        return _set_schedule_enabled(target, enabled, caller_context=caller_context)
+        return _set_schedule_enabled(target, enabled, caller_context=caller_context, requested_by=requested_by)
 
 
 def _set_schedule_enabled(
@@ -509,6 +553,7 @@ def _set_schedule_enabled(
     enabled: bool,
     *,
     caller_context: CallerContext | None = None,
+    requested_by: Any = None,
 ) -> Schedule:
     """Toggle a schedule's `enabled` flag, updating `enabled_at` on transitions.
 
@@ -526,14 +571,18 @@ def _set_schedule_enabled(
     ctx = _scheduler_ctx(caller_context)
     transitioning = enabled and not schedule.enabled
 
-    with transaction.atomic():
+    from tap_cares.run_record import BATCH_KEYS_OWNER
+    from tap_grid.caller_context import supplying_reserved_batch_metadata
+
+    with transaction.atomic(), supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
         result = patch_node(
             schedule.entity_id,
             {"enabled": enabled},
-            caller_context=replace(
-                ctx,
-                batch_name=f"{'Enable' if enabled else 'Disable'} schedule: {schedule.name}",
-                batch_description=f"Scheduler: set schedule {schedule.name!r} enabled={enabled}.",
+            caller_context=_as_requested(
+                replace(ctx, batch_name=f"{'Enable' if enabled else 'Disable'} schedule: {schedule.name}"),
+                requested_by,
+                "enable_schedule" if enabled else "disable_schedule",
+                f"Scheduler: set schedule {schedule.name!r} enabled={enabled}.",
             ),
         )
         if not result.success:

@@ -596,6 +596,9 @@ RECEPTION_KEY = "reception"
 # status details list it among the batch keys core holds). Written there through `create_batch`,
 # never through a caller context, so reserving it changes nothing for its writer.
 ARM_RECONCILE_KEY = "arm_reconcile"
+# Who asked for a schedule to be created, enabled or disabled, on the batch the scheduler program
+# actor writes it in (req-tap-cares-scheduler-command, `tap_cares.services.scheduler`).
+SCHEDULE_WRITE_KEY = "schedule_write"
 # One tuple, two uses: `stamp_document` refuses a component's document that sets any of these, and
 # `tap_cares.apps` reserves them with the grid, which refuses them in a caller context's
 # `batch_metadata`. `batch_stamp` does not read it: the stamp names its own keys.
@@ -608,6 +611,7 @@ RESERVED_BATCH_KEYS = (
     RECEIVER_KEY,
     RECEPTION_KEY,
     ARM_RECONCILE_KEY,
+    SCHEDULE_WRITE_KEY,
 )
 # The name these keys are reserved under with the grid (`tap_grid.caller_context`), at app load.
 # Only core's own code opens `supplying_reserved_batch_metadata(BATCH_KEYS_OWNER)`, around the one

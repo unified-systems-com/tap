@@ -482,6 +482,51 @@ def test_a_persistent_node_changed_between_the_samples_read_and_its_write_reject
 
 @needs_the_plugin
 @on_the_grid
+@pytest.mark.spec("req-tap-cares-action-sample")
+def test_a_standing_node_another_writer_creates_first_is_updated_and_never_doubled(
+    sample: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sample's first write is not conditional on the node being absent; this is what happens then.
+
+    GRIFT has no "must not exist" precondition. The node another writer made between the sample's
+    read and its import is found by its natural key and updated: one row, the sample's greeting,
+    one version on. It is not refused and no second row is made. A limitation the sample states.
+    """
+    from tap_plugin.validation_sample.actions.hello import HelloAction
+
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.services import create_node
+
+    config = _configure("hello")
+    operator = get_caller_context()
+    assert operator is not None
+    real_read = HelloAction.read_standing
+    made: list[str] = []
+
+    def read_then_another_writer_creates_it(self: Any, configuration_id: str) -> Any:
+        seen = real_read(self, configuration_id)
+        assert seen is None, "the sample read before the other writer wrote"
+        created = create_node(
+            STANDING_TYPE,
+            {"run_configuration_id": configuration_id, "greeting": "set by another writer"},
+            caller_context=CallerContext(
+                user=operator.user,
+                batch_name="another writer",
+                batch_description="Creates the standing greeting between the sample's read and its write.",
+            ),
+        )
+        assert created.success, created.errors
+        made.append(str(created.entity_id))
+        return seen
+
+    monkeypatch.setattr(HelloAction, "read_standing", read_then_another_writer_creates_it)
+    job = _run(sample, config)
+    assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+    assert _standing_state() == [(made[0], str(config.entity_id), "hello", 2)]
+
+
+@needs_the_plugin
+@on_the_grid
 @pytest.mark.spec("req-tap-cares-action-sample-5")
 @pytest.mark.spec("req-tap-cares-action-series-1")
 def test_two_configurations_keep_their_own_persistent_node_and_their_own_series(sample: Any) -> None:

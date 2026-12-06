@@ -19,6 +19,13 @@ that dies between them leaves its own greeting and an unchanged standing node; t
 the standing node and repairs it. Running twice over an unchanged grid leaves the standing node as
 one run would (req-tap-cares-action-writes, "Safe to run again").
 
+**One limitation, stated because this file is copied.** The update of an existing standing node
+is conditional on the version read. The first write, when there is none, is not: GRIFT's
+precondition is the version of a row that exists and it has none for "must not exist". If another
+writer creates this configuration's node between the read and the import, the import finds it by
+its natural key and updates it. Two runs of one configuration cannot race this way (no overlap
+within a configuration); a writer that is not a run of it can.
+
 Spec: tap_cares/specs/spec-tap-cares-action.md
 """
 
@@ -46,7 +53,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
 class HelloAction(ActionBase):
     """Say the configured greeting once per run, and keep the configuration's standing greeting current.
 
-    TAP-IMPLEMENTS: req-tap-cares-action-sample@f32378150441/95997192a490 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-action-sample@e2621d458abe/95997192a490 (derivation) —
         the sample action itself: one setting, no secret, no self-test, one run-minted node, one
         persistent node marked with its configuration, one scope declared and completed.
     """
@@ -102,7 +109,9 @@ class HelloAction(ActionBase):
         # 2. The persistent node: read the current state, work out what should exist, write the difference.
         standing = self.read_standing(configuration_id)
         if standing is None:
-            # Nothing to decide from: named by a batch-local ref, the import finds or creates it by its natural key.
+            # Nothing to decide from: named by a batch-local ref, the import finds or creates it by
+            # its natural key. Not conditional on its absence: GRIFT has no such precondition (see
+            # the module docstring).
             entity: dict[str, Any] = {"ref": "standing", "entity_type": STANDING_TYPE, "name": name}
         elif standing["greeting"] == greeting:
             entity = {}
