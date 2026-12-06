@@ -111,6 +111,7 @@ def test_the_gate_promotes_the_digest_the_cve_scan_scanned() -> None:
     assert verdict < scan.index(record), "only a digest that passed the CVE gate is handed to the retag"
     upload = next(s for s in scan if s.get("name") == "Hand the scanned digest to the retag")
     assert upload["with"]["name"] == "scanned-digest-${{ matrix.image }}" and "if" not in upload
+    assert upload["with"]["overwrite"] is True, "a full re-run of the scan replaces its digest instead of colliding"
 
 
 def test_the_gate_checks_provenance_and_both_sbom_predicates() -> None:

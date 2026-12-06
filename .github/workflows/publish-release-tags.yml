@@ -348,6 +348,9 @@ jobs:
           name: scanned-digest-${{ matrix.image }}
           path: scanned-digest.txt
           if-no-files-found: error
+          # A full re-run of this job re-scans and must replace the earlier attempt's digest, not
+          # collide with it; retag reads whichever this run's latest passing scan wrote.
+          overwrite: true
       - name: Hand the report to the upload job
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
