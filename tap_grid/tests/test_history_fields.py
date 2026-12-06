@@ -25,7 +25,14 @@ SPEC_COMPARISON = pytest.mark.spec("req-grid-history-fields-1")
 SPEC_BOOT = pytest.mark.spec("req-grid-history-fields-2")
 SPEC_VALIDATOR = pytest.mark.spec("req-grid-history-fields-3")
 
-_NAMES = ("HistoryFieldsInstance", "HistoryFieldsDate", "HistoryFieldsClean", "HistoryFieldsBatchFk")
+_NAMES = (
+    "HistoryFieldsInstance",
+    "HistoryFieldsDate",
+    "HistoryFieldsClean",
+    "HistoryFieldsBatchFk",
+    "HistoryFieldsManager",
+    "HistoryFieldsMark",
+)
 
 
 def _forget() -> None:
@@ -75,6 +82,16 @@ def node_types() -> Iterator[dict[str, Any]]:
                         "tap_grid.Batch", null=True, on_delete=models.DO_NOTHING, related_name="+", db_constraint=False
                     )
                 },
+            ),
+            "manager": _node_type(
+                "HistoryFieldsManager",
+                "tap_grid__history_fields_manager",
+                {"history": models.CharField(max_length=64, blank=True, default="")},
+            ),
+            "mark": _node_type(
+                "HistoryFieldsMark",
+                "tap_grid__history_fields_mark",
+                {"tap_history_builder": models.CharField(max_length=64, blank=True, default="")},
             ),
             "clean": _node_type(
                 "HistoryFieldsClean",
@@ -137,7 +154,7 @@ def test_the_boot_check_errors_for_a_lost_field(node_types: dict[str, Any]) -> N
     errors = check_every_field_reaches_history(None)
     assert {e.id for e in errors} == {"tap_grid.E007"}
     assert sorted(e.msg.split(":", 1)[0] for e in errors) == sorted(
-        node_types[k]._meta.label for k in ("instance", "history_date", "batch_fk")
+        node_types[k]._meta.label for k in ("instance", "history_date", "batch_fk", "manager")
     )
 
 
@@ -201,9 +218,10 @@ def test_a_foreign_key_whose_column_the_history_base_owns_is_reserved(node_types
 @SPEC_COMPARISON
 def test_only_tap_built_history_models_are_held_to_tap_builder_names(node_types: dict[str, Any]) -> None:
     """Every history model TAP builds records its builder; one built otherwise is checked for missing columns only."""
+    from tap_grid.history import history_builder
     from tap_grid.models import BASE_HISTORY
 
-    assert all(m.history.model.tap_history_builder is BASE_HISTORY for m in node_types.values())
+    assert all(history_builder(m.history.model) is BASE_HISTORY for k, m in node_types.items() if k != "manager")
     history_model = _fake("x.ForeignHistory", [("history_date", "history_date")])
     model = _fake(
         "x.Foreign", [("history_date", "history_date"), ("lost", "lost")], simple_history_manager_attribute="audit"
@@ -211,3 +229,18 @@ def test_only_tap_built_history_models_are_held_to_tap_builder_names(node_types:
     model.audit = type("Mgr", (), {"model": history_model})()
     [problem] = history_field_problems([model])
     assert (problem.missing, problem.reserved) == (("lost",), ())
+
+
+@SPEC_COMPARISON
+def test_a_field_named_as_the_history_manager_is_reported(node_types: dict[str, Any]) -> None:
+    """A field called ``history`` hides the manager, so no history model is reachable: reported, not skipped."""
+    [problem] = history_field_problems([node_types["manager"]])
+    assert problem.reserved == ("history",)
+
+
+@SPEC_COMPARISON
+def test_the_builder_mark_never_shadows_a_field(node_types: dict[str, Any]) -> None:
+    """The builder is recorded outside the class, so a field of any name, even the old mark's, keeps its column and history."""
+    model = node_types["mark"]
+    assert "tap_history_builder" in {f.attname for f in model.history.model._meta.concrete_fields}
+    assert history_field_problems([model]) == []

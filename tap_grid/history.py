@@ -28,6 +28,7 @@ import datetime as dt
 import decimal
 import json
 import uuid
+import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -177,6 +178,19 @@ class HistoricalBatchRecord(models.Model):
         super().save(*args, **kwargs)
 
 
+#: Which builder made each history model, kept outside the generated class's namespace so a field
+#: of any name can never be shadowed by the mark (req-grid-history-fields-1).
+_HISTORY_BUILDERS: weakref.WeakKeyDictionary[type, HistoricalRecords] = weakref.WeakKeyDictionary()
+
+
+def history_builder(history_model: Any) -> HistoricalRecords | None:
+    """The builder that made ``history_model``, or ``None`` when TAP's builder did not make it."""
+    try:
+        return _HISTORY_BUILDERS.get(history_model)
+    except TypeError:
+        return None
+
+
 class TapHistoricalRecords(HistoricalRecords):
     """``HistoricalRecords`` that honours a per-model ``TRACK_HISTORY`` declaration.
 
@@ -206,7 +220,7 @@ class TapHistoricalRecords(HistoricalRecords):
         check applies them only to a history model that carries this mark.
         """
         history_model = super().create_history_model(model, inherited)
-        history_model.tap_history_builder = self
+        _HISTORY_BUILDERS[history_model] = self
         return history_model
 
 
@@ -362,14 +376,14 @@ def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list
     concrete fields with the concrete fields of the history model actually built, by column name
     (``attname``, so a foreign key's ``_id`` column is compared as the column it is). A field is
     ``missing`` when the history model has no column of its column name, whatever built it. For a
-    history model ``BASE_HISTORY`` built (it records itself as ``tap_history_builder``), a field
+    history model ``BASE_HISTORY`` built (:func:`history_builder`), a field
     is also ``reserved`` when its name or column name is one that builder defines itself
     (:func:`history_reserved_names`): its column holds the builder's value, not the model's. A
     history model another builder made is checked for missing columns only, since its own names
     are not known here. A field the history manager excludes on purpose (``excluded_fields``) is
     not reported. It reads the built classes, not source text.
 
-    TAP-IMPLEMENTS: req-grid-history-fields@357843c0ed86/df8c118677a5 (enforcement) — the one comparison of a model's fields with its history model's
+    TAP-IMPLEMENTS: req-grid-history-fields@fc94542e7c7b/70e50b09901f (enforcement) — the one comparison of a model's fields with its history model's
     """
     if models_to_check is None:
         from django.apps import apps
@@ -378,7 +392,16 @@ def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list
 
     problems: list[HistoryFieldProblem] = []
     for model in models_to_check:
-        manager_name = getattr(getattr(model, "_meta", None), "simple_history_manager_attribute", None)
+        meta: Any = getattr(model, "_meta", None)
+        manager_name = getattr(meta, "simple_history_manager_attribute", None)
+        if manager_name and not meta.abstract and any(f.name == manager_name for f in meta.concrete_fields):
+            # A field under the manager's own name hides the manager, so no history model is reachable at all.
+            problems.append(
+                HistoryFieldProblem(
+                    model=meta.label, history_model=f"(manager `{manager_name}`)", missing=(), reserved=(manager_name,)
+                )
+            )
+            continue
         history_model = getattr(getattr(model, manager_name, None), "model", None) if manager_name else None
         if history_model is None or model._meta.abstract:
             continue
@@ -389,7 +412,7 @@ def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list
         own = [f for f in model._meta.concrete_fields if f.name not in excluded]
         missing = tuple(sorted(f.name for f in own if f.attname not in columns))
         reserved: tuple[str, ...] = ()
-        if getattr(history_model, "tap_history_builder", None) is BASE_HISTORY:
+        if history_builder(history_model) is BASE_HISTORY:
             reserved_names = history_reserved_names(model)
             reserved = tuple(
                 sorted(
