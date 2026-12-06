@@ -532,6 +532,11 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # The CARES receiver gate (req-tap-cares-receiver-gate): after AuthenticationMiddleware (whose
+    # lazy session user it replaces, unevaluated, for a non-session receiver) and before
+    # CallerContextMiddleware. It does nothing on a path no receiver owns; it answers a serving
+    # receiver's request itself, so no inner middleware or view runs for it.
+    "tap_cares.receivers.gate.ReceiverGateMiddleware",
     # Bind a TAP CallerContext from request.user (after AuthenticationMiddleware
     # populates it) so the service boundary can authorize the request actor
     # (req-tap-auth-service-boundary). Must precede any view that reads the grid.

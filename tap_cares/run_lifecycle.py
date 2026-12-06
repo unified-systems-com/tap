@@ -18,7 +18,8 @@ For each `running` run, in order (req-tap-cares-run-mopup):
    its own owner (a `CollectionJob`, an `EmissionJob` or an `ActionJob`) is closed directly; a
    collection's or an action's run has its owner job closed first, then the run as in 1
    (req-tap-cares-run-collection-job-3: the one sweep; req-tap-cares-action-job-3);
-4. its owner job does not resolve at all: the reaper's flat-age fallback from `started_at`;
+4. its owner job does not resolve at all, or it is a `ReceptionJob` (no task to judge; its worker
+   died mid-request): the reaper's flat-age fallback from `started_at` (Q84a for receptions);
 5. otherwise it is left alone.
 
 The abandon is the conditional close from `running`, under a row lock, `closed_by = mop_up`, written
@@ -129,11 +130,18 @@ def _capability_of(run: Any) -> tuple[str, str, type[Any] | None]:
     `("", "", None)` only when no owner job resolves. An owner job of any other type is refused:
     nothing here guesses a kind.
     """
-    from tap_cares.models import Action, ActionJob, CollectionJob, Collector, EmissionJob, Emitter
+    from tap_cares.models import Action, ActionJob, CollectionJob, Collector, EmissionJob, Emitter, ReceptionJob, Receiver
+    from tap_cares.receivers.registry import receiver_registry
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_grid.models import Edge
 
     owner = _owner(run)
+    if isinstance(owner, ReceptionJob):
+        source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_RECEPTION_JOB").first())
+        row = cast("Any", Receiver.all_objects.filter(entity_id=source.from_entity_id).first() if source else None)
+        key = row.receiver_registry if row else ""
+        registration = receiver_registry.get_optional(key) if key else None
+        return "receiver", key, registration.cls if registration is not None else None
     if isinstance(owner, EmissionJob):
         source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_EMISSION_JOB").first())
         row = cast("Any", Emitter.all_objects.filter(entity_id=source.from_entity_id).first() if source else None)
@@ -151,8 +159,8 @@ def _capability_of(run: Any) -> tuple[str, str, type[Any] | None]:
         return "action", key, action_registry.get_optional(key) if key else None
     if owner is not None:
         raise TypeError(
-            f"owner job {owner.entity_id} is a {type(owner).__name__}, which is not a collection, an emission or "
-            "an action job; its capability cannot be resolved"
+            f"owner job {owner.entity_id} is a {type(owner).__name__}, which is not a collection, an emission, "
+            "an action or a reception job; its capability cannot be resolved"
         )
     return "", "", None
 
@@ -161,8 +169,13 @@ def _overrides_on_abort(cls: type[Any] | None) -> bool:
     from tap_cares.actions.base import ActionBase
     from tap_cares.collectors.base import CollectorBase
     from tap_cares.emitters.base import EmitterBase
+    from tap_cares.receivers.base import ReceiverBase
 
     if cls is None:
+        return False
+    if issubclass(cls, ReceiverBase):
+        # A receiver has no on_abort hook: a reception is excluded from abort clean-up
+        # (req-tap-cares-receiver-record; tap#1662 review).
         return False
     for base in (EmitterBase, CollectorBase):
         if issubclass(cls, base):
@@ -182,7 +195,7 @@ def _actor_for(kind: str) -> Any:
     capability, and it is closed by the collector's actor, as it was before an action existed. Any
     other kind is refused.
     """
-    from tap_auth.actors import ACTION, COLLECTOR, EMITTER, get_builtin_actor
+    from tap_auth.actors import ACTION, COLLECTOR, EMITTER, RECEIVER, get_builtin_actor
 
     if kind == "collector":
         return get_builtin_actor(COLLECTOR)
@@ -190,9 +203,13 @@ def _actor_for(kind: str) -> Any:
         return get_builtin_actor(EMITTER)
     if kind == "action":
         return get_builtin_actor(ACTION)
+    if kind == "receiver":
+        return get_builtin_actor(RECEIVER)
     if kind == "":
         return get_builtin_actor(COLLECTOR)
-    raise ValueError(f"{kind!r} is not a capability kind (collector, emitter or action); it has no program actor")
+    raise ValueError(
+        f"{kind!r} is not a capability kind (collector, emitter, action or receiver); it has no program actor"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +229,7 @@ def _as_owner(model: type[Any], capability: str = "grid.write") -> Any:
 
     from tap_auth.actors import acting_as
     from tap_auth.enforcement import authorized
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
     from tap_grid.caller_context import CallerContext
 
     if model is CollectionJob:
@@ -221,6 +238,8 @@ def _as_owner(model: type[Any], capability: str = "grid.write") -> Any:
         actor = _actor_for("emitter")
     elif model is ActionJob:
         actor = _actor_for("action")
+    elif model is ReceptionJob:
+        actor = _actor_for("receiver")
     elif model.SELF_OWNING:
         raise TypeError(
             f"{_label(model)} is an owner job type that is not a collection, an emission or an action job; no "
@@ -289,7 +308,7 @@ def _cleanup_applies(run: Any) -> bool:
 
 
 def _mop_up_one(model: type[Any], run: Any) -> bool:
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
     from tap_cares.services.reaper import _dead_reason, _timeout_reason
 
     with _as_owner(model, "grid.read"):
@@ -304,6 +323,14 @@ def _mop_up_one(model: type[Any], run: Any) -> bool:
     if owner is None:
         reason = _timeout_reason(run)
         return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"no owner job resolves; {reason}")
+    if isinstance(run, ReceptionJob):
+        # A reception has no task to judge, and its deadline_at (step 2) is Backlog with the request
+        # deadline (owner ruling 2026-12-05, Q70; req-tap-cares-receiver-limits-3). It closes when its
+        # handler returns; one left running because its web worker died is closed by the reaper's
+        # existing flat-age fallback from `started_at`, the same one step 4 applies, and no number
+        # of its own (owner ruling 2026-12-05, Q84a).
+        reason = _timeout_reason(run)
+        return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"its worker is gone; {reason}")
     if owner is run:  # an owner job (a collection, an emission or an action): the derive steps on its own task
         # Not yet started by its task: judged as the reaper judged a READY reservation, never by age
         # (req-tap-cares-runconfig-concurrency-12); a queued run waits its turn.
@@ -356,7 +383,7 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
     from tap_auth.actors import acting_as
     from tap_auth.capabilities import READ_CAPABILITY
     from tap_auth.enforcement import authorized
-    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob, ReceptionJob
     from tap_grid.caller_context import CallerContext
 
     closed: list[str] = []
@@ -368,6 +395,8 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
             actor = _actor_for("emitter")
         elif model is ActionJob:
             actor = _actor_for("action")
+        elif model is ReceptionJob:
+            actor = _actor_for("receiver")
         elif model.SELF_OWNING:
             logger.error(
                 "[52c7] mop-up: %s is an owner job type that is not a collection, an emission or an action job; "
@@ -394,7 +423,7 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
             logger.exception("[90f3] clean-up dispatch failed for %s", _label(model))
         if model is ActionJob:
             swept_action_jobs = True
-        elif model is CollectionJob or model is EmissionJob:
+        elif model is CollectionJob or model is EmissionJob or model is ReceptionJob:
             swept_action_jobs = False
         else:
             # A plugin's run type: a run this sweep read as running may be owned by an ActionJob
@@ -1319,6 +1348,9 @@ def count_rows_written(run_type: type[Any], run_id: uuid.UUID | str, rows: int) 
     counted exactly once wherever it was imported. The row is locked and read, then patched through
     the service layer like every other run-row write (`_write_run`); under that lock the read and the
     increment are one atomic step. A run already closed still has the batch counted: the rows landed.
+
+    TAP-IMPLEMENTS: req-tap-cares-run-results-written@a96473af9c86/d0b82686bdd4 (derivation) — the one
+        writer of results_written: every import path's on_landing counter lands here, inside the batch.
     """
     if isinstance(rows, bool) or not isinstance(rows, int) or rows < 0:
         raise ValueError(f"a batch lands a non-negative integer of rows; got {rows!r}")

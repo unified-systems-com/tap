@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/f0db29a17724 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/5f8acc1e850e (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/f0db29a17724 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/5f8acc1e850e (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -528,6 +528,12 @@ def _reconcile_collectors(say: Echo) -> None:
     # Action nodes too (req-tap-cares-action-node): the third component kind, same moment.
     say("Reconciling action grid nodes ...")
     reconcile_action_nodes()
+    # Receiver nodes too (req-tap-cares-receiver-node): written as the shared receiver actor, which
+    # binds itself; a receiver installs inactive and reconcile never activates one.
+    from tap_cares.receivers.registry import reconcile_receiver_nodes
+
+    say("Reconciling receiver grid nodes ...")
+    reconcile_receiver_nodes()
 
 
 def _first_half_problem(profile: BootProfile, prior: Mapping[str, Any] | None) -> str | None:
