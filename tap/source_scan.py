@@ -1,6 +1,6 @@
 """Shared source-scanning primitives for TAP's static, tree-walking checks.
 
-TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/5e8e9a0238ec (derivation) — the one home of
+TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/0464b49fff1e (derivation) — the one home of
 the parse-driver / decorator / call-name / scope-stack mechanics every tree scanner shares;
 a scanner hand-rolling any of the four is the duplication this module exists to end.
 
@@ -22,7 +22,9 @@ from __future__ import annotations
 import ast
 import hashlib
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -256,7 +258,7 @@ def parse_file(path: Path) -> ParsedSource | None:
     ``SyntaxError`` — the union of what the individual scanners tolerated.
     """
     try:
-        source = path.read_text(encoding="utf-8")
+        source = read_source_text(path)
     except (OSError, UnicodeDecodeError):
         return None
     try:
@@ -287,25 +289,107 @@ def python_source_paths(roots: Iterable[Path]) -> list[Path]:
     return [path for root in roots for path, _ in _walk_python_root(root)]
 
 
-def content_fingerprint(paths: Iterable[Path]) -> str:
-    """A digest of each path's name and exact bytes, in the order given.
+_UNREADABLE = "unreadable"
 
-    The key every memoised derivation over the tree is checked against (`req-tap-tree-scanner-memo`).
 
-    Keyed on content, never on modification time: an edit that keeps the size and lands
-    within the clock's resolution still changes the key. An unreadable file hashes as a
-    distinct marker, so a file becoming unreadable is a change too.
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass
+class ReadRecord:
+    """What one derivation observed of the tree: each file's bytes, each path's existence.
+
+    The key a memoised derivation is held under (`req-tap-tree-scanner-memo`). It is recorded by
+    the reads the derivation itself makes, through :func:`read_source_bytes` and
+    :func:`observe_exists`, so the key is exactly what the parse consumed: never a separate read
+    that could disagree with it. A path observed twice with different results marks the record
+    ``conflicted``, and a conflicted derivation is not held.
     """
+
+    seen: dict[tuple[str, str], str] = field(default_factory=dict)
+    conflicted: bool = False
+
+    def note(self, kind: str, path: Path, value: str) -> None:
+        key = (kind, str(path))
+        held = self.seen.setdefault(key, value)
+        if held != value:
+            self.conflicted = True
+
+    def merge(self, other: ReadRecord) -> None:
+        for (kind, path), value in other.seen.items():
+            self.note(kind, Path(path), value)
+        self.conflicted = self.conflicted or other.conflicted
+
+    def still_holds(self) -> bool:
+        """True while every recorded observation would be made the same way now."""
+        return all(_observe(kind, Path(path)) == value for (kind, path), value in self.seen.items())
+
+
+_RECORDING: ContextVar[tuple[ReadRecord, ...]] = ContextVar("tap_source_scan_recording", default=())
+
+
+@contextmanager
+def recording() -> Iterator[ReadRecord]:
+    """Record every read made through this module while the block runs (nesting-safe)."""
+    record = ReadRecord()
+    token = _RECORDING.set((*_RECORDING.get(), record))
+    try:
+        yield record
+    finally:
+        _RECORDING.reset(token)
+
+
+def replay(record: ReadRecord) -> None:
+    """Credit a held derivation's observations to any recording that is reusing it."""
+    for active in _RECORDING.get():
+        active.merge(record)
+
+
+def _note(kind: str, path: Path, value: str) -> None:
+    for active in _RECORDING.get():
+        active.note(kind, path, value)
+
+
+def _observe(kind: str, path: Path) -> str:
+    if kind == "exists":
+        return "yes" if path.exists() else "no"
+    try:
+        return _digest(path.read_bytes())
+    except OSError:
+        return _UNREADABLE
+
+
+def read_source_bytes(path: Path) -> bytes:
+    """``path.read_bytes()``, recorded for any active :func:`recording`; an ``OSError`` is recorded, then raised."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        _note("bytes", path, _UNREADABLE)
+        raise
+    _note("bytes", path, _digest(data))
+    return data
+
+
+def read_source_text(path: Path) -> str:
+    """The file as ``path.read_text(encoding="utf-8")`` returns it (universal newlines), read once and recorded."""
+    text = read_source_bytes(path).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def observe_exists(path: Path) -> bool:
+    """``path.exists()``, recorded for any active :func:`recording`."""
+    exists = path.exists()
+    _note("exists", path, "yes" if exists else "no")
+    return exists
+
+
+def names_fingerprint(paths: Iterable[Path]) -> str:
+    """A digest of the input list itself, so a file added to or removed from a walk changes the key."""
     digest = hashlib.sha256()
     for path in paths:
         name = str(path).encode("utf-8", "surrogateescape")
         digest.update(len(name).to_bytes(8, "big") + name)
-        try:
-            data = path.read_bytes()
-        except OSError:
-            digest.update(b"\xff" * 8)
-            continue
-        digest.update(len(data).to_bytes(8, "big") + data)
     return digest.hexdigest()
 
 

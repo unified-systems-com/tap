@@ -1,6 +1,6 @@
 """Structured specification model + RID citation scanner.
 
-TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/64376d882513 (derivation) — the one
+TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/7517d762bf12 (derivation) — the one
     parser of the spec corpus; every RID definition and citation fact derives here.
 
 The **one** parser of TAP's specification corpus (`req-docs-rid-integrity`). Three layers:
@@ -42,18 +42,25 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import io
 import re
 import tokenize
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from tap.source_scan import (
-    content_fingerprint,
+    ReadRecord,
     first_party_source_roots,
     iter_parsed_sources,
+    names_fingerprint,
+    observe_exists,
     python_source_paths,
+    read_source_bytes,
+    read_source_text,
+    recording,
+    replay,
     semantic_hash,
 )
 
@@ -496,16 +503,11 @@ def _normalize(body: str) -> str:
 
 
 def _parse_disposition(
-    body: str,
-    status: str | None,
-    where: str,
-    repo_root: Path,
-    problems: list[str],
-    observed: dict[str, bool] | None = None,
+    body: str, status: str | None, where: str, repo_root: Path, problems: list[str]
 ) -> Disposition | None:
     """One requirement's `Trace:` disposition, validated fail-closed.
 
-    TAP-IMPLEMENTS: req-tap-traceability-disposition@d349815b6169/5fa5c39fe4b2 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-traceability-disposition@d349815b6169/80b952205e6f (derivation) — the
         one parser of the `Trace:` grammar and its closed vocabulary.
 
     Every defect lands in ``problems`` rather than raising: the corpus must stay loadable
@@ -523,10 +525,7 @@ def _parse_disposition(
     if category in _PAYLOAD_REQUIRED and payload is None:
         problems.append(f"{where} — `Trace: {category}` requires a payload: {_PAYLOAD_REQUIRED[category]}")
         return None
-    exists = (repo_root / payload).exists() if category == "non-python" and payload is not None else True
-    if observed is not None and category == "non-python" and payload is not None:
-        observed[payload] = exists
-    if not exists:
+    if category == "non-python" and payload is not None and not observe_exists(repo_root / payload):
         problems.append(f"{where} — `Trace: non-python` names {payload!r}, which does not exist in the tree")
     # Derived buckets reject hand-written markers — one source per fact
     # (`req-tap-traceability-disposition-4`). Doctrine/Disputed derive from status; the
@@ -537,7 +536,7 @@ def _parse_disposition(
     return Disposition(category=category, payload=payload)
 
 
-def _load_corpus_uncached(repo_root: Path, observed: dict[str, bool] | None = None) -> SpecCorpus:
+def _load_corpus_uncached(repo_root: Path) -> SpecCorpus:
     """Parse every spec into the structured requirement model."""
     requirements: dict[str, Requirement] = {}
     all_cells: set[str] = set()
@@ -545,7 +544,7 @@ def _load_corpus_uncached(repo_root: Path, observed: dict[str, bool] | None = No
     trace_problems: list[str] = []
 
     for path in spec_files(repo_root):
-        text = path.read_text(encoding="utf-8")
+        text = read_source_text(path)
         all_cells.update(_TABLE_CELL.findall(text))
         rel = path.relative_to(repo_root).as_posix()
         lines = text.splitlines()
@@ -597,12 +596,7 @@ def _load_corpus_uncached(repo_root: Path, observed: dict[str, bool] | None = No
                 body=body,
                 content_hash=semantic_hash(_normalize(body)),
                 disposition=_parse_disposition(
-                    body,
-                    status,
-                    f"{path.relative_to(repo_root).as_posix()} ({rid})",
-                    repo_root,
-                    trace_problems,
-                    observed,
+                    body, status, f"{path.relative_to(repo_root).as_posix()} ({rid})", repo_root, trace_problems
                 ),
             )
 
@@ -671,7 +665,7 @@ def _iter_python_citations(repo_root: Path, roots: list[Path]) -> Iterator[Citat
                 for token in _CITATION.findall(line):
                     yield Citation(token=token, path=parsed.path, lineno=doc_start + offset)
         try:
-            with parsed.path.open("rb") as handle:
+            with io.BytesIO(read_source_bytes(parsed.path)) as handle:
                 for tok in tokenize.tokenize(handle.readline):
                     if tok.type != tokenize.COMMENT:
                         continue
@@ -684,7 +678,7 @@ def _iter_python_citations(repo_root: Path, roots: list[Path]) -> Iterator[Citat
 def _iter_text_citations(paths: list[Path]) -> Iterator[Citation]:
     for path in paths:
         try:
-            text = path.read_text(encoding="utf-8")
+            text = read_source_text(path)
         except (OSError, UnicodeDecodeError):
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
@@ -710,22 +704,39 @@ def _collect_citations_uncached(repo_root: Path, source_roots: list[Path]) -> li
 # lists the inputs is the same walk the derivation reads, and it re-runs on every call, so
 # its fail-closed refusals (a symlinked spec, an empty scan root) still fire every time.
 
-_MEMO: dict[str, tuple[Hashable, str, object]] = {}
+@dataclass(frozen=True)
+class _Held:
+    args: Hashable
+    listing: str
+    record: ReadRecord
+    value: object
+
+
+_MEMO: dict[str, _Held] = {}
 
 
 def _memoised[T](name: str, args: Hashable, inputs: list[Path], compute: Callable[[], T]) -> T:
-    """``compute()``'s value, reused while ``args`` and every input file's bytes are unchanged.
+    """``compute()``'s value, reused while ``args``, the input list and everything it observed are unchanged.
 
-    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@94cbc1fab448/7d8728ca9f31 (derivation) — the memo the claim, marker and
-        citation derivations share (the corpus keeps its own slot in `load_corpus`); one slot per
-        derivation, replaced on any change.
+    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@a77810951448/04f106c98e16 (derivation) — the one memo the traceability
+        derivations share; one slot per derivation, replaced on any change.
+
+    The key is the derivation's own :class:`ReadRecord`: the bytes of every file it read and the
+    existence of every path it checked, as it observed them. A hit re-observes each of those and
+    re-lists the inputs. A derivation whose observations conflicted (one path seen two ways
+    during the run) is returned but not held.
     """
-    key = content_fingerprint(inputs)
+    listing = names_fingerprint(inputs)
     held = _MEMO.get(name)
-    if held is not None and held[0] == args and held[1] == key:
-        return held[2]  # type: ignore[return-value]
-    value = compute()
-    _MEMO[name] = (args, key, value)
+    if held is not None and held.args == args and held.listing == listing and held.record.still_holds():
+        replay(held.record)
+        return held.value  # type: ignore[return-value]
+    with recording() as record:
+        value = compute()
+    if record.conflicted:
+        _MEMO.pop(name, None)
+    else:
+        _MEMO[name] = _Held(args, listing, record, value)
     return value
 
 
@@ -769,39 +780,13 @@ def collect_citations(repo_root: Path, source_roots: list[Path]) -> list[Citatio
     )
 
 
-#: The held corpus: (repo root, spec-file fingerprint, each `Trace: non-python` payload's existence
-#: as the parse observed it, the corpus). Kept apart from `_MEMO` because the corpus reads one
-#: thing outside its spec files, and the key must be what the parse saw, not a later re-check.
-_CORPUS_MEMO: tuple[str, str, tuple[tuple[str, bool], ...], SpecCorpus] | None = None
-
-
-def _payload_state(repo_root: Path, payloads: Iterable[str]) -> tuple[tuple[str, bool], ...]:
-    return tuple(sorted((payload, (repo_root / payload).exists()) for payload in payloads))
-
-
 def load_corpus(repo_root: Path) -> SpecCorpus:
     """Parse every spec into the structured requirement model (memoised; see `_load_corpus_uncached`).
 
-    Besides the spec files, the parse checks that each `Trace: non-python` payload exists. The
-    held corpus is keyed on the existence the parse itself observed, and is reused only while
-    those paths still answer the same way.
+    Its record covers the spec files' bytes and each `Trace: non-python` payload's existence,
+    as the parse observed them.
     """
-    global _CORPUS_MEMO
-    files = spec_files(repo_root)
-    key = content_fingerprint(files)
-    held = _CORPUS_MEMO
-    if held is not None:
-        held_root, held_key, held_payloads, held_corpus = held
-        if (
-            held_root == str(repo_root)
-            and held_key == key
-            and _payload_state(repo_root, (payload for payload, _ in held_payloads)) == held_payloads
-        ):
-            return held_corpus
-    observed: dict[str, bool] = {}
-    corpus = _load_corpus_uncached(repo_root, observed)
-    _CORPUS_MEMO = (str(repo_root), key, tuple(sorted(observed.items())), corpus)
-    return corpus
+    return _memoised("load_corpus", str(repo_root), spec_files(repo_root), lambda: _load_corpus_uncached(repo_root))
 
 
 def citation_key(citation: Citation, repo_root: Path) -> str:

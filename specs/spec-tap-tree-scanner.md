@@ -225,9 +225,9 @@ A derivation over the tree that many guards share is computed once per process a
 Implemented 2026-12-06 for the guard-suite speed work (tap#1679). Measured before: one serial run of `tap/tests/test_guards.py` took 206 s. In it the spec corpus was parsed about 130 times (0.5 s each), and the whole first-party Python tree about 15 times (claims 6 s, spec markers 4 s, citations 6 s each).
 
 #### Implementation
-- **What is memoised.** `load_corpus`, `collect_claims`, `collect_spec_markers` and `collect_citations` in `tap/spec_trace.py`. Each keeps one slot, replaced whenever its arguments or its inputs change.
-- **The key is content.** `content_fingerprint` in `tap/source_scan.py` digests each input file's path and exact bytes. It never uses modification time, so an edit that keeps the size and lands within the clock's resolution still counts as a change.
-- **The inputs are the files the derivation reads.** The Python inputs come from the same walk `iter_parsed_sources` uses (`python_source_paths`). The corpus's inputs are `spec_files`, plus the existence of each `Trace: non-python` payload as the parse itself observed it, so a payload that changes during the parse is not held as clean.
+- **What is memoised.** `load_corpus`, `collect_claims`, `collect_spec_markers` and `collect_citations` in `tap/spec_trace.py`, through one memo (`_memoised`). Each keeps one slot, replaced whenever its arguments, its input list or its observations change.
+- **The key is what the parse itself read.** Every file read and existence check the derivations make goes through `tap/source_scan.py` (`read_source_bytes`, `read_source_text`, `observe_exists`). Inside `recording()`, each one notes its observation in a `ReadRecord`: the file's sha256, an unreadable marker, or whether the path exists. The held result is keyed on that record, never on a separate read that could disagree with the parse, and never on modification time. A hit re-observes every recorded path and re-lists the inputs.
+- **Conflicting observations are never held.** A path observed two ways during one derivation, such as a `Trace: non-python` payload two requirements name that appears between their checks, marks the record conflicted. The result is returned but not held.
 - **Refusals still run.** The input walk re-runs on every call, so a symlinked spec or an empty scan root raises on a call that would otherwise be a reuse.
 - **Held values are not exposed for mutation.** The list-returning derivations return a fresh list each call. The corpus is a frozen dataclass whose requirements are a read-only mapping.
 
@@ -238,7 +238,7 @@ Behaviour-preserving (`req-tap-tree-scanner-consolidation-2`). On the live tree 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-tree-scanner-memo-1 | Reused on identical inputs | Implemented | A repeat call with unchanged inputs returns the held result without re-parsing. | `tap/tests/test_spec_trace_memo.py` |
-| req-tap-tree-scanner-memo-2 | Any input change re-derives | Implemented | An edited, added or removed input file re-derives, including an edit that keeps the size and the modification time. A `Trace: non-python` payload appearing or vanishing re-derives the corpus. | |
+| req-tap-tree-scanner-memo-2 | Any input change re-derives | Implemented | An edited, added or removed input file re-derives, including an edit that keeps the size and the modification time. A `Trace: non-python` payload appearing or vanishing re-derives the corpus. A file the parse failed to read re-derives once readable, and a derivation that observed one path two ways is not held. | |
 | req-tap-tree-scanner-memo-3 | Refusals are never skipped | Implemented | A symlinked spec or an emptied scan root raises even when a result is held. | |
 | req-tap-tree-scanner-memo-4 | Held results stay intact | Implemented | A caller cannot change what the next call returns: lists are fresh copies and the corpus's requirements are read-only. | |
 
