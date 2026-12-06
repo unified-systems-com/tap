@@ -270,7 +270,7 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
     except activation.EnvelopeRefused as exc:
         # Its kind is checked as a run checks it at start (req-tap-cares-runconfig-credential-2); the
         # message names the reference and the kind, never the data (#1757 review, round 4).
-        problems.append(str(exc))
+        problems.append(str(exc))  # TAP-SECRET-FLOW: core's own text: a reference and a kind, no data
         return {}, problems, None
     except Exception as exc:
         problems.append(f"the configuration's envelope does not resolve ({type(exc).__name__})")
@@ -283,7 +283,7 @@ def _binding(registration: Any, config: RunConfiguration, version: int) -> tuple
         )
         tools_digest = activation.served_code_digest(registration, unsealed)
     except activation.ServedCodeUnnamed as exc:
-        problems.append(f"the served code cannot be named: {exc}")
+        problems.append(f"the served code cannot be named: {exc}")  # TAP-SECRET-FLOW: code owners, no secret
     except Exception as exc:
         problems.append(f"the served code cannot be named ({type(exc).__name__})")
     self_test_status: str | None = None
