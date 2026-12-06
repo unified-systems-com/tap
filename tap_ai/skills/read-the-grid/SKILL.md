@@ -69,9 +69,10 @@ scripts/dc exec -T web uv run --no-sync python manage.py agent_tools --user-id <
 
 `describe <tool>` prints a tool's input and output schemas. Use `--input-file` for long input.
 
-**Reading a run.** `cares.run.inspect` returns each run's `status`, `conclusion` and reason, its
-sealed `report` exactly as stored (scopes, counts, diagnostics, pointers), and the nodes the run
-minted (by their `run_id`). `status = complete` only means the code finished: read `conclusion`.
+**Reading a run.** `cares.run.inspect` returns each run's `status`, `conclusion` and reason, the
+configuration revision it pinned (`run_configuration_history_id`, `run_configuration_version`; null
+when it pinned none), its sealed `report` exactly as stored (scopes, counts, diagnostics, pointers),
+and the nodes the run minted (by their `run_id`). `status = complete` only means the code finished: read `conclusion`.
 It does not say which persistent entities a run created, re-observed or retired — that history is
 not stored per run, so do not claim it from this tool.
 

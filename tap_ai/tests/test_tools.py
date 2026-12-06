@@ -520,6 +520,34 @@ class TestRunInspect:
             assert (run["status"], run["conclusion"], run["conclusion_reason"]) == ("complete", "complete", "")
             assert json.dumps(run["report"], sort_keys=True) == json.dumps(stored.report, sort_keys=True)
             assert run["report"]["schema_version"] and run["minted"]["count"] == 0
+            assert stored.run_configuration_history_id is not None, "the run pinned a revision"
+            assert (run["run_configuration_history_id"], run["run_configuration_version"]) == (
+                stored.run_configuration_history_id,
+                stored.run_configuration_version,
+            ), selector
+
+    @TRANSACTIONAL
+    @pytest.mark.spec("req-tap-ai-run-inspect-5")
+    def test_the_pinned_revision_of_each_job_and_null_for_a_run_that_pins_none(
+        self, admin: CallerContext, minted_types: Any
+    ) -> None:
+        """-5: the job's own revision fields, null where none was pinned, and both declared in the closed schema."""
+        _, probe_model = minted_types
+        job = closed_job(1, run_configuration_history_id=41, run_configuration_version=3)
+        probe_model.objects.create(name="probe", status="running", owner_job_id=job.entity_id)
+        unpinned = closed_job(2)
+        runs = _call("cares.run.inspect", {"job_id": str(job.entity_id)}, admin)["runs"]
+        assert [(r["run_type"], r["run_configuration_history_id"], r["run_configuration_version"]) for r in runs] == [
+            ("collection_job", 41, 3),
+            (PROBE_RUN_TYPE, None, None),
+        ]
+        [bare] = _call("cares.run.inspect", {"run_id": str(unpinned.entity_id)}, admin)["runs"]
+        assert (bare["run_configuration_history_id"], bare["run_configuration_version"]) == (None, None)
+        run_schema = registry.get_tool("cares.run.inspect").output_schema["properties"]["runs"]["items"]
+        assert run_schema["additionalProperties"] is False
+        for name in ("run_configuration_history_id", "run_configuration_version"):
+            assert name in run_schema["required"]
+            assert run_schema["properties"][name]["type"] == ["integer", "null"]
 
     def test_the_declaration_names_all_three_kinds(self) -> None:
         described = registry.get_tool("cares.run.inspect").describe()

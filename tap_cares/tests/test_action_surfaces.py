@@ -6,9 +6,9 @@ Spec: tap_cares/specs/spec-tap-cares-action.md (req-tap-cares-action-surfaces-1,
 - the run inspection read, `tap_cares.services.run_inspect.inspect_runs`, by run, by job and by
   configuration, and the gated status feed the run pages draw from (-3).
 
-The inspection read returns a run's status, conclusion and sealed report. It has no field for the
-configuration revision; the status feed's rows carry it. The tests below say which read each fact
-comes from. The agent tool over the same read is tested in `tap_ai/tests/test_tools.py`.
+The inspection read returns a run's status, conclusion, pinned configuration revision and sealed
+report (the revision since 2026-12-05, req-tap-ai-run-inspect-5); the status feed's rows carry the
+same. The agent tool over the same read is tested in `tap_ai/tests/test_tools.py`.
 """
 
 from __future__ import annotations
@@ -212,6 +212,38 @@ class TestInspection:
         assert [(r.status, r.conclusion) for r in runs] == [("complete", "complete")] * 2
         assert [r["status"] for r in runs[0].report["scopes"]] == ["complete"]
         assert first.entity_id not in {r.run_id for r in runs}
+
+    @pytest.mark.spec("req-tap-cares-action-surfaces-3")
+    @pytest.mark.spec("req-tap-ai-run-inspect-5")
+    def test_it_returns_the_configuration_revision_each_action_run_pinned(self, world: kit.ActionWorld):
+        """By run, by job and by configuration: the revision is the job's own, before and after an edit."""
+        kit.BODIES["conf"] = _declare_one_scope
+        config = world.configure("conf")
+        before = world.run(config)
+        world.edit(config, settings={"greeting": "good day"})
+        after = world.run(config)
+        history = RunConfiguration.history.model.objects.filter(entity_id=config.entity_id).order_by("history_id")
+        first_revision, latest_revision = history[0].history_id, history.last().history_id
+        assert first_revision != latest_revision
+        [old] = inspect_runs(run_id=before.entity_id)
+        [new] = inspect_runs(job_id=after.entity_id)
+        assert (old.run_configuration_history_id, old.run_configuration_version) == (first_revision, 1)
+        assert (new.run_configuration_history_id, new.run_configuration_version) == (latest_revision, 2)
+        listed = inspect_runs(run_configuration_id=config.entity_id, count=2)
+        assert [(r.run_id, r.run_configuration_history_id, r.run_configuration_version) for r in listed] == [
+            (after.entity_id, latest_revision, 2),
+            (before.entity_id, first_revision, 1),
+        ]
+
+    @pytest.mark.spec("req-tap-ai-run-inspect-5")
+    def test_an_action_job_refused_at_admission_reads_a_null_revision(self, world: kit.ActionWorld):
+        config = world.configure("conf")
+        held = world.hold(config)
+        world.run(config)
+        refused = ActionJob.objects.exclude(entity_id=held.entity_id).get()
+        assert refused.refusal_reason == "overlap_refused"
+        [run] = inspect_runs(run_id=refused.entity_id)
+        assert (run.run_configuration_history_id, run.run_configuration_version) == (None, None)
 
     def test_a_job_id_that_is_no_job_of_any_of_the_three_kinds_is_refused(self, world: kit.ActionWorld):
         absent = uuid.uuid4()

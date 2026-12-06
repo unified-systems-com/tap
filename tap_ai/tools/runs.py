@@ -1,13 +1,15 @@
 """``cares.run.inspect``: how a run went, and what it produced (req-tap-ai-run-inspect).
 
 Answered from two stored things only (owner ruling 2026-12-01, Q119d): the run's sealed report and
-the nodes the run minted (by their ``run_id``). The source is ``tap_cares.services.run_inspect``
+the nodes the run minted (by their ``run_id``). Beside the report it returns the run's stored
+lifecycle fields, among them the configuration revision the run pinned (maintainer ruling
+2026-12-05). The source is ``tap_cares.services.run_inspect``
 (gated on ``grid.read``); the tool projects its answer and derives nothing from the report.
 
 The output has no field for created, re-observed or retired persistent entities: that history is
 not stored per run, so the tool does not claim it (req-tap-ai-run-inspect-4).
 
-TAP-IMPLEMENTS: req-tap-ai-run-inspect@4c4316eba2d2/bd0d1af8a769 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-run-inspect@eafa95c68baf/6985a9d8231f (surface) —
     cares.run.inspect's declaration: selectors, the output schema with no persistent-history field, its remedy.
 """
 
@@ -43,6 +45,8 @@ def _run(run: RunInspection) -> dict[str, Any]:
         "conclusion_reason": run.conclusion_reason,
         "started_at": _iso(run.started_at),
         "finished_at": _iso(run.finished_at),
+        "run_configuration_history_id": run.run_configuration_history_id,
+        "run_configuration_version": run.run_configuration_version,
         "report": run.report,
         "minted": {
             "nodes": run.minted,
@@ -95,6 +99,8 @@ _RUN_SCHEMA: dict[str, Any] = {
         "conclusion_reason",
         "started_at",
         "finished_at",
+        "run_configuration_history_id",
+        "run_configuration_version",
         "report",
         "minted",
     ],
@@ -127,6 +133,18 @@ _RUN_SCHEMA: dict[str, Any] = {
         "finished_at": {
             "type": ["string", "null"],
             "description": "When the run closed (ISO 8601); null while running.",
+        },
+        "run_configuration_history_id": {
+            "type": ["integer", "null"],
+            "description": (
+                "The history id of the run configuration revision the run pinned at its start, as its job "
+                "holds it. Null for a job that bound no revision (refused at admission, or closed before its "
+                "task started) and for a run type that pins none (a plugin's own run)."
+            ),
+        },
+        "run_configuration_version": {
+            "type": ["integer", "null"],
+            "description": "That revision's version number; null exactly when run_configuration_history_id is null.",
         },
         "report": {
             "type": "object",
@@ -168,7 +186,8 @@ RUN_INSPECT = Tool(
         "How did a collector, emitter or action run go, and what did it produce? Select one run by run_id, a "
         "collection, emission or action job by job_id (its own run plus any plugin runs it owns), or a run "
         "configuration by run_configuration_id with count (its most recent runs, newest first). Returns "
-        "each run's status, conclusion and reason, its sealed report as stored, and the nodes the run "
+        "each run's status, conclusion and reason, the configuration revision it pinned, its sealed report "
+        "as stored, and the nodes the run "
         "minted (found by run_id). It does not report which persistent entities a run created, "
         "re-observed or retired: that history is not stored per run. A result over the configured size "
         "bound is refused with result_too_large; ask for fewer runs or the lite layer."
