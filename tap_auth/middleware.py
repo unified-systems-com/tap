@@ -218,10 +218,12 @@ class CredentialMiddleware:
             refused = self._resolve(request)
         except RequestDataTooBig:
             # The body is over Django's in-memory limit (DATA_UPLOAD_MAX_MEMORY_SIZE): refused, not a fault.
+            # A credential its headers already show is audited (req-tap-auth-oauth-middleware-6).
+            _audit_unjudged(request, reason="body_too_large", status=413)
             return _refusal(413, None)
         except Exception as exc:  # an infrastructure fault: never a request outcome
             logger.error("[c7d0] authentication infrastructure fault: %s", type(exc).__name__)
-            _audit_fault(request)
+            _audit_unjudged(request, reason="resolver_error", status=500)
             return _refusal(500, None)
         if refused is not None:
             return refused
@@ -313,17 +315,21 @@ class CredentialMiddleware:
         return None
 
 
-def _audit_fault(request: HttpRequest) -> None:
-    """Best effort: the audit record for a presented credential the resolver could not judge."""
+def _audit_unjudged(request: HttpRequest, *, reason: str, status: int) -> None:
+    """Best effort: the audit record for a credential refused before it could be judged.
+
+    The kind comes from the headers and query only (:func:`header_kind`), never the body, which may be
+    the very thing that could not be read.
+    """
     from tap_auth.audit import record_auth_failure
-    from tap_auth.route_credentials import explicit_kind, mount_for_path
+    from tap_auth.route_credentials import header_kind, mount_for_path
 
     try:
         mount = mount_for_path(request.path_info)
-        kind = explicit_kind(request, mount) if mount is not None else None
+        kind = header_kind(request, mount) if mount is not None else None
         if mount is not None and kind is not None:
             record_auth_failure(
-                request, kind=kind, reason="resolver_error", credential_handle="", mount=mount.mount, status=500
+                request, kind=kind, reason=reason, credential_handle="", mount=mount.mount, status=status
             )
     except Exception as exc:  # the audit must not turn a sanitized 500 into an unhandled one
         logger.error("[c7d1] the audit of an authentication fault failed: %s", type(exc).__name__)

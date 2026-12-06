@@ -623,3 +623,36 @@ def test_the_idp_app_is_refused_while_the_server_is_on_and_nothing_rules_its_rou
     settings.TAP_AGENT_OAUTH = {"enabled": True}
     with pytest.raises(ImproperlyConfigured, match="allauth.idp.oidc"):
         assert_allauth_apps_accounted()
+
+
+def test_accepts_never_parses_a_signed_mounts_form_body_without_a_signature(
+    actor: Any, monkeypatch: pytest.MonkeyPatch, switches: dict[str, bool]
+) -> None:
+    """Codex review round 3, PR #1785: the operation-level check must not parse the body either."""
+    from django.core.handlers.wsgi import WSGIRequest
+
+    def _parsed(self: Any) -> Any:
+        raise AssertionError("a signed-only mount's form body was parsed")
+
+    monkeypatch.setattr(WSGIRequest, "POST", property(_parsed))
+    form: dict[str, Any] = {"data": "access_token=" + "x" * 80, "content_type": "application/x-www-form-urlencoded"}
+    assert Client().post(SIGNED + "hook", **form).status_code == 401
+    switches[SIGNED] = False
+    assert Client().post(SIGNED + "hook", **form).status_code == 404
+
+
+def test_a_signing_key_belongs_to_one_mount(scheme: SignedRequestScheme) -> None:
+    """Codex review round 3: the signature covers only the body, so a shared key is refused at registration."""
+    with pytest.raises(ValueError, match="already belongs to"):
+        route_credentials.register_mount_credentials(
+            "/api/otherapp/", kinds=["signed_request"], is_serving=lambda: True, signed_request=scheme
+        )
+
+
+def test_an_oversize_body_with_a_known_credential_is_audited(settings: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """Codex review round 3: the 413 for an over-limit body still writes the audit when the header shows a token."""
+    settings.DATA_UPLOAD_MAX_MEMORY_SIZE = 32
+    form: dict[str, Any] = {"data": "access_token=" + "x" * 80, "content_type": "application/x-www-form-urlencoded"}
+    assert Client().post(AGENT + "bearer", **form, **_bearer()).status_code == 413
+    [audit] = _audits(caplog)
+    assert audit["kind"] == "oauth_bearer" and audit["reason"] == "body_too_large" and audit["status"] == 413

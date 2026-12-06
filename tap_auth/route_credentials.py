@@ -77,6 +77,14 @@ def register_mount_credentials(
     with _lock:
         if mount in _mounts:
             raise ValueError(f"credential mount {mount!r} is already registered")
+        if signed_request is not None:
+            # The signature covers only the body, so a key shared by two mounts would let a request signed
+            # for one pass on the other, as the other's actor. A key belongs to one mount.
+            for other in _mounts.values():
+                if other.signed_request is not None and other.signed_request.key_secret == signed_request.key_secret:
+                    raise ValueError(
+                        f"{mount!r}: signing key {signed_request.key_secret!r} already belongs to {other.mount!r}"
+                    )
         if "oauth_bearer" in kind_set:
             bearer_routes.register_bearer_route(mount, is_serving=is_serving)
         _mounts[mount] = MountCredentials(mount, kind_set, is_serving, signed_request)
@@ -145,6 +153,16 @@ def token_outside_header(request: object, mount: MountCredentials | None) -> boo
     return "access_token" in QueryDict(getattr(request, "body", b""))
 
 
+def header_kind(request: object, mount: MountCredentials | None) -> str | None:
+    """The explicit credential kind ``request``'s headers and query present; never reads the body."""
+    meta = getattr(request, "META", {})
+    if "HTTP_AUTHORIZATION" in meta or "access_token" in getattr(request, "GET", {}):
+        return "oauth_bearer"
+    if mount is not None and mount.signed_request is not None and mount.signed_request.meta_key in meta:
+        return "signed_request"
+    return None
+
+
 def explicit_kind(request: object, mount: MountCredentials | None) -> str | None:
     """The explicit credential kind ``request`` presents, or ``None`` for the session path.
 
@@ -154,19 +172,21 @@ def explicit_kind(request: object, mount: MountCredentials | None) -> str | None
     is ``signed_request``; it is checked before any body is parsed. Last, a form-encoded body token
     (:func:`token_outside_header`) is an ``oauth_bearer`` attempt.
     """
-    meta = getattr(request, "META", {})
-    if "HTTP_AUTHORIZATION" in meta or "access_token" in getattr(request, "GET", {}):
-        return "oauth_bearer"
-    if mount is not None and mount.signed_request is not None and mount.signed_request.meta_key in meta:
-        return "signed_request"
+    kind = header_kind(request, mount)
+    if kind is not None:
+        return kind
     if token_outside_header(request, mount):
         return "oauth_bearer"
     return None
 
 
-def any_explicit_credential(request: object) -> bool:
-    """Whether ``request`` carries an explicit credential for any registered scheme (the AM2 check)."""
-    if explicit_kind(request, None) is not None:
+def any_explicit_credential(request: object, mount: MountCredentials | None) -> bool:
+    """Whether ``request`` carries an explicit credential for any registered scheme (the AM2 check).
+
+    ``mount`` is the request's own mount, or ``None``: it decides, as in :func:`explicit_kind`, whether a
+    form-encoded body may be parsed for a token, so a signed-only mount's body is never parsed here.
+    """
+    if explicit_kind(request, mount) is not None:
         return True
     meta = getattr(request, "META", {})
     with _lock:

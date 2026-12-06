@@ -54,7 +54,7 @@ class Accepts:
         mount = mount_for_path(request.path_info)
         mount_name = mount.mount if mount is not None else ""
         credential = getattr(request, "tap_credential", None)
-        explicit = explicit_kind(request, mount) is not None or any_explicit_credential(request)
+        explicit = any_explicit_credential(request, mount)
 
         # 1. An off mount answers 404, except a session caller of an operation that accepts the session.
         if mount is not None and not mount.is_serving():
@@ -97,7 +97,7 @@ class Accepts:
 def has_explicit_credential(request: HttpRequest) -> bool:
     """Whether ``request`` presents any explicit credential: an ``Authorization`` header, an
     ``access_token`` query parameter, or any registered mount's signed-request header."""
-    return any_explicit_credential(request)
+    return any_explicit_credential(request, mount_for_path(request.path_info))
 
 
 def refuse_explicit_credential(request: HttpRequest, *, mount: str) -> CredentialRefused:
