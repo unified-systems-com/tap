@@ -1,0 +1,151 @@
+"""TAP's adapter for allauth's OAuth / OpenID Connect authorization server (spec-tap-auth-agent-oauth-v0).
+
+Installed only when the boot profile's ``auth.agent_oauth`` enables the server (``tap/settings.py``,
+``IDP_OIDC_ADAPTER``). It supplies what allauth leaves to the deployer, as the 65.23 inventory in the
+spec's Prior Art lists:
+
+- **The issuer** is the instance's one canonical public origin, the passkey origin, never the request's
+  host (req-tap-auth-oauth-server-2). allauth's default derives it from the request.
+- **The signing key** comes from the install secret the profile names (kind ``oidc_signing_key``),
+  through the same runtime-secrets reader the login providers use. It is held in memory and never put
+  in settings. An RSA key below 2048 bits is refused, because allauth does not check key size.
+- **The scopes** are capability names (req-tap-auth-oauth-scopes): the capabilities that the
+  registered ``tap_ai`` read tools declare, derived from the registry and never hand-listed.
+- **Resources** (RFC 8707): only ``canonical origin + path`` of a route that is serving right now in
+  :mod:`tap_auth.bearer_routes` is accepted, by exact match (rulings i, m; tap#1766 comment 7462234812).
+  ``tap_api`` registers the routes, so this module names no path.
+"""
+
+from __future__ import annotations
+
+import functools
+from pathlib import Path
+from typing import Any, Literal
+
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from jsonschema import Draft202012Validator
+
+from tap.jsonfiles import JsonFileError, load_json_file, load_schema
+from tap.runtime_secrets import RuntimeSecretError, apply_source, find_secret_file, load_secret_envelope
+from tap_auth.origin import canonical_origin
+
+#: RSA modulus floor for the ID-token signing key (req-tap-auth-oauth-server).
+MIN_RSA_BITS = 2048
+
+_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "oidc_signing_key.schema.json"
+
+
+class SigningKeyError(ImproperlyConfigured):
+    """The signing-key secret is missing, malformed, not RSA, or too small. The message names no key material."""
+
+
+def resource_for_path(path: str) -> str:
+    """The resource identifier of the agent endpoint at ``path``."""
+    return canonical_origin() + path
+
+
+@functools.lru_cache(maxsize=1)
+def _validator() -> Draft202012Validator:
+    return Draft202012Validator(load_schema(_SCHEMA_PATH))
+
+
+def _secrets_root() -> Path:
+    root = getattr(settings, "TAP_SECRETS_ROOT", "")
+    if not root:
+        raise SigningKeyError("TAP_SECRETS_ROOT is not configured; cannot resolve the OIDC signing key")
+    return Path(root)
+
+
+def load_signing_key_pem(key: str, *, scope: str = "auth") -> str:
+    """Read, validate and size-check the signing-key secret ``scope:key``; return its PEM.
+
+    Every failure raises :class:`SigningKeyError` naming the secret and what is wrong, never the material.
+    """
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    from tap.secret_masker import safe_exception_text
+
+    try:
+        path = find_secret_file(_secrets_root(), scope, key)
+        doc: dict[str, Any] = load_json_file(path)
+        if isinstance(doc.get("metadata"), dict) and doc["metadata"].get("source"):
+            doc = {**doc, "data": dict(apply_source(load_secret_envelope(path)).data)}
+    except (RuntimeSecretError, JsonFileError) as exc:
+        raise SigningKeyError(f"signing key secret {scope}:{key}: {safe_exception_text(exc)}") from None
+    errors = sorted(_validator().iter_errors(doc), key=lambda e: list(e.path))
+    if errors:
+        detail = "; ".join(f"{list(e.path) or '<root>'}: failed '{e.validator}'" for e in errors)
+        raise SigningKeyError(f"signing key secret {scope}:{key} failed its schema: {detail}")
+    pem = str(doc["data"]["private_key_pem"])
+    try:
+        private_key = load_pem_private_key(pem.encode("utf-8"), password=None)
+    except ValueError, TypeError:
+        raise SigningKeyError(
+            f"signing key secret {scope}:{key} is not a readable unencrypted PEM private key"
+        ) from None
+    if not isinstance(private_key, rsa.RSAPrivateKey):
+        raise SigningKeyError(f"signing key secret {scope}:{key} is not an RSA key; allauth signs RS256 only")
+    if private_key.key_size < MIN_RSA_BITS:
+        raise SigningKeyError(
+            f"signing key secret {scope}:{key} is {private_key.key_size} bits; at least {MIN_RSA_BITS} are required"
+        )
+    return pem
+
+
+@functools.lru_cache(maxsize=1)
+def _configured_private_keys() -> tuple[Any, ...]:
+    from allauth.idp.oidc.models import PrivateKey
+
+    block = getattr(settings, "TAP_AGENT_OAUTH", {}) or {}
+    key = block.get("signing_key_secret")
+    if not key:
+        raise SigningKeyError("auth.agent_oauth.signing_key_secret is not stated")
+    return (PrivateKey(pem=load_signing_key_pem(str(key))),)
+
+
+def tool_scopes() -> list[str]:
+    """The scope vocabulary: every capability a registered ``tap_ai`` read tool declares, sorted."""
+    from tap_ai import registry
+
+    return sorted({tool.capability for tool in registry.all_tools() if tool.tool_class == registry.ToolClass.READ})
+
+
+try:  # allauth.idp.oidc is importable whether or not it is installed; the adapter is only used when it is.
+    from allauth.idp.oidc.adapter import DefaultOIDCAdapter
+    from allauth.idp.oidc.internal.private_keys import filter_keys
+except ImportError:  # pragma: no cover - allauth is a core dependency
+    DefaultOIDCAdapter = object  # type: ignore[misc,assignment]
+
+
+class TapOIDCAdapter(DefaultOIDCAdapter):  # type: ignore[misc,valid-type]
+    """TAP's issuer, signing key, scope vocabulary and resource check (module docstring)."""
+
+    def get_issuer(self) -> str:
+        return canonical_origin()
+
+    def list_private_keys(
+        self,
+        *,
+        did_activate: Literal[True] | None = None,
+        is_active: Literal[True] | None = None,
+    ) -> list[Any]:
+        return filter_keys(list(_configured_private_keys()), did_activate=did_activate, is_active=is_active)
+
+    def get_scope_choices(self) -> list[tuple[str, Any]]:
+        return [(scope, scope) for scope in tool_scopes()]
+
+    def get_default_scopes(self, *, client: Any, **kwargs: Any) -> list[str]:
+        # Explicit: a client gets only the scopes registered on it; never "every supported scope"
+        # (allauth 65.23's default for CIMD and dynamically registered clients).
+        return list(client.get_default_scopes() or client.get_scopes())
+
+    def validate_resource_uris(self, *, uris: list[str], **kwargs: Any) -> None:
+        from tap_auth.bearer_routes import serving_bearer_paths
+
+        origin = canonical_origin()
+        allowed = {origin + path for path in serving_bearer_paths()}
+        for uri in uris:
+            if uri not in allowed:
+                raise ValidationError("unknown resource")

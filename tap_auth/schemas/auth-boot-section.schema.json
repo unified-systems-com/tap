@@ -186,6 +186,108 @@
     "allow_admin_lockout": {
       "description": "Break-glass (req-tap-auth-boot last-admin invariant). false (default): boot fails loud if applying this profile would leave no active human tap_admin. true: a secure admin-lockout standup is permitted by design (recovery via the out-of-band management/shell floor). Satellite/headless only.",
       "type": "boolean"
+    },
+    "agent_oauth": {
+      "description": "TAP as an OAuth authorization server for agents (allauth.idp.oidc; spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-server). Omitted: this install has no authorization server and no agent endpoint (req-tap-auth-oauth-server-1). Present: 'enabled' is stated either way, and when true both lifetimes and the signing key are stated too; nothing is defaulted (owner ruling 2026-12-06, Q3a).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "description",
+        "enabled"
+      ],
+      "properties": {
+        "description": {
+          "description": "Why this install runs (or declares off) the agent authorization server.",
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "description": "true: allauth.idp.oidc is installed and serves agent tokens. false: declared off.",
+          "type": "boolean"
+        },
+        "access_token_lifetime_seconds": {
+          "description": "Access-token lifetime, set per install for its compliance regime (req-tap-auth-oauth-lifetimes; owner ruling 2026-12-06, Q3a). TAP's documented convention is 3600 (Q3b); there is no code default.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "refresh_token_lifetime_seconds": {
+          "description": "Refresh-token lifetime. Refresh tokens rotate on every use (req-tap-auth-oauth-grants), so a client that refreshes within this window keeps its grant (req-tap-auth-oauth-lifetimes; Q3a). TAP's documented convention is 2592000, 30 days (Q3b); there is no code default.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "signing_key_secret": {
+          "description": "Key, in the 'auth' secret scope, of the install secret holding the RSA private key that signs ID tokens (kind 'oidc_signing_key', at least 2048 bits). Never in a profile or settings file (req-tap-auth-oauth-server).",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "clients": {
+          "description": "Pre-registered public OAuth clients, one per real agent product (owner rulings 2026-12-04, D11, Q34a, Q35b). Omitted or empty: no client is registered (Q34b). Registered at boot with the same client id on every rebuild.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "client_id",
+              "name",
+              "description",
+              "redirect_uris",
+              "scopes"
+            ],
+            "properties": {
+              "client_id": {
+                "description": "Stable client id the agent is configured with, e.g. 'claude-code'.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "name": {
+                "description": "The agent product's name, shown on the consent screen.",
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "description": "What this client is and who uses it.",
+                "type": "string",
+                "minLength": 1
+              },
+              "redirect_uris": {
+                "description": "Loopback redirect URIs only: http://localhost:<port>/<path> or http://127.0.0.1:<port>/<path>.",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^http://(localhost|127\\.0\\.0\\.1):[0-9]{1,5}/[A-Za-z0-9/_-]*$"
+                }
+              },
+              "scopes": {
+                "description": "Capability names this client may request; read capabilities only in phase 1 (req-tap-auth-oauth-scopes).",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_.]*$"
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "then": {
+        "required": [
+          "access_token_lifetime_seconds",
+          "refresh_token_lifetime_seconds",
+          "signing_key_secret"
+        ]
+      }
     }
   }
 }

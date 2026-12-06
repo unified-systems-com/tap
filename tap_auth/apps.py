@@ -23,7 +23,11 @@ class TapAuthConfig(AppConfig):
     # so the reservation lives with its owner rather than the project-level list.
     # Routes are not mounted yet (deferred to the allauth phase); the reservation
     # is a forward guard so no Page can occupy /auth before then.
-    reserved_url_prefixes: list[str] = ["/auth"]
+    # ``/.well-known`` and ``/identity`` are the agent authorization server's root routes
+    # (tap_auth.root_urls: discovery, jwks, RFC 9728 metadata; the idp.oidc ``identity/o/`` tree).
+    # Reserved whether or not the server is enabled, so a Page can never sit where enabling it would
+    # mount (spec-tap-auth-agent-oauth-v0).
+    reserved_url_prefixes: list[str] = ["/auth", "/.well-known", "/identity"]
 
     def ready(self) -> None:
         # Register the auth-providers health probe from tap_auth's own boundary

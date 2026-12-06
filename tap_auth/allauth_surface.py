@@ -228,8 +228,7 @@ SOCIALACCOUNT_SURFACE: Final[dict[str, Disposition]] = {
 
 #: ``allauth.idp.oidc.urls`` — TAP as an OAuth authorization server for agents
 #: (spec-tap-auth-agent-oauth-v0; owner ruling 2026-12-06, Q2). Mounted at the origin root, and only
-#: when the boot profile's ``auth.agent_oauth`` enables the server (the mount lands with the server, P2;
-#: the app is installed in the test runner now, so its routes are ruled now). The grant TAP serves is the
+#: when the boot profile's ``auth.agent_oauth`` enables the server. The grant TAP serves is the
 #: authorization code with S256 PKCE, plus refresh; everything a client needs for that is served, and
 #: every other endpoint allauth ships is closed by name.
 IDP_SURFACE: Final[dict[str, Disposition]] = {
@@ -526,3 +525,19 @@ def tap_allauth_urlpatterns() -> list[Any]:
     )
     return patterns
 
+
+def tap_idp_urlpatterns() -> list[Any]:
+    """The authorization-server routes TAP mounts at the origin root, each ruled in :data:`IDP_SURFACE`.
+
+    They sit at the root, not under ``/auth/``, because the issuer is the canonical origin and discovery
+    lives at ``<issuer>/.well-known/openid-configuration``. They stay outside ``/api`` (ruling f). The
+    namespaces ``idp`` and ``oidc`` are the ones allauth reverses (``idp:oidc:token``).
+
+    Only ``tap/urls.py`` calls this, and only while the server is enabled
+    (:func:`tap_auth.agent_tokens.server_enabled`), so an install that does not declare the server mounts
+    no idp route at all (req-tap-auth-oauth-server-1).
+    """
+    assert_allauth_apps_accounted()
+    oidc_urls = import_module("allauth.idp.oidc.urls")
+    ruled = apply_surface(list(oidc_urls.urlpatterns), IDP_SURFACE, source="allauth.idp.oidc.urls")
+    return [path("", include(([path("", include((ruled, "oidc")))], "idp")))]

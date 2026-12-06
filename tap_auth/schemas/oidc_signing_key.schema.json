@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tap.dev/schemas/tap.auth.oidc_signing_key.schema.json",
+  "title": "TAP OIDC Signing Key Secret",
+  "description": "The install secret holding the RSA private key that TAP's agent authorization server (allauth.idp.oidc) signs ID tokens with (spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-server). It uses the tap-cares '*.secret.json' envelope, and the boot profile names it by key in auth.agent_oauth.signing_key_secret. It is never placed in a profile, a settings file or a database row. The key must be RSA and at least 2048 bits; TAP refuses anything smaller because allauth does not check.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scope", "key", "kind", "description", "data"],
+  "properties": {
+    "scope": {
+      "description": "tap-cares secret registry scope; fixed to 'auth' for tap_auth secrets.",
+      "type": "string",
+      "const": "auth"
+    },
+    "key": {
+      "description": "Local key within the 'auth' scope. MUST equal the file basename (<key>.secret.json) and the profile's auth.agent_oauth.signing_key_secret.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "kind": {
+      "description": "Fixed secret kind for this schema.",
+      "type": "string",
+      "const": "oidc_signing_key"
+    },
+    "description": {
+      "description": "What this key is, which install it signs for, and when it was generated.",
+      "type": "string",
+      "minLength": 1
+    },
+    "metadata": {
+      "description": "Optional envelope metadata (for example a 'source' pointer to a secret store), as for any tap-cares secret.",
+      "type": "object"
+    },
+    "data": {
+      "description": "The key material. Secret: never logged.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["private_key_pem"],
+      "properties": {
+        "private_key_pem": {
+          "description": "PEM-encoded RSA private key (PKCS#8 or PKCS#1), at least 2048 bits.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

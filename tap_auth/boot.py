@@ -89,6 +89,30 @@ def initial_admins_for_settings(profile_id: str) -> list[str]:
     return admins if isinstance(admins, list) else []
 
 
+def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
+    """The profile's ``auth.agent_oauth`` block when it ENABLES the agent authorization server, else ``{}``.
+
+    req-tap-auth-oauth-server: an install that does not declare the block, or declares it with
+    ``enabled: false``, has no authorization server. Tolerant like the other settings-time readers:
+    a block that says enabled but lacks a stated lifetime or signing key is returned as ``{}`` here
+    (so the server stays off) and refused loudly by ``manage.py boot``'s schema validation, which
+    requires both lifetimes and the key whenever ``enabled`` is true; nothing is defaulted
+    (req-tap-auth-oauth-lifetimes-1; owner ruling 2026-12-06, Q3a).
+    """
+    block = read_auth_section(profile_id).get("agent_oauth")
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return {}
+    for key in ("access_token_lifetime_seconds", "refresh_token_lifetime_seconds"):
+        value = block.get(key)
+        if type(value) is not int or value < 1:
+            logger.warning("[7c41] auth.agent_oauth is enabled but %s is not stated; the server stays off", key)
+            return {}
+    if not isinstance(block.get("signing_key_secret"), str) or not block["signing_key_secret"]:
+        logger.warning("[7c42] auth.agent_oauth is enabled but signing_key_secret is not stated; the server stays off")
+        return {}
+    return block
+
+
 # The role a bare ``initial_admins`` email is sugar for (kept as a literal here so
 # this settings-time reader needs no import of the role registry, which pulls in
 # Django/capabilities and is not safe mid-settings-import — mirrors the providers
