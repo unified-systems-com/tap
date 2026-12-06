@@ -62,14 +62,13 @@ def forwards(apps: Any, schema_editor: Any) -> None:
         logger.log(
             logging.WARNING if report.flip_unplaced else logging.INFO,
             "[bd6e] %s recorded at model version %s (values carried by %s): applied %s, %s row(s) read, "
-            "%s changed, %s FLIP entr(ies) dated before the conversion, %s changed, %s left undated. %s",
+            "%s changed, %s FLIP entr(ies) moved, %s left undated. %s",
             type_slug,
             to_version,
             carried_by,
             report.applied,
             report.rows,
             report.changed,
-            report.flip_dated_before,
             report.flip_moved,
             report.flip_unplaced,
             report.note,

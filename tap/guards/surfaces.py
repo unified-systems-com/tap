@@ -63,20 +63,6 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         ),
     ),
     DeclaredSurface(
-        surface="Model versions applied by a migration",
-        rid="req-grid-entity-model-version",
-        cadence="Per-commit (`pytest`)",
-        status="CI-guarded",
-        enforced_by=(
-            "`tap/tests/test_model_versions_applied.py`: an empty database of its own is migrated by Django's "
-            "executor to the first migration of each core app that declares a chain, its catalog is written at "
-            "each chain's floor, the apps are migrated to their last migration, every step must have been applied by "
-            "the adapter in a migration of the chain's own app, and every type with a link must be at the version its chain arrives at; a break asks for "
-            "no migration (rule 35). Run, not read: the source guard "
-            "`tap.guards.model_version_applied` it replaced is removed"
-        ),
-    ),
-    DeclaredSurface(
         surface="Write-path scenario matrix (the write matrix)",
         rid="req-grid-service-batch-matrix",
         cadence="Per-commit (`pytest`; in the fast lane)",
