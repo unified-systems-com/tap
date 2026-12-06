@@ -19,7 +19,7 @@ import tap_grid
 from tap_grid.models import Dimension
 
 SEED = Path(tap_grid.__file__).resolve().parent / "data" / "dimensions.grift.json"
-CORE_KEYS = {"tap.meta", "tap.graph", "tap_cares", "tap.time"}
+CORE_KEYS = {"tap.meta", "tap.graph", "tap.cares", "tap.time"}
 
 
 @pytest.mark.spec("req-grid-dimension-knobs-1")
@@ -75,7 +75,7 @@ class TestCoreVocabularySeed:
         doc = json.loads(SEED.read_text(encoding="utf-8"))
         first, second = doc["batches"]
         assert first["batch_entity"]["entity_id"] == "01a1d14c-d80b-725d-8002-eb0a03110525"
-        assert {n["entity"]["name"] for n in first["nodes"]} == {"tap.meta", "tap.graph", "tap_cares"}
+        assert {n["entity"]["name"] for n in first["nodes"]} == {"tap.meta", "tap.graph", "tap.cares"}
         assert uuid.UUID(second["batch_entity"]["entity_id"]).version == 7
         assert second["batch_entity"]["entity_id"] != first["batch_entity"]["entity_id"]
 

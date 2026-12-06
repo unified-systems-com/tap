@@ -215,6 +215,18 @@ class TapCaresConfig(AppConfig):
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
         register_batch_check("tap_cares.schedules", check_schedule_writes)
 
+        # Core's one protocol handler, `https`, registered the way a plugin registers its own
+        # (req-tap-cares-receiver-protocol). Writes no grid node.
+        from tap_cares.receivers.https import PROTOCOL_NAME, HttpsHandler
+        from tap_cares.receivers.protocols import register_protocol_handler
+
+        register_protocol_handler(
+            PROTOCOL_NAME,
+            HttpsHandler,
+            scope="tap_cares",
+            description="HTTP receivers, mounted on TAP's existing web service (gunicorn, sync workers).",
+        )
+
         # The one typed editor for every component's run configurations, drawn from its
         # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers
         # its editor, as a plugin registers editors for its own types.

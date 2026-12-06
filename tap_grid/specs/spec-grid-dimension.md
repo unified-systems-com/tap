@@ -26,7 +26,7 @@ Entities are the base node of the grid / graph and the place where data about a 
 | req-grid-dimension-reference | [Entities Reference Dimensions by Id, With Provenance](#entities-reference-dimensions-by-id-with-provenance) | Implemented | Map shape `{<uuid>: {v, src}}`, ruled final 2026-11-12 (aws-build Q44b). Amends `req-grid-dimension-em` (flat object / string values) |
 | req-grid-dimension-names | [Dimension Names at the Edges](#dimension-names-at-the-edges) | Implemented | One resolver maps a dimension name to its stored key and a stored map to a name-keyed view; every reader goes through it, so the storage flip changes no query text or payload |
 | req-grid-dimension-knobs | [Dimension Knobs](#dimension-knobs) | Implemented | The Dimension node carries its settings as named fields: `values` (bounded or open) and `usable_in_keys`. Further knobs arrive as fields of their own |
-| req-grid-dimension-core-vocabulary | [Core Dimension Vocabulary](#core-dimension-vocabulary) | Implemented | Core declares the dimension keys it stamps (`tap.meta`, `tap.graph`, `tap_cares`) in a seed with fixed ids |
+| req-grid-dimension-core-vocabulary | [Core Dimension Vocabulary](#core-dimension-vocabulary) | Implemented | Core declares the dimension keys it stamps (`tap.meta`, `tap.graph`, `tap.cares`) in a seed with fixed ids |
 | req-grid-dimension-lifecycle | [Dimension Lifecycle Rides Node History](#dimension-lifecycle-rides-node-history) | Approved for Development | Rename and deprecation are the node's history; entity membership is the entity's history — two reads |
 | req-grid-dimension-tabled | [Deliberately Tabled Dimension Capabilities](#deliberately-tabled-dimension-capabilities) | Proposed | Records four decisions to defer — mandate, delete-by-dimension, namespace reservation, second map |
 
@@ -387,7 +387,8 @@ than of this requirement:
 
 So the declaration is enforced by a code path, not by prose. That distinction is deliberate:
 this spec's own dotted-name grammar (`req-grid-dimension-em`) is declared and **not** enforced
-anywhere, and three live keys already violate it (`tap_cares`, `compliance`, `dcom`). A
+anywhere, and live keys already violate it (`compliance`, `dcom`; `tap_cares` did until
+unified-systems-com/tap#1659 renamed it `tap.cares`). A
 documentary rule is a rule that is already broken and does not say so.
 
 Two mechanisms that could have conflicted with a blanket block, and do not:
@@ -642,8 +643,8 @@ shape check (unified-systems-com/tap#1181), the vocabulary fields of #709 (`owne
 RID: `req-grid-dimension-core-vocabulary`
 
 Core stamps four dimension keys of its own: `tap.meta` (on every Dimension node and on the keystone),
-`tap.graph` (core's web records, `tap_web/dimensions.py`), `tap_cares` (the collection machinery's
-own models) and `tap.time` (what a row's event time means, `req-grid-entity-event-time` in
+`tap.graph` (core's web records, `tap_web/dimensions.py`), `tap.cares` (the CARES app's
+own models, `tap_cares/models.py`) and `tap.time` (what a row's event time means, `req-grid-entity-event-time` in
 `spec-grid-entity.md`). Dimensions are declared, never created on demand (aws-build Q48a), so core
 declares these in `tap_grid/data/dimensions.grift.json`, with ids fixed once and the same on every grid:
 
@@ -651,10 +652,10 @@ declares these in `tap_grid/data/dimensions.grift.json`, with ids fixed once and
 | --- | --- |
 | `tap.meta` | `01a1d14c-d80b-725d-8002-eb0b3e272f1d` |
 | `tap.graph` | `01a1d14c-d80b-725d-8002-eb0c8e7f34c6` |
-| `tap_cares` | `01a1d14c-d80b-725d-8002-eb0d87d7f8e5` |
+| `tap.cares` | `01a1d14c-d80b-725d-8002-eb0d87d7f8e5` |
 | `tap.time` | `01a204b6-0849-7423-abd9-057751147689` |
 
-`tap_cares` keeps its undotted current name (aws-build Q50c); a rename later is one field update.
+`tap.cares` was first declared under the undotted name `tap_cares` (aws-build Q50c). On 2026-12-04 the owner ruled it renamed `tap.cares` for every CARES model at once, with its node id kept (unified-systems-com/tap#1659), which puts it under the `tap.` prefix core's other keys carry. As with `tap.time`, there is no upgrade path: the seed batch is skipped by its id on a database that already imported it, and such a developer database is reloaded. The app label `tap_cares`, its program actor names and its logger names are not the dimension and did not change.
 
 #### The `tap.time` dimension
 
@@ -693,7 +694,7 @@ follows. A small list that is declared, with each addition a declared node, is w
 | RID | Name | Status | Notes | Trace |
 | --- | --- | :---: | --- | --- |
 | req-grid-dimension-core-vocabulary-1 | Core Declares Its Keys | Implemented | Every dimension key a core module stamps has a node in core's seed with a fixed UUIDv7, and every node in the seed names a key core stamps or describes one value of such a key (`<key>.<value>`, for a bounded key). Names resolve from the live rows boot imports from it (`req-grid-dimension-reference-9`). |
-| req-grid-dimension-core-vocabulary-2 | Core's Nodes Land at Every Boot | Implemented | Every boot imports the seed as its first grid write, before every installed plugin's dimension bundle and any other population step, once per grid (the seed batch's id), so a grid carries Dimension rows for `tap.time` and its four value descriptions as well as for `tap.meta`, `tap.graph` and `tap_cares` (aws-build Q63; amended by unified-systems-com/tap#1188, aws-build Q67c, to lead the plugins' dimension bundles in the same phase; `req-boot-phases-5` in `spec-tap-boot-v0.md`). | `tap_boot/orchestrator.py::_phase_core_vocabulary`; `tap_boot/tests/test_orchestrator.py::TestCoreVocabulary`. | `tap_grid/data/dimensions.grift.json`; `tap_grid/tests/test_dimension_knobs.py::TestCoreVocabularySeed`. |
+| req-grid-dimension-core-vocabulary-2 | Core's Nodes Land at Every Boot | Implemented | Every boot imports the seed as its first grid write, before every installed plugin's dimension bundle and any other population step, once per grid (the seed batch's id), so a grid carries Dimension rows for `tap.time` and its four value descriptions as well as for `tap.meta`, `tap.graph` and `tap.cares` (aws-build Q63; amended by unified-systems-com/tap#1188, aws-build Q67c, to lead the plugins' dimension bundles in the same phase; `req-boot-phases-5` in `spec-tap-boot-v0.md`). | `tap_boot/orchestrator.py::_phase_core_vocabulary`; `tap_boot/tests/test_orchestrator.py::TestCoreVocabulary`. | `tap_grid/data/dimensions.grift.json`; `tap_grid/tests/test_dimension_knobs.py::TestCoreVocabularySeed`. |
 
 #### Future
 

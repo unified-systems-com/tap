@@ -47,7 +47,7 @@ class TestCollectionJobIsEntity:
         assert CollectionJob.ENTITY_TYPE == "collection_job"
 
     def test_default_dimensions(self):
-        assert CollectionJob.DEFAULT_DIMENSIONS == {"tap_cares": "collection_job"}
+        assert CollectionJob.DEFAULT_DIMENSIONS == {"tap.cares": "collection_job"}
 
     def test_creates_backing_entity_on_save(self):
         j = CollectionJob.objects.create(**_job_kwargs())
@@ -56,7 +56,7 @@ class TestCollectionJobIsEntity:
 
     def test_save_applies_default_dimension(self):
         j = CollectionJob.objects.create(**_job_kwargs())
-        assert view(j.entity.dimensions) == {"tap_cares": "collection_job"}
+        assert view(j.entity.dimensions) == {"tap.cares": "collection_job"}
 
 
 # ---------------------------------------------------------------------------
