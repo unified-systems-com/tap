@@ -197,14 +197,25 @@ def mask_value(value: str) -> None:
 
 
 def declare_kind_schema(kind: str, schema: Mapping[str, Any] | None) -> None:
-    """Record which fields of `kind`'s data its schema marks ``"x-tap-secret": false``."""
-    if not schema:
+    """Record which fields of `kind`'s data its schema marks ``"x-tap-secret": false``.
+
+    Several components may declare the same kind. A field stays readable only while EVERY
+    schema declared for the kind marks it not secret: the set is the intersection, so one
+    component's schema can never unmask a field another component treats as secret (tap#1782).
+    ``None`` (no schema) says nothing about fields and changes nothing; an empty mapping is an
+    explicit schema that marks no field readable, so it empties the readable set.
+    """
+    if schema is None:
         return
     paths = set(_not_secret_paths(schema))
     with _lock:
-        current = _not_secret.setdefault(kind, set())
-        if not paths <= current:
-            current.update(paths)
+        current = _not_secret.get(kind)
+        if current is None:
+            _not_secret[kind] = paths
+            if paths:
+                _changed()
+        elif not current <= paths:
+            current &= paths
             _changed()
 
 
