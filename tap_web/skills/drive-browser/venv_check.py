@@ -12,11 +12,17 @@ and is refused. ``check`` holds, against the marker and the requirements file on
 * each distribution's ``RECORD`` is byte-for-byte the one written by the hash-checked install, and every
   file a pinned distribution's ``RECORD`` hashes still has that hash, so a later ``pip install`` or an
   edited file is caught;
-* the ``.pth`` files (which run code at interpreter start) are exactly the ones present at install.
+* the ``.pth`` files (which run code at interpreter start) are exactly the ones present at install;
+* the interpreter ``drive`` hands the minted session to is the one ``install`` stamped: ``bin/python``
+  resolves (through every symlink) to the same real path, that file has the same sha256, and the venv's
+  ``pyvenv.cfg`` (which tells that interpreter where its base and site-packages are) has the same
+  sha256. A swapped ``bin/python``, a re-pointed symlink, or an upgraded base interpreter is refused
+  until ``install`` runs again into a fresh venv.
 
 What it does not prove: that the marker was written by ``install`` rather than by hand. The marker is
 the binding between the hash-checked download and the files on disk; anyone who can write the venv can
-rewrite it. It refuses drift and leftovers, not a deliberate forgery by the venv's owner.
+rewrite it. It refuses drift and leftovers, not a deliberate forgery by the venv's owner, and a file
+swapped between ``check`` and the wrapper's exec is outside what a check can see.
 
 Usage: ``scripts/py venv_check.py stamp|check <venv> <requirements.txt>``. Exit 0 when the venv holds,
 2 with the reason on stderr when it does not. Standard library only; runs on the host at the
@@ -121,6 +127,18 @@ def verify_record(site: Path, venv: Path, info: Path) -> None:
             raise VenvRefused(f"{info.name}: {path} does not match its RECORD hash; it changed after install")
 
 
+def interpreter(venv: Path) -> dict[str, str]:
+    """The interpreter ``bin/python`` runs: its real path and sha256, and ``pyvenv.cfg``'s sha256."""
+    exe = venv / "bin" / "python"
+    real = os.path.realpath(exe)
+    if not os.path.isfile(real):
+        raise VenvRefused(f"{exe} does not resolve to a regular file")
+    cfg = venv / "pyvenv.cfg"
+    if cfg.is_symlink() or not cfg.is_file():
+        raise VenvRefused(f"{cfg} is missing or is not a regular file")
+    return {"path": real, "sha256": _sha256_file(Path(real)), "pyvenv_cfg_sha256": _sha256_file(cfg)}
+
+
 def snapshot(venv: Path, requirements: Path) -> dict[str, object]:
     """What the marker records, computed from disk; refuses a venv that is not the pinned closure."""
     wanted = pins(requirements)
@@ -143,6 +161,7 @@ def snapshot(venv: Path, requirements: Path) -> dict[str, object]:
             for name, (version, info) in sorted(dists.items())
         },
         "pth": {p.name: _sha256_file(p) for p in sorted(site.glob("*.pth"))},
+        "interpreter": interpreter(venv),
     }
 
 
@@ -169,6 +188,11 @@ def check(venv: Path, requirements: Path) -> None:
     if recorded.get("requirements_sha256") != _sha256_file(requirements):
         raise VenvRefused("requirements.txt changed since this venv was installed; install again")
     now = snapshot(venv, requirements)
+    if now["interpreter"] != recorded.get("interpreter"):
+        raise VenvRefused(
+            "the venv's interpreter (bin/python's real path or hash, or pyvenv.cfg) is not the one the "
+            "hash-checked install stamped; remove the venv and install again"
+        )
     if now != recorded:
         raise VenvRefused("the venv's distributions or .pth files changed since the hash-checked install")
 

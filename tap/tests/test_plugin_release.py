@@ -9,6 +9,8 @@ scripts/release-plugin.sh.
 from __future__ import annotations
 
 import json
+import os
+import subprocess  # nosec B404 - runs the release script's own publish block and the command it prints
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +149,53 @@ def test_release_script_publishes_the_tag_as_the_latest_github_release() -> None
     push = script.index('dry git -C "$REPO_DIR" push origin "$TAG"')
     release = script.index('dry ghp release create "$TAG" --verify-tag --latest')
     assert push < release
+
+
+_RELEASE_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "release-plugin.sh"
+
+
+@pytest.mark.spec("req-dev-workspace-release-8")
+def test_gh_is_required_before_anything_is_written_or_tagged() -> None:
+    """Review of #1726: a missing gh found after the tag push leaves a tag with no Release."""
+    script = _RELEASE_SCRIPT.read_text(encoding="utf-8")
+    check = script.index("command -v gh >/dev/null 2>&1")
+    assert script.count("command -v gh") == 1, "one up-front check, not one per gh step"
+    for mutation in ("# Step 0b:", 'git -C "$REPO_DIR" push origin "HEAD:refs/heads/$RELEASE_BRANCH"',
+                     'dry git -C "$REPO_DIR" tag -a', 'dry git -C "$REPO_DIR" push origin "$TAG"'):
+        assert check < script.index(mutation), mutation
+
+
+@pytest.mark.spec("req-dev-workspace-release-8")
+def test_a_failed_publish_after_the_tag_push_prints_the_exact_recovery_and_fails(tmp_path: Path) -> None:
+    """The script's own publish block, run with a gh that fails: it exits non-zero and prints a command
+    that, run as printed, publishes that tag as the latest Release from inside the plugin checkout."""
+    script = _RELEASE_SCRIPT.read_text(encoding="utf-8")
+    block = script[script.index("RELEASE_NOTES=") : script.index('info "published GitHub Release $TAG (latest)"')]
+    repo = tmp_path / "plugin repo"  # a space, so the printed command must quote the path
+    repo.mkdir()
+    prelude = (
+        'dry() { "$@"; }\nghp() { return 1; }\ninfo() { :; }\n'
+        f"TAG=v1.2.3\nSLUG=demo\nREPO_DIR_ABS='{repo}'\n"
+    )
+    failed = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — runs the committed script's own publish block with a failing stub; argv is fixed bash -c over repo text
+        ["bash", "-c", prelude + block], capture_output=True, text=True, check=False
+    )
+    assert failed.returncode != 0
+    assert "do not re-run this release" in failed.stderr
+    recovery = next(line.strip() for line in failed.stderr.splitlines() if "gh release create" in line)
+    assert recovery.startswith("(cd ") and "--verify-tag --latest" in recovery and "v1.2.3" in recovery
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    record = tmp_path / "gh.record"
+    (fake / "gh").write_text(f'#!/bin/sh\npwd > "{record}"\nprintf "%s\\n" "$@" >> "{record}"\n', encoding="utf-8")
+    (fake / "gh").chmod(0o755)
+    subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — runs the recovery line the script printed against a recording gh stub
+        ["bash", "-c", recovery], env={**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}, check=True
+    )
+    lines = record.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == str(repo)
+    assert lines[1:6] == ["release", "create", "v1.2.3", "--verify-tag", "--latest"]
 
 
 # --------------------------------------------------------------------------- bump_profiles
