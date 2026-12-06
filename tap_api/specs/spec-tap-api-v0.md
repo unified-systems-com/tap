@@ -206,7 +206,11 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
   before it rewrites anything. When `tap_auth.ninja_auth.has_explicit_credential(request)` is true (any
   `Authorization` header, an `access_token` query parameter, or the signed-request header of any
   registered mount), the view raises `refuse_explicit_credential(request, mount="/api/v1/")`. That
-  answers 401 `invalid_token` with one failed-auth audit record, and the destination view never runs. This holds even when the destination operation accepts
+  answers 401 `invalid_token` with one failed-auth audit record, and the destination view never runs.
+  The dispatch view is a plain Django view, outside Ninja, so it catches the `CredentialRefused`
+  itself. It turns it into the response the same way `tap_api`'s Ninja handler does (the status, the
+  `WWW-Authenticate` challenge, an empty body, no cookie), and adds the transition's `Deprecation`
+  and `Link` headers. This holds even when the destination operation accepts
   that credential kind. The transition paths register nothing with `tap_auth`. Bearer on `/api` is new
   (`req-tap-api-bearer-audience`) and never reaches a destination through `/api/v1/`.
 - **Installed mounts only:** `/api/v1/plugins/<label>/...` dispatches only when `<label>` is an
@@ -223,7 +227,7 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
 | req-tap-api-v1-transition-1 | Served, Not Redirected | Proposed | A session `POST /api/v1/searches/{id}/execute` with a CSRF header answers 200 with the same body as the new path, with no 3xx, and executes the search once. | |
 | req-tap-api-v1-transition-2 | Plugin Paths Follow | Proposed | `/api/v1/plugins/x/a?b=1` is answered by the view of `/api/x/a?b=1`, query string kept. | |
 | req-tap-api-v1-transition-6 | CSRF Parity | Proposed | A session `POST` with a missing or wrong CSRF token is refused with 403 on both `/api/v1/searches/{id}/execute` and `/api/tap_grid/searches/{id}/execute`, and the search does not execute on either. | AI review round 2. The session check with CSRF runs inside the destination's `Accepts`, so in-process dispatch keeps it. |
-| req-tap-api-v1-transition-4 | Session Only, Enforced | Proposed | `POST /api/v1/plugins/x/...` carrying `Authorization: Bearer` answers 401 `invalid_token` and the destination view does not run, even when `/api/x/...` accepts `oauth_bearer`. | AI review round 1 |
+| req-tap-api-v1-transition-4 | Session Only, Enforced | Proposed | `POST /api/v1/plugins/x/...` carrying `Authorization: Bearer` answers 401 with `WWW-Authenticate: Bearer error="invalid_token"`, the `Deprecation` header, an empty body and exactly one failed-auth record. The destination view does not run, even when `/api/x/...` accepts `oauth_bearer`. | AI review rounds 1 and 3 |
 | req-tap-api-v1-transition-5 | Unknown Label | Proposed | `/api/v1/plugins/<label>/...` for a label with no mounted router answers 404. | AI review round 1 |
 | req-tap-api-v1-transition-3 | Deprecation Header | Proposed | Every transition response carries an RFC 9745 `Deprecation` header and a `rel="deprecation"` link. | |
 
@@ -278,8 +282,9 @@ comment, with both parties agreeing, and to this spec in the same round.
 - **Refusal answer:** `tap_api` registers the exception handler for
   `tap_auth.ninja_auth.CredentialRefused`. It answers the exception's status with its
   `WWW-Authenticate` challenge, gives a body with no detail, and sets no cookie.
-- **Only `tap_auth` classes:** an operation whose auth callback lacks a `tap_auth` `credential_kind`
-  is refused at mount (`req-tap-api-router-hook`). Otherwise an ad hoc Ninja auth could accept a
+- **Only `tap_auth` classes:** every auth callback of every operation must be an instance of
+  `tap_auth.ninja_auth.Accepts`, checked with `isinstance`. Any other callable is refused at mount
+  (`req-tap-api-router-hook`), even one that carries a `credential_kind` attribute. Otherwise an ad hoc Ninja auth could accept a
   credential the early credential middleware never saw.
 - **No public operations:** an operation that declares `auth=None` is refused at mount (owner
   ruling 2026-12-06, tap-api Q3). A public route would bypass both the credential middleware and the
@@ -319,7 +324,7 @@ comment, with both parties agreeing, and to this spec in the same round.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-api-credentials-1 | Default Session | Proposed | An operation with no declaration accepts a session and refuses an `Authorization: Bearer` request with 401. | |
-| req-tap-api-credentials-2 | Foreign Auth Refused | Proposed | A router with an operation using a non-`tap_auth` auth callable stops boot naming the app and the operation. | |
+| req-tap-api-credentials-2 | Foreign Auth Refused | Proposed | A router with an operation whose auth callable is not an `Accepts` instance stops boot naming the app and the operation. That includes a foreign callable that declares its own `credential_kind`. | AI review round 3 |
 | req-tap-api-credentials-3 | Registered At Mount | Proposed | A router with one bearer operation registers exactly `/api/<label>/` with `tap_auth`; a session-only router registers nothing. | |
 | req-tap-api-credentials-4 | No Public Operations | Proposed | A router with an operation declaring `auth=None` stops boot naming the app and the operation; `GET /api/` still answers without a credential. | Owner ruling 2026-12-06, Q3. |
 
@@ -434,6 +439,12 @@ Owner ruling 2026-12-06 ("body limit ok", relayed by mcp-build-support): `/api` 
 `/api/mcp/` included, get no per-route limit in v0. They are bounded by the site-wide value,
 2,621,440 bytes, at both layers:
 
+- **What each layer bounds:** nginx is the layer that bounds the total request body, file uploads
+  included, for all traffic that reaches TAP through it, which is every deployed instance. Django's
+  setting bounds what a view can read through `request.body` and non-file form data. That covers
+  every JSON operation, but not the total bytes of a multipart file upload. A direct-to-Django
+  request (development only) is bounded for JSON, not for multipart files. An `/api` operation that
+  accepts file uploads must therefore bound them itself, and none does today.
 - **Django:** `DATA_UPLOAD_MAX_MEMORY_SIZE = 2621440`, declared explicitly in `tap/settings.py`. Today
   TAP leaves it unset and runs on Django's default, which happens to be the same number. A silent
   default is not a declaration, so the setting is written down where the next reader sees it.
