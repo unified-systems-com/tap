@@ -88,7 +88,7 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-api-route-shape-1 | Mounted At Label | Proposed | An app whose label is `x` and which hands over a router has every operation of that router served under `/api/x/`, and under no other prefix. | |
+| req-tap-api-route-shape-1 | Mounted At Label | Proposed | An app whose label is `x` and which hands over a router has every operation of that router served under `/api/x/`, and, after the transition release, under no other prefix. During that release, `req-tap-api-v1-transition` also serves it session-only under `/api/v1/plugins/x/`. | AI review round 2 |
 | req-tap-api-route-shape-2 | Label Verbatim | Proposed | A label containing `_` is mounted with the `_`; no hyphenated alias answers. | |
 | req-tap-api-route-shape-3 | No Global Version | Proposed | After the transition release, a request to `/api/v1/<anything>` answers 404. | Until then, `req-tap-api-v1-transition` governs. |
 
@@ -221,6 +221,7 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
 | --- | --- | :---: | --- | --- |
 | req-tap-api-v1-transition-1 | Served, Not Redirected | Proposed | A session `POST /api/v1/searches/{id}/execute` with a CSRF header answers 200 with the same body as the new path, with no 3xx, and executes the search once. | |
 | req-tap-api-v1-transition-2 | Plugin Paths Follow | Proposed | `/api/v1/plugins/x/a?b=1` is answered by the view of `/api/x/a?b=1`, query string kept. | |
+| req-tap-api-v1-transition-6 | CSRF Parity | Proposed | A session `POST` with a missing or wrong CSRF token is refused with 403 on both `/api/v1/searches/{id}/execute` and `/api/tap_grid/searches/{id}/execute`, and the search does not execute on either. | AI review round 2. The session check with CSRF runs inside the destination's `Accepts`, so in-process dispatch keeps it. |
 | req-tap-api-v1-transition-4 | Session Only, Enforced | Proposed | `POST /api/v1/plugins/x/...` carrying `Authorization: Bearer` answers 401 `invalid_token` and the destination view does not run, even when `/api/x/...` accepts `oauth_bearer`. | AI review round 1 |
 | req-tap-api-v1-transition-5 | Unknown Label | Proposed | `/api/v1/plugins/<label>/...` for a label with no mounted router answers 404. | AI review round 1 |
 | req-tap-api-v1-transition-3 | Deprecation Header | Proposed | Every transition response carries an RFC 9745 `Deprecation` header and a `rel="deprecation"` link. | |
@@ -297,6 +298,10 @@ comment, with both parties agreeing, and to this spec in the same round.
   live. A mount that accepts `oauth_bearer` appears in `tap_auth.bearer_routes` through that same
   registration. This happens when the URLconf is built, never at import. A second registration of
   the same mount raises.
+- **Where each check runs:** the early credential middleware sees only the mount. For an off mount it
+  does nothing at all. The per-operation decisions below are made by the matched operation's own
+  `tap_auth` `Accepts` instance, which runs inside the view and knows that operation's kinds. That is
+  how an off mount can answer one operation 404 and another 401 (contract #2 §4).
 - **Precedence:** the switch is checked first. On an off mount, an explicit credential to an
   operation that accepts any non-session kind answers 404, with no audit, before any credential rule
   below. An explicit credential to a session-only operation answers 401 `invalid_token` with an
@@ -403,6 +408,7 @@ the old text.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-api-bearer-audience-1 | Instance Audience | Proposed | On serving mounts, a valid token issued for this instance's `<origin>/api/` is accepted on `/api/mcp/` and on another app's bearer operation alike; a token whose audience is any other value answers 401 `invalid_token` on both. | Q8a |
+| req-tap-api-bearer-audience-3 | Scopes Narrow | Proposed | A valid instance token whose human holds an operation's capability, but whose scopes do not grant it, is refused 403 with `WWW-Authenticate: Bearer error="insufficient_scope"`, and the operation does not run. | AI review round 2. The owner says a token comes in "on a given tap permission scope". How scopes map to `/api` operations is tap_auth's (`req-tap-auth-oauth-scopes`), and the mapping is settled in tap-auth's AS PR. |
 | req-tap-api-bearer-audience-2 | Capabilities Still Bound | Proposed | A valid instance token whose human lacks an operation's capability is refused 403, the same as that human's session would be. | Q8a |
 
 #### Future
