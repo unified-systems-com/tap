@@ -146,12 +146,27 @@ class TestReserved:
         assert Batch.objects.count() == before and not Entity.objects.filter(entity_type=TYPE).exists()
 
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
-    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector"])
+    @pytest.mark.parametrize("key", ["action", "run_configuration", "collector", "job", "receiver", "reception"])
     def test_the_run_identity_keys_are_reserved_when_the_apps_load(self, key: str):
-        """`tap_cares` reserves them at `ready()`: no test fixture put them there."""
+        """`tap_cares` reserves them at `ready()`: no test fixture put them there.
+
+        `job`, `receiver` and `reception` are reserved ahead of the code that writes them, so no
+        caller can set one in the meantime, on a batch it mints or on one it joins.
+        """
         assert reserved_batch_metadata_keys()[key] == "tap_cares"
         with pytest.raises(ReservedBatchMetadataKeyError):
             write_batch([_op()], caller_context=_minting(batch_metadata={key: {"entity_id": "x"}}))
+        existing = create_batch(name="opened elsewhere", description="by its owner")
+        joining = CallerContext(
+            user=_minting().user, batch_id=str(existing.entity_id), batch_metadata={key: {"entity_id": "x"}}
+        )
+        with pytest.raises(ReservedBatchMetadataKeyError):
+            write_batch([_op()], caller_context=joining)
+        assert _metadata(str(existing.entity_id)) == {}
+        # The owner's own scope still supplies it: how core's stamp will, when its writer is built.
+        with supplying_reserved_batch_metadata("tap_cares"):
+            result = write_batch([_op("C")], caller_context=_minting(batch_metadata={key: {"entity_id": "x"}}))
+        assert result.success and _metadata(result.batch_id) == {key: {"entity_id": "x"}}
 
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-6")
     @pytest.mark.parametrize("key", seam.GRID_BATCH_METADATA_KEYS)

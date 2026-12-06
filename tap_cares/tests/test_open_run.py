@@ -11,6 +11,8 @@ the way `run_collection` opens one.
 
 from __future__ import annotations
 
+import inspect
+import operator
 import threading
 import time
 import uuid
@@ -272,11 +274,13 @@ def test_add_writes_only_the_count_and_no_run_type_but_an_action_job_lists_a_col
     owner = _owner()
     with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
         run.report.declare_no_scopes()
-        # Passed as a mapping so the call is made as a plugin might make it, without a static checker
-        # refusing the test's own line: `add` has no such parameter, which is the point.
-        beside: dict[str, Any] = {"fields": lambda row: {"name": "renamed"}}
+        # `add` has no `fields` parameter, which is the point. Shown twice: by its signature, and by a
+        # call made by name (a plugin's call would fail the same way), so no static checker reads this
+        # test as a call with a bad keyword.
+        assert list(inspect.signature(type(run).add).parameters) == ["self", "name", "n"]
+        with_a_field = operator.methodcaller("add", "findings", 1, fields=lambda row: {"name": "renamed"})
         with pytest.raises(TypeError):
-            run.add("findings", 1, **beside)
+            with_a_field(run)
         for column in ("name", "status", "closed_by", "cleanup_status", "report", "findings", "effects"):
 
             def forged(row: Any, name: str = column) -> dict[str, Any]:
