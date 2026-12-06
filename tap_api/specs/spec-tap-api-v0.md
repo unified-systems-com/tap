@@ -58,6 +58,7 @@ it does not own any domain route. A route belongs to the app that owns the data 
 | req-tap-api-credentials | [Declared Credentials](#declared-credentials) | Approved for Development | Routes declare kinds with `tap_auth` `Accepts`; registered into `tap_auth` at mount (contract #2, tap#1766, agreed 2026-12-06) |
 | req-tap-api-route-switch | [Route Switch](#route-switch) | Approved for Development | Operator on/off for mounts accepting a non-session kind; installs off; off answers 404 (l1) |
 | req-tap-api-bearer-audience | [Bearer Audience](#bearer-audience) | Approved for Development | One exact instance audience `<origin>/api/` for every bearer route; capabilities and scopes are the boundary (Q8) |
+| req-tap-api-body-bound | [Request Body Bound](#request-body-bound) | Approved for Development | One explicit site-wide bound, 2,621,440 bytes, in Django settings and nginx; no per-route limit in v0 |
 | req-tap-api-headless | [Headless API Disable](#headless-api-disable) | Proposed | Backlog: the API surface mounted off entirely |
 
 ### Route Shape
@@ -415,6 +416,33 @@ the old text.
 
 - **Opt-in per-endpoint tokens** (Q8c): a token or client marked to reach only named mounts, refused
   elsewhere with 401 `invalid_token`.
+
+### Request Body Bound
+----
+RID: `req-tap-api-body-bound`
+
+Status: `Approved for Development`
+
+Owner ruling 2026-12-06 ("body limit ok", relayed by mcp-build-support): `/api` request bodies,
+`/api/mcp/` included, get no per-route limit in v0. They are bounded by the site-wide value,
+2,621,440 bytes, at both layers:
+
+- **Django:** `DATA_UPLOAD_MAX_MEMORY_SIZE = 2621440`, declared explicitly in `tap/settings.py`. Today
+  TAP leaves it unset and runs on Django's default, which happens to be the same number. A silent
+  default is not a declaration, so the setting is written down where the next reader sees it.
+- **nginx:** `client_max_body_size`, required by `docker/nginx/entrypoint.sh`, deploy value
+  `2621440`.
+- **Tighter limits:** a smaller per-route bound comes only from measured traffic and needs the
+  owner's approval. The one existing tighter bound is the signed-request scheme's own
+  `max_body_bytes`, declared by the app that owns the mount (contract #2, SR2) and checked against
+  the bytes actually read.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-api-body-bound-1 | Declared In Settings | Proposed | `tap/settings.py` assigns `DATA_UPLOAD_MAX_MEMORY_SIZE = 2621440` explicitly, and a test asserts the effective setting equals the nginx deploy value. | |
+| req-tap-api-body-bound-2 | Over The Bound | Proposed | A session `POST` to an `/api` operation with a body over 2,621,440 bytes is refused, and the operation does not run. | |
 
 ### Headless API Disable
 ----
