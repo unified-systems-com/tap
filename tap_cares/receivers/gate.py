@@ -12,7 +12,10 @@
   limits (the handler's ``read_body``: ``413``), authenticate (``401``), for a ``tap_auth.session``
   receiver the login check and Django's CSRF check (step 3a), bind the caller (the TAP user the
   authenticator yields, or the shared ``tap_cares.receiver`` actor, Q72a), handle, and the finished
-  record, written once from the response's ``close()`` (step 6).
+  record, written once from the response's ``close()`` (step 6). Every response the gate answers
+  carries the site's frame protection (Django's ``XFrameOptionsMiddleware``, run on it by the gate).
+- A failure anywhere after the started record, the serving decision included, answers a sanitized
+  ``500`` with its finished record.
 
 The serving lockdown (admission, leases, rate windows, the request deadline, the disconnect signal)
 is Backlog (owner ruling 2026-12-05, Q70); a slow client is bounded by the worker timeout.
@@ -26,7 +29,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseNotAllowed
 
@@ -102,7 +105,7 @@ def _gate_answered_view(request: HttpRequest) -> HttpResponse:  # pragma: no cov
 class ReceiverGateMiddleware:
     """The one core gate on receiver paths.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-gate@c5ca1495a790/4b323b4f2f22 (enforcement) — every request to a registered
+    TAP-IMPLEMENTS: req-tap-cares-receiver-gate@c38cd1ee6047/1dc7cbfb9cdf (enforcement) — every request to a registered
         receiver passes one gate, in one order, under one serving snapshot taken at its entry.
     """
 
@@ -124,30 +127,30 @@ class ReceiverGateMiddleware:
             protocol=registration.protocol,
             method=str(request.method or ""),
         )
-        snapshot = resolve_serving(registration)  # step 1: one serving decision for the whole request
-        request.tap_reception_snapshot = snapshot  # type: ignore[attr-defined]
-        token = CURRENT_SNAPSHOT.set(snapshot)
+        token = None
+        ctx: rc.ReceptionContext | None = None
         try:
-            if not snapshot.serving:
-                # Not serving: records written now, then normal handling exactly as if no receiver
-                # were registered (req-tap-cares-receiver-gate-1). Nothing of the request is read.
-                record.outcome, record.reason = rc.OUTCOME_INACTIVE, snapshot.reason
-                record.duration_ms = round((time.monotonic() - started) * 1000)
-                log_finished(record)
-                return self.get_response(request)
-            ctx = rc.ReceptionContext(
-                registration=registration,
-                snapshot=snapshot,
-                correlation_id=correlation_id,
-                handler_labels=_handler_labels(registration.protocol),
-                method=record.method,
-            )
+            # Everything after the started record runs under the sanitized-500 handler, the serving
+            # decision and the context's construction included: a failure here still gets its
+            # finished record, so a started record alone means only that the worker died
+            # (req-tap-cares-receiver-record-1, -record-15, #1741 review).
             try:
-                response = self._serve(request, registration, snapshot, ctx, record)
+                snapshot = resolve_serving(registration)  # step 1: one serving decision for the whole request
+                request.tap_reception_snapshot = snapshot  # type: ignore[attr-defined]
+                token = CURRENT_SNAPSHOT.set(snapshot)
+                if snapshot.serving:
+                    ctx = rc.ReceptionContext(
+                        registration=registration,
+                        snapshot=snapshot,
+                        correlation_id=correlation_id,
+                        handler_labels=_handler_labels(registration.protocol),
+                        method=record.method,
+                    )
+                    response = self._serve(request, registration, snapshot, ctx, record)
             except Exception as exc:
-                # An authenticator's or the gate's own failure. Its message and arguments may carry
-                # request content (a header value, the body), so only its class and where it was
-                # raised are logged, never `str(exc)` and never `logger.exception`
+                # An authenticator's, the resolver's or the gate's own failure. Its message and
+                # arguments may carry request content (a header value, the body), so only its class
+                # and where it was raised are logged, never `str(exc)` and never `logger.exception`
                 # (req-tap-cares-receiver-authenticators-4, #1741 review).
                 logger.error(
                     "[d6a1] reception %s: the gate failed for receiver %s: %s at %s",
@@ -158,9 +161,19 @@ class ReceiverGateMiddleware:
                 )
                 record.outcome = rc.OUTCOME_ERROR
                 response = HttpResponse(status=500)
-            return _finish_on_close(response, ctx, record, started)
+            else:
+                if not snapshot.serving:
+                    # Not serving: records written now, then normal handling exactly as if no receiver
+                    # were registered (req-tap-cares-receiver-gate-1). Nothing of the request is read,
+                    # and the site's own middleware (the frame protection included) answers it.
+                    record.outcome, record.reason = rc.OUTCOME_INACTIVE, snapshot.reason
+                    record.duration_ms = round((time.monotonic() - started) * 1000)
+                    log_finished(record)
+                    return self.get_response(request)
+            return _finish_on_close(_site_frame_protection(request, response), ctx, record, started)
         finally:
-            CURRENT_SNAPSHOT.reset(token)
+            if token is not None:
+                CURRENT_SNAPSHOT.reset(token)
 
     # -- the serving branch ------------------------------------------------------
 
@@ -262,8 +275,11 @@ class ReceiverGateMiddleware:
             raised = exc
             logger.error("[0c5f] reception %s: the handler raised %s", ctx.correlation_id, type(exc).__name__)
         finally:
+            # The answer outcome is decided before the job closes: a handler that returned without
+            # answering is a handler error, on the job as on the finished record (#1741 review).
+            no_answer = raised is None and not ctx.denied and ctx.answer_given is None
             # The job closes when the handler returns or raises, before any byte is sent.
-            ctx.close_job(handler_raised=raised)
+            ctx.close_job(handler_raised=raised, no_answer=no_answer)
 
         if ctx.denied:
             record.outcome = rc.OUTCOME_DENIED
@@ -271,8 +287,8 @@ class ReceiverGateMiddleware:
         if raised is not None:
             record.outcome = rc.OUTCOME_ERROR  # 500 with no exception text
             return HttpResponse(status=500)
-        if ctx.answer_given is None:
-            record.outcome, record.reason = rc.OUTCOME_ERROR, "no_answer"
+        if no_answer:
+            record.outcome, record.reason = rc.OUTCOME_ERROR, rc.REASON_NO_ANSWER
             return HttpResponse(status=500)
         if ctx.import_rejected:
             # A GRIFT import the handler submitted was rejected (it saw the rejection, with
@@ -321,13 +337,31 @@ def _csrf_refusal(request: HttpRequest) -> HttpResponseBase | None:
     return CsrfViewMiddleware(lambda r: HttpResponse()).process_view(request, _gate_answered_view, (), {})
 
 
+def _site_frame_protection(request: HttpRequest, response: HttpResponseBase) -> HttpResponseBase:
+    """The site's frame protection on a response the gate answers itself (req-tap-cares-receiver-gate-14).
+
+    The gate answers a serving receiver's request before the inner middleware runs, so Django's
+    ``XFrameOptionsMiddleware`` (last in ``MIDDLEWARE``) never sees the response. The gate runs that
+    same middleware's response step on it, so the header and its value (``settings.X_FRAME_OPTIONS``)
+    are the site's, not the gate's. The other security headers come from ``SecurityMiddleware``,
+    which sits outside the gate and already wraps its responses.
+    """
+    from django.middleware.clickjacking import XFrameOptionsMiddleware
+
+    # The stub types the response as HttpResponse; the middleware only sets a header, which every
+    # HttpResponseBase (a streaming one included) carries, as it does for any view's response.
+    framed = cast("HttpResponse", response)
+    return XFrameOptionsMiddleware(lambda r: framed).process_response(request, framed)
+
+
 def _finish_on_close(
-    response: HttpResponseBase, ctx: rc.ReceptionContext, record: FinishedRecord, started: float
+    response: HttpResponseBase, ctx: rc.ReceptionContext | None, record: FinishedRecord, started: float
 ) -> HttpResponseBase:
     """Attach the finished record to the response's ``close()``: written once, when the server is done.
 
     ``out_bytes`` is what the gate handed to the server: the content of an ordinary response, or what
-    a streaming response's iterator yielded through the gate's wrapper.
+    a streaming response's iterator yielded through the gate's wrapper. ``ctx`` is None when the gate
+    failed before the request's context was built (the resolver raised, say).
     """
     counted = {"bytes": 0}
     if response.streaming:
@@ -350,12 +384,15 @@ def _finish_on_close(
         finally:
             if not done["written"]:
                 done["written"] = True
-                ctx.respond(response.status_code, record.in_bytes, counted["bytes"])
-                record.status, record.out_bytes = ctx.status, ctx.out_bytes
-                record.operations = list(ctx.operations)
-                record.rejection = ctx.rejection or None
-                job = ctx.reception_job_id
-                record.reception_job_id = str(job) if job is not None else None
+                if ctx is None:
+                    record.status, record.out_bytes = response.status_code, counted["bytes"]
+                else:
+                    ctx.respond(response.status_code, record.in_bytes, counted["bytes"])
+                    record.status, record.out_bytes = ctx.status, ctx.out_bytes
+                    record.operations = list(ctx.operations)
+                    record.rejection = ctx.rejection or None
+                    job = ctx.reception_job_id
+                    record.reception_job_id = str(job) if job is not None else None
                 record.duration_ms = round((time.monotonic() - started) * 1000)
                 log_finished(record)
 

@@ -75,9 +75,13 @@ OUTCOMES: Final = frozenset(
     }
 )
 
+#: The finished record's reason when the handler returned without answering: a handler error, on the
+#: job as on the record (#1741 review).
+REASON_NO_ANSWER: Final = "no_answer"
+
 #: Core's own conventions: always allowed beside a receiver's ``LABELS``.
 CORE_LABELS: Final = AUTHN_REASONS | OUTCOMES | frozenset(
-    {"stale", "origin_not_allowed", "header_body_mismatch", "unknown_tool", "no_answer"}
+    {"stale", "origin_not_allowed", "header_body_mismatch", "unknown_tool", REASON_NO_ANSWER}
 )
 
 #: The source of a reception's lifecycle batch.
@@ -149,7 +153,7 @@ class _ReceptionHandle(RunHandle):
 class ReceptionContext:
     """One request's context. Built by the gate; handed to the authenticator and then the handler.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-context@4c2ce41d0ec6/f14627769904 (enforcement) — the fixed vocabulary of a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-context@4c2ce41d0ec6/61dd79b0e4b0 (enforcement) — the fixed vocabulary of a
         reception, every label held to the declared vocabulary and the label pattern.
     """
 
@@ -187,6 +191,9 @@ class ReceptionContext:
         # True once any submitted import came back with errors, whether or not a batch id names it:
         # a document-level rejection has none (#1741 review).
         self.import_rejected = False
+        # Batches of a rejected document that named no valid (UUID) id: counted, never recorded by
+        # the text they gave (#1741 review).
+        self.unidentified_batches = 0
 
     # -- labels -------------------------------------------------------------
 
@@ -325,7 +332,7 @@ class ReceptionContext:
         receiver: Django's CSRF check exempts safe methods, so a write on one would be a cross-site
         write for a session receiver (#1741 review).
 
-        TAP-IMPLEMENTS: req-tap-cares-receiver-record@7601dd040401/b171933e4094 (enforcement) — a request that writes gets one
+        TAP-IMPLEMENTS: req-tap-cares-receiver-record@ca326c8b061a/4ff6bd620103 (enforcement) — a request that writes gets one
             ReceptionJob, opened by its first submission and locked through each batch's commit.
         """
         from tap_cares.exceptions import GriftRejectedError
@@ -348,12 +355,15 @@ class ReceptionContext:
             self.import_rejected = True
             reason = str(getattr(result.errors[0], "code", "") or "rejected")
             named = False
-            for batch_id in _document_batch_ids(stamped):
+            batch_ids, unidentified = _document_batch_ids(stamped)
+            for batch_id in batch_ids:
                 if batch_id not in landed and batch_id not in skipped:
                     self.batches_rejected.append({"batch": batch_id, "reason": reason})
                     named = True
-            if not named:
-                # Rejected before any batch could be named (a document-level error): still listed.
+            self.unidentified_batches += unidentified
+            if unidentified or not named:
+                # Rejected with no valid batch id to name it by (a document-level error, or batches
+                # whose id is not a UUID): listed with an empty id, and the batches counted.
                 self.batches_rejected.append({"batch": "", "reason": reason})
             if on_rejection == "abort":
                 raise GriftRejectedError(
@@ -489,24 +499,26 @@ class ReceptionContext:
         self._job = _ReceptionHandle(ReceptionJob, run_id, actor=actor, lifecycle_batch_id=batch_id)
         return self._job
 
-    def close_job(self, *, handler_raised: BaseException | None) -> None:
+    def close_job(self, *, handler_raised: BaseException | None, no_answer: bool) -> None:
         """Close the request's ``ReceptionJob``, if one opened, when the handler returns or raises.
 
         The conclusions (req-tap-cares-receiver-record): every batch committed and the handler
-        returned ``ok``: ``complete``. A batch committed and then the handler raised, or a later
-        batch was rejected: ``failed`` / ``partial_effect``. Nothing committed and the handler failed
-        or a batch was rejected: ``failed`` with the handler's outcome (``error``) or ``batch_rejected``.
-        Written as the receiver actor on the lifecycle batch, which is closed on ``complete`` and
-        failed otherwise. Never raises: a close that fails is logged.
+        returned ``ok``: ``complete``. A batch committed and then the handler raised, returned
+        without answering (``no_answer``), or a later batch was rejected: ``failed`` /
+        ``partial_effect``. Nothing committed and the handler failed or a batch was rejected:
+        ``failed`` with the handler's outcome (``error``) or ``batch_rejected``. The gate decides
+        ``no_answer`` before calling this, so the job and the finished record agree. Written as the
+        receiver actor on the lifecycle batch, which is closed on ``complete`` and failed otherwise.
+        Never raises: a close that fails is logged.
         """
         if self._job is None:
             return
         try:
-            self._close_job(handler_raised)
+            self._close_job(handler_raised, no_answer=no_answer)
         except Exception:
             logger.exception("[3e71] reception %s: closing ReceptionJob %s failed", self.correlation_id, self._job.run_id)
 
-    def _close_job(self, handler_raised: BaseException | None) -> None:
+    def _close_job(self, handler_raised: BaseException | None, *, no_answer: bool) -> None:
         from tap_auth.actors import acting_as
         from tap_auth.capabilities import WRITE_CAPABILITY
         from tap_auth.enforcement import authorized
@@ -521,37 +533,39 @@ class ReceptionContext:
         if self._job is None:
             raise RuntimeError("the reception has no open ReceptionJob to close")
         handle = self._job
-        outcome = HandlerOutcome.ERROR.value if handler_raised is not None else HandlerOutcome.OK.value
+        handler_failed = handler_raised is not None or no_answer
+        outcome = HandlerOutcome.ERROR.value if handler_failed else HandlerOutcome.OK.value
         committed, rejected = list(self.batches_committed), list(self.batches_rejected)
-        if handler_raised is None and not rejected and not self.import_rejected:
+        if not handler_failed and not rejected and not self.import_rejected:
             status, conclusion, reason, failure_kind, failure = RunStatus.COMPLETE.value, "complete", "", "", ""
         else:
             status, conclusion = RunStatus.FAILED.value, "failed"
             if committed:
                 reason = "partial_effect"
-            elif handler_raised is not None:
+            elif handler_failed:
                 reason = outcome
             else:
                 reason = REASON_BATCH_REJECTED
-            failure_kind = (
-                str(getattr(handler_raised, "failure_kind", "") or FAILURE_ERROR)
-                if handler_raised is not None
-                else REASON_BATCH_REJECTED
-            )
-            # The handler's exception class only: its message may carry payload text, and the job is
-            # durable (#1741 review). The traceback stays out of the record too.
-            failure = (
-                f"the handler raised {type(handler_raised).__name__}"
-                if handler_raised is not None
-                else f"{len(rejected)} import rejection(s)"
-            )
+            if handler_raised is not None:
+                failure_kind = str(getattr(handler_raised, "failure_kind", "") or FAILURE_ERROR)
+                # The handler's exception class only: its message may carry payload text, and the job
+                # is durable (#1741 review). The traceback stays out of the record too.
+                failure = f"the handler raised {type(handler_raised).__name__}"
+            elif no_answer:
+                failure_kind = FAILURE_ERROR
+                failure = f"the handler returned without answering ({REASON_NO_ANSWER})"
+            else:
+                failure_kind = REASON_BATCH_REJECTED
+                failure = f"{len(rejected)} import rejection(s)"
+            if self.unidentified_batches:
+                failure += f"; {self.unidentified_batches} rejected batch(es) named no valid batch id"
         scope = {"kind": "receiver", "key": self.registration.key, "status": conclusion}
         if reason:
             scope["reason"] = reason
         report = core_report(
             summary=(
                 f"Receiver {self.registration.key}: handler {outcome}; {len(committed)} batch(es) committed, "
-                f"{len(rejected)} rejected."
+                f"{len(rejected)} rejected, {self.unidentified_batches} rejected batch(es) with no valid batch id."
             ),
             scopes=[scope],
             pointers={"batches_committed": committed, "batches_rejected": rejected},
@@ -593,12 +607,36 @@ def replace_batch(caller: Any, batch_id: str) -> Any:
     return replace(caller, batch_id=batch_id)
 
 
-def _document_batch_ids(document: Any) -> list[str]:
+def _document_batch_ids(document: Any) -> tuple[list[str], int]:
+    """The document's batch ids that are UUIDs, in canonical form, and how many batches name none.
+
+    The ids come from the submitted document, which may have been refused for exactly the field
+    read here, and they go into the durable ``ReceptionJob`` and its report. So only a value that
+    parses as a UUID is kept, written in its canonical form; any other value (or none) is never
+    recorded, only counted (#1741 review).
+    """
     if not isinstance(document, dict):
-        return []
+        return [], 0
+    batches = document.get("batches")
+    if not isinstance(batches, list):
+        return [], 0
     out: list[str] = []
-    for batch in document.get("batches") or []:
+    unidentified = 0
+    for batch in batches:
         entity = batch.get("batch_entity") if isinstance(batch, dict) else None
-        if isinstance(entity, dict) and entity.get("entity_id"):
-            out.append(str(entity["entity_id"]))
-    return out
+        canonical = _canonical_uuid(entity.get("entity_id") if isinstance(entity, dict) else None)
+        if canonical is None:
+            unidentified += 1
+        else:
+            out.append(canonical)
+    return out, unidentified
+
+
+def _canonical_uuid(value: Any) -> str | None:
+    """``value`` as a canonical UUID string, or None when it is not a string that parses as one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        return None

@@ -500,6 +500,82 @@ def test_a_raising_authenticator_leaves_no_credential_anywhere(rcv: None, caplog
     assert failures and "ValueError" in failures[0].getMessage() and WRITE_KEY in failures[0].getMessage()
 
 
+@pytest.mark.spec("req-tap-cares-receiver-record-15")
+@pytest.mark.spec("req-tap-cares-receiver-record-1")
+@pytest.mark.parametrize("failure", ["raises", "wrong_key"])
+def test_a_resolver_failure_still_gets_a_sanitized_500_and_its_finished_record(
+    rcv: None, caplog: Any, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Step 1 runs under the gate's sanitized-500 handler, so the worker that survives writes its finished record."""
+    caplog.set_level("DEBUG")
+    marker = "zq-canary-resolver-5be2"
+
+    def resolver(registration: Any) -> ServingSnapshot:
+        if failure == "raises":
+            raise ValueError(f"the resolver broke on {marker}")
+        # resolve_serving's own validation raises on an answer for another receiver.
+        return ServingSnapshot(receiver_key=f"{registration.key}-{marker}", serving=False, reason="inactive")
+
+    monkeypatch.setattr(serving_module, "_RESOLVER", resolver)
+    response = post(Client(), "/rcv-test")
+    assert response.status_code == 500
+    assert marker.encode() not in response.content
+    assert CALLS == {"authenticate": 0, "handle": 0}
+    started = [r for r in records(caplog) if r["record"] == "started"]
+    (done,) = finished(caplog)
+    assert len(started) == 1 and done["correlation_id"] == started[0]["correlation_id"]
+    assert (done["outcome"], done["status"]) == ("error", 500)
+    assert marker not in caplog.text
+    assert CURRENT_SNAPSHOT.get() is None
+
+
+_SECURITY_HEADERS = ("X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy", "Cross-Origin-Opener-Policy")
+
+
+def _security_headers(response: Any) -> dict[str, str | None]:
+    return {name: response.get(name) for name in _SECURITY_HEADERS}
+
+
+@pytest.mark.spec("req-tap-cares-receiver-gate-14")
+def test_every_gate_answer_carries_the_sites_frame_protection(rcv: None) -> None:
+    """The gate answers before XFrameOptionsMiddleware runs; it applies that middleware itself (#1741 review, round 2)."""
+    from django.conf import settings
+    from django.test import override_settings
+
+    site = _security_headers(Client().get(settings.LOGIN_URL))
+    assert site["X-Frame-Options"]  # the site sets it, so the comparison is never of two absences
+
+    def raising(_r: Any, _ctx: Any) -> None:
+        raise RuntimeError("handler failure")
+
+    session = Client(enforce_csrf_checks=True)
+    session.force_login(make_admin_user("rcv-frame"))
+    answers: dict[str, Any] = {}
+    with serving(WRITE_KEY, SESSION_KEY, max_body_bytes=LIMIT):
+        WriteReceiver.behaviour = _answer_ok
+        answers["ok"] = post(Client(), "/rcv-test")
+        answers["401"] = post(Client(), "/rcv-test", sender="someone-else")
+        answers["405"] = Client().put("/rcv-test", data=b"{}", HTTP_X_TEST_SENDER=GOOD_SENDER)
+        answers["login"] = kit.get(Client(), "/rcv-session")
+        answers["csrf"] = post(session, "/rcv-session")
+        WriteReceiver.behaviour = raising
+        answers["500"] = post(Client(), "/rcv-test")
+        with override_settings(X_FRAME_OPTIONS="SAMEORIGIN"):
+            WriteReceiver.behaviour = _answer_ok
+            other_value = post(Client(), "/rcv-test")
+    assert {k: r.status_code for k, r in answers.items()} == {
+        "ok": 200,
+        "401": 401,
+        "405": 405,
+        "login": 302,
+        "csrf": 403,
+        "500": 500,
+    }
+    for name, response in answers.items():
+        assert _security_headers(response) == site, name
+    assert other_value["X-Frame-Options"] == "SAMEORIGIN"
+
+
 def test_an_inbound_request_repr_shows_no_header_value_or_body() -> None:
     from tap_cares.receivers.base import InboundRequest
 

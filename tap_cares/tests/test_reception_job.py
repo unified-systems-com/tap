@@ -4,6 +4,7 @@ req-tap-cares-receiver-record, req-tap-cares-receiver-actor-17).
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -366,6 +367,82 @@ def test_a_session_get_that_writes_is_refused_and_writes_nothing(rcv: None, capl
     assert ReceptionJob.objects.count() == 0
     assert Batch.all_objects.count() == batches_before
     assert finished(caplog)[0]["outcome"] == "error"
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-14")
+def test_a_handler_that_commits_and_never_answers_fails_its_job(rcv: None, caplog: Any) -> None:
+    """The gate decides no_answer before the job closes, so the job and the record agree (#1741 review, round 2)."""
+    capture(caplog)
+
+    def behaviour(_r: Any, ctx: Any) -> None:
+        ctx.submit_grift(node_document("unanswered"))  # commits, then returns without ctx.answer
+
+    WriteReceiver.behaviour = behaviour
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        response = post(Client(), "/rcv-test")
+    assert response.status_code == 500
+    (record,) = finished(caplog)
+    assert (record["outcome"], record["reason"]) == ("error", "no_answer")
+    job = _job(record)
+    assert (job.status, job.conclusion, job.conclusion_reason, job.handler_outcome) == (
+        "failed",
+        "failed",
+        "partial_effect",
+        "error",
+    )
+    assert job.failure == "the handler returned without answering (no_answer)"
+    (committed,) = job.batches_committed
+    assert Batch.objects.filter(entity_id=committed).exists()  # never claimed undone
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-13")
+def test_a_rejected_batch_id_that_is_not_a_uuid_is_counted_never_recorded(rcv: None, caplog: Any) -> None:
+    """Batch ids come from the submitted document; only a UUID reaches the durable job (#1741 review, round 2)."""
+    capture(caplog)
+    canary = "<zq-canary-batch-id-3d91>"
+    document = node_document("unnamed", batches=3)
+    entities = [b["batch_entity"] for b in document["batches"]]
+    entities[0]["entity_id"] = canary
+    entities[1]["entity_id"] = 12345
+    del entities[2]["entity_id"]
+    seen: list[bool] = []
+
+    def behaviour(_r: Any, ctx: Any) -> None:
+        seen.append(bool(ctx.submit_grift(document, on_rejection="return").errors))
+        ctx.answer(422, b"", content_type="text/plain")
+
+    WriteReceiver.behaviour = behaviour
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        response = post(Client(), "/rcv-test")
+    assert response.status_code == 422
+    assert seen == [True]
+    (record,) = finished(caplog)
+    assert (record["outcome"], record["reason"]) == ("error", "batch_rejected")
+    job = _job(record)
+    (entry,) = job.batches_rejected
+    assert entry["batch"] == "" and entry["reason"]
+    assert "3 rejected batch(es) named no valid batch id" in job.failure
+    assert "3 rejected batch(es) with no valid batch id" in job.report["summary"]
+    recorded = json.dumps([job.batches_rejected, job.batches_committed, job.report, job.failure, record], default=str)
+    assert "zq-canary" not in recorded  # the non-string id is covered by the count above
+
+
+def test_only_a_uuid_batch_id_is_kept_in_canonical_form() -> None:
+    from tap_cares.receivers.context import _document_batch_ids
+
+    valid = uuid.uuid4()
+    document = {
+        "batches": [
+            {"batch_entity": {"entity_id": str(valid).upper()}},
+            {"batch_entity": {"entity_id": "not-a-uuid"}},
+            {"batch_entity": {"entity_id": 7}},
+            {"batch_entity": {}},
+            "not-a-batch",
+        ]
+    }
+    assert _document_batch_ids(document) == ([str(valid)], 4)
+    assert _document_batch_ids({"batches": "nope"}) == ([], 0)
+    assert _document_batch_ids(b"{not json") == ([], 0)
 
 
 @pytest.mark.spec("req-tap-cares-receiver-record-7")
