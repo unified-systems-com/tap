@@ -290,9 +290,12 @@ comment, with both parties agreeing, and to this spec in the same round.
 - **Refusal answer:** `tap_api` registers the exception handler for
   `tap_auth.ninja_auth.CredentialRefused`. It answers the exception's status with its
   `WWW-Authenticate` challenge, gives a body with no detail, and sets no cookie.
-- **Only `tap_auth` classes:** every auth callback of every operation must be an instance of
-  `tap_auth.ninja_auth.Accepts`, checked with `isinstance`. Any other callable is refused at mount
-  (`req-tap-api-router-hook`), even one that carries a `credential_kind` attribute. Otherwise an ad hoc Ninja auth could accept a
+- **Only `tap_auth` classes:** the effective auth of every operation is checked after Ninja's
+  router and operation inheritance has been resolved. It must be non-empty, and every callback in
+  it must be exactly `tap_auth.ninja_auth.Accepts` (`type(cb) is Accepts`, so no subclass can
+  replace its checks). An empty declaration (`auth=[]`), which Ninja treats as "no auth", is
+  refused like `auth=None`. So is any other callable, even one that carries a `credential_kind`
+  attribute (`req-tap-api-router-hook`). Otherwise an ad hoc Ninja auth could accept a
   credential the early credential middleware never saw.
 - **No public operations:** an operation that declares `auth=None` is refused at mount (owner
   ruling 2026-12-06, tap-api Q3). A public route would bypass both the credential middleware and the
@@ -334,6 +337,7 @@ comment, with both parties agreeing, and to this spec in the same round.
 | req-tap-api-credentials-1 | Default Session | Proposed | An operation with no declaration accepts a session and refuses an `Authorization: Bearer` request with 401. | |
 | req-tap-api-credentials-2 | Foreign Auth Refused | Proposed | A router with an operation whose auth callable is not an `Accepts` instance stops boot naming the app and the operation. That includes a foreign callable that declares its own `credential_kind`. | AI review round 3 |
 | req-tap-api-credentials-3 | Registered At Mount | Proposed | A router with one bearer operation registers exactly `/api/<label>/` with `tap_auth`; a session-only router registers nothing. | |
+| req-tap-api-credentials-5 | No Empty Auth | Proposed | A router with an operation whose effective auth is an empty list, or contains a subclass of `Accepts`, stops boot naming the app and the operation. | AI review round 6, fail-open |
 | req-tap-api-credentials-4 | No Public Operations | Proposed | A router with an operation declaring `auth=None` stops boot naming the app and the operation; `GET /api/` still answers without a credential. | Owner ruling 2026-12-06, Q3. |
 
 ### Route Switch
