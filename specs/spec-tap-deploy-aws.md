@@ -1125,8 +1125,13 @@ First boot is the user-data bootstrap running the playbook locally
 the update journal on the data volume:
 
 1. **Validate the declaration.** Undeclared or invalid: stop here.
-2. **Prepare the data volume.** Format it only when it carries no filesystem at all; a volume with a
-   filesystem but no TAP layout is refused, never formatted.
+2. **Prepare the data volume, then the plugin data volume.** Format each only when it carries no
+   filesystem at all; a volume with a filesystem but no TAP layout or label is refused, never formatted.
+   The host mounts the data volume at `/var/lib/tap`, then the plugin data volume by its label at
+   `/var/lib/tap/plugin-data`, and checks that this is a mount of its own, not a directory of the data
+   volume. The stack's unit requires both mounts and checks them again before Compose starts
+   ([`req-tap-aws-data-volume-4`](#the-data-volume)). Core's mount gate cannot do this check: inside the
+   container, a bind of a plain directory also looks like a mounted volume.
 3. **Install the host's pieces**: the engine, Compose, the host tools and the agents for the declared
    channels, each pinned by the deploy release; pull the release's images by digest from the declared
    registry; and clone tap at the declared release's core tag into `src/tap/` on the data volume
