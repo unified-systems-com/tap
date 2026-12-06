@@ -108,7 +108,9 @@ def read_body(environ: Mapping[str, Any], *, max_body_bytes: int) -> bytes:
 
     A declared ``Content-Length`` over the limit is refused before anything is read. Otherwise at
     most ``max_body_bytes + 1`` bytes are requested from ``wsgi.input``, and a body that fills them
-    is refused. The bound is on the bytes the application asks the stream for; what the server
+    is refused; a stream that returns more than it was asked for has the excess dropped at once,
+    so no more than ``max_body_bytes + 1`` bytes are ever held. The bound is on the bytes the
+    application asks the stream for; what the server
     reads or buffers below ``wsgi.input`` is the server's (gunicorn 27.0.1's length reader may
     read ahead up to the declared ``Content-Length``, which is within the limit by then). Short
     reads are read through to that bound or EOF. The unread rest of a refused body is left on the
@@ -117,7 +119,7 @@ def read_body(environ: Mapping[str, Any], *, max_body_bytes: int) -> bytes:
     request there. That is the pinned server's behaviour, not a guarantee this function makes
     (#1699 review, round 2).
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-limits@870697d400d8/56193113f7f1 (enforcement) — the https
+    TAP-IMPLEMENTS: req-tap-cares-receiver-limits@b0bd1ed73f05/88e7394bb068 (enforcement) — the https
         handler's body-size limit: 413 over max_body_bytes, never taking more than it plus one byte from wsgi.input.
 
     Raises:
@@ -139,6 +141,9 @@ def read_body(environ: Mapping[str, Any], *, max_body_bytes: int) -> bytes:
         chunk: bytes = stream.read(wanted - received)
         if not chunk:
             break
+        # A stream may return more than it was asked for; nothing past the bound is kept
+        # (tap#1718, point 7).
+        chunk = chunk[: wanted - received]
         chunks.append(chunk)
         received += len(chunk)
     data = b"".join(chunks)
