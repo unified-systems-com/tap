@@ -1,6 +1,6 @@
 """Structured specification model + RID citation scanner.
 
-TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/7517d762bf12 (derivation) — the one
+TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/e7015fb0909f (derivation) — the one
     parser of the spec corpus; every RID definition and citation fact derives here.
 
 The **one** parser of TAP's specification corpus (`req-docs-rid-integrity`). Three layers:
@@ -54,12 +54,12 @@ from tap.source_scan import (
     ReadRecord,
     first_party_source_roots,
     iter_parsed_sources,
-    names_fingerprint,
+    note_listing,
     observe_exists,
-    python_source_paths,
     read_source_bytes,
     read_source_text,
     recording,
+    register_listing,
     replay,
     semantic_hash,
 )
@@ -443,7 +443,7 @@ class Citation:
         return f"{self.path.relative_to(repo_root).as_posix()}:{self.lineno}"
 
 
-def spec_files(repo_root: Path) -> list[Path]:
+def _spec_files_unrecorded(repo_root: Path) -> list[Path]:
     """Every spec Markdown file: top-level `specs/`, each app's, each in-repo plugin's.
 
     A symlinked spec path is refused OUTRIGHT (fail-closed, never skipped): following
@@ -482,6 +482,16 @@ def spec_files(repo_root: Path) -> list[Path]:
         raise ValueError(f"symlinked spec paths refused: {links}")
     return files
 
+
+
+def spec_files(repo_root: Path) -> list[Path]:
+    """Every spec Markdown file (see `_spec_files_unrecorded`); the listing is noted for an active recording."""
+    files = _spec_files_unrecorded(repo_root)
+    note_listing("specs", repo_root, files)
+    return files
+
+
+register_listing("specs", _spec_files_unrecorded)
 
 # A generated block inside a requirement body (`<!-- BEGIN GENERATED … --> … <!-- END
 # GENERATED … -->`) is machine-written by a sync command, so hashing it would drift a claim
@@ -635,7 +645,7 @@ def python_scan_roots(repo_root: Path) -> list[Path]:
     return roots
 
 
-def living_markdown(repo_root: Path) -> list[Path]:
+def _living_markdown_unrecorded(repo_root: Path) -> list[Path]:
     """Docs and agent guides whose citations must resolve — archival and pre-canon corpora excluded."""
     docs_dir = repo_root / "docs"
     files = (
@@ -646,6 +656,15 @@ def living_markdown(repo_root: Path) -> list[Path]:
     files += [p for p in (repo_root / "CLAUDE.md", repo_root / "AGENTS.md") if p.exists()]
     return files
 
+
+def living_markdown(repo_root: Path) -> list[Path]:
+    """Docs and agent guides whose citations must resolve (see `_living_markdown_unrecorded`); the listing is noted."""
+    files = _living_markdown_unrecorded(repo_root)
+    note_listing("docs", repo_root, files)
+    return files
+
+
+register_listing("docs", _living_markdown_unrecorded)
 
 def _iter_python_citations(repo_root: Path, roots: list[Path]) -> Iterator[Citation]:
     """Citations in first-party Python — docstrings via `ast`, comments via `tokenize`.
@@ -699,15 +718,16 @@ def _collect_citations_uncached(repo_root: Path, source_roots: list[Path]) -> li
 # Every traceability guard re-derives the same four things — the spec corpus, the claims,
 # the spec markers, the citations — and a guard run used to parse the specs about 130 times
 # and the whole Python tree about 15 times. Each derivation is a pure function of the files
-# it reads, so it is kept once per process and reused while the exact bytes of every input
-# file are unchanged. The key is a content digest, never a modification time; the walk that
-# lists the inputs is the same walk the derivation reads, and it re-runs on every call, so
-# its fail-closed refusals (a symlinked spec, an empty scan root) still fire every time.
+# it observes, so it is kept once per process and reused while every observation still holds:
+# each listing its walks took, each file's bytes, each path's existence. All of them are what
+# the derivation itself saw (tap.source_scan's ReadRecord), never a separate read, and never a
+# modification time. A hit re-takes every listing, so a refusal (a symlinked spec, an empty
+# scan root) differs from the held clean listing and the derivation runs, and raises, again.
+
 
 @dataclass(frozen=True)
 class _Held:
     args: Hashable
-    listing: str
     record: ReadRecord
     value: object
 
@@ -715,20 +735,19 @@ class _Held:
 _MEMO: dict[str, _Held] = {}
 
 
-def _memoised[T](name: str, args: Hashable, inputs: list[Path], compute: Callable[[], T]) -> T:
-    """``compute()``'s value, reused while ``args``, the input list and everything it observed are unchanged.
+def _memoised[T](name: str, args: Hashable, compute: Callable[[], T]) -> T:
+    """``compute()``'s value, reused while ``args`` and everything it observed are unchanged.
 
-    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@a77810951448/04f106c98e16 (derivation) — the one memo the traceability
+    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@e21609aafe9f/c45765c5edb4 (derivation) — the one memo the traceability
         derivations share; one slot per derivation, replaced on any change.
 
-    The key is the derivation's own :class:`ReadRecord`: the bytes of every file it read and the
-    existence of every path it checked, as it observed them. A hit re-observes each of those and
-    re-lists the inputs. A derivation whose observations conflicted (one path seen two ways
+    The key is the derivation's own :class:`ReadRecord`: every listing its walks took, the bytes of
+    every file it read and the existence of every path it checked, as it observed them. A hit
+    re-observes each of those. A derivation whose observations conflicted (one path seen two ways
     during the run) is returned but not held.
     """
-    listing = names_fingerprint(inputs)
     held = _MEMO.get(name)
-    if held is not None and held.args == args and held.listing == listing and held.record.still_holds():
+    if held is not None and held.args == args and held.record.still_holds():
         replay(held.record)
         return held.value  # type: ignore[return-value]
     with recording() as record:
@@ -736,7 +755,7 @@ def _memoised[T](name: str, args: Hashable, inputs: list[Path], compute: Callabl
     if record.conflicted:
         _MEMO.pop(name, None)
     else:
-        _MEMO[name] = _Held(args, listing, record, value)
+        _MEMO[name] = _Held(args, record, value)
     return value
 
 
@@ -749,7 +768,6 @@ def collect_claims(repo_root: Path, source_roots: list[Path]) -> tuple[list[Clai
     claims, malformed = _memoised(
         "collect_claims",
         _roots_key(repo_root, source_roots),
-        python_source_paths(source_roots),
         lambda: _collect_claims_uncached(repo_root, source_roots),
     )
     return list(claims), list(malformed)
@@ -761,7 +779,6 @@ def collect_spec_markers(source_roots: list[Path]) -> list[Citation]:
         _memoised(
             "collect_spec_markers",
             _roots_key(Path(), source_roots),
-            python_source_paths(source_roots),
             lambda: _collect_spec_markers_uncached(source_roots),
         )
     )
@@ -769,12 +786,10 @@ def collect_spec_markers(source_roots: list[Path]) -> list[Citation]:
 
 def collect_citations(repo_root: Path, source_roots: list[Path]) -> list[Citation]:
     """Every `req-*` citation across the living surfaces (memoised; see `_collect_citations_uncached`)."""
-    inputs = [*python_source_paths(source_roots), *spec_files(repo_root), *living_markdown(repo_root)]
     return list(
         _memoised(
             "collect_citations",
             _roots_key(repo_root, source_roots),
-            inputs,
             lambda: _collect_citations_uncached(repo_root, source_roots),
         )
     )
@@ -786,7 +801,7 @@ def load_corpus(repo_root: Path) -> SpecCorpus:
     Its record covers the spec files' bytes and each `Trace: non-python` payload's existence,
     as the parse observed them.
     """
-    return _memoised("load_corpus", str(repo_root), spec_files(repo_root), lambda: _load_corpus_uncached(repo_root))
+    return _memoised("load_corpus", str(repo_root), lambda: _load_corpus_uncached(repo_root))
 
 
 def citation_key(citation: Citation, repo_root: Path) -> str:

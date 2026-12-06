@@ -1,6 +1,6 @@
 """Shared source-scanning primitives for TAP's static, tree-walking checks.
 
-TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/0464b49fff1e (derivation) — the one home of
+TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/cc649fe87658 (derivation) — the one home of
 the parse-driver / decorator / call-name / scope-stack mechanics every tree scanner shares;
 a scanner hand-rolling any of the four is the duplication this module exists to end.
 
@@ -268,25 +268,28 @@ def parse_file(path: Path) -> ParsedSource | None:
     return ParsedSource(path, tree, source)
 
 
-def _walk_python_root(root: Path) -> Iterator[tuple[Path, Path]]:
-    """Every in-scope `.py` under one root, sorted, as ``(real path, path scoped from the root)``.
-
-    The one walk behind both :func:`iter_parsed_sources` and :func:`python_source_paths`, so the
-    files a cached derivation is keyed on are exactly the files the parse driver reads.
-    """
+def _python_paths(root: Path) -> list[tuple[Path, Path]]:
     if not root.is_dir():
         raise EmptyScanRootError(f"scan root {root} does not exist or is not a directory")
     root_name = Path(root.resolve().name)
+    found = []
     for path in sorted(root.rglob("*.py")):
         scoped = root_name / path.relative_to(root)
-        if is_excluded_dir(scoped):
-            continue
-        yield path, scoped
+        if not is_excluded_dir(scoped):
+            found.append((path, scoped))
+    return found
 
 
-def python_source_paths(roots: Iterable[Path]) -> list[Path]:
-    """Every `.py` file :func:`iter_parsed_sources` would examine under ``roots`` (no ``skip`` applied)."""
-    return [path for root in roots for path, _ in _walk_python_root(root)]
+def _walk_python_root(root: Path) -> Iterator[tuple[Path, Path]]:
+    """Every in-scope `.py` under one root, sorted, as ``(real path, path scoped from the root)``.
+
+    The one walk behind :func:`iter_parsed_sources`. The listing it returns is itself an
+    observation: an active :func:`recording` notes it, so a derivation is keyed on the files
+    its own walk found, never on a separate walk that could disagree.
+    """
+    found = _python_paths(root)
+    note_listing("python", root, [path for path, _ in found])
+    yield from found
 
 
 _UNREADABLE = "unreadable"
@@ -322,8 +325,12 @@ class ReadRecord:
         self.conflicted = self.conflicted or other.conflicted
 
     def still_holds(self) -> bool:
-        """True while every recorded observation would be made the same way now."""
-        return all(_observe(kind, Path(path)) == value for (kind, path), value in self.seen.items())
+        """True while every recorded observation would be made the same way now (checked unrecorded)."""
+        token = _RECORDING.set(())
+        try:
+            return all(_observe(kind, Path(path)) == value for (kind, path), value in self.seen.items())
+        finally:
+            _RECORDING.reset(token)
 
 
 _RECORDING: ContextVar[tuple[ReadRecord, ...]] = ContextVar("tap_source_scan_recording", default=())
@@ -351,9 +358,30 @@ def _note(kind: str, path: Path, value: str) -> None:
         active.note(kind, path, value)
 
 
+#: How to list each kind of input again, so a held listing can be re-observed on a hit.
+_LISTERS: dict[str, Callable[[Path], list[Path]]] = {
+    "python": lambda root: [path for path, _ in _python_paths(root)],
+}
+
+
+def register_listing(kind: str, lister: Callable[[Path], list[Path]]) -> None:
+    """Name how a listing of ``kind`` is taken again, for :meth:`ReadRecord.still_holds`."""
+    _LISTERS[kind] = lister
+
+
+def note_listing(kind: str, root: Path, paths: Iterable[Path]) -> None:
+    """Record the list of inputs a walk of ``root`` found, for any active :func:`recording`."""
+    _note(f"listing:{kind}", root, names_fingerprint(paths))
+
+
 def _observe(kind: str, path: Path) -> str:
     if kind == "exists":
         return "yes" if path.exists() else "no"
+    if kind.startswith("listing:"):
+        try:
+            return names_fingerprint(_LISTERS[kind.removeprefix("listing:")](path))
+        except (OSError, ValueError) as error:  # a refusal now differs from the clean listing held
+            return f"refused:{type(error).__name__}"
     try:
         return _digest(path.read_bytes())
     except OSError:
