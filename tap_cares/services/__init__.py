@@ -701,7 +701,7 @@ def run_collection(
     # the real queue, where the worker runs on its own connection after this commits.
     from tap_auth.actors import acting_as
     from tap_cares.run_lifecycle import mop_up
-    from tap_cares.run_record import OVERLAP_REFUSED, check_admission
+    from tap_cares.run_record import IMPORT_WORKERS_RULE, check_admission
     from tap_cares.runs import SELF, open_run
 
     # A stale run of a dead task must not hold the slot this run wants (req-tap-cares-run-mopup-2):
@@ -744,6 +744,8 @@ def run_collection(
                 # (-concurrency-7, -10). It never opened, so it is one closed record, not a run
                 # `open_run` opens and closes. It binds no revision, so no history pin.
                 job_id = uuid.uuid7()
+                # The run that holds the limit. A refusal for import workers may name none.
+                blocked_by = str(refusal.blocking_job_id) if refusal.blocking_job_id else None
                 payload.update(
                     {
                         "started_at": now.isoformat(),
@@ -752,11 +754,11 @@ def run_collection(
                         "status": RunStatus.FAILED.value,
                         "finished_at": now.isoformat(),
                         "closed_by": ClosedBy.RUN.value,
-                        "failure_kind": OVERLAP_REFUSED,
+                        "failure_kind": refusal.reason,
                         "failure": refusal.summary(),
                         # A core-only ending: no component code ran (req-tap-cares-run-report).
                         "conclusion": "failed",
-                        "conclusion_reason": OVERLAP_REFUSED,
+                        "conclusion_reason": refusal.reason,
                         "report": core_report(
                             summary=refusal.summary(),
                             diagnostics=[
@@ -764,13 +766,18 @@ def run_collection(
                                     "warn",
                                     "c8a1",
                                     "RUN_REFUSED_AT_LIMIT",
-                                    "The run was refused at its configuration's concurrency limit and never queued.",
-                                    {"blocked_by_job_id": str(refusal.blocking_job_id)},
+                                    "The run was refused at admission and never queued: "
+                                    + (
+                                        "its declared import workers do not fit this instance's total."
+                                        if refusal.rule == IMPORT_WORKERS_RULE
+                                        else "its configuration's concurrency limit is reached."
+                                    ),
+                                    {"blocked_by_job_id": blocked_by, "rule": refusal.rule},
                                 )
                             ],
                         ),
-                        "refusal_reason": OVERLAP_REFUSED,
-                        "blocked_by_job_id": str(refusal.blocking_job_id),
+                        "refusal_reason": refusal.reason,
+                        "blocked_by_job_id": blocked_by,
                     }
                 )
                 job_create = _create_node_internal("collection_job", payload, caller_context=ctx, entity_id=job_id)

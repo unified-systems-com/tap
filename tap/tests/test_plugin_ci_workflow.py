@@ -1141,6 +1141,52 @@ def test_the_upgrade_road_mints_on_the_release_composition_and_upgrades_on_the_h
 
 
 @pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
+def test_both_upgrade_compositions_install_the_plugin_the_upgrade_fixture_writes() -> None:
+    """tap#1730: the mint and the verify both need the fixture's plugin, which no plugin ci record names."""
+    from tap_boot.upgrade_fixture import FIXTURE_PLUGIN
+
+    steps, names = _boot_steps()
+    added = [s for s in steps if str(s.get("uses", "")).endswith("/.github/actions/ci-fixture-plugin")]
+    assert [s["name"] for s in added] == [
+        "Add the upgrade fixture's plugin to the harness composition (upgrade road)",
+        "Add the upgrade fixture's plugin to the release composition (upgrade road)",
+    ]
+    harness, release = added
+    for step in added:
+        assert step["if"] == "${{ inputs.upgrade != '' }}", "the upgrade road only, never from zero or the suite"
+        assert step["with"]["plugin"] == FIXTURE_PLUGIN
+        # The derived profile each boot is handed.
+        assert step["with"]["profile"] == "_ext_ci__dev"
+    assert "working-directory" not in harness["with"]
+    assert release["with"]["working-directory"] == "_upgrade-from"
+
+    def at(name: str) -> int:
+        return names.index(name)
+
+    # Both calls run the action from `.tap-ci-actions`, checked out unconditionally at this
+    # workflow's own immutable commit before either of them, never from the plugin's workspace.
+    for step in added:
+        assert step["uses"] == "./.tap-ci-actions/.github/actions/ci-fixture-plugin"
+    checkout = at("Checkout the workflow's shared actions (${{ inputs.harness_repo }}@${{ job.workflow_sha }})")
+    assert "if" not in steps[checkout]
+    assert steps[checkout]["with"]["ref"] == "${{ job.workflow_sha }}"
+    assert steps[checkout]["with"]["path"] == ".tap-ci-actions"
+    assert checkout < at(harness["name"]) < at(release["name"])
+
+    assert (
+        at("Stage the boot profile and derive the editable workspace")
+        < at(harness["name"])
+        < at("Boot the plugin profile")
+    )
+    assert (
+        at("Stage the release composition (upgrade road)")
+        < at(release["name"])
+        < at("Boot the release composition (upgrade road)")
+        < at("Mint the populated fixture with the release's own code (upgrade road)")
+    )
+
+
+@pytest.mark.spec("req-tap-plugin-extdev-repo-ci-19")
 @pytest.mark.parametrize(
     ("upgrade", "parity", "boot_profile", "ok"),
     [
