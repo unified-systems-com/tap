@@ -295,8 +295,8 @@ One Terraform module, in the deploy repository ([`req-tap-aws-repos`](#three-rep
 every AWS object a box needs and nothing on the instance:
 
 - the instance (with `http_tokens = required` and the declared hop limit,
-  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume and the data volume, both
-  encrypted with the declared key, and a minimal user-data bootstrap;
+  [`req-tap-aws-imds`](#imdsv2-only-hop-limit-declared)), its root volume, the data volume and the
+  plugin data volume, all three encrypted with the declared key, and a minimal user-data bootstrap;
 - the internal ALB, its listener and target group, the ACM certificate request, and the hostname's
   record in a Route 53 private hosted zone ([`req-tap-aws-tls`](#tls-modes));
 - the security groups ([`req-tap-aws-network`](#ingress-and-egress));
@@ -469,7 +469,13 @@ is what TAP's own testing uses; the Jenkinsfile follows (ruled 2026-12-03).
 - **Approval binds every input.** What the reviewer approves is not only a Terraform plan. The approval
   record names the environment commit, the deploy-code commit, the digest of the rendered Ansible inputs
   (the declaration and play variables), the boot record's digest, the image references and the target
-  installation, and the run refuses to proceed if any of them differs from what was approved.
+  installation, and the run refuses to proceed if any of them differs from what was approved. The
+  approval binds when a secret is written, not its value. Each entry's write version is among the
+  rendered inputs, so a value is written only by an approved version change. An input secret's value
+  is deliberately not in the approval record: a value, or a digest of one, in a durable record is a
+  leak. Between approval and apply, that value is guarded by the CI secret store's own protection, an
+  environment that only the approved apply job can read and whose secrets only its reviewers can
+  change. A generated secret has no outside source at all.
 - **Drift.** A scheduled `deploy drift` runs `terraform plan -detailed-exitcode` and the playbook in
   `--check` mode, and fails loudly when the account or the box differs from git.
 - **Testing the deploy code.** The deploy repository's own CI lints every pull request (`terraform
@@ -2295,7 +2301,7 @@ Horizontal scale is the HA tier's (Future).
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-sizing-1 | Presets Measured | Proposed | Each published preset cites a measurement run on the release it ships with. | |
 | req-tap-aws-sizing-2 | Resize Keeps The Installation | Proposed | A stop, type change and start keeps the grid id and passes readiness. | |
-| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume through its document completes without stopping the stack. | |
+| req-tap-aws-sizing-3 | Grow Online | Proposed | Growing the data volume, and separately the plugin data volume, through its document completes without stopping the stack, and grows only the volume named. | Plugin data volume added 2026-12-06 (tap#1765) |
 
 ### The Single-Host Failure Model
 ----
@@ -2405,7 +2411,7 @@ Status: `Proposed`
 A buyer needs a cost breakdown before the first apply. Each deploy release publishes, per preset and per
 region (GovCloud included), the monthly cost of what the Terraform module creates, computed from the AWS Price List API at release time, not from memory:
 
-- the instance; the root and data volumes (gp3 size, IOPS and throughput above the baseline of 3,000
+- the instance; the root, data and plugin data volumes (gp3 size, IOPS and throughput above the baseline of 3,000
   IOPS and 125 MiB/s);
 - snapshot storage at the declared retention, and cross-region and cross-account copies;
 - CloudWatch Logs ingestion and storage at a measured log volume per preset, custom metrics and
