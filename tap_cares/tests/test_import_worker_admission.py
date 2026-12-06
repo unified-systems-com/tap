@@ -240,42 +240,136 @@ def test_a_self_test_is_not_judged(collector: Collector, monkeypatch: pytest.Mon
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
-def test_the_pin_is_published_under_the_judgement(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An edit right after the start's judgement cannot hide the workers the run is about to start.
+def test_the_pin_is_published_in_the_transaction_that_judged_it(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start's judgement, its claim of the task and the pin are one transaction.
 
     PR# 1715 - tap (Codex and Grok): the judgement used to release its claim before the run's
-    pinned revision was written. In that window every other start counted this run at its
-    configuration as it stood, so a configuration edited down then let another run in beside
-    workers this one was about to start. The edit is made here at the first thing the start does
-    after the judgement, and the run must already be counted at what it pinned.
+    pinned revision was written, and then wrote the pin in a step of its own before the task's
+    start was claimed. Here the judgement registers a commit hook, and the pin must be written
+    before that hook fires: nothing commits between the two.
     """
-    from tap_cares import run_record
+    from django.db import transaction
+
+    from tap_cares import run_record, tasks
     from tap_cares.services import update_run_configuration
 
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
     config = _configuration("four", 4)
-    counted: list[Any] = []
-    real = run_record.code_identity
+    events: list[str] = []
+    judge, write = run_record.readmit_import_workers, tasks._write_task_start
+
+    def judged(*args: Any, **kwargs: Any) -> Any:
+        events.append("judged")
+        transaction.on_commit(lambda: events.append("committed"))
+        return judge(*args, **kwargs)
+
+    def pinned(*args: Any, **kwargs: Any) -> Any:
+        assert transaction.get_connection().in_atomic_block, "the pin is written inside the judging transaction"
+        events.append("pinned")
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(run_record, "readmit_import_workers", judged)
+    monkeypatch.setattr(tasks, "_write_task_start", pinned)
 
     from tap_auth.actors import acting_as
     from tap_grid.caller_context import get_caller_context
 
     operator = cast("Any", get_caller_context()).user
+    counted: list[Any] = []
 
-    def edited_then_counted(*args: Any, **kwargs: Any) -> Any:
-        # The start runs as the collector's program actor; the edit is an operator's.
+    def edited_then_counted(self: Any, ctx: Any) -> None:
+        # The first thing the run does once it has started: an operator edits the configuration down.
+        ctx.report.declare_no_scopes()
         with acting_as(operator):
             update_run_configuration(config.entity_id, import_workers=2)
         counted.append(run_record.held_import_workers())
-        return real(*args, **kwargs)
 
-    monkeypatch.setattr(run_record, "code_identity", edited_then_counted)
+    monkeypatch.setattr(Workers, "run", edited_then_counted)
     job = run_collection(collector, run_configuration=config)
     assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
-    assert counted, "the start reached the step after the judgement"
-    assert all(held == [(job.entity_id, 4)] for held in counted), (
+    assert events == ["judged", "pinned", "committed"], events
+    assert counted == [[(job.entity_id, 4)]], (
         f"counted at the four it pinned, not the two its configuration now says: {counted}"
     )
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_second_delivery_writes_no_pin_before_it_claims_the_start(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery of the task changes what the run is counted at only where it claims the start.
+
+    PR# 1715 - tap (Codex, review 4): the start used to publish the pin in a step of its own,
+    before the task's start was claimed. A second delivery of a task whose run had already
+    started, taking a newer snapshot, then lowered the count admission held for the live run
+    while it had claimed nothing. Staged with two deliveries of one task and an edit between
+    them: until the second claims the start, the run is counted at what the first pinned.
+    """
+    from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
+    from tap_cares import run_record, tasks
+    from tap_cares.services import update_run_configuration
+    from tap_grid.caller_context import get_caller_context
+
+    operator = cast("Any", get_caller_context()).user
+
+    def deliver() -> Any:
+        """One delivery of the task's start, as the collector's program actor with the task's own label."""
+        with acting_as(
+            get_builtin_actor(COLLECTOR),
+            batch_name=f"Collection run (unscoped): job {job}",
+            batch_description="Bookkeeping for a collection job run without a lifecycle batch, as the task labels it.",
+        ):
+            return tasks._start_collection_job(str(collector.entity_id), str(job))
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+
+    first = deliver()
+    assert first is not None and run_record.held_import_workers() == [(job, 4)]
+    pinned_by_first = CollectionJob.objects.get(entity_id=job).run_configuration_history_id
+    assert pinned_by_first is not None, "the first delivery's start write landed"
+    with acting_as(operator):
+        update_run_configuration(config.entity_id, import_workers=2)
+    assert run_record.held_import_workers() == [(job, 4)], "a started run is counted at its pin, not at the edit"
+
+    before_the_claim: list[Any] = []
+    real = run_record.code_identity
+
+    def counted_before_the_claim(*args: Any, **kwargs: Any) -> Any:
+        # The second delivery has taken its snapshot (two workers) and has claimed nothing yet.
+        before_the_claim.append(
+            (run_record.held_import_workers(), CollectionJob.objects.get(entity_id=job).run_configuration_history_id)
+        )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run_record, "code_identity", counted_before_the_claim)
+    second = deliver()
+    assert before_the_claim == [([(job, 4)], pinned_by_first)], before_the_claim
+
+    # Core's start lets a delivery of a task whose run is still `running` claim it again
+    # (req-tap-cares-run-collection-job); the run is then counted at what that delivery pinned,
+    # in the transaction that judged it.
+    assert second is not None and run_record.held_import_workers() == [(job, 2)]
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_total_that_cannot_be_read_as_the_run_starts_fails_the_start(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error while judging in the start's transaction closes the run; it pins nothing and runs nothing."""
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    _configuration("four", 4)
+    _after_admission(monkeypatch, lambda: monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "many"))
+    Workers.ran.clear()
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason) == ("failed", ""), report_summary(job)
+    assert serving.IMPORT_WORKERS_TOTAL_ENV in report_summary(job), report_summary(job)
+    assert "RUN_START_FAILED" in str(job.report)
+    assert (job.task_started_at, job.run_configuration_history_id) == (None, None)
+    assert Workers.ran == []
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")

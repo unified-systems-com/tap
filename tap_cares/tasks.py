@@ -704,39 +704,30 @@ def _fail_misconfigured(run: RunHandle, collector_registry: str, exc: Exception)
     raise _MISCONFIGURED(summary) from None  # the summary is scrubbed; the original stays out of the chain
 
 
-def _readmit_import_workers(run: RunHandle, job: CollectionJob, snapshot: Any) -> None:
-    """Refuse a run whose import workers no longer fit the instance's total as it starts (rule 20).
+def _fail_start(run: RunHandle, start_failure: str) -> None:
+    """Close a run that failed before its collector ran, and raise for the task."""
+    _core_close(
+        run,
+        RunStatus.FAILED.value,
+        reason=FAILURE_ERROR,
+        report=core_report(
+            summary=start_failure,
+            diagnostics=[
+                ("error", "b19e", "RUN_START_FAILED", "The run failed before its collector was resolved.", None)
+            ],
+        ),
+        failure=start_failure,
+    )
+    raise CollectionFailed(start_failure) from None
+
+
+def _refuse_import_workers_at_start(run: RunHandle, refusal: Any) -> None:
+    """Close a run whose import workers no longer fit the instance's total as it starts (rule 20).
 
     Nothing is downgraded: a run that declared workers and cannot have them is closed, failed, with
-    the refusal reason, and no component code runs. A self-test starts no worker and is not judged.
+    the refusal reason, and no component code runs. The judgement itself is made in the task-start
+    transaction (`_start_collection_job`), with the write that publishes the run's pin.
     """
-    from django.db import transaction
-
-    from tap_cares.run_record import pool_workers, readmit_import_workers
-
-    if job.run_mode == CollectionJobRunMode.SELF_TEST_ONLY:
-        return
-    with transaction.atomic():
-        refusal = readmit_import_workers(job.entity_id, snapshot.import_workers)
-        if refusal is None and pool_workers(snapshot.import_workers):
-            # The run's pinned revision is published under the same claim that judged it. Until it
-            # is, every other start counts this run at its configuration as it stands, so an edit
-            # between the judgement and the pin would let another run be admitted beside workers
-            # this one is about to start (PR# 1715 - tap, Codex and Grok). The task-start write
-            # below states the same pin again with the start time.
-            locked = cast(
-                "CollectionJob", CollectionJob.objects.select_for_update().get(entity_id=job.entity_id)
-            )
-            if locked.status == RunStatus.RUNNING.value:
-                _patch_job(
-                    str(job.entity_id),
-                    {
-                        "run_configuration_history_id": snapshot.history_id,
-                        "run_configuration_version": snapshot.version,
-                    },
-                )
-    if refusal is None:
-        return
     summary = refusal.summary()[:_SUMMARY_CAP]
     blocked_by = str(refusal.blocking_job_id) if refusal.blocking_job_id else None
     _core_close(
@@ -823,10 +814,6 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
                 # Core checks the configuration before any component code: a refusal ends the run
                 # misconfigured, by phase 1's standard failure mode (req-tap-cares-runconfig-self-test-2).
                 _fail_misconfigured(run, collector.collector_registry, refused)  # TAP-SECRET-FLOW: it stores only _safe_summary(refused) and raises from None
-            # The instance's import workers must have room for the run at the revision it has
-            # just pinned: the start is the authoritative moment, not the kickoff
-            # (req-tap-cares-collector-parallel rule 20).
-            _readmit_import_workers(run, job, snapshot)
             identity = code_identity(cls, collector.collector_registry)
     except _MISCONFIGURED:
         raise  # TAP-SECRET-FLOW: core's own refusal, its text already scrubbed and raised from None
@@ -835,24 +822,34 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
     if start_failure is not None:
         # A missing Collector node fails the job before phase 1; self_test never ran, so it is not written.
         # Written outside the handler, so an error in the write cannot chain the original exception in.
-        _core_close(
-            run,
-            RunStatus.FAILED.value,
-            reason=FAILURE_ERROR,
-            report=core_report(
-                summary=start_failure,
-                diagnostics=[
-                    ("error", "b19e", "RUN_START_FAILED", "The run failed before its collector was resolved.", None)
-                ],
-            ),
-            failure=start_failure,
-        )
-        raise CollectionFailed(start_failure) from None
+        _fail_start(run, start_failure)
 
     now = datetime.now(UTC)
     from django.db import transaction
 
+    from tap_cares.run_record import readmit_import_workers
+
+    refusal = None
     with transaction.atomic():
+        # The instance's import workers must have room for the run at the revision it is about to
+        # pin: the start is the authoritative moment, not the kickoff
+        # (req-tap-cares-collector-parallel rule 20). The judgement, the claim of the task's start
+        # and the write that publishes the pin are this one transaction, under the admission
+        # claim the judgement takes. So the pin a run is counted at is only ever written by a
+        # delivery of its task that claims the start here: one that is judged and then turned
+        # away has written nothing, and no edit can fall between the judgement and the pin
+        # (PR# 1715 - tap, Codex and Grok). A self-test starts no worker and is not judged.
+        if snapshot is not None and job.run_mode != CollectionJobRunMode.SELF_TEST_ONLY:
+            try:
+                # Its own savepoint, so an error while judging leaves this transaction usable; the
+                # claim it takes is kept when the savepoint is released, to the end of the transaction.
+                with transaction.atomic():
+                    refusal = readmit_import_workers(job.entity_id, snapshot.import_workers)
+            except Exception as exc:
+                # A total that cannot be read (not a count) is an error where it is read, never a
+                # fallback: the run fails to start, and says so, like any other failure before its
+                # collector runs. Nothing is written in this transaction.
+                start_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
         # The task's start (req-tap-cares-run-collection-job): the row is already `running`, and is
         # written only while it still is, under its row lock, so a run the mop-up closed first stays
         # closed and nothing runs.
@@ -860,23 +857,26 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
         if locked.status != RunStatus.RUNNING.value:
             logger.warning("[0c4e] collection job %s was closed as its task started; not running it", job.entity_id)
             return None
-        _patch_job(
-            collection_job_entity_id,
-            {
-                "task_started_at": now.isoformat(),
-                **(
-                    {
-                        "run_configuration_history_id": snapshot.history_id,
-                        "run_configuration_version": snapshot.version,
-                    }
-                    if snapshot is not None
-                    else {}
-                ),
-                **identity,
-            },
-        )
+        if refusal is None and start_failure is None:
+            _write_task_start(collection_job_entity_id, now, snapshot, identity)
+    if start_failure is not None:
+        _fail_start(run, start_failure)
+    if refusal is not None:
+        # Closed outside the transaction that judged it, which wrote nothing: a run refused as it
+        # starts pins no revision.
+        _refuse_import_workers_at_start(run, refusal)
     job.refresh_from_db()
     return _Started(run=run, job=job, collector=collector, cls=cls, snapshot=snapshot)
+
+
+def _write_task_start(collection_job_entity_id: str, now: datetime, snapshot: Any, identity: dict[str, Any]) -> None:
+    """The task-start write: the start time, the revision the run pins and the code it runs."""
+    pinned = (
+        {"run_configuration_history_id": snapshot.history_id, "run_configuration_version": snapshot.version}
+        if snapshot is not None
+        else {}
+    )
+    _patch_job(collection_job_entity_id, {"task_started_at": now.isoformat(), **pinned, **identity})
 
 
 def _run_collection_job(
