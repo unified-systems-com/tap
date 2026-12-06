@@ -75,7 +75,9 @@ def _token(user: Any, scopes: list[str]) -> None:
     from allauth.idp.oidc.models import Token
 
     client = OAuthClient.objects.create(name="ceiling agent", type=OAuthClient.Type.PUBLIC)
-    token = Token(client=client, user=user, type=Token.Type.ACCESS_TOKEN, expires_at=timezone.now() + timedelta(minutes=5))
+    token = Token(
+        client=client, user=user, type=Token.Type.ACCESS_TOKEN, expires_at=timezone.now() + timedelta(minutes=5)
+    )
     token.set_value(_LEAK_CANARY)
     token.set_user_auth_hash()
     token.set_scopes(scopes)
