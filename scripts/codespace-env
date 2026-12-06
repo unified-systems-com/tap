@@ -14,9 +14,11 @@
 # It is a no-op outside a Codespace, and refuses to clobber an existing output
 # file unless --force is given.
 #
-# --no-secret-key leaves SECRET_KEY out and creates no key file: an installation the
-# initializer activates (req-tap-bake-installation-identity) already has its key, minted into
-# its own volume, and `docker/entrypoint.sh` passes this flag there.
+# --no-secret-key leaves SECRET_KEY out and creates no key file. `docker/entrypoint.sh` derives
+# with it first, because only the boot record this derivation names can say where the key comes
+# from (its `identity.secret_key`, req-tap-bake-identity-declared); it derives again without it
+# only for a record that declares `secret_key: environment`. A record that mints its key into the
+# installation volume, or points at one in a secret store, never gets a second one here.
 #
 # WHY THIS EXISTS (gs#101)
 # ------------------------

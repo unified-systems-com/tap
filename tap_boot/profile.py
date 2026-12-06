@@ -1,9 +1,9 @@
 """Boot-profile loading, schema validation, and parsing.
 
-TAP-IMPLEMENTS: req-boot-profile@8b610deeebd6/ded6d66d92c6 (derivation) — profile resolution,
+TAP-IMPLEMENTS: req-boot-profile@16f73031a630/9188015dc189 (derivation) — profile resolution,
     schema validation and parsing into the runtime model happen here.
 
-TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/ded6d66d92c6 (derivation) — the
+TAP-IMPLEMENTS: req-boot-required-secrets@6ccd93f4b42b/9188015dc189 (derivation) — the
     declared-secret-requirements model and its Rule A resolution live here.
 
 The bootloader owns profile handling (req-boot-app): this module resolves a
@@ -26,6 +26,7 @@ from typing import Any
 
 from django.conf import settings
 
+from tap import installation_identity
 from tap.boot_naming import profile_not_found_message, profile_path, step_enabled
 from tap.jsonfiles import JsonFileError, discover_json_files, instance_id, load_json_file
 
@@ -187,6 +188,9 @@ class BootProfile:
     required_secrets: tuple[RequiredSecret, ...] = ()  # TAP-SECRET-FLOW: declarations, never values
     # The `configurations` section (req-tap-cares-runconfig-boot).
     configurations: tuple[ProfileConfiguration, ...] = ()
+    # The installation's declared identity (req-tap-bake-identity-declared, tap#1731). Required by
+    # the schema; None only for a profile built in code rather than loaded.
+    identity: installation_identity.IdentityDeclaration | None = None
 
     @property
     def enabled_configurations(self) -> tuple[ProfileConfiguration, ...]:
@@ -306,8 +310,13 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
                 )
             )
 
+    try:
+        identity = installation_identity.parse_declaration(data, profile_id)
+    except installation_identity.IdentityError as exc:
+        raise BootProfileError(f"Boot profile '{profile_id}': {exc}") from None
     profile = BootProfile(
         profile_id=profile_id,
+        identity=identity,
         version=data["version"],
         description=data.get("description", ""),
         on_failure=population.get("on_failure", DEFAULT_ON_FAILURE),
@@ -332,7 +341,12 @@ def _parse(profile_id: str, data: dict[str, Any]) -> BootProfile:
             for e in data.get("configurations", [])
         ),
     )
-    _validate_secret_coherence(profile, extra_consumers=tuple(_auth_and_install_consumers(data)))
+    consumers = list(_auth_and_install_consumers(data))
+    if identity.secret_ref:
+        # The secret key's pointer consumes its entry (rule B); parse_declaration already refused a
+        # pointer that names no entry, or one of the wrong kind.
+        consumers.append((identity.secret_ref, "identity.secret_key"))
+    _validate_secret_coherence(profile, extra_consumers=tuple(consumers))
     return profile
 
 
@@ -469,7 +483,7 @@ def _validate_secret_coherence(profile: BootProfile, *, extra_consumers: tuple[t
     if stale:
         raise BootProfileError(
             f"Boot profile '{profile.profile_id}': secrets entr(y/ies) referenced by no enabled "
-            f"step, configuration, auth provider or install source: {', '.join(stale)} (req-boot-required-secrets-4). Remove the stale entr(y/ies) — "
+            f"step, configuration, auth provider, install source or identity.secret_key: {', '.join(stale)} (req-boot-required-secrets-4). Remove the stale entr(y/ies) — "
             "disabling a step drops its requirement."
         )
 

@@ -16,6 +16,10 @@ from tap_cares.emitters import EmitterBase
 from tap_cares.registry import _EMITTER_NODE_METADATA, emitter_registry, register_emitter
 from tap_cares.tests.fakes import EMITTER_CONFIG_SCHEMA, FakeEmitterDeclarations
 
+# Every record declares its identity (tap#1731); these tests are about other sections, so they take
+# the development declaration.
+_DEV_IDENTITY = {"grid_id": "environment", "secret_key": "environment"}
+
 SCOPE = "profile_config_tests"
 CONF = f"{SCOPE}:conf"
 FIXED = f"{SCOPE}:fixed"
@@ -75,7 +79,7 @@ def _profile(*entries: ProfileConfiguration, required_secrets: tuple[RequiredSec
 
 class TestProfileParsing:
     def _data(self, *entries: dict[str, Any], required_secrets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        return {"version": 1, "configurations": list(entries), "required_secrets": required_secrets or []}
+        return {"version": 1, "identity": _DEV_IDENTITY, "configurations": list(entries), "required_secrets": required_secrets or []}
 
     def test_an_entry_is_parsed_with_its_component_type(self):
         cid = str(uuid.uuid7())

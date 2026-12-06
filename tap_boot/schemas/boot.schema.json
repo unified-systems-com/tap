@@ -2,11 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://tap.dev/schemas/boot-profile.schema.json",
   "title": "TAP Boot Profile",
-  "description": "A TAP boot profile: a config-as-code document the bootloader (manage.py boot) applies in fixed phases to stand an instance up from a fresh, migrated database to a populated, usable instance. Profile data files live in the top-level boot/ directory (filename is the profile id). v0 carries a single population section of ordered seed-plugin / fire-collector steps; identity/auth sections and per-app schema composition are deferred (req-boot-sections). Spec: specs/spec-tap-boot-v0.md (req-boot-profile, req-boot-population).",
+  "description": "A TAP boot profile: a config-as-code document the bootloader (manage.py boot) applies in fixed phases to stand an instance up from a fresh, migrated database to a populated, usable instance. Profile data files live in the top-level boot/ directory (filename is the profile id). v0 carries a population section of ordered seed-plugin / fire-collector steps and a required identity block (req-tap-bake-identity-declared); per-app schema composition is deferred (req-boot-sections). Spec: specs/spec-tap-boot-v0.md (req-boot-profile, req-boot-population).",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "version"
+    "version",
+    "identity"
   ],
   "not": {
     "description": "Declare secrets in 'secrets' or the deprecated 'required_secrets', never both.",
@@ -33,6 +34,63 @@
         "customer",
         "deploy"
       ]
+    },
+    "identity": {
+      "description": "The installation's identity, declared, never inferred (req-tap-bake-identity-declared, tap#1731). Required: a record without it fails loudly at the entrypoint, at settings and at load, and neither field has a default. Whenever either field is anything but 'environment', whatever the image, the entrypoint runs the initializer (tap/initialize.py) against the installation volume TAP_INSTALLATION_DIR before pre-boot; it keeps the minted values there, and always mints the database role passwords per installation (they are never declared). With both fields 'environment' (development and CI) the initializer does not run and the environment supplies everything, as before.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grid_id",
+        "secret_key"
+      ],
+      "properties": {
+        "grid_id": {
+          "description": "The grid id every node this installation writes is stamped with (originating_grid_id). 'mint': the initializer mints a UUIDv7 on the first start and keeps it in the installation volume; every later start reads it back. A named UUIDv7 (canonical lowercase): adopted only by an empty installation, or by one whose installation volume AND database already carry that same id; anything else refuses to start, naming both ids. Naming one is a choice, never an accident: it serves replacement and resurrection of an installation, and knowing a grid id ahead of time. 'environment': TAP_GRID_ID from the environment (development and CI; under the initializer it is adopted like a named id).",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "mint",
+                "environment"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          ]
+        },
+        "secret_key": {
+          "description": "Django's SECRET_KEY, which signs sessions, CSRF tokens and every signed link. 'mint': minted from a CSPRNG on the first start and kept in the installation volume. A pointer {\"secret\": \"<scope>:<key>\"}: names an entry of this record's 'secrets' section of kind 'django_secret_key', whose data holds the key as 'secret_key'; the value is resolved into memory at each process start, and TAP never writes it to disk or logs it. Where it rests is the entry's source: 'aws_secrets_manager' keeps it in the store only; 'disk' means the operator's own envelope file under TAP_SECRETS_ROOT, which TAP reads but does not create. 'environment': SECRET_KEY from the environment (development and CI). Two live installations sharing a secret key accept each other's sessions and signed links, so a key is shared only to replace an installation, never between two that run at once.",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "mint",
+                "environment"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "secret"
+              ],
+              "properties": {
+                "secret": {
+                  "description": "The scope:key of the secrets entry holding the key (kind 'django_secret_key'). Convention: scope 'tap.installation', key 'secret_key'.",
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*:[a-z][a-z0-9_-]*$"
+                }
+              }
+            }
+          ]
+        },
+        "note": {
+          "description": "Why this record declares what it does (a named grid id's provenance, for example).",
+          "type": "string"
+        }
+      }
     },
     "auth": {
       "description": "The auth section (req-tap-auth-boot): external login providers, initial-admin emails, local-password toggle, and admin-lockout break-glass. tap_auth OWNS this section's schema (tap_auth/schemas/auth-boot-section.schema.json) and the bootloader composes it — only its object-shape is asserted here; the boot auth phase validates it strictly against the tap_auth fragment before applying. Omit for a local-password-only standup.",

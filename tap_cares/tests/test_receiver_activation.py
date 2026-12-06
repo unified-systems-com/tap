@@ -667,6 +667,7 @@ def test_a_receivers_configuration_is_refused_as_a_schedule_target(rcv: None) ->
     assert not targeting.exists()
 
 
+@pytest.mark.django_db(databases=["default", "search_readonly"])  # inspection runs a Gryphon read
 @pytest.mark.spec("req-tap-ai-run-inspect-5")
 def test_run_inspect_reads_a_reception_job_and_its_bound_revision(rcv: None, caplog: Any) -> None:
     from tap_cares.services.run_inspect import inspect_runs

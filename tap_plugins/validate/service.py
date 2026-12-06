@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/6a2983442bf3 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/28f764c97469 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -1934,7 +1934,7 @@ def _check_search_callables(manifest: Any, result: ValidationResult) -> None:
 def _run_runs_checks(manifest: Any, result: ValidationResult) -> None:
     """Run runs-level checks inside a transaction that is always rolled back.
 
-    TAP-IMPLEMENTS: req-tap-plugin-validate-runs@9ad83b539dba/cdbd7c7b0337 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-validate-runs@dcd316ca9338/cdbd7c7b0337 (derivation) — the
         runs level's service-layer exercise.
     """
     from django.db import transaction
@@ -1990,6 +1990,11 @@ def _synthetic_value(schema: dict[str, Any]) -> Any:
         enum = schema.get("enum")
         if enum:
             return enum[0]
+        if schema.get("format") == "uuid":
+            # A field declared a UUID takes only one: a run-minted type's required `run_id`, for one.
+            import uuid
+
+            return str(uuid.uuid4())
         return "t" * max(min_length, 1)
     elif type_decl == "integer":
         return 1

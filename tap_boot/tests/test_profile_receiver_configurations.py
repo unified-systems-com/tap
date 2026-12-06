@@ -23,6 +23,10 @@ from tap_cares.receivers.base import NO_REQUIRED_SETTINGS, NO_SECRETS, NO_SELF_T
 from tap_cares.receivers.registry import receiver_registry, register_receiver
 from tap_cares.tests.receiver_kit import HeaderAuthenticator
 
+# Every record declares its identity (tap#1731); these tests are about other sections, so they take
+# the development declaration.
+_DEV_IDENTITY = {"grid_id": "environment", "secret_key": "environment"}
+
 SCOPE = "tap_boot.tests.rcv"
 KEY = f"{SCOPE}:configured"
 
@@ -76,7 +80,7 @@ def _profile(settings: dict[str, Any]) -> BootProfile:
 
 def _load(tmp_path: Path, entry: dict[str, Any]) -> dict[str, Any]:
     path = tmp_path / "receivertest.boot.json"
-    path.write_text(json.dumps({"version": 1, "description": "t", "configurations": [entry]}))
+    path.write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "description": "t", "configurations": [entry]}))
     return load_json_file(path, schema=_SCHEMA_PATH)  # type: ignore[no-any-return]
 
 

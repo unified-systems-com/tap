@@ -405,7 +405,9 @@ dependencies it DECLARES and nothing else. Its `install` is exactly the `depends
 released tags of each dependency, with a `note` saying so) plus the plugin itself pinned at a commit (the
 consumer flips self to editable). `population` seeds the plugin's own GRIFT and only the dependency bundles
 its pages mount. Deliberately excluded: every other plugin, all credentials, anything that reaches the
-network. Declare it under `[[boot.records]]` in the manifest with its `sha256`; `validate_plugin --strict`
+network. It declares `"identity": {"grid_id": "environment", "secret_key": "environment"}`: every record
+carries the block and a CI stack takes both from its environment (`req-tap-bake-identity-declared`, tap#1731).
+Declare it under `[[boot.records]]` in the manifest with its `sha256`; `validate_plugin --strict`
 checks that the record installs the whole closure, optional dependencies included.
 
 ## Step 9: Tests (in the package)

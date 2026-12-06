@@ -97,6 +97,10 @@ def run_action(
 
     `self_test_only=True` runs only the action's self-test: it takes no slot, and it is refused for
     an action that declares `SELF_TEST = NO_SELF_TEST`, which has nothing to run.
+
+    TAP-IMPLEMENTS: req-tap-cares-action-entry@90c504e4ad09/41616ca2df46 (derivation) —
+        the one start of every action run: the capability gate, the requester, the configuration,
+        admission, and the job, its edge and its task written in one transaction.
     """
     from tap_auth.actors import ACTION, acting_as, get_builtin_actor
     from tap_cares.run_lifecycle import mop_up
