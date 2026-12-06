@@ -13,8 +13,8 @@ repository works; they are not review instructions and never excuse a defect the
   acceptance-criteria table whose rows are ACIDs (`req-<area>-<name>-<n>`). The repository's rule
   is that a change to behaviour updates its governing requirement in the same PR. (`AGENTS.md`
   § Best practices, item 13)
-- A `Trace:` line is only for a requirement that legitimately maps to no code and has no evidence
-  at all: no `TAP-IMPLEMENTS` claim and no test citing one of its ACIDs. It then says why:
+- A `Trace:` line is only for a requirement that has no traceability evidence at all (its code, if
+  any, is outside what the claim scanner reads): no `TAP-IMPLEMENTS` claim and no test citing one of its ACIDs. It then says why:
   `non-python` names the implementing file (shell, workflow, Dockerfile, template), `external`
   names the repository or system, `process` and `narrative` need no code. A requirement with
   evidence is "mapped", a bucket that is derived and never hand-marked: a `Trace:` line on it is

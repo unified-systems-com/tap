@@ -137,7 +137,7 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
     from ``disk`` means removing its old envelope first."""
     out.mkdir(parents=True, exist_ok=True)
     root = out.resolve()
-    planned: list[tuple[Path, Mapping[str, Any]]] = []
+    planned: list[tuple[Path, Mapping[str, Any], bool]] = []
     occupied: list[str] = []
     for env in envelopes:
         scope, key = str(env["scope"]), str(env["key"])
@@ -153,11 +153,12 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
         # The identity check below only sees envelopes that declare this scope and key. A file
         # already at the destination that this module did not generate is replaced by nothing,
         # whatever it declares: overwriting it would destroy a provisioned credential.
-        if path.exists() and not _generated(path):
+        existed = path.exists()
+        if existed and not _generated(path):
             occupied.append(f"{scope}:{key}")
-        planned.append((path, env))
+        planned.append((path, env, existed))
     clashes = sorted(
-        f"{s}:{k}" for s, k in _hand_made_identities(root) & {(str(e["scope"]), str(e["key"])) for _, e in planned}
+        f"{s}:{k}" for s, k in _hand_made_identities(root) & {(str(e["scope"]), str(e["key"])) for _, e, _ in planned}
     )
     if clashes:
         raise SecretPointerError(
@@ -170,7 +171,7 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
             f"({', '.join(sorted(occupied))}); move or remove those files first"
         )
     wanted: list[Path] = []
-    for path, env in planned:
+    for path, env, existed in planned:
         path.parent.mkdir(parents=True, exist_ok=True)
         # A unique, exclusively created staging file: always 0600, and never an existing file
         # or a symlink someone else placed.
@@ -179,7 +180,19 @@ def write_pointer_envelopes(envelopes: Iterable[Mapping[str, Any]], out: Path) -
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(env, fh, indent=2, sort_keys=True)
                 fh.write("\n")
-            os.replace(tmp, path)
+            if existed:
+                os.replace(tmp, path)  # replaces a pointer this module generated, checked above
+            else:
+                # Nothing was there at planning. Link, never replace, so a credential someone
+                # creates at this path in the meantime is refused and kept, not overwritten.
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    raise SecretPointerError(
+                        f"a file appeared at {path.relative_to(root)} while pointers were written; "
+                        "it is kept, and nothing replaced it"
+                    ) from None
+                Path(tmp).unlink()
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise

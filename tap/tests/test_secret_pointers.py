@@ -128,7 +128,7 @@ def test_the_prefix_is_a_segment_boundary_not_a_string_prefix(prefix):
 
 @pytest.mark.parametrize("prefix", ["tap/acme//", "tap//acme/", "/tap/acme"])
 def test_a_prefix_with_an_empty_segment_is_refused(prefix):
-    # Review of PR 1784: normalising "tap/acme//" to "tap/acme/" would widen the namespace.
+    # Normalising "tap/acme//" to "tap/acme/" would widen the namespace, so an empty segment is refused.
     with pytest.raises(SecretPointerError, match="empty path segment"):
         pointer_envelopes(_record(_aws()), prefix=prefix)
 
@@ -169,6 +169,24 @@ def test_a_symlinked_destination_is_refused(tmp_path, link):
     with pytest.raises(SecretPointerError, match="through a symlink"):
         write_pointer_envelopes(pointer_envelopes(_record(_aws()), prefix=PREFIX), root)
     assert not list(elsewhere.iterdir())
+
+
+def test_a_file_that_appears_while_pointers_are_written_is_kept(tmp_path, monkeypatch):
+    # Nothing is at the destination when planned; a credential appears before the write.
+    import tempfile
+
+    real = tempfile.mkstemp
+    dest = tmp_path / "github_core" / "collector.secret.json"
+
+    def mkstemp_then_race(*args, **kwargs):
+        dest.write_text('{"data": {"token": "provisioned"}}')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp_then_race)
+    with pytest.raises(SecretPointerError, match="appeared"):
+        write_pointer_envelopes(pointer_envelopes(_record(_aws()), prefix=PREFIX), tmp_path)
+    assert json.loads(dest.read_text()) == {"data": {"token": "provisioned"}}
+    assert not list(dest.parent.glob(".*.tmp")), "the staging file is cleaned up"
 
 
 def test_a_preexisting_staging_name_cannot_loosen_the_mode(tmp_path):

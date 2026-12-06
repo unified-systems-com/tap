@@ -443,7 +443,7 @@ def test_a_rerun_with_tag_and_release_in_place_creates_nothing(tmp_path: Path) -
 def test_an_abandoned_release_is_neither_tagged_nor_published(tmp_path: Path, labels: str, tag_made: bool) -> None:
     # tap#1782: Recovery abandons a version by removing `autorelease: pending`; a later re-run of
     # the failed jobs must not then tag it or publish it as latest. That holds when an earlier run
-    # made the tag and failed before the release, too (review of PR 1784).
+    # made the tag and failed before the release, too.
     env = {"STUB_LABELS": labels, **({"STUB_TAG_1": _COMMIT} if tag_made else {})}
     done, calls = _publish(tmp_path, **env)
     assert done.returncode == 1 and "is neither 'autorelease: pending' nor" in done.stdout, done.stdout + done.stderr
