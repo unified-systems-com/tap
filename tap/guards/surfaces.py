@@ -70,8 +70,9 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         enforced_by=(
             "`tap/tests/test_model_versions_applied.py`: an empty database of its own is migrated by Django's "
             "executor to the first migration of each core app that declares a chain, its catalog is written at "
-            "each chain's floor, the apps are migrated to their last migration, and every type with a link must be "
-            "at the version its chain arrives at (rule 35). Run, not read: the source guard "
+            "each chain's floor, the apps are migrated to their last migration, every step must have been applied by "
+            "the adapter, and every type with a link must be at the version its chain arrives at; a break asks for "
+            "no migration (rule 35). Run, not read: the source guard "
             "`tap.guards.model_version_applied` it replaced is removed"
         ),
     ),

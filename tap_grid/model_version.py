@@ -22,8 +22,9 @@ are not migrated yet: the process starts, ``migrate`` runs, and every write to t
 import or export that carries it is refused (:class:`ModelVersionPending`) until the migration has
 set the applied version.
 
-The adapter that applies a step to stored rows (rules 29 to 33) is not here. Until it is built, a
-plugin's migration converts its rows itself and calls :func:`set_applied_version` last.
+The adapter that applies a step to stored rows (rules 29 to 33) is not here: it is
+``tap_grid.version_migration.apply_version``, which a migration calls and which calls
+:func:`set_applied_version` last.
 """
 
 from __future__ import annotations
@@ -262,7 +263,7 @@ def complete_start_checks(*, using: str = DEFAULT_DB_ALIAS) -> bool:
     raises, and the comparison stays owed so every later write raises too. It writes nothing:
     a type with no catalog row gets one when the process next starts.
 
-    TAP-IMPLEMENTS: req-grid-entity-model-version@928d21c0556b/03409ba39d66 (derivation) — rule 4: a process
+    TAP-IMPLEMENTS: req-grid-entity-model-version@6fb804518c21/03409ba39d66 (derivation) — rule 4: a process
         whose start could not read the database does not go on to write unchecked; the
         comparison is made before its first write, import or export.
     """
@@ -329,7 +330,7 @@ def register_type(
 
     Raises :class:`ModelVersionAhead` where the applied version is greater than the declared one.
 
-    TAP-IMPLEMENTS: req-grid-entity-model-version@928d21c0556b/5c34838bcadb (derivation) — rules 3 and 4: the one
+    TAP-IMPLEMENTS: req-grid-entity-model-version@6fb804518c21/5c34838bcadb (derivation) — rules 3 and 4: the one
         place a type's declared version meets the version applied to the grid's rows. It records
         the applied version only for a type the catalog has never held, and otherwise compares.
     """
