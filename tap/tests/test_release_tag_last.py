@@ -187,6 +187,15 @@ def test_the_notes_are_the_versions_changelog_section() -> None:
         candidate.release_notes("## [1.0.0](x) (d)\n\n## [0.9.0](x)\n* y\n", "1.0.0")
 
 
+@pytest.mark.spec("req-boot-release-tagged-last-1")
+@pytest.mark.parametrize("commit", ["HEAD", "../../etc/passwd", "a" * 39, "A" * 40, "a" * 40 + ":x"])
+def test_the_only_input_is_a_full_commit_id(commit: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """No command-line value names a file: anything but a full 40-hex id is refused before git runs."""
+    assert candidate.main(["version", "--commit", commit]) == 1
+    assert candidate.main(["notes", "--commit", commit, "--version", "0.6.9"]) == 1
+    assert "not a full 40-hex commit id" in capsys.readouterr().err
+
+
 def test_the_real_changelog_has_notes_for_the_current_version() -> None:
     manifest = json.loads((REPO_ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
     notes = candidate.release_notes((REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), manifest["."])

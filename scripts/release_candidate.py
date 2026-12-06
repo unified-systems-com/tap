@@ -6,15 +6,19 @@ merges the release-please PR, gates that commit, and only then creates the `vX.Y
 GitHub release. Before tap#1683 the tag came first, so the workflow read its version off the tag
 name; now there is no tag to read until the end, so the version comes from the commit itself:
 
-    release_candidate.py version --manifest HEAD.json --parent PARENT.json
+    release_candidate.py version --commit SHA
         Print X.Y.Z, the version the commit's `.release-please-manifest.json` names, and only when
-        it differs from the first parent's: a release commit is the one that moved it. Exit 1 with
+        it differs from its first parent's: a release commit is the one that moved it. Exit 1 with
         the reason otherwise (unchanged, not exactly one package ".", not X.Y.Z, unreadable).
 
-    release_candidate.py notes --changelog CHANGELOG.md --version X.Y.Z
+    release_candidate.py notes --commit SHA --version X.Y.Z
         Print that version's section of the commit's CHANGELOG.md, from its `## [X.Y.Z]` heading up
         to the next `## ` heading: the body release-please gave every release it published, so a
         release tap publishes itself reads the same. Exit 1 when the section is missing or empty.
+
+Both read the commit from the git repository in the working directory, at fixed paths
+(`MANIFEST`, `CHANGELOG`): the only input is a full commit SHA, so no command-line value ever
+names a file to read.
 
 Stdlib only: it runs on the interpreter the workflow sets up from pyproject.toml.
 """
@@ -24,12 +28,17 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
-from pathlib import Path
 
 #: The one package tap's release-please config declares (`packages."."`).
 PACKAGE = "."
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+#: A full commit id: the one input that says which commit to read.
+COMMIT = re.compile(r"[0-9a-f]{40}")
+#: The files a release commit is read from, at the repository root.
+MANIFEST = ".release-please-manifest.json"
+CHANGELOG = "CHANGELOG.md"
 
 
 class NotARelease(Exception):
@@ -81,28 +90,35 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     version = sub.add_parser("version")
-    version.add_argument("--manifest", type=Path, required=True)
-    version.add_argument("--parent", type=Path, required=True)
+    version.add_argument("--commit", required=True)
     notes = sub.add_parser("notes")
-    notes.add_argument("--changelog", type=Path, required=True)
+    notes.add_argument("--commit", required=True)
     notes.add_argument("--version", required=True)
     args = parser.parse_args(argv)
     try:
+        if not COMMIT.fullmatch(args.commit):
+            raise NotARelease(f"not a full 40-hex commit id: {args.commit!r}")
         if args.command == "version":
-            print(released_version(_read(args.manifest), _read(args.parent)))
+            print(released_version(_show(args.commit, MANIFEST), _show(f"{args.commit}^1", MANIFEST)))
         else:
-            sys.stdout.write(release_notes(_read(args.changelog), args.version))
+            sys.stdout.write(release_notes(_show(args.commit, CHANGELOG), args.version))
     except NotARelease as exc:
         print(f"release_candidate: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
-def _read(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise NotARelease(f"cannot read {path}: {exc}") from exc
+def _show(rev: str, path: str) -> str:
+    """The file at `path` in `rev`, read from git; `path` is always one of the constants above."""
+    result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — argv list, no shell; rev is a checked 40-hex id (or it plus ^1), path a module constant
+        ["git", "show", f"{rev}:{path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise NotARelease(f"{rev} has no {path}: {result.stderr.strip()}")
+    return result.stdout
 
 
 if __name__ == "__main__":

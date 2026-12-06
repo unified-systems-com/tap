@@ -107,11 +107,7 @@ jobs:
           printf '%s' "$COMMIT" | grep -Eqx '[0-9a-f]{40}' || die "the pushed commit is not a full SHA: '$COMMIT'"
           work="${RUNNER_TEMP:?}/release-commit"
           mkdir -p "$work"
-          git show "${COMMIT}:.release-please-manifest.json" > "$work/head.json" \
-            || die "${COMMIT} has no .release-please-manifest.json"
-          git show "${COMMIT}^1:.release-please-manifest.json" > "$work/parent.json" \
-            || die "the first parent of ${COMMIT} has no .release-please-manifest.json"
-          version="$(python3 scripts/release_candidate.py version --manifest "$work/head.json" --parent "$work/parent.json")" \
+          version="$(python3 scripts/release_candidate.py version --commit "$COMMIT")" \
             || die "${COMMIT} is not a release commit (above); nothing is gated or tagged"
           tag="v${version}"
           # The release PR this commit merged: exactly one merged PR whose merge commit IS this
@@ -140,8 +136,7 @@ jobs:
           if [ -n "$tagged" ] && [ "$tagged" != "$COMMIT" ]; then
             die "${tag} already names ${tagged}, not ${COMMIT}; refusing to gate a release its tag does not name"
           fi
-          git show "${COMMIT}:CHANGELOG.md" > "$work/CHANGELOG.md" || die "${COMMIT} has no CHANGELOG.md"
-          python3 scripts/release_candidate.py notes --changelog "$work/CHANGELOG.md" --version "$version" > "$work/notes.md" \
+          python3 scripts/release_candidate.py notes --commit "$COMMIT" --version "$version" > "$work/notes.md" \
             || die "no release notes for ${version} in ${COMMIT}'s CHANGELOG.md"
           # A delimiter no line of the notes can be: GitHub ends a multi-line output at it.
           delimiter="tap-release-notes-$(git hash-object "$work/notes.md")"
