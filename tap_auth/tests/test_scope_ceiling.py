@@ -123,3 +123,45 @@ def test_every_context_built_from_a_callers_user_carries_its_ceiling() -> None:
             ):
                 offenders.append(f"{path.relative_to(root)}:{node.lineno}")
     assert offenders == []
+
+
+def test_an_empty_ceiling_grants_nothing(admin: Any) -> None:
+    """SC2: frozenset() is a token that grants nothing; None is no ceiling. Never tested by truthiness."""
+    with pytest.raises(ScopeDenied):
+        policy.authorize(CallerContext(user=admin, scope_ceiling=frozenset()), "grid.read")
+    assert policy.can(CallerContext(user=admin, scope_ceiling=None), "grid.read")
+
+
+@pytest.fixture
+def viewer(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="ceiling-viewer", password="x")
+    user.groups.add(Group.objects.get(name="tap_viewer"))
+    return user
+
+
+@pytest.fixture
+def agent_reader(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="ceiling-agent-reader", password="x")
+    user.groups.add(Group.objects.get(name="tap_agent_reader"))
+    return user
+
+
+def test_a_bearer_caller_must_hold_ai_delegate(viewer: Any, agent_reader: Any) -> None:
+    """SC5: a token caller without ai.delegate is refused, naming it, even for a capability it holds and was granted."""
+    with pytest.raises(CapabilityDenied, match="ai.delegate"):
+        policy.authorize(CallerContext(user=viewer, scope_ceiling=frozenset({"grid.read"})), "grid.read")
+    assert policy.can(CallerContext(user=viewer), "grid.read")  # the session is unchanged
+    policy.authorize(CallerContext(user=agent_reader, scope_ceiling=frozenset({"grid.read"})), "grid.read")
+
+
+def test_ai_delegate_itself_is_never_cut_by_the_ceiling(agent_reader: Any) -> None:
+    """The registry checks ai.delegate under the ceiling; a token never carries it as a scope."""
+    policy.authorize(CallerContext(user=agent_reader, scope_ceiling=frozenset({"grid.read"})), "ai.delegate")
+
+
+def test_the_agent_reader_role_is_exactly_as_specified() -> None:
+    """req-tap-auth-oauth-agent-role-1 and -2."""
+    from tap_auth.roles import role_capabilities
+
+    assert set(role_capabilities("tap_agent_reader")) == {"grid.read", "grid.discover", "plugins.read", "ai.delegate"}
+    assert set(role_capabilities("tap_viewer")) == {"grid.read", "grid.read_history", "files.read"}

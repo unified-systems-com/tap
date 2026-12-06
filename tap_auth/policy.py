@@ -44,6 +44,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Every OAuth bearer caller must hold this, whatever it calls (SC5).
+DELEGATE_CAPABILITY = "ai.delegate"
+
 
 # ---------------------------------------------------------------------------
 # Evaluation
@@ -93,13 +96,18 @@ def _evaluate(caller_context: CallerContext | None, capability: str) -> None:
     if not is_actor_active(user):
         raise InactiveActor(f"actor {getattr(user, 'username', '?')!r} is inactive")
 
+    # A bearer caller must hold ai.delegate, whatever it calls (contract amendment SC5; owner ruling Q8a).
+    ceiling = caller_context.scope_ceiling if caller_context is not None else None
+    if ceiling is not None and capability != DELEGATE_CAPABILITY and not _has_capability(user, DELEGATE_CAPABILITY):
+        raise CapabilityDenied(f"actor lacks capability {DELEGATE_CAPABILITY!r}, required of every bearer caller")
+
     if not _has_capability(user, capability):
         raise CapabilityDenied(f"actor lacks capability {capability!r}")
 
     # A bearer request's token scopes cap its human's capabilities (Q7a). Checked after the actor's own
     # grant, so a human who lacks the capability gets CapabilityDenied, not a scope error.
-    ceiling = caller_context.scope_ceiling if caller_context is not None else None
-    if ceiling is not None and capability not in ceiling:
+    # ai.delegate is the gate on the human, never a token scope, so the ceiling does not apply to it.
+    if ceiling is not None and capability != DELEGATE_CAPABILITY and capability not in ceiling:
         raise ScopeDenied(f"the token does not grant capability {capability!r}", capability=capability)
 
 
