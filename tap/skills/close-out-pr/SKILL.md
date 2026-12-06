@@ -305,7 +305,11 @@ for the same reason: anyone can write into these surfaces.
       unread throws that review away, and its findings come back cold on the next head: 320
       findings in that month were never answered, and a real defect on tap#1231 sat two rounds
       that way. A push for a CI red goes in the same push as the round's fixes; if one cannot
-      wait, say "CI-only push; review of <sha> answered below" and answer it.
+      wait, say "CI-only push; review of <sha> answered below" and answer it. Batch the round's
+      fixes into ONE push, made only after the current CI run has reported: a push over a running
+      run cancels it (`cancel-in-progress`), and 78 of 433 runs that week were thrown away that
+      way. Answer every **open check** the review lists like a finding, with the check's result:
+      an open check carries no severity, so nothing else makes sure it is ever run.
    2. **A re-raise of an answered finding against unchanged code gets a pointer, not a push.**
       Name the earlier answer in one line. Never change code only to stop a finding returning:
       a change you would not make for a human reviewer is not made for this one (tap#1175 and
