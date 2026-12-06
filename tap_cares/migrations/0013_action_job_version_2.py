@@ -1,6 +1,6 @@
 """`action_job` at version 2, applied to this grid's rows.
 
-The data half of `0010_action_job_effects` (req-grid-entity-model-version rule 18). Version 2 adds
+The data half of `0012_action_job_effects` (req-grid-entity-model-version rule 18). Version 2 adds
 `effects`, the list of the effects a run announced (req-tap-cares-action-context-8). No stored value
 changes: a job written before the field existed lists no effect, which is the column's default, so
 the step is the identity. Its `effects_recorded` count stays what it was; core does not invent
@@ -27,7 +27,7 @@ def forwards(apps: Any, schema_editor: Any) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("tap_cares", "0010_action_job_effects"),
+        ("tap_cares", "0012_action_job_effects"),
     ]
 
     # The version step rewrites one catalog value, and says so for the upgrade harness

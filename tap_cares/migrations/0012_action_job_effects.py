@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("tap_cares", "0009_run_configuration_version_3"),
+        ("tap_cares", "0011_collection_job_version_6"),
     ]
 
     operations = [
