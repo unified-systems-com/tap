@@ -8,7 +8,8 @@ them unchanged. None of them writes, and none caps or pages what it reads: pagin
 
 - `run_status`: per configuration, the last successful run, the last run's status and the current
   failure streak (-web-5). Only full runs count: a self-test-only job is a readiness probe, not a
-  run of the configuration's work (owner ruling 2026-11-29, cares-config Q28a). A start refused at a limit (`overlap_refused`) never ran, so it
+  run of the configuration's work (owner ruling 2026-11-29, cares-config Q28a). A start refused at
+  a limit (`overlap_refused`) or for import workers (`import_workers_refused`) never ran, so it
   is not the last run, does not add to the streak and does not reset it (owner ruling 2026-11-27).
   Runs are ordered by `enqueued_at`, then entity id (owner ruling 2026-11-29, cares-config Q28c):
   a success is a run that concluded `complete`, and the streak is the number of runs enqueued after
@@ -229,7 +230,7 @@ def run_status_of(
 ) -> dict[uuid.UUID, RunStatusSummary]:
     """Last success, last run status and failure streak per configuration (req-tap-cares-runconfig-web-5).
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/b321719edb14 (derivation) — the one place the list's run status and failure
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9b3528444d58/b321719edb14 (derivation) — the one place the list's run status and failure
         streak are derived.
 
     Keyed by configuration id. A configuration with no live CONFIGURES edge has no kind and is left

@@ -98,6 +98,10 @@ LINKS: dict[str, TypeLinks] = {
                 drops=("summary", "results"),
                 derived={"conclusion": "status", "conclusion_reason": "failure_kind"},
             ),
+            # 6: `refusal_reason` may also say `import_workers_refused`
+            # (req-tap-cares-collector-parallel rule 20). A vocabulary widened; no stored value
+            # changes, so a version-5 record is already a version-6 record.
+            6: Step(_unchanged),
         },
         oldest=3,
     ),

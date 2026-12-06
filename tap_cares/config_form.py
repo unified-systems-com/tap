@@ -592,7 +592,7 @@ def form_class_for(
 ) -> type[RunConfigurationForm]:
     """The form for a configuration of the component `registry_key`: typed, or raw JSON naming why.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@3999e9d5fd74/5002fd027bdf (surface) — the one generic form drawn from any form-drawable
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-web@9b3528444d58/6eebb794ff60 (surface) — the one generic form drawn from any form-drawable
         CONFIG_SCHEMA, with the loud raw-JSON fallback.
 
     `stored_settings` are the settings an edit opens with (migrated in memory); when they hold a field
@@ -654,7 +654,8 @@ def form_class_for(
             label="Import workers",
             help_text=(
                 "How many worker processes import a phase of batches. 1 imports in the run's own process. "
-                "Only 1 works today: a run with more is refused until worker processes are built. "
+                "Only 1 works today: more than 1 is counted against this instance's TAP_IMPORT_WORKERS_TOTAL "
+                "when a run starts, and the run's import is then refused until worker processes are built. "
                 "Each worker costs about 300 MB of memory and one database connection. Blank declares none, "
                 "and a run that imports a phase in parallel is then refused."
             ),

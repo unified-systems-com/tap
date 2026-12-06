@@ -1,0 +1,425 @@
+"""Admission counts a run's declared import workers (req-tap-cares-collector-parallel rule 20).
+
+One required instance setting with no default, ``TAP_IMPORT_WORKERS_TOTAL``: the import workers
+every live run may hold together (maintainer ruling, make-it-fast Q175a, 2026-12-05). A run that
+would take the total past it is refused when it is kicked off, and recorded, never queued. The
+count is taken again when the run's task starts, at the revision the run pins: that moment is the
+authoritative one (Q181b). A refused run says ``import_workers_refused`` (Q181a).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, ClassVar, cast
+
+import pytest
+
+from tap import serving
+from tap_cares.collectors import CollectorBase
+from tap_cares.models import CollectionJob, Collector
+from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.services import create_run_configuration, run_collection
+from tap_cares.tests.fakes import report_summary, seed_test_configurations
+
+SCOPE = "tap_cares.tests.importworkers"
+
+
+class Workers(CollectorBase):
+    """A collector that declares parallel import, with nothing else to configure."""
+
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = {
+        "$id": "https://example.test/import-workers/v1",
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {},
+    }
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = True
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = True
+    PARALLEL_IMPORT: ClassVar[bool] = True
+    ran: ClassVar[list[Any]] = []
+
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        Workers.ran.append(self.config)
+
+
+@pytest.fixture
+def collector(isolate_collector_registry: Any) -> Collector:
+    Workers.ran.clear()
+    register_collector(key="workers", cls=Workers, scope=SCOPE, name="workers", description="admission test")
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    return cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:workers"))
+
+
+def _configuration(name: str, workers: int | None) -> Any:
+    return create_run_configuration(component=f"{SCOPE}:workers", name=name, settings={}, import_workers=workers)
+
+
+def _live_run(config_id: uuid.UUID) -> uuid.UUID:
+    """A run of the configuration still in flight (under ImmediateBackend real runs finish inline)."""
+    from tap_grid.services import _create_node_internal
+
+    result = _create_node_internal(
+        "collection_job",
+        {"name": "in flight", "status": "running", "run_configuration_id": str(config_id), "run_mode": "full"},
+    )
+    assert result.success, result.errors
+    return uuid.UUID(str(result.entity_id))
+
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_no_total_set_refuses_a_run_that_declares_workers(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    _configuration("four", 4)
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason, job.blocked_by_job_id) == ("failed", "import_workers_refused", None)
+    assert "has no default" in report_summary(job) and serving.IMPORT_WORKERS_TOTAL_ENV in report_summary(job)
+    assert job.task_result_id == "" and Workers.ran == []  # nothing queued, no component code ran
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_one_worker_asks_for_nothing(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One declared worker imports in the run's own process, so it needs no room and no setting."""
+    monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    _configuration("one", 1)
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_run_that_fits_is_admitted_and_one_that_overdraws_is_refused(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "6")
+    four = _configuration("four", 4)
+    admitted = run_collection(collector, run_configuration=four)
+    assert (admitted.status, admitted.refusal_reason) == ("complete", ""), report_summary(admitted)
+
+    # The same configuration while another run of it holds its four workers: 4 + 4 > 6.
+    holder = _live_run(four.entity_id)
+    refused = run_collection(collector, run_configuration=four)
+    assert (refused.status, refused.refusal_reason, refused.blocked_by_job_id) == (
+        "failed",
+        "import_workers_refused",
+        holder,
+    )
+    summary = report_summary(refused)
+    assert "live runs hold 4" in summary and "is 6" in summary
+    assert refused.task_result_id == ""
+
+    # Two workers still fit beside the four: 4 + 2 <= 6.
+    two = _configuration("two", 2)
+    fits = run_collection(collector, run_configuration=two)
+    assert (fits.status, fits.refusal_reason) == ("complete", ""), report_summary(fits)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_run_alone_larger_than_the_total_is_refused_naming_no_run(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "3")
+    _configuration("four", 4)
+    job = run_collection(collector)
+    assert (job.refusal_reason, job.blocked_by_job_id) == ("import_workers_refused", None)
+
+
+def test_a_live_run_of_one_worker_holds_nothing(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tap_cares.run_record import held_import_workers
+
+    one, three = _configuration("one", 1), _configuration("three", 3)
+    _live_run(one.entity_id)
+    holder = _live_run(three.entity_id)
+    assert held_import_workers() == [(holder, 3)]
+
+
+@pytest.mark.parametrize("raw", ["four", "-1", "1.5"])
+def test_a_total_that_is_not_a_count_is_an_error_not_a_default(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, raw)
+    with pytest.raises(ValueError, match=serving.IMPORT_WORKERS_TOTAL_ENV):
+        serving.import_workers_total()
+
+
+def test_the_connection_budget_grows_by_the_total(monkeypatch: pytest.MonkeyPatch) -> None:
+    """req-tap-serving-connection-budget: each in-run import worker holds one connection."""
+    monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    without = serving.connection_budget(web_workers=3)
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "8")
+    assert serving.connection_budget(web_workers=3) == without + 8
+    assert serving.connection_budget(web_workers=3, import_workers=2) == without + 2
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+@pytest.mark.parametrize("total", [None, "0"], ids=["no total set", "a total of 0"])
+def test_zero_and_unset_both_admit_no_parallel_import(
+    total: str | None, collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0 is a valid setting: it says, on purpose, what an unset total says by omission (Q181c)."""
+    if total is None:
+        monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    else:
+        monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, total)
+    assert serving.import_workers_total() == (None if total is None else 0)
+    two, one = _configuration("two", 2), _configuration("one", 1)
+    refused = run_collection(collector, run_configuration=two)
+    assert (refused.status, refused.refusal_reason) == ("failed", "import_workers_refused")
+    inline = run_collection(collector, run_configuration=one)
+    assert (inline.status, inline.refusal_reason) == ("complete", ""), report_summary(inline)
+
+
+def _after_admission(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
+    """Make `change` happen between a run's admission at kickoff and its task's start."""
+    from tap_cares import run_record
+
+    real = run_record.check_admission
+
+    def admitted_then_changed(*args: Any, **kwargs: Any) -> Any:
+        refusal = real(*args, **kwargs)
+        assert refusal is None, "the run must be admitted at kickoff for this test to mean anything"
+        change()
+        return refusal
+
+    monkeypatch.setattr(run_record, "check_admission", admitted_then_changed)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_total_lowered_before_the_run_starts_refuses_it_at_start(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    _configuration("four", 4)
+    _after_admission(monkeypatch, lambda: monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "3"))
+    job = run_collection(collector)
+    assert CollectionJob.objects.count() == 1
+    assert (job.status, job.refusal_reason, job.failure_kind) == (
+        "failed",
+        "import_workers_refused",
+        "import_workers_refused",
+    )
+    assert job.run_configuration_history_id is None, "a run refused at start pins no revision"
+    assert job.task_result_id != "", "it was admitted and queued; the refusal came at its start"
+    assert "RUN_REFUSED_IMPORT_WORKERS" in str(job.report) and Workers.ran == []
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_configuration_raised_before_the_run_starts_is_judged_at_the_revision_it_pins(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admitted at two workers, edited to six before the task starts: six is what the run would use."""
+    from tap_cares.services import update_run_configuration
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("two", 2)
+    _after_admission(monkeypatch, lambda: update_run_configuration(config.entity_id, import_workers=6))
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason) == ("failed", "import_workers_refused")
+    assert "import_workers = 6" in report_summary(job)
+    assert Workers.ran == [], "the run is not run on fewer workers than it declares"
+
+
+def test_a_run_that_still_fits_at_start_runs(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own job is live when it starts, and is not counted against itself."""
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    _configuration("four", 4)
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
+    assert len(Workers.ran) == 1
+
+
+def test_a_self_test_is_not_judged(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    _configuration("four", 4)
+    job = run_collection(collector, run_mode="self_test_only")
+    assert job.refusal_reason == "", report_summary(job)
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_the_pin_is_published_in_the_transaction_that_judged_it(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start's judgement, its claim of the task and the pin are one transaction.
+
+    PR# 1715 - tap (Codex and Grok): the judgement used to release its claim before the run's
+    pinned revision was written, and then wrote the pin in a step of its own before the task's
+    start was claimed. Here the judgement registers a commit hook, and the pin must be written
+    before that hook fires: nothing commits between the two.
+    """
+    from django.db import transaction
+
+    from tap_cares import run_record, tasks
+    from tap_cares.services import update_run_configuration
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    events: list[str] = []
+    judge, write = run_record.readmit_import_workers, tasks._write_task_start
+
+    def judged(*args: Any, **kwargs: Any) -> Any:
+        events.append("judged")
+        transaction.on_commit(lambda: events.append("committed"))
+        return judge(*args, **kwargs)
+
+    def pinned(*args: Any, **kwargs: Any) -> Any:
+        assert transaction.get_connection().in_atomic_block, "the pin is written inside the judging transaction"
+        events.append("pinned")
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(run_record, "readmit_import_workers", judged)
+    monkeypatch.setattr(tasks, "_write_task_start", pinned)
+
+    from tap_auth.actors import acting_as
+    from tap_grid.caller_context import get_caller_context
+
+    operator = cast("Any", get_caller_context()).user
+    counted: list[Any] = []
+
+    def edited_then_counted(self: Any, ctx: Any) -> None:
+        # The first thing the run does once it has started: an operator edits the configuration down.
+        ctx.report.declare_no_scopes()
+        with acting_as(operator):
+            update_run_configuration(config.entity_id, import_workers=2)
+        counted.append(run_record.held_import_workers())
+
+    monkeypatch.setattr(Workers, "run", edited_then_counted)
+    job = run_collection(collector, run_configuration=config)
+    assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
+    assert events == ["judged", "pinned", "committed"], events
+    assert counted == [[(job.entity_id, 4)]], (
+        f"counted at the four it pinned, not the two its configuration now says: {counted}"
+    )
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_second_delivery_writes_no_pin_before_it_claims_the_start(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery of the task changes what the run is counted at only where it claims the start.
+
+    PR# 1715 - tap (Codex, review 4): the start used to publish the pin in a step of its own,
+    before the task's start was claimed. A second delivery of a task whose run had already
+    started, taking a newer snapshot, then lowered the count admission held for the live run
+    while it had claimed nothing. Staged with two deliveries of one task and an edit between
+    them: until the second claims the start, the run is counted at what the first pinned.
+    """
+    from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
+    from tap_cares import run_record, tasks
+    from tap_cares.services import update_run_configuration
+    from tap_grid.caller_context import get_caller_context
+
+    operator = cast("Any", get_caller_context()).user
+
+    def deliver() -> Any:
+        """One delivery of the task's start, as the collector's program actor with the task's own label."""
+        with acting_as(
+            get_builtin_actor(COLLECTOR),
+            batch_name=f"Collection run (unscoped): job {job}",
+            batch_description="Bookkeeping for a collection job run without a lifecycle batch, as the task labels it.",
+        ):
+            return tasks._start_collection_job(str(collector.entity_id), str(job))
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+
+    first = deliver()
+    assert first is not None and run_record.held_import_workers() == [(job, 4)]
+    pinned_by_first = CollectionJob.objects.get(entity_id=job).run_configuration_history_id
+    assert pinned_by_first is not None, "the first delivery's start write landed"
+    with acting_as(operator):
+        update_run_configuration(config.entity_id, import_workers=2)
+    assert run_record.held_import_workers() == [(job, 4)], "a started run is counted at its pin, not at the edit"
+
+    before_the_claim: list[Any] = []
+    real = run_record.code_identity
+
+    def counted_before_the_claim(*args: Any, **kwargs: Any) -> Any:
+        # The second delivery has taken its snapshot (two workers) and has claimed nothing yet.
+        before_the_claim.append(
+            (run_record.held_import_workers(), CollectionJob.objects.get(entity_id=job).run_configuration_history_id)
+        )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run_record, "code_identity", counted_before_the_claim)
+    second = deliver()
+    assert before_the_claim == [([(job, 4)], pinned_by_first)], before_the_claim
+
+    # Core's start lets a delivery of a task whose run is still `running` claim it again
+    # (req-tap-cares-run-collection-job); the run is then counted at what that delivery pinned,
+    # in the transaction that judged it.
+    assert second is not None and run_record.held_import_workers() == [(job, 2)]
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_total_that_cannot_be_read_as_the_run_starts_fails_the_start(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error while judging in the start's transaction closes the run; it pins nothing and runs nothing."""
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    _configuration("four", 4)
+    _after_admission(monkeypatch, lambda: monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "many"))
+    Workers.ran.clear()
+    job = run_collection(collector)
+    assert (job.status, job.refusal_reason) == ("failed", ""), report_summary(job)
+    assert serving.IMPORT_WORKERS_TOTAL_ENV in report_summary(job), report_summary(job)
+    assert "RUN_START_FAILED" in str(job.report)
+    assert (job.task_started_at, job.run_configuration_history_id) == (None, None)
+    assert Workers.ran == []
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_database_below_the_budget_admits_no_worker(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The total raises the connection budget; a database that was not given it is said so (Q185a)."""
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    budget = serving.connection_budget()
+    monkeypatch.setattr(serving, "database_max_connections", lambda: budget - 1)
+    two, one = _configuration("two", 2), _configuration("one", 1)
+
+    refused = run_collection(collector, run_configuration=two)
+    assert (refused.status, refused.refusal_reason) == ("failed", "import_workers_refused")
+    assert f"max_connections = {budget - 1}" in report_summary(refused) and str(budget) in report_summary(refused)
+    inline = run_collection(collector, run_configuration=one)
+    assert (inline.status, inline.refusal_reason) == ("complete", ""), "one worker asks the database for nothing"
+
+    monkeypatch.setattr(serving, "database_max_connections", lambda: budget)
+    assert serving.import_workers_database_shortfall() == ""
+    fits = run_collection(collector, run_configuration=two)
+    assert (fits.status, fits.refusal_reason) == ("complete", ""), report_summary(fits)
+
+
+def test_the_database_states_its_own_ceiling() -> None:
+    """Read from the database, not from a file: the test cluster's is the development literal."""
+    assert serving.database_max_connections() == serving.development_connection_budget()
+
+
+def test_the_development_ceiling_does_not_move_with_the_total(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(serving.IMPORT_WORKERS_TOTAL_ENV, raising=False)
+    unset = serving.development_connection_budget()
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    assert serving.development_connection_budget() == unset
+    assert serving.connection_budget() == serving.connection_budget(import_workers=0) + 4
+
+
+@pytest.mark.spec("req-tap-cares-collector-parallel-8")
+def test_a_run_refused_for_import_workers_is_not_the_configurations_last_run(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Like a run refused for an overlap it never ran: no last run, no failure streak (PR# 1715 - tap, Grok)."""
+    from tap_cares.run_configuration_status import run_status_of
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("two", 2)
+    ran = run_collection(collector, run_configuration=config)
+    assert (ran.status, ran.refusal_reason) == ("complete", ""), report_summary(ran)
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "0")
+    refused = run_collection(collector, run_configuration=config)
+    assert (refused.status, refused.refusal_reason) == ("failed", "import_workers_refused")
+
+    status = run_status_of([config])[config.entity_id]
+    assert status.last_run_job_id == ran.entity_id, "the refused run is not the last run"
+    assert status.failure_streak == 0

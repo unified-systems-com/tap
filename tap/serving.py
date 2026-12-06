@@ -560,11 +560,43 @@ TEST_LANE_WORKERS = 32
 TEST_LANE_MAINTENANCE_CONNECTIONS_PER_WORKER = 1
 
 
+#: The most import worker processes all live runs may hold together, on this instance
+#: (req-tap-cares-collector-parallel rule 20; maintainer ruling, make-it-fast Q175a, 2026-12-05).
+#: One required setting with NO default: an instance that does not set it admits no run that
+#: declares more than one import worker. Each worker is a process of about 300 MB holding one
+#: database connection, so the number is the operator's statement of what the box can carry, and
+#: the connection budget below grows by it.
+IMPORT_WORKERS_TOTAL_ENV = "TAP_IMPORT_WORKERS_TOTAL"
+
+
+def import_workers_total() -> int | None:
+    """The instance's total of in-run import workers, or None when it sets none.
+
+    None is not a number to compute with: it means the instance made no statement, and admission
+    refuses a run that asks for more than one worker. 0 is a statement: no parallel import on
+    this instance (maintainer ruling, make-it-fast Q181c).
+
+    Raises:
+        ValueError: if `TAP_IMPORT_WORKERS_TOTAL` is set and is not a non-negative integer.
+    """
+    raw = os.environ.get(IMPORT_WORKERS_TOTAL_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        total = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{IMPORT_WORKERS_TOTAL_ENV}={raw!r} is not an integer") from exc
+    if total < 0:
+        raise ValueError(f"{IMPORT_WORKERS_TOTAL_ENV}={raw!r} must not be negative")
+    return total
+
+
 def connection_budget(
     *,
     web_workers: int | None = None,
     aliases: int | None = None,
     test_lane_workers: int = 0,
+    import_workers: int | None = None,
 ) -> int:
     """The `max_connections` ceiling this process model needs.
 
@@ -572,7 +604,10 @@ def connection_budget(
     gunicorn master reads — so the budget is arithmetic on the configuration in force
     rather than on a guess about it. `test_lane_workers` adds the parallel-test allowance
     and is zero for a serving deployment: the test lane is a property of the development
-    cluster, not of the product.
+    cluster, not of the product. `import_workers` defaults to the instance's
+    `TAP_IMPORT_WORKERS_TOTAL` (nothing when it sets none): each in-run import worker holds one
+    connection, and admission keeps the live total at or under that number across every run, so
+    the term is not doubled for a restart.
 
     HONEST LIMIT: this is the demand the process model implies. Whether a running artifact
     stays under it is `req-tap-serving-connection-budget-2`, which needs a loaded instance
@@ -583,7 +618,52 @@ def connection_budget(
     alias_count = len(ALL_ALIASES) if aliases is None else aliases
     serving_demand = holders * alias_count * RESTART_OVERLAP_FACTOR
     test_demand = test_lane_workers * (alias_count + TEST_LANE_MAINTENANCE_CONNECTIONS_PER_WORKER)
-    return serving_demand + test_demand + ADMIN_SESSION_HEADROOM
+    import_demand = (import_workers_total() or 0) if import_workers is None else import_workers
+    return serving_demand + test_demand + import_demand + ADMIN_SESSION_HEADROOM
+
+
+def database_max_connections() -> int | None:
+    """The connection ceiling the running database states (`SHOW max_connections`), or None.
+
+    None where the database is not PostgreSQL: there is no ceiling of this kind to read, and
+    nothing is assumed for it. Read from the database itself, on the default alias, because the
+    ceiling is the database's fact and no file this process can see states it.
+    """
+    from django.db import connection
+
+    if connection.vendor != "postgresql":
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW max_connections")
+        return int(cursor.fetchone()[0])
+
+
+def import_workers_database_shortfall() -> str:
+    """Why this instance's database cannot carry its `TAP_IMPORT_WORKERS_TOTAL`, or "" when it can.
+
+    The budget grows by the total (above), and a budget is only arithmetic: an operator who sets
+    the total and leaves the database's ceiling where it was has a budget the database does not
+    honour, and would learn it when connections ran out. So the ceiling is read from the database
+    when a run that declares workers is admitted and again when it starts, and a database below the budget is said
+    so, by name, before any worker exists (maintainer ruling, make-it-fast Q185a, 2026-12-05).
+
+    The budget compared is the serving one, with no test lane: the workers are the product's.
+    An instance that sets no total, or 0, asks the database for nothing here.
+    """
+    total = import_workers_total()
+    if not total:
+        return ""
+    ceiling = database_max_connections()
+    if ceiling is None:
+        return ""
+    budget = connection_budget()
+    if ceiling >= budget:
+        return ""
+    return (
+        f"this instance's {IMPORT_WORKERS_TOTAL_ENV} = {total} takes its connection budget to {budget}, and its "
+        f"database allows max_connections = {ceiling}. Raise the database's max_connections to at least "
+        f"{budget}, or lower {IMPORT_WORKERS_TOTAL_ENV}"
+    )
 
 
 def development_connection_budget() -> int:
@@ -594,7 +674,10 @@ def development_connection_budget() -> int:
     against this function and fails when they drift — the same declare-and-verify shape
     the gunicorn heartbeat mount and the container stop allowance already use.
     """
-    return connection_budget(test_lane_workers=TEST_LANE_WORKERS)
+    # No import workers: the literal is the cluster's own, and does not move when a developer
+    # sets `TAP_IMPORT_WORKERS_TOTAL` for a session. The test lane's allowance is what a
+    # session's workers fit inside, and `import_workers_database_shortfall` says when they do not.
+    return connection_budget(test_lane_workers=TEST_LANE_WORKERS, import_workers=0)
 
 
 # ---------------------------------------------------------------------------

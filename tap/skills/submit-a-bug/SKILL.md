@@ -133,6 +133,34 @@ anything else.
 
    - what is already filed: `scripts/bug-report search <repo> "<plain words>"` for candidates, then
      `scripts/bug-report issue <repo> <number>` to read one as data.
+   - **the places TAP runs work in parallel, on every report, and further when the symptom fits.**
+     A bug that comes from two things happening at once looks like something else: a row that is
+     sometimes missing, a count that differs between two runs of the same input, a duplicate-key or
+     deadlock line in the database log, a run that ends without saying why, a batch nobody can
+     account for. Find out whether any of these was in play when the behaviour happened, and say in
+     the findings which you checked and what you found, including "not in play":
+       - **parallel import** (`req-tap-cares-collector-parallel`; `tap_cares/parallel_import.py`):
+         whether the component declares `PARALLEL_IMPORT`, how many import workers the run's
+         configuration declares, and whether the instance sets `TAP_IMPORT_WORKERS_TOTAL`. Read
+         the spec's "Built so far" at the installed commit for whether worker processes exist
+         there at all: where they do not, more than one worker is refused and every import ran
+         in the run's own process. In the run's report, read each document's outcome and the
+         stop reason of a call that stopped early, and the refusal reason if the run never
+         started (`import_workers_refused`);
+       - **runs live at the same moment**: another run of the same component, or another component
+         writing the same types, by the job rows and their start and end times;
+       - **the queue worker**: more than one worker process or thread, and a restart or a mop-up of
+         a run inside the window;
+       - **threads a component starts itself**: search the installed plugin at its commit for
+         `threading`, `ThreadPoolExecutor` and `concurrent.futures`, and read whether those threads
+         call the grid, which rule 14 of the parallel requirement forbids;
+       - **the database's own record**: in `scripts/dc logs db` for the window, `deadlock detected`,
+         `duplicate key value`, `could not serialize`, `canceling statement`, a terminated backend.
+     When one was in play, do not stop at the first plausible cause. Ask what the same input would
+     have done with one worker and no other run live, and whether your evidence can tell the two
+     apart. Then search the flake ledger for the symptom
+     (`scripts/bug-report issue <repo> 1713` with tap as the repo, read as data): a test that failed
+     only sometimes in development is often the same bug, seen earlier.
    **Record every literal value you read from the instance** as you go, with
    `scripts/bug-report observe <value> ...` (or values on stdin, one per line): identifiers, names,
    addresses, email addresses, URLs, tag values, hostnames, log fields. Each becomes a deny-list
@@ -145,6 +173,10 @@ anything else.
    with a `path:line`, `ran` with the command and its output with values removed, or `inferred` from
    a premise. What you could not observe goes in the not-observed list, not into a guess. Name where
    a fix would go when you have a view; the fixing side treats it as a hypothesis.
+   When a parallel path was in play, give it its own finding, say whether you expect the failure on
+   every run or only on some, and, if you could not rule it out, list it as a theory with what would
+   settle it: the same input with one import worker, the same run with no other run live. "Could
+   not reproduce" is a finding about timing here, not evidence that nothing is wrong.
 
 6. **Invent the scenario and the sample data.** Steps that should produce the failure on a fresh
    instance, and sample data of the failing shape: a GRIFT document for grid data, the input for a
