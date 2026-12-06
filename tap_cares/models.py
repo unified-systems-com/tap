@@ -1113,7 +1113,7 @@ class RunConfigurationConfigurability(models.TextChoices):
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/d4e4dbfa5b10 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/87522b10463a (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1320,14 +1320,12 @@ class RunConfiguration(BaseModel):
                 errors.setdefault("max_concurrent_runs", []).append(
                     "a cap is allowed only where the component declares OVERLAP_WITHIN_CONFIGURATION = True"
                 )
-            if self.import_workers is not None and not declaration.parallel_import:
-                errors.setdefault("import_workers", []).append(
-                    "import workers are allowed only where the component declares PARALLEL_IMPORT = True"
-                )
-            elif self.import_workers is not None:
+            if self.import_workers is not None:
                 # Only a collection run is counted against the instance's import workers and judged
                 # again at its start (req-tap-cares-collector-parallel rule 20). Each other kind is
-                # refused by name until its runs are counted; nothing is admitted on silence.
+                # refused by name until its runs are counted; nothing is admitted on silence. The
+                # kind is said before the component's own declaration is asked about, so an emitter
+                # or an action is never told that declaring PARALLEL_IMPORT would be enough.
                 kind = component.entity_type  # type: ignore[union-attr]
                 if kind == "emitter":
                     errors.setdefault("import_workers", []).append(
@@ -1338,6 +1336,10 @@ class RunConfiguration(BaseModel):
                     errors.setdefault("import_workers", []).append(
                         "an action's run cannot hold import workers yet: only collection runs are counted "
                         "against the instance's import workers"
+                    )
+                elif not declaration.parallel_import:
+                    errors.setdefault("import_workers", []).append(
+                        "import workers are allowed only where the component declares PARALLEL_IMPORT = True"
                     )
                 elif kind != "collector":
                     errors.setdefault("import_workers", []).append(

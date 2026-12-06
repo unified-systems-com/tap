@@ -59,10 +59,13 @@ def _hold_emission(config: Any) -> EmissionJob:
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
+@pytest.mark.parametrize("class_declares", [True, False], ids=["class declares PARALLEL_IMPORT", "class does not"])
 def test_an_emitters_configuration_that_declares_import_workers_is_refused_at_save(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, class_declares: bool
 ) -> None:
-    monkeypatch.setattr(emitter_kit.ParallelEmitter, "PARALLEL_IMPORT", True, raising=False)
+    """The kind is the reason either way: the class's own declaration would not make it allowed."""
+    if class_declares:
+        monkeypatch.setattr(emitter_kit.ParallelEmitter, "PARALLEL_IMPORT", True, raising=False)
     with emitter_kit.emitter_world() as world, pytest.raises(RunConfigurationRefused) as refused:
         create_run_configuration(
             component=world.key("parallel"),
@@ -72,18 +75,23 @@ def test_an_emitters_configuration_that_declares_import_workers_is_refused_at_sa
             import_workers=4,
         )
     assert "an emitter's run cannot hold import workers yet" in str(refused.value)
+    assert "PARALLEL_IMPORT" not in str(refused.value)
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
+@pytest.mark.parametrize("class_declares", [True, False], ids=["class declares PARALLEL_IMPORT", "class does not"])
 def test_an_actions_configuration_that_declares_import_workers_is_refused_at_save(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, class_declares: bool
 ) -> None:
-    monkeypatch.setattr(action_kit.ConfAction, "PARALLEL_IMPORT", True, raising=False)
+    """The kind is the reason either way: the class's own declaration would not make it allowed."""
+    if class_declares:
+        monkeypatch.setattr(action_kit.ConfAction, "PARALLEL_IMPORT", True, raising=False)
     with action_kit.action_world() as world, pytest.raises(RunConfigurationRefused) as refused:
         create_run_configuration(
             component=world.key("conf"), name="action with workers", settings={"greeting": "hello"}, import_workers=4
         )
     assert "an action's run cannot hold import workers yet" in str(refused.value)
+    assert "PARALLEL_IMPORT" not in str(refused.value)
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
