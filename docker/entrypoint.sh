@@ -247,6 +247,17 @@ if [[ -f /app/tap-product/install-manifest.json ]]; then
     echo "==> Product image: running the baked environment (no sync, no installs at start)."
 fi
 
+# tap_source_env_file <file>
+#   Export each KEY=value line of a file the Codespace derivation wrote; comments and blanks skipped.
+tap_source_env_file() {
+    local _k _v
+    while IFS='=' read -r _k _v; do
+        case "$_k" in ''|\#*) continue ;; esac
+        export "$_k=$_v"
+    done < "$1"
+}
+
+TAP_CODESPACE_DERIVED=""
 # ---------------------------------------------------------------------------
 # Codespaces derivation (gs#101) — before ANY settings are read.
 # ---------------------------------------------------------------------------
@@ -287,17 +298,14 @@ fi
 if [ "${CODESPACES:-}" = "true" ] && [ "${TAP_CODESPACE_DERIVE:-true}" != "false" ]; then
     echo "==> Codespace detected: deriving the forwarded origin and instance owner..."
     _cs_env=/run/tap-codespace.env
-    # An installation's secret key is the initializer's (below), minted once into its volume, so the
-    # derivation leaves SECRET_KEY out rather than generating a second one in the workspace.
-    _cs_args=(--output "$_cs_env" --force)
-    if [[ -n "${TAP_PRODUCT_IMAGE}" && -n "${TAP_INSTALLATION_DIR:-}" ]]; then
-        _cs_args+=(--no-secret-key)
-    fi
-    if /app/scripts/codespace-env "${_cs_args[@]}"; then
-        while IFS='=' read -r _k _v; do
-            case "$_k" in ''|\#*) continue ;; esac
-            export "$_k=$_v"
-        done < "$_cs_env"
+    # The derivation names the profile (its TAP_BOOT_PROFILE line), and only that profile's record
+    # says whether the secret key comes from the environment. So this first pass derives no key and
+    # creates no key file; the key is derived below, after the identity is read, only for a record
+    # that declares `secret_key: environment` (req-tap-bake-identity-declared). A record that mints
+    # its key or points at one never gets a second one in the workspace.
+    TAP_CODESPACE_DERIVED=1
+    if /app/scripts/codespace-env --output "$_cs_env" --force --no-secret-key; then
+        tap_source_env_file "$_cs_env"
         echo "==> Codespace origin: ${TAP_BASE_URL:-<none>}"
     else
         # FATAL. The first version warned and continued, on the reasoning that "the boot
@@ -319,38 +327,42 @@ if [ "${CODESPACES:-}" = "true" ] && [ "${TAP_CODESPACE_DERIVE:-true}" != "false
     fi
 fi
 
+# Resolve the boot profile ONCE. Pre-boot (which installs the plugins), the FIPS gate (which reads
+# that profile's fips_waivers) and the identity declaration below MUST agree on which profile booted;
+# resolving `unset -> core_dev` separately at each site is one edit away from gating a different
+# profile than the one installed. Empty means the lean core_dev baseline — spawn's documented
+# contract (scripts/spawn-session.sh, req-boot-minimal-baseline), whose peer default writes the
+# resolved id into .env.local — edit one, check the other.
+BOOT_PROFILE_ID="${TAP_BOOT_PROFILE:-core_dev}"
+
 # ---------------------------------------------------------------------------
-# Initializer (req-tap-bake-initializer, tap#1328) — this installation's identity.
+# The installation's identity is DECLARED by the boot record (req-tap-bake-identity-declared, tap#1731).
 # ---------------------------------------------------------------------------
-# A product image whose deploy config names an installation volume (TAP_INSTALLATION_DIR) gets its
-# identity from that volume, not from the deploy config: on the first start the initializer mints
-# the secret key, the database role passwords and the grid id, re-keys the owning role away from
-# the config's bootstrap password, and keeps them; every later start reads them back. It runs
-# before anything reads a setting, under a lock that makes a second container wait. The volume must
-# be a real mount, or the identity would vanish with the container.
-TAP_INITIALIZED=""
-if [[ -n "${TAP_PRODUCT_IMAGE}" && -n "${TAP_INSTALLATION_DIR:-}" ]]; then
-    # A mount, and not a memory-backed one: the owner's new password lives only here, so a tmpfs
-    # would lose it with the container and strand the database (mountinfo's fstype follows " - ").
-    if ! awk -v p="${TAP_INSTALLATION_DIR}" '$5 == p { for (i = 6; i <= NF; i++) if ($i == "-") { t = $(i + 1); break }
-            if (t != "tmpfs" && t != "ramfs" && t != "devtmpfs") found = 1 } END { exit !found }' /proc/self/mountinfo; then
-        emit_abort initialize "TAP_INSTALLATION_DIR (${TAP_INSTALLATION_DIR}) is not a mounted, durable volume; the installation's identity must outlive the container"
+# The record's required `identity` block says where the grid id and the secret key come from: "mint"
+# (the initializer mints it once and keeps it in the installation volume), a named grid id or a
+# secret-key pointer into the record's `secrets` section, or "environment" (development and CI).
+# Nothing is inferred: not from the image type (a product image declares too) and not from what the
+# environment happens to hold. A record without the block stops the start here. Read as plain JSON
+# by the image's own interpreter, before any venv exists and before anything reads a setting; it
+# prints `<initializer yes|no> <grid mode> <secret_key mode>`. After the Codespace derivation, which
+# may name the profile (its TAP_BOOT_PROFILE line).
+echo "==> Identity: reading what boot record ${BOOT_PROFILE_ID} declares..."
+if ! _tap_identity="$(cd /app && TAP_BOOT_PROFILE="${BOOT_PROFILE_ID}" /usr/bin/python3 -s -m tap.installation_identity)"; then
+    emit_abort identity "boot record ${BOOT_PROFILE_ID} declares no usable identity (see above); nothing was started"
+    exit 1
+fi
+read -r TAP_IDENTITY_INITIALIZER TAP_IDENTITY_GRID TAP_IDENTITY_SECRET_KEY <<< "${_tap_identity}"
+echo "==> Identity: grid_id ${TAP_IDENTITY_GRID}, secret_key ${TAP_IDENTITY_SECRET_KEY}, initializer ${TAP_IDENTITY_INITIALIZER}."
+
+# A Codespace whose record takes its secret key from the environment gets it from the derivation,
+# persisted in the workspace so a restart keeps every session (scripts/codespace-env).
+if [[ -n "${TAP_CODESPACE_DERIVED}" && "${TAP_IDENTITY_SECRET_KEY}" == "environment" ]]; then
+    if /app/scripts/codespace-env --output "$_cs_env" --force; then
+        tap_source_env_file "$_cs_env"
+    else
+        emit_abort codespace-derive "Codespace derivation of the signing key failed; refusing to serve without SECRET_KEY"
         exit 1
     fi
-    echo "==> Initializer: this installation's identity..."
-    if ! _tap_road="$(/app/.venv/bin/python -m tap.initialize run)"; then
-        emit_abort initialize "the initializer refused or failed (see above); nothing was served"
-        exit 1
-    fi
-    if [[ -f /run/tap/installation.env ]]; then
-        set -a
-        # shellcheck disable=SC1091  # written by tap.initialize, values shell-quoted
-        . /run/tap/installation.env
-        set +a
-        rm -f /run/tap/installation.env
-        TAP_INITIALIZED=1
-    fi
-    echo "==> Initializer: ${_tap_road}."
 fi
 
 if [[ -z "${TAP_PRODUCT_IMAGE}" ]]; then
@@ -483,6 +495,48 @@ if [ -n "${TAP_SECRET_SOURCE_DISTS:-}" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Initializer (req-tap-bake-initializer, tap#1328) — this installation's identity.
+# ---------------------------------------------------------------------------
+# Runs whenever the record declares anything other than "environment" (read above), in any image:
+# the phase 1 AWS box runs the plain tap-web image from a checkout and declares `grid_id: mint`,
+# so the image type no longer decides (tap#1731). The installation volume (TAP_INSTALLATION_DIR) is
+# where it keeps what it mints: on the first start the database role passwords (always minted, never
+# declared), the secret key, and the grid id ("mint"), or the declared grid id, adopted only by an
+# empty installation or one whose volume and database already carry it. It re-keys the owning role
+# away from the config's bootstrap password; every later start reads it all back. It runs after the
+# environment exists (a development image's venv is made by the sync above) and before pre-boot, so
+# before anything reads a setting, under a lock that makes a second container wait. The volume must
+# be a real mount, or the identity would vanish with the container.
+TAP_INITIALIZED=""
+if [[ "${TAP_IDENTITY_INITIALIZER}" == "yes" ]]; then
+    if [[ -z "${TAP_INSTALLATION_DIR:-}" ]]; then
+        emit_abort initialize "boot record ${BOOT_PROFILE_ID} declares grid_id ${TAP_IDENTITY_GRID} and secret_key ${TAP_IDENTITY_SECRET_KEY}, which the initializer keeps in the installation volume, but TAP_INSTALLATION_DIR is not set; mount the volume and name it"
+        exit 1
+    fi
+    # A mount, and not a memory-backed one: the owner's new password lives only here, so a tmpfs
+    # would lose it with the container and strand the database (mountinfo's fstype follows " - ").
+    if ! awk -v p="${TAP_INSTALLATION_DIR}" '$5 == p { for (i = 6; i <= NF; i++) if ($i == "-") { t = $(i + 1); break }
+            if (t != "tmpfs" && t != "ramfs" && t != "devtmpfs") found = 1 } END { exit !found }' /proc/self/mountinfo; then
+        emit_abort initialize "TAP_INSTALLATION_DIR (${TAP_INSTALLATION_DIR}) is not a mounted, durable volume; the installation's identity must outlive the container"
+        exit 1
+    fi
+    echo "==> Initializer: this installation's identity..."
+    if ! _tap_road="$(TAP_BOOT_PROFILE="${BOOT_PROFILE_ID}" /app/.venv/bin/python -m tap.initialize run)"; then
+        emit_abort initialize "the initializer refused or failed (see above); nothing was served"
+        exit 1
+    fi
+    if [[ -f /run/tap/installation.env ]]; then
+        set -a
+        # shellcheck disable=SC1091  # written by tap.initialize, values shell-quoted
+        . /run/tap/installation.env
+        set +a
+        rm -f /run/tap/installation.env
+        TAP_INITIALIZED=1
+    fi
+    echo "==> Initializer: ${_tap_road}."
+fi
+
+# ---------------------------------------------------------------------------
 # Pre-boot stage (settings-free; runs BEFORE Django reads settings).
 # ---------------------------------------------------------------------------
 # tap/preboot.py reads the boot profile as plain JSON, uv-installs the profile's
@@ -497,13 +551,7 @@ fi
 # aborts here, before any schema mutation, leaving the DB untouched (req-boot-preboot).
 # It is the Kubernetes initContainers shape: a run-to-completion stage before the
 # main process. `manage.py boot` (population) still runs at spawn time.
-# Resolve the boot profile ONCE. Pre-boot (which installs the plugins) and the FIPS
-# gate (which reads that profile's fips_waivers) MUST agree on which profile booted;
-# resolving `unset -> core_dev` separately at each site is one edit away from gating
-# a different profile than the one installed. Empty means the lean core_dev baseline —
-# spawn's documented contract (scripts/spawn-session.sh, req-boot-minimal-baseline),
-# whose peer default writes the resolved id into .env.local — edit one, check the other.
-BOOT_PROFILE_ID="${TAP_BOOT_PROFILE:-core_dev}"
+# BOOT_PROFILE_ID was resolved once, at the top, before the identity declaration was read.
 
 echo "==> Pre-boot: installing declared plugins + pre-migrate snapshot (profile: ${BOOT_PROFILE_ID})..."
 if ! TAP_PLUGINS="$(TMPDIR="${_tap_build_tmp:-${TMPDIR:-/tmp}}" uv run python -m tap.preboot --profile "$BOOT_PROFILE_ID")"; then

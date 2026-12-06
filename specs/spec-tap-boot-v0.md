@@ -150,6 +150,7 @@ A boot profile is a single config-as-code document composed of named sections.
 
 - A profile is a version-controlled file, selected `--profile` > `TAP_BOOT_PROFILE`. **A profile is required by default**: a missing one fails loud, so a deployment never silently starts empty-but-apparently-healthy because `TAP_BOOT_PROFILE` was accidentally omitted. The single escape hatch is an explicit `--allow-empty`, an opt-in to an auth-only, no-outbound standup. (This collapses the earlier two-mode framing — dev no-op vs deploy-required — into one rule: requiring a profile is the safe default *everywhere*, and an intentional empty standup is always explicit. One flag, no inverted `--require-profile`.)
 - v1 sections: `identity`, `auth`, `population`. The section set is open — any capability app may register a section (`req-boot-sections`).
+- **`identity` is required (tap#1731).** Every record declares the installation's identity: `grid_id` (`"mint"`, a named UUIDv7, or `"environment"`) and `secret_key` (`"mint"`, a pointer `{"secret": "<scope>:<key>"}` naming a `secrets` entry of kind `django_secret_key`, or `"environment"`); neither has a default. Development and CI records declare `"environment"` for both. The contract, the initializer road it selects and the grid-id guard are [`req-tap-bake-identity-declared`](spec-tap-baked-instance.md#the-record-declares-the-identity); the schema (`tap_boot/schemas/boot.schema.json`) carries the same rules in its descriptions. A record without the block fails at the entrypoint, at settings and at load. The pointer is the consumer of its `secrets` entry for the coherence rules (`req-boot-required-secrets-3`/`-4`). This is the installation's identity, not the keystone [`req-boot-identity`](#identity-section) once reserved the word for; a generated keystone, if built, takes another key.
 - The profile supersedes the flat collector-only profile shape: the existing collector list becomes the `fire-collector` steps of the `population` section (`req-boot-population`).
 - A profile carries only declarative state and secret *references* (`req-boot-secrets`), never secret values.
 - Each section's shape is defined by its owning app's mandatory JSON Schema fragment; the profile as a whole is the composition of those fragments plus a thin bootloader-owned envelope (version, profile metadata, section ordering-within-population).
@@ -898,6 +899,8 @@ RID: `req-boot-identity`
 Status: `Proposed`
 
 If no keystone exists on the grid at boot, the bootloader lays down a generic instance keystone so a zero-touch standup is always self-described; it never overrides a keystone that already exists.
+
+**Not the record's `identity` block.** Since tap#1731 the record's top-level `identity` key declares the installation's grid id and secret key ([`req-tap-bake-identity-declared`](spec-tap-baked-instance.md#the-record-declares-the-identity)). The keystone fallback below, if built, is declared under a different key.
 
 #### Status Details
 

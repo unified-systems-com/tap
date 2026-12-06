@@ -9,9 +9,9 @@ refuses to start without it (req-tap-serving-fail-closed).
 Key environment variables:
     DATABASE_URL    - PostgreSQL connection string (REQUIRED; no default)
     DEBUG           - Detailed error pages (default: false; development opts in)
-    SECRET_KEY      - Django secret key (REQUIRED; no default)
+    SECRET_KEY      - Django secret key, when the boot record declares identity.secret_key "environment"
     ALLOWED_HOSTS   - Comma-separated list of allowed hostnames
-    TAP_GRID_ID     - UUIDv7 identifying this TAP installation (required)
+    TAP_GRID_ID     - UUIDv7 identifying this installation, when the record declares identity.grid_id "environment"
     TAP_SERVE_PROFILE - development | production (spec-tap-serving.md; default production)
     TAP_WEB_WORKERS - gunicorn sync-worker count (default 3)
 """
@@ -29,7 +29,9 @@ from django.core.exceptions import ImproperlyConfigured
 # The settings-free serving-profile facts (worker count, dev-vs-prod column). Shared
 # with the gunicorn master, which loads docker/gunicorn.conf.py before Django exists —
 # so this module imports nothing from django.conf. See tap/serving.py.
-from tap import serving
+# installation_identity: the boot record's declared grid id and secret key (tap#1731), settings-free.
+from tap import installation_identity, serving
+from tap.installation_secret import resolve_secret_key
 
 # tap_auth owns the declaration of allauth's INSTALLED_APPS entries (the
 # django-oscar pattern); settings spreads it below. Import-safe: a bare list
@@ -89,7 +91,18 @@ def _env_flag(name: str, default: bool) -> bool:
 # key is CONFIGURED. A value that is present and wrong is worse than one that is missing,
 # because nobody goes looking for the thing the configuration says is handled. So the
 # artifact refuses to start and names what is missing.
-SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+#
+# WHERE IT COMES FROM is the boot record's `identity.secret_key` (tap#1731,
+# req-tap-bake-identity-declared): "mint" reads the key the initializer keeps in the installation
+# volume, a `{"secret": "<scope>:<key>"}` pointer resolves it into memory from the secret store, and
+# "environment" reads SECRET_KEY as before. The grid id below comes from the same declaration. Every
+# process that loads settings does this, so one started beside the server (`docker exec`) signs with
+# the installation's key, not with whatever the compose file's environment holds.
+try:
+    _TAP_IDENTITY = installation_identity.settings_identity(os.environ, resolve_secret_key=resolve_secret_key)
+except installation_identity.IdentityError as _identity_error:
+    raise ImproperlyConfigured(f"the installation's identity: {_identity_error}") from None
+SECRET_KEY = _TAP_IDENTITY.secret_key
 if not SECRET_KEY:
     raise ImproperlyConfigured(
         "SECRET_KEY is not set. It signs session cookies, CSRF tokens and every "
@@ -256,7 +269,9 @@ TAP_WEB_WORKERS = serving.worker_count()
 # of the installation, similar to how WordPress treats a single site.
 #
 # Generate one with: docker compose exec web uv run python manage.py generate_grid_id
-TAP_GRID_ID = os.environ.get("TAP_GRID_ID", "")
+# Declared by the boot record's `identity.grid_id` (tap#1731): "mint" (kept in the installation
+# volume), a named UUIDv7, or "environment" (TAP_GRID_ID, development and CI). Read above, with the key.
+TAP_GRID_ID = _TAP_IDENTITY.grid_id
 
 # How `write_batch` writes (req-grid-service-batch-setbased rule 4): `auto` (the default) and
 # `per_operation` buffer a batch's batchable writes and insert them in bulk; `per_row` writes each
@@ -632,6 +647,11 @@ WSGI_APPLICATION = "tap.wsgi.application"
 TAP_DB_CONN_MAX_AGE = int(os.environ.get("TAP_DB_CONN_MAX_AGE", "0"))
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+# An installation the initializer keeps (the record declares anything but "environment", tap#1731) has
+# re-keyed its owning role away from the deploy config's bootstrap password, so the password comes from
+# the installation volume; the rest of the URL is the config's. Every process, `docker exec` included.
+if DATABASE_URL and _TAP_IDENTITY.owner_password:
+    DATABASE_URL = installation_identity.with_database_password(DATABASE_URL, _TAP_IDENTITY.owner_password)
 if not DATABASE_URL:
     raise ImproperlyConfigured(
         "DATABASE_URL is not set. There is no default database credential to fall back "
@@ -680,7 +700,9 @@ SEARCH_READONLY_ROLE = os.environ.get("TAP_SEARCH_READONLY_ROLE", "tap_gryphon_r
 # role with whatever this resolves to, so leaving it at the default in a deployment creates a
 # live database login whose password is a literal in a public repository.
 DEV_DEFAULT_SEARCH_READONLY_PASSWORD = "tap_gryphon_ro_dev"  # noqa: S105 - guarded below
-SEARCH_READONLY_PASSWORD = os.environ.get("TAP_SEARCH_READONLY_PASSWORD", DEV_DEFAULT_SEARCH_READONLY_PASSWORD)
+SEARCH_READONLY_PASSWORD = _TAP_IDENTITY.search_password or os.environ.get(
+    "TAP_SEARCH_READONLY_PASSWORD", DEV_DEFAULT_SEARCH_READONLY_PASSWORD
+)
 # GUCs pinned on the role at provision time (req-grid-search-readonly-role.sec-6). Same values
 # as the connection OPTIONS below; the role is the durable home, OPTIONS the belt-and-suspenders.
 SEARCH_ROLE_GUCS = {

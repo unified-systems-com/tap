@@ -146,7 +146,9 @@ item 8).
 Model it directly on an existing instance plugin's own record — `git_serious_double_tap`'s
 `boot/git_serious_double_tap.boot.json` is the worked reference: an `install.plugins` list naming the
 Step 2 starter set, a `population.steps` list seeding whatever pages/panels the anchor wants plus
-(Step 5) the Keystone bundle.
+(Step 5) the Keystone bundle. Every record declares the installation's identity (`req-tap-bake-identity-declared`,
+tap#1731): `"identity": {"grid_id": "environment", "secret_key": "environment"}` for a record a dev session
+boots; a record a deployment boots declares `"mint"` (or a named grid id and a `secrets` pointer for the key).
 
 **Pin every plugin by commit SHA, not by tag alone.** A tag is movable: retagging changes the code an
 UNCHANGED boot record installs, so "the record did not change" stops meaning "the same thing boots."
