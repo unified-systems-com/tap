@@ -210,6 +210,14 @@ Run it a second time. The second pass is part of the done-test: persistent nodes
 A `Schedule` targets the action's run configuration, exactly as it targets a collector's (`req-tap-cares-action-schedule`).
 
 - An operator holding `cares.manage_schedules` creates it; `cares.toggle_schedules` enables or disables it (`req-tap-cares-action-capabilities-2`). The scheduler starts the run and is its requester.
+- The operator's surface is three management commands, each run as a named operator (`req-tap-cares-scheduler-command`):
+
+```bash
+scripts/dc exec -T web uv run --no-sync python manage.py create_schedule <run configuration entity id> --name <name> --cron "<expression>" --as <username>
+scripts/dc exec -T web uv run --no-sync python manage.py disable_schedule <schedule entity id> --as <username>
+scripts/dc exec -T web uv run --no-sync python manage.py enable_schedule <schedule entity id> --as <username>
+```
+
 - A configurable action's schedule is an operator's: no bundle may seed or schedule a configurable component's configuration (`req-tap-cares-runconfig-seed-guard-2`). The sample's schedule is created by an operator (`req-tap-cares-action-sample`).
 - A bundle may seed a schedule for a seeded (`not_configurable`) action configuration (`req-tap-cares-action-schedule-3`). Installing and booting the plugin then starts the action with no further operator step: say so in the plugin's spec.
 

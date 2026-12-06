@@ -35,6 +35,7 @@ The v0 scheduler should be deliberately small: UTC cron expressions, collector, 
 | req-tap-cares-scheduler-dedupe | [Slot Dedupe](#slot-dedupe) | Implemented | Atomic optimistic-update claim prevents duplicate fires |
 | req-tap-cares-scheduler-concurrency | [Schedule Concurrency](#schedule-concurrency) | Implemented | Per-schedule max active runs |
 | req-tap-cares-scheduler-trigger-provenance | [Trigger Provenance Handoff](#trigger-provenance-handoff) | Implemented | Scheduler hands off trigger metadata to the collector subsystem |
+| req-tap-cares-scheduler-command | [Operator Commands](#operator-commands) | Implemented | `manage.py create_schedule`, `enable_schedule` and `disable_schedule`: an operator's own way to schedule a run configuration, calling the schedule services as the named operator |
 | req-tap-cares-scheduler-backlog | [Backlog](#backlog) | Backlog | Deferred scheduler capabilities |
 
 ## Scheduler Scope
@@ -519,6 +520,39 @@ The check itself obeys the three-state rule it exists to enforce. Re-reading the
 | req-tap-cares-scheduler-trigger-provenance-8 | No Batch For A Lost Claim | Implemented | The batch is opened only after the slot claim succeeds, so a worker that loses the race leaves no batch behind. | |
 | req-tap-cares-scheduler-trigger-provenance-10 | A Long Schedule Name Still Fires | Implemented | The fire's batch name and the `ScheduleFire` node name both embed `Schedule.name` (255 itself) and are clamped to their columns, so a maximum-length schedule name cannot make the schedule unfireable. | Both are composed inside the claim transaction; an overflow rolls the claim back and the schedule fails on every tick. |
 | req-tap-cares-scheduler-trigger-provenance-11 | A Stranded Fire Is Named, Not Implied | Implemented | Sealing reads the fire's terminal status and distinguishes three outcomes: terminal (seal clean), still `PENDING`, or **status not readable**. Both non-terminal outcomes seal the batch as FAILED with the reason in `error_message`. | Three states, never two. An unreadable status must not render as "finished fine" — that is the false declaration this work removes, reproduced inside the check added to catch it. |
+
+## Operator Commands
+----
+RID: `req-tap-cares-scheduler-command`
+
+Status: `Implemented`
+
+A schedule is created by an operator. Until an edit surface exists in the web UI, the operator's own surface in core is three management commands (maintainer ruling 2026-12-05). They are the shell form of the two schedule services, as `run_action`, `run_emitter` and `arm_emitter` are of theirs:
+
+```
+manage.py create_schedule <run configuration entity id> --name <name> --cron "<expression>" --as <username>
+    [--description <text>] [--disabled] [--max-active-runs <n>]
+manage.py enable_schedule  <schedule entity id> --as <username>
+manage.py disable_schedule <schedule entity id> --as <username>
+```
+
+- **They call the services and add no rule.** `create_schedule` calls the `create_schedule` service and the other two `set_schedule_enabled`, as the operator named by `--as`. Every gate is the service's: `cares.manage_schedules` to create and `cares.toggle_schedules` to enable or disable, and `cares.schedule_emitters` for both when the target is an emitter's configuration (`req-tap-cares-v0-emitter-22`). The cron expression is validated where every schedule's is, at the write (`req-tap-cares-scheduler-model-7`).
+- **Every argument is the operator's.** The name, the cron expression and the configuration are required. `--description`, `--disabled` and `--max-active-runs` are passed to the service only when given; left out, the service's own defaults apply, and the command has none of its own.
+- **The operator is bound before anything is looked up.** The commands hand the service an entity id, and the service looks it up behind its gate. So an operator who may not make the change is refused in the same words whether or not the configuration or the schedule exists. For a toggle, which gate applies depends on what the schedule targets; the service reads that first, as the scheduler program actor, as it already reads a schedule's target to choose its gate, and reports a schedule that does not exist only to a caller it has authorized. To that end `create_schedule` and `set_schedule_enabled` take either the object, as before, or its entity id.
+- **A refusal is an error with the service's reason.** A capability refusal, an unknown or malformed id, an unknown operator and a refused write (a bad cron expression) each end the command with an error and write nothing.
+- **Output.** One line: `schedule <entity id>: enabled|disabled (<cron expression>)`.
+- **The shell is a trusted surface**, as it is for the other commands: `--as` is a claim, the capability check is real, and the write is attributed to that user.
+
+A schedule may still arrive in a plugin's bundle where the seed guard allows it (`req-tap-cares-runconfig-seed-guard`). The commands do not delete or edit a schedule; those stay Backlog.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-scheduler-command-1 | Create | Implemented | `manage.py create_schedule` with a run configuration's id, a name, a cron expression and an operator holding `cares.manage_schedules` creates one schedule with its `SCHEDULED_TARGET` edge and prints its id and state; an option left out takes the service's default, and each option given reaches the service; the scheduler then starts the configuration's component at its due slot. | |
+| req-tap-cares-scheduler-command-2 | Enable And Disable | Implemented | `manage.py disable_schedule` and `enable_schedule`, as an operator holding `cares.toggle_schedules`, set the schedule's flag and print its id and state; a disabled schedule starts nothing. | |
+| req-tap-cares-scheduler-command-3 | Refusals Are The Service's | Implemented | Each of these ends the command with an error and writes nothing: an operator without the capability; an emitter's configuration or schedule without `cares.schedule_emitters`; an id that names no live configuration or schedule, or is not an id; a cron expression the schedule's validation refuses; an unknown operator. | |
+| req-tap-cares-scheduler-command-4 | Nothing Learned Without The Capability | Implemented | An operator who lacks the capability gets the same refusal for a configuration or schedule that exists and for an id that names none. | |
 
 ## Backlog
 ----

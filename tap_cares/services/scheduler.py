@@ -19,6 +19,7 @@ Spec: tap_cares/specs/spec-tap-cares-scheduler.md.
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -250,12 +251,20 @@ def _active_run_count(schedule: Schedule) -> int:
     return active_runs_of(schedule)
 
 
+def _entity_id(value: Any, what: str) -> uuid.UUID:
+    """`value` as an entity id; a `SchedulerError` naming `what` when it is not one."""
+    try:
+        return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except ValueError:
+        raise SchedulerError(f"{value!r} is not a {what} entity id") from None
+
+
 @gates_per_operation
 def create_schedule(
     *,
     name: str,
     cron_expression: str,
-    run_configuration: RunConfiguration,
+    run_configuration: RunConfiguration | uuid.UUID | str,
     description: str = "",
     enabled: bool = True,
     max_active_runs: int = 1,
@@ -265,8 +274,22 @@ def create_schedule(
 
     Gated on `cares.manage_schedules`, or `cares.schedule_emitters` when the configuration
     configures an emitter (req-tap-cares-runconfig-capabilities-3, req-tap-cares-v0-emitter-22).
+
+    `run_configuration` is the configuration or its entity id. An id is looked up here, behind the
+    gate, so a caller who may not schedule is refused without learning whether it exists
+    (req-tap-cares-scheduler-command-4); one that names no live configuration is a `SchedulerError`.
     """
-    with _schedule_gate(caller_context, run_configuration.entity_id, "cares.manage_schedules", "create_schedule"):
+    target_id = (
+        run_configuration.entity_id
+        if isinstance(run_configuration, RunConfiguration)
+        else _entity_id(run_configuration, "run configuration")
+    )
+    with _schedule_gate(caller_context, target_id, "cares.manage_schedules", "create_schedule"):
+        if not isinstance(run_configuration, RunConfiguration):
+            found = RunConfiguration.objects.filter(entity_id=target_id).first()
+            if not isinstance(found, RunConfiguration):
+                raise SchedulerError(f"no run configuration has id {target_id}")
+            run_configuration = found
         return _create_schedule(
             name=name,
             cron_expression=cron_expression,
@@ -367,7 +390,7 @@ def _schedule_gate(caller_context: CallerContext | None, target: Any, collector_
 
 @gates_per_operation
 def set_schedule_enabled(
-    schedule: Schedule,
+    schedule: Schedule | uuid.UUID | str,
     enabled: bool,
     *,
     caller_context: CallerContext | None = None,
@@ -376,9 +399,35 @@ def set_schedule_enabled(
 
     Gated on `cares.toggle_schedules`, or `cares.schedule_emitters` when the schedule targets an
     emitter's configuration (req-tap-cares-v0-emitter-22).
+
+    `schedule` is the schedule or its entity id. Which gate applies depends on what the schedule
+    targets, so an id is read first, as the gate's own lookup is (a lookup, not a decision); the
+    caller is then authorized, and only after that is an id that names no live schedule reported,
+    as a `SchedulerError`. A caller who may not toggle is refused either way
+    (req-tap-cares-scheduler-command-4).
     """
-    with _schedule_gate(caller_context, schedule, "cares.toggle_schedules", "set_schedule_enabled"):
-        return _set_schedule_enabled(schedule, enabled, caller_context=caller_context)
+    if isinstance(schedule, Schedule):
+        found: Schedule | None = schedule
+        target: Any = schedule
+    else:
+        from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
+        from tap_auth.capabilities import READ_CAPABILITY
+
+        target = _entity_id(schedule, "schedule")
+        # Read as the scheduler program actor, as the gate's own lookup of what a schedule targets is.
+        scheduler = get_builtin_actor(SCHEDULER)
+        with (
+            acting_as(scheduler),
+            authorized(CallerContext(user=scheduler), READ_CAPABILITY, operation="set_schedule_enabled"),
+        ):
+            row = Schedule.objects.filter(entity_id=target).first()
+        found = row if isinstance(row, Schedule) else None
+        if found is not None:
+            target = found
+    with _schedule_gate(caller_context, target, "cares.toggle_schedules", "set_schedule_enabled"):
+        if found is None:
+            raise SchedulerError(f"no schedule has id {target}")
+        return _set_schedule_enabled(found, enabled, caller_context=caller_context)
 
 
 def _set_schedule_enabled(
