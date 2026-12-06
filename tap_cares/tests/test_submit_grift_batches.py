@@ -39,8 +39,10 @@ class _Serial(CollectorBase):
         raise NotImplementedError
 
 
-def _context(cls: type = _Parallel, *, workers: int | None = 1, config: Any = None) -> CollectionContext:
-    return CollectionContext(config or fake_config(), collector_class=cls, registry_key="", import_workers=workers)
+def _context(cls: type = _Parallel, *, workers: int | None = 1, config: Any = None, run: Any = None) -> CollectionContext:
+    return CollectionContext(
+        config or fake_config(), collector_class=cls, registry_key="", run=run, import_workers=workers
+    )
 
 
 def _panel(slug: str, entity_id: str | None = None) -> dict[str, Any]:
