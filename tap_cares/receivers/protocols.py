@@ -137,12 +137,32 @@ protocol_handler_registry: Registry[ProtocolHandlerRegistration] = Registry(
 )
 
 
-#: Keywords whose value is instance data, not a schema: the walk does not descend into them, so a
-#: literal object with a key named ``default`` or ``$ref`` is not read as a schema annotation.
-_LITERAL_KEYWORDS: Final = frozenset({"enum", "const", "examples"})
+#: The Draft 2020-12 keywords whose value is one schema (core, applicator, unevaluated and content
+#: vocabularies). The walk descends only into known schema positions, an allowlist: a custom
+#: annotation keyword may hold plain data, and a key such as ``default`` or ``$ref`` inside it is not
+#: a schema annotation (tap#1718, point 2).
+_SCHEMA_KEYWORDS: Final = frozenset(
+    {
+        "additionalProperties",
+        "propertyNames",
+        "items",
+        "contains",
+        "if",
+        "then",
+        "else",
+        "not",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contentSchema",
+    }
+)
+
+#: Keywords whose value is an array of schemas.
+_SCHEMA_ARRAY_KEYWORDS: Final = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
 
 #: Keywords whose value maps names to schemas: the map's own keys are property or definition names,
-#: not keywords, and each of its values is a schema.
+#: not keywords, and each of its values is a schema. ``definitions`` is the pre-2019 spelling of
+#: ``$defs``, which ``$ref`` still resolves into.
 _SCHEMA_MAP_KEYWORDS: Final = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
 
 
@@ -150,31 +170,66 @@ def _walk_schema(node: Any) -> Iterator[tuple[str, dict[str, Any], tuple[dict[st
     """Yield every schema object in a schema, the root included, with its path and its ``$id`` scopes.
 
     Each item is (json-pointer, schema object, the schema objects from the root down to it, itself
-    included, that carry an ``$id``). Only schema positions are yielded: the walk does not descend into
-    the literal values of ``enum``, ``const`` or ``examples``, and the keys of a name map such as
-    ``properties`` are names, not keywords (#1699 review, round 2).
+    included, that carry an ``$id``). Only schema positions are yielded: the walk descends only under
+    the 2020-12 keywords whose value is a schema, an array of schemas or a name map of schemas, so
+    the literal values of ``enum``, ``const``, ``examples``, ``default`` or a custom annotation keyword
+    are never read as schemas (#1699 review, round 2; tap#1718, point 2).
     """
-    stack: list[tuple[str, Any, bool, tuple[dict[str, Any], ...]]] = [("", node, False, ())]
+    for tokens, value, scopes in _walk_positions(node):
+        if isinstance(value, dict):  # a boolean schema has no keywords
+            yield "/" + "/".join(tokens), value, scopes
+
+
+def _walk_positions(node: Any) -> Iterator[tuple[tuple[str, ...], Any, tuple[dict[str, Any], ...]]]:
+    """Every schema position in a schema, objects and booleans alike, as JSON Pointer tokens."""
+    stack: list[tuple[tuple[str, ...], Any, tuple[dict[str, Any], ...]]] = [((), node, ())]
     while stack:
-        path, value, is_name_map, scopes = stack.pop()
+        tokens, value, scopes = stack.pop()
+        if not isinstance(value, dict):
+            if isinstance(value, bool):
+                yield tokens, value, scopes
+            continue
+        own = (*scopes, value) if isinstance(value.get("$id"), str) else scopes
+        yield tokens, value, own
+        for key, sub in value.items():
+            if key in _SCHEMA_KEYWORDS:
+                stack.append(((*tokens, key), sub, own))
+            elif key in _SCHEMA_ARRAY_KEYWORDS and isinstance(sub, list):
+                stack.extend(((*tokens, key, str(i)), item, own) for i, item in enumerate(sub))
+            elif key in _SCHEMA_MAP_KEYWORDS and isinstance(sub, dict):
+                stack.extend(((*tokens, key, str(name)), item, own) for name, item in sub.items())
+
+
+def _every_object(node: Any) -> set[int]:
+    """The identity of every JSON object anywhere in ``node``, schema position or plain data."""
+    seen: set[int] = set()
+    stack = [node]
+    while stack:
+        value = stack.pop()
         if isinstance(value, dict):
-            if is_name_map:
-                for key, sub in value.items():
-                    stack.append((f"{path}/{key}", sub, False, scopes))
-                continue
-            own = (*scopes, value) if isinstance(value.get("$id"), str) else scopes
-            yield path or "/", value, own
-            for key, sub in value.items():
-                if key in _LITERAL_KEYWORDS:
-                    continue
-                stack.append((f"{path}/{key}", sub, key in _SCHEMA_MAP_KEYWORDS, own))
+            seen.add(id(value))
+            stack.extend(value.values())
         elif isinstance(value, list):
-            for index, sub in enumerate(value):
-                stack.append((f"{path}/{index}", sub, False, scopes))
+            stack.extend(value)
+    return seen
+
+
+def _local_pointer(ref: str) -> tuple[str, ...] | None:
+    """The JSON Pointer tokens of a same-document ``#/...`` reference, or None for any other form."""
+    from urllib.parse import unquote
+
+    if not ref.startswith("#"):
+        return None
+    fragment = unquote(ref[1:])
+    if fragment == "":
+        return ()
+    if not fragment.startswith("/"):
+        return None  # an anchor, not a pointer
+    return tuple(token.replace("~1", "/").replace("~0", "~") for token in fragment[1:].split("/"))
 
 
 def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
-    """Every ``$ref`` in ``schema`` that does not resolve, so a dangling one is refused at registration.
+    """Every ``$ref`` in ``schema`` that does not resolve to a schema, so a dangling one is refused at registration.
 
     Resolves each reference as validation would, against the schema itself and the JSON Schema
     metaschemas, within the ``$id`` scopes enclosing it; nothing is fetched. Without this a schema
@@ -182,6 +237,10 @@ def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
     round 2).
     """
     root = Resource.from_contents(schema, default_specification=DRAFT202012)
+    positions = list(_walk_positions(schema))
+    schema_objects = {id(value) for _t, value, _s in positions if isinstance(value, dict)}
+    boolean_positions = {tokens for tokens, value, _s in positions if isinstance(value, bool)}
+    in_document = _every_object(schema)
     out = []
     for path, node, scopes in _walk_schema(schema):
         ref = node.get("$ref")
@@ -192,9 +251,37 @@ def _ref_problems(attr: str, schema: dict[str, Any]) -> list[str]:
             if scope is not schema:
                 resolver = resolver.in_subresource(Resource.from_contents(scope, default_specification=DRAFT202012))
         try:
-            resolver.lookup(ref)
+            resolved = resolver.lookup(ref)
         except Unresolvable as exc:
             out.append(f"{attr} has a $ref that does not resolve at {path}: {ref!r} ({type(exc).__name__})")
+            continue
+        # A reference may resolve to a value that is not a schema (a JSON Pointer into an `enum`
+        # list, say); a schema is an object or a boolean (tap#1718, point 1).
+        target = resolved.contents
+        if not isinstance(target, (dict, bool)):
+            out.append(
+                f"{attr} has a $ref whose target is not a schema at {path}: {ref!r} "
+                f"resolves to a {type(target).__name__}"
+            )
+            continue
+        # The target must be a schema, not merely an object: one inside this schema must sit at a
+        # schema position (where the walk and the metaschema check reached it), never inside an
+        # annotation's or `default`'s data; one in a metaschema is checked as a schema (#1741 review).
+        if isinstance(target, bool):
+            pointer = _local_pointer(ref)
+            nested = any(scope is not schema for scope in scopes)
+            if nested or pointer is None or pointer not in boolean_positions:
+                out.append(
+                    f"{attr} has a $ref whose boolean target is not at a schema position of this schema at {path}: {ref!r}"
+                )
+        elif id(target) in in_document:
+            if id(target) not in schema_objects:
+                out.append(f"{attr} has a $ref whose target is not at a schema position at {path}: {ref!r}")
+        else:
+            try:
+                Draft202012Validator.check_schema(target)
+            except SchemaError as exc:
+                out.append(f"{attr} has a $ref whose target is not a valid schema at {path}: {ref!r} ({exc.message})")
     return sorted(out)
 
 
@@ -288,7 +375,7 @@ def register_protocol_handler(name: str, cls: type[ProtocolHandler], *, scope: s
     ``name`` that does not match the label pattern or is already registered, a malformed ``scope``,
     and an empty ``description``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@8c530018f5cb/be7954325813 (enforcement) — the one way a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-protocol@c6cfde4c6e2b/be7954325813 (enforcement) — the one way a
         handler, core's or a plugin's, enters the protocol-handler registry, refused unless it
         declares the whole contract.
 

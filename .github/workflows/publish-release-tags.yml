@@ -348,6 +348,9 @@ jobs:
           name: scanned-digest-${{ matrix.image }}
           path: scanned-digest.txt
           if-no-files-found: error
+          # A full re-run of this job re-scans and must replace the earlier attempt's digest, not
+          # collide with it; retag reads whichever this run's latest passing scan wrote.
+          overwrite: true
       - name: Hand the report to the upload job
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -356,6 +359,8 @@ jobs:
           path: trivy-release-${{ matrix.image }}.sarif
           if-no-files-found: ignore
           retention-days: 1
+          # A full re-run of this job replaces the earlier attempt's report, not collides with it.
+          overwrite: true
 
   # The findings must be READABLE, not just blocking — a refusal that names a CVE nobody can
   # look up is half a signal. `if: always()` so a blocked release still publishes its report.

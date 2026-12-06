@@ -171,6 +171,13 @@ class TapLoginRequiredMiddleware(LoginRequiredMiddleware):
         view_kwargs: dict[str, object],
     ) -> HttpResponseBase | None:
         path = request.path_info
+        # A serving CARES receiver's path is exempt unless it authenticates by session
+        # (req-tap-cares-receiver-node, owner ruling 2026-12-04, Q45). Read from the snapshot the
+        # receiver gate took at the request's entry, never from the live registry, and never from a
+        # list fixed at settings import.
+        snapshot = getattr(request, "tap_reception_snapshot", None)
+        if snapshot is not None and snapshot.login_exempt:
+            return None
         for prefix in getattr(settings, "TAP_LOGIN_EXEMPT_PREFIXES", ()):
             if path.startswith(prefix):
                 return None

@@ -164,6 +164,52 @@ def test_install_is_pinned_and_hash_checked() -> None:
     assert 'venv_check.py" stamp' in text and 'venv_check.py" check' in text
 
 
+def test_a_failed_venv_is_cleared_before_the_uv_fallback() -> None:
+    """A host python without ensurepip leaves a half-built venv (lib/python3.X, no pip). uv laid over
+    it added a second lib/python3.Y and the check refused the result; seen 2026-12-06 on a Debian host
+    with python 3.13 (no python3-venv) and uv on 3.14. The fallback must start from an empty path —
+    and only one this run owns: the path is reserved with a bare `mkdir` (which fails if a concurrent
+    install created it first), and the fallback clears only the inside of that reserved directory."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    absolute = text.index('[[ "$VENV" == /?* && "$VENV" != *//* ]] || die')
+    reserve = text.index('mkdir -- "$VENV" 2>/dev/null || die', absolute)
+    identity = text.index("reserved=\"$(stat -c '%d:%i' -- \"$VENV\")\"", reserve)
+    fallback = text.index('if ! scripts/py -m venv "$VENV"', identity)
+    recheck = text.index("[[ \"$(stat -c '%d:%i' -- \"$VENV\")\" == \"$reserved\"", fallback)
+    clear = text.index('find -P "$VENV" -mindepth 1 -delete', recheck)
+    uv = text.index('uv venv --seed --no-project --allow-existing "$VENV"', clear)
+    assert absolute < reserve < identity < fallback < recheck < clear < uv
+    assert 'rm -rf -- "$VENV"' not in text  # never removes the path itself, so never another run's tree
+
+
+def test_a_relative_or_option_like_venv_path_is_refused(checkout: Path) -> None:
+    """`find` reads an option-like start path (e.g. `-delete`) as an expression defaulting to `.`,
+    the checkout; the venv path must be absolute before anything is created or cleared."""
+    before = sorted(p.name for p in checkout.iterdir())
+    for bad in ("-delete", "rel/path", "/", "//x"):
+        proc = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — the copied wrapper under test, fixed argv
+            ["bash", str(checkout / "scripts" / "drive-browser"), "install"],
+            cwd=checkout,
+            env={**os.environ, "TAP_PLAYWRIGHT_VENV": bad, "HOME": str(checkout)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0, bad
+        assert "must be an absolute path" in proc.stderr, (bad, proc.stderr)
+    assert sorted(p.name for p in checkout.iterdir()) == before
+
+
+def test_the_wrapper_finds_its_checkout_from_its_own_location() -> None:
+    """Run from $HOME, a bare `cd "$(git rev-parse --show-toplevel)"` cd'd nowhere (the empty cd is a
+    no-op even under set -e) and `install` created the venv before its relative paths failed. The
+    checkout is the wrapper file's own (symlinks resolved), so checkout A's wrapper drives checkout A."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    assert '_self="$(readlink -f -- "${BASH_SOURCE[0]}")" && [[ "$_self" == /* ]]' in text
+    assert '_top="$(git -C "${_self%/*}" rev-parse --show-toplevel)" && [[ "$_top" == /* ]]' in text
+    assert '\ncd "$(git rev-parse --show-toplevel)"' not in text
+
+
 def test_the_stamped_pinned_venv_passes(tmp_path: Path) -> None:
     _pinned_venv(tmp_path / "venv")
     _venv_check().check(tmp_path / "venv", REQUIREMENTS)

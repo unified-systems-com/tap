@@ -203,7 +203,7 @@ cites the file. **New** is a requirement this spec adds; every requirement here 
 | req-tap-aws-staging | [Working On The Staging Box](#working-on-the-staging-box) | Proposed | People and agents sign in over the declared channel and change code, restart, commit, push and update packages; GitHub credentials and reconciling with `main` are the operator's |
 | req-tap-aws-declaration | [The Box Declaration](#the-box-declaration) | Proposed | The environment repository's variables, rendered to one JSON document, JSON-Schema-validated, every choice explicit; the box refuses to serve without it |
 | req-tap-aws-data-volume | [The Data Volume](#the-data-volume) | Proposed | Fixed layout on a separate encrypted EBS volume; refuse to start on the root volume |
-| req-tap-aws-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity minted by the initializer |
+| req-tap-aws-first-boot | [First Boot Mints Everything](#first-boot-mints-everything) | Proposed | No credential in anything the box is built from; bootstrap DB password per box; identity declared by the record (`grid_id: mint`, `secret_key` a Secrets Manager pointer) and kept by the initializer |
 | req-tap-aws-first-admin | [The First Admin Comes From The Identity Provider](#the-first-admin-comes-from-the-identity-provider) | Proposed | `TAP_FIRST_ADMIN_LINK=none`; the first admin comes from the IdP; break-glass is `enroll_admin` in a native Session Manager shell |
 | req-tap-aws-idp | [Identity Provider At First Boot](#identity-provider-at-first-boot) | Proposed | The record's `auth` section declares an `openid_connect` provider; the box boots ready to sign in through it; proved on Okta first |
 | req-tap-aws-access | [Declared Access Channels](#declared-access-channels) | Proposed | `access.channels` from `ssm`, `ssh`, `teleport`, no default; all are SSH with short-lived keys; nothing on 22 from outside unless `ssh` is declared |
@@ -1128,17 +1128,28 @@ the update journal on the data volume:
    ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)), so a private record's token
    can be resolved in memory by the fetch that follows.
 5. **Fetch and verify the boot record**, keep it in `box/boot/`, and write the pointer envelopes its
-   `secrets` section names ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
+   `secrets` section names ([`req-tap-aws-boot-record`](#booting-a-customer-record)). The record
+   declares the installation's identity
+   ([`req-tap-bake-identity-declared`](spec-tap-baked-instance.md#the-record-declares-the-identity),
+   tap#1731): the box's record declares `grid_id: "mint"` and points `secret_key` at a `secrets` entry
+   (`{"secret": "tap.installation:secret_key"}`, kind `django_secret_key`, source
+   `aws_secrets_manager`, `secret_id` under the deployment's prefix, such as `tap-ami-x1/secret-key`).
+   A record without the block stops the start.
 6. **Generate the bootstrap database password** from the kernel's CSPRNG into a root-only file on the
    data volume. The reference compose's constant `bootstrap-replaced-at-first-start` never appears on
    the box. The initializer re-keys the database away from it on its first run, as it does today
    (`req-tap-bake-installation-identity-1`), and the file is then emptied.
 7. **Obtain the TLS certificate** for the declared mode ([`req-tap-aws-tls`](#tls-modes)). The box
    does not serve TAP over plain HTTP while it waits.
-8. **Start the stack**, with `TAP_FIRST_ADMIN_LINK=none` (`req-tap-bake-initializer-10`). Pre-boot installs the record's plugins, then the `web` container's start runs the initializer
-   (`python -m tap.initialize run`, `docker/entrypoint.sh`), which activates the installation: a new
-   grid id, `SECRET_KEY` and role passwords, each minted from `secrets` and written to
-   `installation/` (`tap/initialize.py`). Boot then runs under the installation lock.
+8. **Start the stack**, with `TAP_FIRST_ADMIN_LINK=none` (`req-tap-bake-initializer-10`) and
+   `TAP_INSTALLATION_DIR` naming `installation/`. Because the record declares a value the initializer
+   keeps, the `web` container's start runs the initializer (`python -m tap.initialize run`,
+   `docker/entrypoint.sh`) before pre-boot, in the plain tap-web image the box runs: the image type
+   decides nothing. It activates the installation: a new grid id and role passwords, minted from
+   `secrets` and written to `installation/` (`tap/initialize.py`). The secret key is not minted on the
+   box: every process resolves it into memory from Secrets Manager through the pointer, at each start,
+   and it is never written to the data volume. Pre-boot then installs the record's plugins, and boot
+   runs under the installation lock.
 9. **Issue no first-admin link.** With an identity provider declared, the first admin signs in through
    it ([`req-tap-aws-idp`](#identity-provider-at-first-boot)); without one, the link is minted on request,
    as [`req-tap-aws-first-admin`](#the-first-admin-comes-from-the-identity-provider).
@@ -1146,13 +1157,19 @@ the update journal on the data volume:
 The instance id is never the trigger for minting. A replacement instance given the same data volume
 finds an activated installation and mints nothing
 ([`req-tap-bake-installation-identity`](spec-tap-baked-instance.md#identity-belongs-to-the-installation)).
+A replacement record may name the kept grid id instead of `mint`; it is adopted only where the data
+volume's installation and database already carry it, and any other id refuses the start, naming both.
+
+**A secret key is shared only for replacement.** Two live boxes whose records point at the same
+`secret_key` accept each other's sessions, CSRF tokens and signed links. Each box gets its own Secrets
+Manager entry; a replacement points at the box it replaces, and the replaced box is stopped first.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-first-boot-1 | No Credential In What Builds The Box | Proposed | The credential-pattern scanner and a search for private keys, `authorized_keys` content and password hashes over the rendered user-data, the Terraform plan and state, the deploy and environment repositories and the pipeline run's logs find nothing. | Run in the sandbox end-to-end; the scanner is a backstop, not a proof |
-| req-tap-aws-first-boot-2 | Two Boxes Share Nothing | Proposed | Two boxes applied from one deploy release have different bootstrap passwords, `SECRET_KEY`s, role passwords and grid ids. | Extends `req-tap-bake-installation-identity-2` to this deployment |
+| req-tap-aws-first-boot-2 | Two Boxes Share Nothing | Proposed | Two boxes applied from one deploy release have different bootstrap passwords, `SECRET_KEY`s (each record points at its own Secrets Manager entry), role passwords and grid ids. | Extends `req-tap-bake-installation-identity-2` to this deployment |
 | req-tap-aws-first-boot-3 | Bootstrap Retired | Proposed | After first boot completes, the bootstrap password no longer authenticates to Postgres and its file is empty. | |
 | req-tap-aws-first-boot-4 | Replacement Mints Nothing | Proposed | A new instance attached to an activated data volume starts with the existing grid id and secrets, and its initializer reports `skipped` or `finish`, never `activated`. | |
 | req-tap-aws-first-boot-5 | Never Formats Data | Proposed | First boot refuses a data volume that has a filesystem without the TAP layout, and does not format it. | |

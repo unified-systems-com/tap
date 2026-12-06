@@ -13,6 +13,10 @@ from tap_boot.profile import BootProfileError, load_profile
 from tap_boot.record import NullBootRecord
 from tap_web.boot import branding_for_profile, branding_from_section, glyph_pointer_problem
 
+# Every record declares its identity (tap#1731); these tests are about other sections, so they take
+# the development declaration.
+_DEV_IDENTITY = {"grid_id": "environment", "secret_key": "environment"}
+
 _ENV = ("NAME", "GLYPH_PLUGIN", "GLYPH_PATH")
 _BLOCK = {"name": "RAMPART", "glyph": {"plugin": "rampart_20x", "path": "icons/rampart-rook.svg"}}
 
@@ -30,7 +34,7 @@ def boot_dir(tmp_path, monkeypatch):
 
 
 def _write(boot_dir, profile_id: str, web: dict[str, Any]) -> None:
-    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"version": 1, "web": web, "population": {"steps": []}}))
+    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "web": web, "population": {"steps": []}}))
 
 
 @pytest.mark.spec("req-boot-web-branding-1")

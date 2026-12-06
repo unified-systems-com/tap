@@ -93,6 +93,22 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
+            # The receiver's lifecycle edge (req-tap-cares-receiver-record): internal-only and keyless,
+            # written as the shared receiver actor on the reception's own lifecycle batch.
+            "slug": "HAS_RECEPTION_JOB",
+            "internal_only": True,
+            "sources": [{"type": "receiver"}],
+            "targets": [{"type": "reception_job"}],
+            "identity": {
+                "keyless": {
+                    "reason": (
+                        "One edge per receiver request that wrote to the grid, written beside the job its "
+                        "first submission opens; it records an act of this grid, not an observed relationship."
+                    )
+                }
+            },
+        },
+        {
             # Written only when the emitter asks (ctx.link_payload_source): what it sent was made
             # from this node. Never required.
             "slug": "EMITTED_PAYLOAD",
@@ -234,6 +250,11 @@ class TapCaresConfig(AppConfig):
             scope="tap_cares",
             description="HTTP receivers, mounted on TAP's existing web service (gunicorn, sync workers).",
         )
+        # Every registered receiver's path is reserved, serving or not (req-tap-cares-receiver-node):
+        # derived from the receiver registry at the time it is asked, never listed by hand.
+        from tap_cares.receivers.registry import RegisteredReceiverPaths
+
+        self.reserved_url_prefixes = RegisteredReceiverPaths()
 
         # The one typed editor for every component's run configurations, drawn from its
         # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers

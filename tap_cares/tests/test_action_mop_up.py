@@ -780,13 +780,15 @@ class _NotAComponent:
 
 class TestUnknownKind:
     def test_each_kind_has_its_own_program_actor(self):
-        from tap_auth.actors import COLLECTOR, EMITTER, get_builtin_actor
+        from tap_auth.actors import COLLECTOR, EMITTER, RECEIVER, get_builtin_actor
 
         assert run_lifecycle._actor_for("collector") == get_builtin_actor(COLLECTOR)
         assert run_lifecycle._actor_for("emitter") == get_builtin_actor(EMITTER)
         assert run_lifecycle._actor_for("action") == kit.action_actor()
+        # A reception's bookkeeping is the shared receiver actor's (req-tap-cares-receiver-actor).
+        assert run_lifecycle._actor_for("receiver") == get_builtin_actor(RECEIVER)
         with pytest.raises(ValueError, match="not a capability kind"):
-            run_lifecycle._actor_for("receiver")
+            run_lifecycle._actor_for("watcher")
 
     def test_an_action_job_is_resolved_to_its_action(self, world: kit.ActionWorld):
         held = world.hold(world.configure("conf"))
@@ -798,7 +800,7 @@ class TestUnknownKind:
     ):
         held = world.hold(world.configure("conf"))
         monkeypatch.setattr(run_lifecycle, "_owner", lambda run: _OtherOwnerJob())
-        with pytest.raises(TypeError, match="not a collection, an emission or an action job"):
+        with pytest.raises(TypeError, match="not a collection, an emission, an action or a reception job"):
             run_lifecycle._capability_of(held)
 
     def test_a_run_whose_owner_job_is_of_another_type_is_not_judged(

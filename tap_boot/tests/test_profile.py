@@ -13,9 +13,13 @@ from tap_boot.profile import (
     load_profile,
 )
 
+# Every record declares its identity (tap#1731); these tests are about other sections, so they take
+# the development declaration.
+_DEV_IDENTITY = {"grid_id": "environment", "secret_key": "environment"}
+
 
 def _write(boot_dir, profile_id: str, data: dict[str, object]) -> None:
-    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps(data))
+    (boot_dir / f"{profile_id}.boot.json").write_text(json.dumps({"identity": _DEV_IDENTITY, **data}))
 
 
 @pytest.fixture
@@ -377,3 +381,37 @@ def test_a_device_flow_provider_consumes_no_secret(boot_dir, caplog):
 def test_shipped_operator_sso_declares_its_oidc_secret():
     entry = load_profile("operator_sso").required_secrets[0]
     assert (entry.ref, entry.kind, entry.source) == ("auth:example-google", "oidc_client", "disk")
+
+
+# --------------------------------------------------------------------------- #
+# The identity declaration (req-tap-bake-identity-declared, tap#1731)
+# --------------------------------------------------------------------------- #
+
+_KEY_ENTRY = _entry(scope="tap.installation", key="secret_key", kind="django_secret_key", secret_id="tap-ami-x1/secret-key")
+_POINTER = {"grid_id": "mint", "secret_key": {"secret": "tap.installation:secret_key"}}
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-1")
+def test_a_record_without_an_identity_is_refused_at_load(boot_dir):
+    (boot_dir / "p.boot.json").write_text(json.dumps({"version": 1, "population": {"steps": []}}))
+    with pytest.raises(BootProfileError, match="'identity' is a required property"):
+        load_profile("p")
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-2")
+def test_the_secret_key_pointer_consumes_its_entry(boot_dir):
+    # The entry's only consumer is the pointer: it is not stale (rule B).
+    _write(boot_dir, "p", {"version": 1, "identity": _POINTER, "secrets": [_KEY_ENTRY]})
+    profile = load_profile("p")
+    assert profile.identity is not None and profile.identity.secret_ref == "tap.installation:secret_key"
+    assert [e.ref for e in profile.required_secrets] == ["tap.installation:secret_key"]
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-2")
+def test_a_pointer_to_no_entry_or_the_wrong_kind_is_refused_at_load(boot_dir):
+    _write(boot_dir, "p", {"version": 1, "identity": _POINTER})
+    with pytest.raises(BootProfileError, match="declares no such entry"):
+        load_profile("p")
+    _write(boot_dir, "p", {"version": 1, "identity": _POINTER, "secrets": [{**_KEY_ENTRY, "kind": "github_pat"}]})
+    with pytest.raises(BootProfileError, match="django_secret_key"):
+        load_profile("p")

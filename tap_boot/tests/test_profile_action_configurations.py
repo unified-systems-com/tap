@@ -22,6 +22,10 @@ from tap_boot.profile import _SCHEMA_PATH, BootProfile, BootProfileError, Profil
 from tap_cares.registry import _ACTION_NODE_METADATA, action_registry, register_action
 from tap_cares.tests.fakes import ACTION_SCOPE, ConfigurableAction, FixedAction
 
+# Every record declares its identity (tap#1731); these tests are about other sections, so they take
+# the development declaration.
+_DEV_IDENTITY = {"grid_id": "environment", "secret_key": "environment"}
+
 CONF = f"{ACTION_SCOPE}:conf"
 FIXED = f"{ACTION_SCOPE}:fixed"
 
@@ -74,7 +78,7 @@ def _raw(**component: str) -> dict[str, Any]:
 def _load(tmp_path: Path, *entries: dict[str, Any]) -> dict[str, Any]:
     """The profile document as the loader reads it: validated against the shipped boot schema."""
     path = tmp_path / "actiontest.boot.json"
-    path.write_text(json.dumps({"version": 1, "description": "test", "configurations": list(entries)}))
+    path.write_text(json.dumps({"version": 1, "identity": _DEV_IDENTITY, "description": "test", "configurations": list(entries)}))
     return cast("dict[str, Any]", load_json_file(path, schema=_SCHEMA_PATH))
 
 
@@ -108,13 +112,13 @@ class TestProfileParsing:
             _load(tmp_path, _raw(**component))
 
     def test_the_parser_refuses_two_component_keys_rather_than_pick_one(self):
-        data = {"version": 1, "configurations": [_raw(action=CONF, collector="a:b")]}
+        data = {"version": 1, "identity": _DEV_IDENTITY, "configurations": [_raw(action=CONF, collector="a:b")]}
         with pytest.raises(BootProfileError, match="collector, action of collector, emitter, action"):
             _parse("actiontest", data)
 
     def test_the_parser_refuses_an_entry_naming_no_component(self):
         with pytest.raises(BootProfileError, match="names its component with none"):
-            _parse("actiontest", {"version": 1, "configurations": [_raw()]})
+            _parse("actiontest", {"version": 1, "identity": _DEV_IDENTITY, "configurations": [_raw()]})
 
 
 @pytest.mark.spec("req-tap-cares-runconfig-action-1")

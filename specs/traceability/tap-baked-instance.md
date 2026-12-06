@@ -4,7 +4,7 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 7 |
+| mapped | 8 |
 | unbuilt | 7 |
 | 0-ACID (payable) | 0 |
 
@@ -14,6 +14,7 @@
 | --- | --- | --- | --- | --- |
 | `req-tap-bake-activate` | In Development | Verified | `run` | `req-tap-bake-activate-3`, `req-tap-bake-activate-5` |
 | `req-tap-bake-hosts` | Proposed | Tested | — | `req-tap-bake-hosts-5`, `req-tap-bake-hosts-6` |
+| `req-tap-bake-identity-declared` | Implemented | Verified | `check_grid_id`, `parse_declaration` | `req-tap-bake-identity-declared-1`, `req-tap-bake-identity-declared-2`, `req-tap-bake-identity-declared-3` |
 | `req-tap-bake-immutable-env` | In Development | Verified | `_check_product_plugins` | `req-tap-bake-immutable-env-2`, `req-tap-bake-immutable-env-4` |
 | `req-tap-bake-initializer` | In Development | Verified | `run` | `req-tap-bake-initializer-1`, `req-tap-bake-initializer-10`, `req-tap-bake-initializer-2`, `req-tap-bake-initializer-7` |
 | `req-tap-bake-installation-identity` | In Development | Verified | `mint_identity` | `req-tap-bake-installation-identity-1`, `req-tap-bake-installation-identity-2` |

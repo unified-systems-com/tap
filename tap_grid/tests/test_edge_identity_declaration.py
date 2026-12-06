@@ -246,6 +246,8 @@ class TestCoreTypesDeclare:
             # The action's lifecycle twins (req-tap-cares-action-job).
             "HAS_ACTION_JOB",
             "TRIGGERED_ACTION",
+            # The receiver's lifecycle edge (req-tap-cares-receiver-record).
+            "HAS_RECEPTION_JOB",
         }
         for slug in _core_edge_slugs():
             identity = get_edge_identity(slug)

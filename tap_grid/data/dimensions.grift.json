@@ -61,7 +61,7 @@
           },
           "node": {
             "name": "tap.cares",
-            "description": "Which part of CARES (the tap_cares app: collectors, emitters, actions, their runs, schedules and run configurations) a record belongs to: `collector`, `emitter`, `action`, `collection_job`, `emission_job`, `action_job`, `schedule`, `schedule_fire`, `run_configuration`. Core stamps it on tap_cares' own models. Named `tap_cares` until unified-systems-com/tap#1659 renamed it, keeping this node's id."
+            "description": "Which part of CARES (the tap_cares app: collectors, emitters, actions, receivers, their runs, schedules and run configurations) a record belongs to: `collector`, `emitter`, `action`, `receiver`, `collection_job`, `emission_job`, `action_job`, `reception_job`, `schedule`, `schedule_fire`, `run_configuration`. Core stamps it on tap_cares' own models. Named `tap_cares` until unified-systems-com/tap#1659 renamed it, keeping this node's id."
           }
         }
       ],
