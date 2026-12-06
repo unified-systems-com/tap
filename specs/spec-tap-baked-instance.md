@@ -726,6 +726,14 @@ entrypoint:
 - **Boot runs once.** Finish boots the installation under its lock, so the Codespace's own boot step
   stands aside when the installation was initialized.
 
+A workspace Codespace (no installation) keeps its signing key in `.codespace-secret-key`, minted once
+under a lock so two first runs end with one key. Where `flock` is missing, the lock is a directory that
+is never visible without its owner's PID inside (built privately, renamed into place, renamed away on
+release, and released by a trap when the run is interrupted); one whose PID is gone, or that holds no
+PID, is broken rather than waited on, and nothing bounds the wait on a live holder. The minted key is
+renamed into place only when nothing, or a regular file, is at that path: a directory or a symlink
+there is refused, because `mv -f` would move the key inside it and report success.
+
 The instance owner is the first admin, granted on their first sign-in
 ([`req-tap-serving-codespace-7`](spec-tap-serving.md)), so Finish issues no passkey enrolment link
 when `TAP_AUTH_INSTANCE_OWNER` names one: a JSON object with a numeric `user_id`, the shape the
@@ -744,6 +752,7 @@ password and no generated secret, so the devcontainer's `initializeCommand` gene
 | req-tap-bake-hosts-3 | Managed Database Loads | Proposed | An initialization against a database whose objects must be owned by a role other than the dump's completes with `--no-owner`, and the installation serves. | |
 | req-tap-bake-hosts-4 | Replica Start Is Serving Only | Proposed | A second serving host started against an initialized installation reaches serving without taking the initializer lock or writing installation state. | |
 | req-tap-bake-hosts-5 | A Codespace Mints At Its Own Start | In Development | In the entrypoint, the Codespace derivation precedes the initializer and aborts when no Codespace name arrives; for an installation it passes `--no-secret-key`, so the key is the initializer's; the Codespace boot step does not run for an initialized installation; and Finish issues no enrolment link when an instance owner is named. | The order and the flags are read from the entrypoint; the derivation and Finish are run in tests |
+| req-tap-bake-hosts-6 | The Workspace Key Survives An Interrupted Mint | Implemented | Without `flock`, a key-lock directory left with no PID or a dead PID is broken and the run mints; a run terminated while it holds the lock releases it; and the minted key is never moved onto a directory or a symlink at `.codespace-secret-key`: the run fails and writes nothing there. | Review of #1724; `tap/tests/test_codespace_env.py` |
 
 ### The Launch Is Timed
 ----

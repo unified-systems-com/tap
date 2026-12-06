@@ -28,7 +28,7 @@
 # only (gitignored). `install` alone reaches the network (PyPI and Playwright's browser CDN).
 #
 # What it may not do: install or upgrade anything outside `install` (`drive` refuses when the venv is
-# missing, or is not the stamped, pinned install: venv_check.py); take a URL from its arguments (a <path> starts with `/`); write outside .drive-browser/,
+# missing, or is not the stamped, pinned install with its stamped interpreter: venv_check.py); take a URL from its arguments (a <path> starts with `/`); write outside .drive-browser/,
 # through a symlink, or over an existing file; print the minted session key (it is passed to the
 # browser and curl, never echoed); run anything in the container besides the mint.
 # TAP_DRIVE_USER picks the user (default admin); TAP_PLAYWRIGHT_VENV moves the venv.
@@ -85,7 +85,9 @@ cookie_curl() {
 # Any executable python is not enough: a venv left over from the older, unpinned setup, or one
 # TAP_PLAYWRIGHT_VENV points at, could supply any Playwright to the pre-approved `drive`. venv_check.py
 # (run on the host's python, not the venv's) refuses unless the venv carries the marker `install` wrote
-# after its hash-checked pip install, and the pins, versions, RECORD hashes and .pth files still match it.
+# after its hash-checked pip install, and the pins, versions, RECORD hashes and .pth files still match it,
+# and bin/python still resolves to the interpreter (real path and sha256) and pyvenv.cfg that install
+# stamped, so the minted session below is never handed to a swapped interpreter. Only `install` stamps.
 require_venv() {
   [[ -x "$VENV/bin/python" ]] || die "no Playwright venv at $VENV: run 'scripts/drive-browser install' (it prompts)"
   scripts/py "$SKILL_DIR/venv_check.py" check "$VENV" "$SKILL_DIR/requirements.txt" \

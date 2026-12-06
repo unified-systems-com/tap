@@ -543,7 +543,11 @@ they can be checked:
   policy `disable_non_proxied_udp` leaves WebRTC only that dead proxy. Other non-HTTP traffic is not
   confined. `drive` also refuses a Playwright venv that is not the stamped, hash-checked install of
   `tap_web/skills/drive-browser/requirements.txt` (`venv_check.py`), so a leftover or hand-made venv
-  never supplies the code it runs.
+  never supplies the code it runs. The stamp also binds the interpreter: `bin/python`'s real path
+  (through every symlink), that file's sha256 and `pyvenv.cfg`'s sha256, checked before the session
+  is minted, so a swapped or re-pointed interpreter never receives it. Only `install` stamps, after its
+  hash-checked pip install into a fresh venv; an upgraded base interpreter therefore needs a fresh
+  install. What the stamp cannot stop is a deliberate forgery by whoever can write the venv.
 - **Operator and both** (Q57d) may pre-approve only `Read`, `Grep`, `Glob`, `scripts/dc ps|logs`, their
   own vetted wrapper granted **by subcommand**, and file writes into **one registered directory**
   (`Write(<dir>/*)`). They may not pre-approve exec, a restart, a grid write or anything touching a
@@ -593,6 +597,7 @@ that keeps the common path prompt-free; that stays a reviewer's judgement.
 | req-dev-localexec-skill-grants-8 | Grant Matches The Body | Implemented | Every granted Bash rule appears in the body, and every command in a ` ```bash ` fence (including substitutions, conditions and `export`) is granted (a rule without `*` exactly), a read-only built-in that writes nothing, or marked `# prompts`; a `sed` with a `w`/`W` or `e` command, an `s///w` or `s///e` flag, `-i`, a `-f` script or an option it does not know is a write. | Ruled warn-first (Q57e); hard since the backlog drained in the same change. |
 | req-dev-localexec-skill-grants-9 | Nothing Runs Outside The Grant | Implemented | A skill whose frontmatter carries `hooks`, `shell` or `agent`, or whose body uses `!`-command preprocessing, fails. | Each runs something before or beside `allowed-tools`. |
 | req-dev-localexec-skill-grants-10 | A Committed Skill Runs No Repo Script | Implemented | A skill whose `.claude/skills/` link is committed (a `.gitignore` re-include) and that pre-approves any `scripts/` path (`scripts/dc` in any form, a registered script, `./scripts/…` or an absolute path into a `scripts/` directory) fails. | Owner rulings 2026-12-05: Q63a for `scripts/dc up`, widened to every repo script in the mop-up of the #1675 review: the grant reaches an untrusted `-p` clone, and every `scripts/` path runs that clone's own code. |
+| req-dev-localexec-skill-grants-11 | The Session Goes To The Stamped Interpreter | Implemented | `scripts/drive-browser drive` refuses, before it mints a session, a venv whose `bin/python` real path or sha256, or whose `pyvenv.cfg` sha256, differs from what `install` stamped after its hash-checked pip install; nothing but `install` writes the stamp. | Review of #1724: the stamp covered the packages, not the program that receives the minted session. |
 
 ---
 

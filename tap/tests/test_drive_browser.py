@@ -72,6 +72,12 @@ def _pinned_venv(venv: Path, requirements: Path = REQUIREMENTS, *, stamp: bool =
     for name, version in pins.items():
         _add_dist(site, name, version, {f"{name}/__init__.py": f"# {name} {version}\n".encode()})
     _add_dist(site, "pip", "25.0", {"pip/__init__.py": b"# pip\n"})
+    python = venv / "bin" / "python"
+    if not python.exists():
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        python.chmod(0o755)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\ninclude-system-site-packages = false\n", encoding="utf-8")
     if stamp:
         _venv_check().stamp(venv, requirements)
     return site
@@ -237,6 +243,56 @@ def test_drive_refuses_an_unstamped_venv_before_the_mint(checkout: Path, tmp_pat
     assert result.returncode != 0 and "not the pinned install" in result.stderr, result.stderr
     assert not (records / "python.argv").exists(), "the unpinned venv's python ran"
     assert not (records / "minted").exists(), "a session was minted for a refused venv"
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-11")
+def test_a_swapped_or_repointed_interpreter_is_refused(tmp_path: Path) -> None:
+    """The stamp binds bin/python's real path and bytes, and pyvenv.cfg, not only the packages."""
+    venv = tmp_path / "venv"
+    base = tmp_path / "base-python"
+    base.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").symlink_to(base)
+    _pinned_venv(venv)
+    stamped = json.loads((venv / _venv_check().MARKER).read_text(encoding="utf-8"))["interpreter"]
+    assert stamped["path"] == os.path.realpath(base)
+
+    base.write_text("#!/bin/sh\nexec /bin/sh\n", encoding="utf-8")
+    assert "interpreter" in _refused(venv)
+    base.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    _venv_check().check(venv, REQUIREMENTS)
+
+    other = tmp_path / "other-python"
+    other.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (venv / "bin" / "python").unlink()
+    (venv / "bin" / "python").symlink_to(other)
+    assert "interpreter" in _refused(venv), "same bytes at another path is still another interpreter"
+    (venv / "bin" / "python").unlink()
+    (venv / "bin" / "python").symlink_to(base)
+
+    (venv / "pyvenv.cfg").write_text("home = /elsewhere\n", encoding="utf-8")
+    assert "interpreter" in _refused(venv)
+
+
+@pytest.mark.spec("req-dev-localexec-skill-grants-11")
+def test_drive_refuses_a_swapped_interpreter_before_the_mint(checkout: Path, tmp_path: Path) -> None:
+    """The recorder python is stamped; replacing it after install must stop `drive` before any session."""
+    env, records = _fake_stack(checkout, tmp_path)
+    python = checkout / "no-venv" / "bin" / "python"
+    python.write_text(python.read_text(encoding="utf-8") + "# swapped\n", encoding="utf-8")
+    (checkout / "scripts" / "dc").write_text(f"#!/bin/sh\ntouch {records}/minted\n", encoding="utf-8")
+    result = subprocess.run(  # nosec B603 - the wrapper under test, fixed path
+        ["bash", str(checkout / "scripts" / "drive-browser"), "drive", "/page"],
+        cwd=checkout,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0 and "not the pinned install" in result.stderr, result.stderr
+    assert "interpreter" in result.stderr
+    assert not (records / "python.argv").exists(), "the swapped interpreter ran"
+    assert not (records / "minted").exists(), "a session was minted for a swapped interpreter"
 
 
 def test_install_refuses_to_reuse_an_unstamped_venv(checkout: Path, tmp_path: Path) -> None:
