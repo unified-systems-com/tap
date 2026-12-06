@@ -85,6 +85,7 @@ def test_a_record_without_the_block_fails_loudly() -> None:
         ({"grid_id": "mint", "secret_key": {"secret": "no-colon"}}, "not a <scope>:<key>"),
         ({"grid_id": "mint", "secret_key": {"secret": POINTER_REF, "also": 1}}, "identity.secret_key"),
         ("mint", "must be an object"),
+        ({"grid_id": "mint", "secret_key": "mint", "note": 7}, "identity.note must be a string"),  # as the schema says
     ],
 )  # fmt: skip
 def test_a_malformed_declaration_is_refused(identity: Any, match: str) -> None:
@@ -100,7 +101,7 @@ def test_a_pointer_must_name_a_secrets_entry_of_the_key_kind() -> None:
     with pytest.raises(ii.IdentityError, match="of kind 'github_pat'"):
         ii.parse_declaration(_record(pointer, secrets=[_entry("github_pat")]), "acme")
     declared = ii.parse_declaration(_record(pointer, secrets=[_entry()]), "acme")
-    assert (declared.secret_key, declared.secret_ref) == (ii.POINTER, POINTER_REF)
+    assert (declared.secret_key_source, declared.secret_ref) == (ii.POINTER, POINTER_REF)
 
 
 @pytest.mark.spec("req-tap-bake-identity-declared")
@@ -276,19 +277,43 @@ def test_mint_before_activation_is_refused(boot_dir: Path, tmp_path: Path) -> No
         _settings({"TAP_BOOT_PROFILE": "box", "TAP_INSTALLATION_DIR": str(tmp_path / "empty")})
 
 
-@pytest.mark.spec("req-tap-bake-identity-declared")
 def _installed(tmp_path: Path) -> str:
     """An activated installation volume, for a record whose declaration runs the initializer."""
     _store(tmp_path / "installation", grid_id=NAMED, secret_key=_LEAK_CANARY)
     return str(tmp_path / "installation")
 
 
+@pytest.mark.spec("req-tap-bake-identity-declared")
 def test_a_named_grid_id_is_the_declared_one(boot_dir: Path, tmp_path: Path) -> None:
     _write(boot_dir, "box", _record({"grid_id": NAMED, "secret_key": "environment"}))
     got = _settings(
         {"TAP_BOOT_PROFILE": "box", "SECRET_KEY": "k", "TAP_GRID_ID": "x", "TAP_INSTALLATION_DIR": _installed(tmp_path)}
     )
     assert got.grid_id == NAMED
+
+
+OTHER = "019af0c2-6b1e-7c3d-9e4f-ffffffffffff"
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-3")
+@pytest.mark.parametrize(
+    ("grid_id", "environ"),
+    [
+        (OTHER, {}),  # a named id the volume contradicts
+        ("environment", {"TAP_GRID_ID": OTHER}),  # the environment's id, adopted like a name
+    ],
+)  # fmt: skip
+def test_settings_refuses_a_grid_id_the_volume_contradicts(
+    grid_id: str, environ: dict[str, str], boot_dir: Path, tmp_path: Path
+) -> None:
+    """A `docker exec` never runs the initializer: settings refuses the same mismatch it refuses, naming both."""
+    _write(boot_dir, "box", _record({"grid_id": grid_id, "secret_key": "mint"}))
+    with pytest.raises(ii.IdentityError, match="installation volume carries grid id") as err:
+        _settings({"TAP_BOOT_PROFILE": "box", "TAP_INSTALLATION_DIR": _installed(tmp_path), **environ})
+    assert OTHER in str(err.value) and NAMED in str(err.value) and _LEAK_CANARY not in str(err.value)
+    if grid_id == "environment":  # the environment naming the volume's own id is adopted
+        got = _settings({"TAP_BOOT_PROFILE": "box", "TAP_INSTALLATION_DIR": _installed(tmp_path), "TAP_GRID_ID": NAMED})
+        assert got.grid_id == NAMED
 
 
 @pytest.mark.spec("req-tap-bake-identity-declared")
@@ -298,15 +323,23 @@ def test_a_named_record_without_the_block_fails_at_settings(boot_dir: Path) -> N
         _settings({"TAP_BOOT_PROFILE": "box", "SECRET_KEY": "k"})
 
 
-def _envelope(root: Path, *, kind: str = ii.SECRET_KEY_KIND, data: dict[str, Any] | None = None) -> None:
+def _envelope(
+    root: Path,
+    *,
+    kind: str = ii.SECRET_KEY_KIND,
+    data: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
     (root / "tap.installation").mkdir(parents=True, exist_ok=True)
-    envelope = {
+    envelope: dict[str, Any] = {
         "scope": "tap.installation",
         "key": "secret_key",
         "kind": kind,
         "description": "test",
         "data": {"secret_key": _LEAK_CANARY} if data is None else data,
     }
+    if metadata is not None:
+        envelope["metadata"] = metadata
     (root / "tap.installation" / "secret_key.secret.json").write_text(json.dumps(envelope))
 
 
@@ -353,6 +386,51 @@ def test_a_pointer_that_does_not_hold_a_key_is_refused_without_a_value(
 
 
 @pytest.mark.spec("req-tap-bake-identity-declared-2")
+@pytest.mark.parametrize(
+    ("entry", "metadata", "match"),
+    [
+        # The record says Secrets Manager; a hand-made disk envelope of the same scope:key is not it.
+        (_entry(), None, "declared with source 'aws_secrets_manager', but its envelope names source 'disk'"),
+        ({**_entry(), "source": "disk"}, {"source": "aws_secrets_manager", "source_ref": {"secret_id": "x"}},
+         "declared with source 'disk'"),
+        (_entry(), {"source": "aws_secrets_manager", "source_ref": {"secret_id": "tap-ami-x1/another"}},
+         "declared as secret_id 'tap-ami-x1/secret-key'"),
+    ],
+)  # fmt: skip
+def test_a_pointer_whose_envelope_names_another_source_is_refused(
+    entry: dict[str, Any],
+    metadata: dict[str, Any] | None,
+    match: str,
+    boot_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The envelope found by scope:key must come from where the record's entry says, checked before any fetch."""
+    _write(boot_dir, "box", _record({"grid_id": "mint", "secret_key": {"secret": POINTER_REF}}, secrets=[entry]))
+    _envelope(tmp_path / "secrets", metadata=metadata)
+    monkeypatch.setenv("TAP_SECRETS_ROOT", str(tmp_path / "secrets"))
+
+    def no_fetch(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a mismatched envelope is refused before its value is fetched")
+
+    monkeypatch.setattr("tap.secret_sources.resolve_sourced_data", no_fetch)
+    with pytest.raises(ii.IdentityError, match=match) as err:
+        _settings({"TAP_BOOT_PROFILE": "box", "TAP_INSTALLATION_DIR": _installed(tmp_path / "v")})
+    assert _LEAK_CANARY not in str(err.value)
+
+
+def test_a_deprecated_required_secrets_entry_without_a_source_is_read_as_disk() -> None:
+    entry = {k: v for k, v in _entry().items() if k not in ("source", "secret_id")}
+    record = {
+        "version": 1,
+        "identity": {"grid_id": "mint", "secret_key": {"secret": POINTER_REF}},
+        "required_secrets": [entry],
+    }
+    declared = ii.parse_declaration(record, "acme")
+    assert (declared.secret_source, declared.secret_id) == ("disk", "")
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-2")
 def test_a_pointer_with_no_secrets_root_is_refused(
     boot_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -393,3 +471,12 @@ def test_a_kept_installation_gives_settings_its_role_passwords(boot_dir: Path, t
 def test_the_database_url_takes_the_kept_password_and_nothing_else() -> None:
     url = "postgres://tap:boot%2Fstrap@db:5432/tap?sslmode=require"
     assert ii.with_database_password(url, "a/b:c@d") == "postgres://tap:a%2Fb%3Ac%40d@db:5432/tap?sslmode=require"
+
+
+def test_an_id_read_from_the_volume_is_logged_only_in_canonical_uuid_form() -> None:
+    """The volume is outside the process: a forged value never reaches the log as written (S5145)."""
+    from tap.initialize import _logged_id
+
+    assert _logged_id("01A248BD-C9A7-733E-82E5-5E31A4963099") == "01a248bd-c9a7-733e-82e5-5e31a4963099"
+    assert _logged_id("x\n[i1a4] initializer: activated installation (forged)") == "<not a uuid>"
+    assert _logged_id(None) == "<not a uuid>"

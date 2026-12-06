@@ -3,9 +3,10 @@
 The boot record declares the installation's identity (``identity``: ``tap/installation_identity.py``,
 req-tap-bake-identity-declared, tap#1731). Whenever it declares anything other than
 ``"environment"``, whatever the image, ``docker/entrypoint.sh`` runs this module before pre-boot,
-against the installation volume ``TAP_INSTALLATION_DIR``. It mints the database role passwords and
-the secret key once, takes the grid id the record declares (minting one for ``"mint"``), keeps them
-in the installation's state store, and hands them to the rest of the start. Like pre-boot it is
+against the installation volume ``TAP_INSTALLATION_DIR``. It mints the database role passwords once,
+mints the secret key once only when the record declares ``secret_key: mint`` (a pointer's key is never
+on the volume), takes the grid id the record declares (minting one for ``"mint"``), keeps them in the
+installation's state store, and hands them to the rest of the start. Like pre-boot it is
 settings-free: it runs before Django reads a single setting, because the settings it would read are
 what it produces.
 
@@ -137,7 +138,7 @@ class StateStore:
 def mint_identity() -> dict[str, Any]:
     """Every value activation needs, minted at once from a CSPRNG (`req-tap-bake-installation-identity`).
 
-    TAP-IMPLEMENTS: req-tap-bake-installation-identity@2ec8998238a7/d6493e142d3a (derivation) — the one place an
+    TAP-IMPLEMENTS: req-tap-bake-installation-identity@29f4d4d612d8/d6493e142d3a (derivation) — the one place an
         installation's secrets and grid id are minted.
     """
     return {
@@ -340,8 +341,9 @@ def check_grid_id(declared: str | None, identity: dict[str, Any] | None, stamp: 
     installation (no identity, no stamp) adopts it. Otherwise the volume's grid id and the database's
     must both equal it; under ``mint`` they must equal each other.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@d3b7e36c4106/d39a8df2c0dd (enforcement) — the one place a grid id is
-        adopted or refused.
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@51b57ba328db/d39a8df2c0dd (enforcement) — the one place a grid id is
+        adopted; settings (``installation_identity.settings_identity``) refuses the same volume mismatch for
+        a process that never runs the initializer.
     """
     _, stamped = parse_stamp(stamp)
     kept = str(identity["grid_id"]) if identity else ""
@@ -412,6 +414,7 @@ def run(
     target: Target,
     *,
     declared_grid_id: str | None,
+    mint_secret_key: bool,
     handoff: Path = HANDOFF_PATH,
     minter: Callable[[], dict[str, Any]] = mint_identity,
 ) -> str:
@@ -420,9 +423,15 @@ def run(
     ``declared_grid_id`` is the grid id the record declares (named, or the environment's), or None
     for ``mint``: it is checked against both stores before anything is written.
 
-    TAP-IMPLEMENTS: req-tap-bake-initializer@db01dd982489/3b801243030f (derivation) — the one place an installation
+    ``mint_secret_key`` is True only when the record declares ``secret_key: mint``. For a pointer or
+    ``environment`` no key is minted or kept: the volume never holds a key settings does not read
+    (req-tap-bake-identity-declared-2). A key minted earlier, before the record moved to a pointer, is
+    left in place and unused. A record that moves to ``mint`` on a volume holding no key mints one once
+    and keeps it.
+
+    TAP-IMPLEMENTS: req-tap-bake-initializer@79a2a978fabf/1cc1ab4b5bb9 (derivation) — the one place an installation
         is classified and its road chosen, under the installation lock.
-    TAP-IMPLEMENTS: req-tap-bake-activate@3eaae94f74d1/3b801243030f (enforcement) — values are stored pending
+    TAP-IMPLEMENTS: req-tap-bake-activate@3eaae94f74d1/1cc1ab4b5bb9 (enforcement) — values are stored pending
         before any is applied, applied from the stored values, and never minted twice.
     """
     _first_admin_link_mode()  # refuse an undeclared first-admin road before anything is minted
@@ -441,9 +450,21 @@ def run(
                 identity = minter()
                 if declared_grid_id is not None:
                     identity["grid_id"] = declared_grid_id  # adopted, not minted
+                if not mint_secret_key:
+                    del identity["secret_key"]  # it lives where the record points, never on this volume
                 store.write(identity)  # pending: from here the store is the source of truth
             if identity is None:  # classify returns resume or finish only with an identity present
                 raise InitializeError("no identity to apply")
+            if mint_secret_key and not identity.get("secret_key"):
+                # The record moved to `mint` on a volume activated without a key: minted once, then kept.
+                identity = {**identity, "secret_key": minter()["secret_key"]}
+                store.write(identity)
+                logger.info("[i1b3] initializer: the record declares secret_key mint; minted one and kept it")
+            elif not mint_secret_key and identity.get("secret_key"):
+                logger.info(
+                    "[i1b4] initializer: the record no longer declares secret_key mint; the key minted earlier "
+                    "stays in the installation volume, unused"
+                )
             if road in (ROAD_ACTIVATE, ROAD_RESUME):
                 apply_owner_password(conn, target.user, identity["owner_password"])
                 apply_stamp(conn, target.dbname, identity["activation_id"], identity["grid_id"])
@@ -451,8 +472,8 @@ def run(
                 store.write(identity)
                 logger.info(
                     "[i1a4] initializer: activated installation (grid id %s, activation %s)",
-                    identity["grid_id"],
-                    identity["activation_id"],
+                    _logged_id(identity["grid_id"]),
+                    _logged_id(identity["activation_id"]),
                 )
             elif not parse_stamp(stamp)[1]:
                 # A stamp from before the grid id was part of it: the activation id already ties this
@@ -460,11 +481,16 @@ def run(
                 apply_stamp(conn, target.dbname, identity["activation_id"], identity["grid_id"])
             logger.info(
                 "[i1b2] initializer: grid id %s (%s)",
-                identity["grid_id"],
+                _logged_id(identity["grid_id"]),
                 "the record declares mint: minted once, kept" if declared_grid_id is None else "named by the record",
             )
         write_handoff(handoff_env(target, identity), handoff)
     return "activated" if road in (ROAD_ACTIVATE, ROAD_RESUME) else ROAD_FINISH
+
+
+def _logged_id(value: object) -> str:
+    """An id read from the installation volume, as logged (``installation_identity.shown_id``, S5145)."""
+    return installation_identity.shown_id(value)
 
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,253}$")
@@ -665,7 +691,14 @@ def main(argv: list[str] | None = None) -> int:
                     f"boot record {declaration.profile_id!r} declares grid_id and secret_key both \"environment\": "
                     "there is nothing for the initializer to keep"
                 )
-            print(run(store, target, declared_grid_id=installation_identity.declared_grid_id(declaration, os.environ)))
+            print(
+                run(
+                    store,
+                    target,
+                    declared_grid_id=installation_identity.declared_grid_id(declaration, os.environ),
+                    mint_secret_key=declaration.secret_key_source == installation_identity.MINT,
+                )
+            )
         elif args.command == "locked":
             command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
             return locked(store, target, command)

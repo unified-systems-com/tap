@@ -43,6 +43,9 @@ ENVIRONMENT: Final = "environment"
 NAMED: Final = "named"
 POINTER: Final = "secret"
 
+#: The built-in source (``tap.secret_sources.DISK_SOURCE``, not imported: this floor is stdlib-only).
+DISK_SOURCE: Final = "disk"
+
 #: The kind a ``secret_key`` pointer's entry must declare, and the one field of its ``data``.
 SECRET_KEY_KIND: Final = "django_secret_key"
 SECRET_KEY_FIELD: Final = "secret_key"
@@ -72,10 +75,14 @@ class IdentityDeclaration:
     profile_id: str
     #: ``"mint"``, ``"environment"``, or the named UUIDv7 itself.
     grid_id: str
-    #: ``"mint"``, ``"environment"``, or ``"secret"`` for a pointer.
-    secret_key: str
+    #: Where the key comes from: ``"mint"``, ``"environment"``, or ``"secret"`` for a pointer. Never the key.
+    secret_key_source: str
     #: For a pointer: the ``scope:key`` of the ``secrets`` entry it names; empty otherwise.
     secret_ref: str = ""
+    #: For a pointer: where the entry says the value lives (its ``source``; ``disk`` when a deprecated
+    #: ``required_secrets`` entry omits it) and, for ``aws_secrets_manager``, its ``secret_id``.
+    secret_source: str = ""
+    secret_id: str = ""
 
     @property
     def grid_mode(self) -> str:
@@ -84,7 +91,7 @@ class IdentityDeclaration:
     @property
     def needs_initializer(self) -> bool:
         """True when anything is declared that the initializer keeps: every field but ``environment``."""
-        return self.grid_id != ENVIRONMENT or self.secret_key != ENVIRONMENT
+        return self.grid_id != ENVIRONMENT or self.secret_key_source != ENVIRONMENT
 
 
 def is_uuid7(value: object) -> bool:
@@ -106,7 +113,7 @@ def _secrets_entries(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDeclaration:
     """The record's ``identity`` block, validated, or :class:`IdentityError` naming what is wrong.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@d3b7e36c4106/d80d04fe11bc (derivation) — the one reader of the declaration,
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@51b57ba328db/29fd9004b33e (derivation) — the one reader of the declaration,
         shared by the entrypoint, the initializer, settings and the validated loader.
     """
     where = f"boot record {profile_id!r}"
@@ -125,6 +132,8 @@ def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDec
     missing = [k for k in ("grid_id", "secret_key") if k not in block]
     if missing:
         raise IdentityError(f"{where}: identity declares no {' and no '.join(missing)}; neither has a default")
+    if "note" in block and not isinstance(block["note"], str):
+        raise IdentityError(f"{where}: identity.note must be a string")
 
     grid_id = block["grid_id"]
     if grid_id not in (MINT, ENVIRONMENT) and not is_uuid7(grid_id):
@@ -154,7 +163,11 @@ def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDec
             f"{where}: identity.secret_key names secret {ref!r} of kind {entry.get('kind')!r}; "
             f"a secret key's entry has kind {SECRET_KEY_KIND!r}"
         )
-    return IdentityDeclaration(profile_id, grid_id, POINTER, ref)
+    source = entry.get("source", DISK_SOURCE)
+    secret_id = entry.get("secret_id", "")
+    if not isinstance(source, str) or not source or not isinstance(secret_id, str):
+        raise IdentityError(f"{where}: the secrets entry {ref!r} declares no usable source")
+    return IdentityDeclaration(profile_id, grid_id, POINTER, ref, source, secret_id)
 
 
 def _profile_id_from_env(environ: Mapping[str, str]) -> str:
@@ -261,7 +274,8 @@ def settings_identity(
     declared), and the owning role no longer answers to the deploy config's bootstrap password. So a
     record that needs the initializer also gives settings those two passwords from the installation
     volume, for a process that never saw the entrypoint's hand-off (the container's own health check
-    is one).
+    is one). Such a process never ran the initializer either, so a named (or environment) grid id the
+    volume contradicts is refused here too, naming both ids (req-tap-bake-identity-declared-3).
     """
     if not (environ.get("TAP_BOOT_PROFILE") or "").strip():
         return SettingsIdentity(
@@ -269,11 +283,11 @@ def settings_identity(
         )
     declaration = read_declaration(_profile_id_from_env(environ))
     stored = _installation_store(environ) if declaration.needs_initializer else {}
-    if declaration.secret_key == MINT:
+    if declaration.secret_key_source == MINT:
         secret_key = str(stored.get("secret_key") or "")
         if not secret_key:
             raise IdentityError("the installation's identity holds no minted secret key")
-    elif declaration.secret_key == POINTER:
+    elif declaration.secret_key_source == POINTER:
         secret_key = resolve_secret_key(declaration)
     else:
         secret_key = (environ.get("SECRET_KEY") or "").strip()
@@ -285,14 +299,35 @@ def settings_identity(
         grid_id = environ.get("TAP_GRID_ID") or ""
     else:
         grid_id = declaration.grid_id
+    if declaration.needs_initializer and declaration.grid_id != MINT:
+        # A process that never ran the initializer (a `docker exec`) must not stamp rows with an id
+        # the installation volume contradicts: refused exactly as the initializer refuses it.
+        grid_id = declared_grid_id(declaration, environ) or ""
+        kept = str(stored.get("grid_id") or "")
+        if kept != grid_id:
+            raise IdentityError(
+                f"the boot record declares grid id {grid_id}, but this installation volume carries grid id "
+                f"{shown_id(kept)}: refusing to start. A grid id is shared only on purpose: declare the volume's "
+                "id, or start against an empty installation"
+            )
     owner_password = str(stored.get("owner_password") or "")
     search_password = str(stored.get("search_password") or "")
     if declaration.needs_initializer and not (owner_password and search_password):
         raise IdentityError("the installation's identity holds no database role passwords")
     return SettingsIdentity(
         secret_key, grid_id, f"record {declaration.profile_id!r}: grid_id {declaration.grid_mode}, "
-        f"secret_key {declaration.secret_key}", owner_password, search_password,
+        f"secret_key {declaration.secret_key_source}", owner_password, search_password,
     )  # fmt: skip
+
+
+def shown_id(value: object) -> str:
+    """An id read from the installation volume, as shown in a refusal or a log line: its canonical UUID
+    form, or a fixed marker. The volume is outside the process, so a value that is not a UUID is never
+    written out as is: a tampered file cannot forge log lines (SonarCloud S5145)."""
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return "<not a uuid>"
 
 
 def with_database_password(url: str, password: str) -> str:
@@ -319,7 +354,7 @@ def main() -> int:
         print(f"TAP-ABORT: identity: {exc}", file=sys.stderr)
         return 1
     initializer = "yes" if declaration.needs_initializer else "no"
-    print(f"{initializer} {declaration.grid_mode} {declaration.secret_key}")
+    print(f"{initializer} {declaration.grid_mode} {declaration.secret_key_source}")
     return 0
 
 

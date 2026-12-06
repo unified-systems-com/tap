@@ -142,7 +142,7 @@ def test_a_refusal_writes_nothing(store: initialize.StateStore, cluster: dict[st
     cluster["relations"] = 1
     handoff = tmp_path / "installation.env"
     with pytest.raises(initialize.InitializeError):
-        initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=handoff)
+        initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff)
     assert list(store.root.iterdir()) == [] and not handoff.exists() and cluster["rekeys"] == []
 
 
@@ -151,7 +151,7 @@ def test_activation_mints_stores_and_hands_on(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
     handoff = tmp_path / "installation.env"
-    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=handoff) == "activated"
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff) == "activated"
     identity = store.read()
     assert identity is not None and identity["status"] == "active"
     assert cluster["rekeys"] == [("tap", identity["owner_password"])]
@@ -175,7 +175,7 @@ def test_two_installations_share_nothing() -> None:
 @pytest.mark.spec("req-tap-bake-activate-3")
 def test_a_restart_never_mints_again(store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path) -> None:
     handoff = tmp_path / "installation.env"
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=handoff)
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff)
     first = store.read()
     assert first is not None
     cluster.update(relations=50, tap_schema=True, rekeys=[], stamps=[])
@@ -185,7 +185,7 @@ def test_a_restart_never_mints_again(store: initialize.StateStore, cluster: dict
         minted.append(1)
         return initialize.mint_identity()
 
-    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=handoff, minter=must_not_mint) == "finish"
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff, minter=must_not_mint) == "finish"
     assert minted == [] and cluster["rekeys"] == [] and cluster["stamps"] == [] and store.read() == first
     assert cluster["tried"][-1][0] == first["owner_password"], (
         "an activated installation connects with its own password"
@@ -198,7 +198,7 @@ def test_an_interrupted_activation_reuses_its_values(
 ) -> None:
     cluster["fail_rekey"] = True
     with pytest.raises(RuntimeError, match="killed"):
-        initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+        initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     pending = store.read()
     assert pending is not None and pending["status"] == "pending", "values are stored before anything is applied"
     cluster["fail_rekey"] = False
@@ -207,7 +207,7 @@ def test_an_interrupted_activation_reuses_its_values(
         raise AssertionError("a resumed activation mints nothing")
 
     assert (
-        initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "b.env", minter=must_not_mint) == "activated"
+        initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "b.env", minter=must_not_mint) == "activated"
     )
     active = store.read()
     assert active is not None and active["status"] == "active"
@@ -223,7 +223,7 @@ def test_a_tap_database_without_an_identity_is_refused_not_adopted(
     cluster.update(relations=50, tap_schema=True)
     handoff = tmp_path / "installation.env"
     with pytest.raises(initialize.InitializeError, match="made without the initializer"):
-        initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=handoff)
+        initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=handoff)
     assert store.read() is None and not handoff.exists() and cluster["rekeys"] == []
 
 
@@ -231,7 +231,7 @@ def test_a_tap_database_without_an_identity_is_refused_not_adopted(
 def test_a_start_killed_while_issuing_the_link_never_issues_a_second(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     issued: list[str] = []
 
     def dies_after_minting(argv: list[str]) -> int:
@@ -312,7 +312,7 @@ def test_the_module_imports_without_django() -> None:
 def test_finish_boots_and_issues_the_first_link_once_under_the_lock(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     calls: list[tuple[str, bool]] = []
 
     def runner(argv: list[str]) -> int:
@@ -332,7 +332,7 @@ def test_finish_boots_and_issues_the_first_link_once_under_the_lock(
 def test_a_failed_boot_is_fatal_and_records_no_finish(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     with pytest.raises(initialize.InitializeError, match="boot failed"):
         initialize.finish(store, initialize.Target(URL), runner=lambda argv: 1)
     identity = store.read()
@@ -341,7 +341,7 @@ def test_a_failed_boot_is_fatal_and_records_no_finish(
 
 @pytest.mark.spec("req-tap-bake-initializer-1")
 def test_schema_steps_run_under_the_lock(store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     seen: list[bool] = []
 
     def runner(argv: list[str]) -> int:
@@ -363,7 +363,7 @@ def test_schema_steps_run_under_the_lock(store: initialize.StateStore, cluster: 
 def test_a_failed_link_mint_is_never_retried_automatically(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     minted: list[int] = []
 
     def enroll_fails(argv: list[str]) -> int:
@@ -385,7 +385,7 @@ def test_a_named_owner_is_the_first_admin_and_no_link_is_issued(
 ) -> None:
     monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "owner")
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     calls: list[str] = []
 
     def runner(argv: list[str]) -> int:
@@ -424,7 +424,7 @@ def test_an_owner_that_names_nobody_is_refused_not_replaced_by_a_link(
 ) -> None:
     monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "owner")
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", owner)
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     calls: list[str] = []
 
     def runner(argv: list[str]) -> int:
@@ -442,7 +442,7 @@ def test_print_issues_the_link_even_when_an_owner_is_named(
 ) -> None:
     # Nothing is inferred from the owner variable any more: print means print.
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     calls: list[str] = []
 
     def runner(argv: list[str]) -> int:
@@ -460,7 +460,7 @@ def test_none_issues_no_link(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", "none")
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     calls: list[str] = []
 
     def runner(argv: list[str]) -> int:
@@ -483,7 +483,7 @@ def test_an_undeclared_link_mode_is_refused_before_boot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     if value is None:
         monkeypatch.delenv("TAP_FIRST_ADMIN_LINK", raising=False)
     else:
@@ -505,7 +505,7 @@ def test_the_initializer_mints_the_first_admin_link_with_refuse(
 ) -> None:
     # The automatic first-activation mint is first-admin-only: it declares refuse, never add.
     monkeypatch.delenv("TAP_AUTH_INSTANCE_OWNER", raising=False)
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     minted: list[list[str]] = []
 
     def runner(argv: list[str]) -> int:
@@ -525,7 +525,7 @@ def test_an_undeclared_link_mode_stops_run_before_anything_is_minted(
 ) -> None:
     monkeypatch.delenv("TAP_FIRST_ADMIN_LINK", raising=False)
     with pytest.raises(initialize.InitializeError, match="TAP_FIRST_ADMIN_LINK"):
-        initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+        initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     assert store.read() is None, "no identity minted"
 
 
@@ -545,7 +545,7 @@ def _settle_under(
     """Activate and finish once under `mode` with a named owner; return the runner's call log."""
     monkeypatch.setenv("TAP_FIRST_ADMIN_LINK", mode)
     monkeypatch.setenv("TAP_AUTH_INSTANCE_OWNER", '{"login": "visitor", "user_id": "42"}')
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     calls: list[str] = []
     initialize.finish(store, initialize.Target(URL), runner=_recorder(calls))
     return calls
@@ -587,7 +587,7 @@ def test_an_empty_installation_adopts_a_named_grid_id(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
     handoff = tmp_path / "installation.env"
-    assert initialize.run(store, initialize.Target(URL), declared_grid_id=NAMED, handoff=handoff) == "activated"
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=NAMED, mint_secret_key=True, handoff=handoff) == "activated"
     identity = store.read()
     assert identity is not None and identity["grid_id"] == NAMED
     assert initialize.parse_stamp(cluster["stamp"])[1] == NAMED, "the database carries the grid id in its stamp"
@@ -600,18 +600,18 @@ def test_an_empty_installation_adopts_a_named_grid_id(
 def test_a_restart_with_the_same_named_grid_id_takes_finish(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=NAMED, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=NAMED, mint_secret_key=True, handoff=tmp_path / "a.env")
     cluster.update(relations=50, tap_schema=True)
-    assert initialize.run(store, initialize.Target(URL), declared_grid_id=NAMED, handoff=tmp_path / "b.env") == "finish"
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=NAMED, mint_secret_key=True, handoff=tmp_path / "b.env") == "finish"
 
 
 @pytest.mark.spec("req-tap-bake-identity-declared-3")
 def test_mint_keeps_the_grid_id_it_minted(store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     first = store.read()
     assert first is not None and initialize.parse_stamp(cluster["stamp"])[1] == first["grid_id"]
     cluster.update(relations=50, tap_schema=True)
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "b.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "b.env")
     assert _handoff(tmp_path / "b.env")["TAP_GRID_ID"] == first["grid_id"]
 
 
@@ -619,13 +619,13 @@ def test_mint_keeps_the_grid_id_it_minted(store: initialize.StateStore, cluster:
 def test_a_different_named_grid_id_is_refused_naming_both(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     kept = store.read()
     assert kept is not None
     cluster.update(relations=50, tap_schema=True, rekeys=[], stamps=[])
     handoff = tmp_path / "b.env"
     with pytest.raises(initialize.InitializeError) as refused:
-        initialize.run(store, initialize.Target(URL), declared_grid_id=OTHER, handoff=handoff)
+        initialize.run(store, initialize.Target(URL), declared_grid_id=OTHER, mint_secret_key=True, handoff=handoff)
     assert OTHER in str(refused.value) and kept["grid_id"] in str(refused.value)
     assert store.read() == kept and not handoff.exists() and cluster["rekeys"] == [] and cluster["stamps"] == []
 
@@ -672,12 +672,89 @@ def test_the_same_id_everywhere_is_adopted(declared: str | None, kept: str | Non
 def test_a_stamp_from_before_the_grid_id_is_rewritten_with_it(
     store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
 ) -> None:
-    initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "a.env")
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
     kept = store.read()
     assert kept is not None
     cluster.update(relations=50, tap_schema=True, stamp=initialize.STAMP_PREFIX + kept["activation_id"], stamps=[])
-    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, handoff=tmp_path / "b.env") == "finish"
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "b.env") == "finish"
     assert cluster["stamp"] == initialize.make_stamp(kept["activation_id"], kept["grid_id"])
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-2")
+def test_a_pointer_or_environment_key_is_never_minted_onto_the_volume(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
+) -> None:
+    """The key lives where the record points: the volume holds the passwords and the grid id, no key."""
+    handoff = tmp_path / "a.env"
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=False, handoff=handoff) == "activated"
+    identity = store.read()
+    assert identity is not None and "secret_key" not in identity
+    assert identity["owner_password"] and identity["grid_id"] and "SECRET_KEY" not in _handoff(handoff)
+    cluster.update(relations=50, tap_schema=True)
+    assert initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=False, handoff=tmp_path / "b.env") == "finish"
+    kept = store.read()
+    assert kept is not None and "secret_key" not in kept
+
+
+@pytest.mark.spec("req-tap-bake-installation-identity-1")
+def test_mint_keeps_the_key_it_minted(store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path) -> None:
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
+    first = store.read()
+    assert first is not None and len(first["secret_key"]) >= 80
+    cluster.update(relations=50, tap_schema=True)
+
+    def must_not_mint() -> dict[str, Any]:
+        raise AssertionError("a kept key is never minted again")
+
+    initialize.run(
+        store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "b.env",
+        minter=must_not_mint,
+    )  # fmt: skip
+    kept = store.read()
+    assert kept is not None and kept["secret_key"] == first["secret_key"]
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-2")
+def test_a_record_moving_between_mint_and_a_pointer_keeps_or_mints_once(
+    store: initialize.StateStore, cluster: dict[str, Any], tmp_path: Path
+) -> None:
+    """mint -> pointer: the kept key stays, unused. pointer -> mint: one key is minted, then kept."""
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "a.env")
+    minted = store.read()
+    assert minted is not None
+    cluster.update(relations=50, tap_schema=True)
+    initialize.run(store, initialize.Target(URL), declared_grid_id=None, mint_secret_key=False, handoff=tmp_path / "b.env")
+    assert store.read() == minted, "a key minted earlier is left in place, not removed and not re-minted"
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir(mode=0o700)
+    other = initialize.StateStore(fresh)
+    cluster.update(relations=0, tap_schema=False, stamp="")
+    initialize.run(other, initialize.Target(URL), declared_grid_id=None, mint_secret_key=False, handoff=tmp_path / "c.env")
+    cluster.update(relations=50, tap_schema=True)
+    initialize.run(other, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "d.env")
+    once = other.read()
+    assert once is not None and len(once["secret_key"]) >= 80
+    initialize.run(other, initialize.Target(URL), declared_grid_id=None, mint_secret_key=True, handoff=tmp_path / "e.env")
+    again = other.read()
+    assert again is not None and again["secret_key"] == once["secret_key"]
+
+
+@pytest.mark.spec("req-tap-bake-identity-declared-2")
+@pytest.mark.parametrize(("source", "minted"), [("mint", True), ("secret", False), ("environment", False)])
+def test_the_initializer_mints_a_key_only_for_a_mint_declaration(
+    source: str, minted: bool, store: initialize.StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tap import installation_identity
+    from tap.installation_identity import IdentityDeclaration
+
+    declaration = IdentityDeclaration("box", "mint", source, "tap.installation:secret_key" if source == "secret" else "")
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(initialize, "_store_from_env", lambda: store)
+    monkeypatch.setattr(installation_identity, "read_declaration", lambda profile_id: declaration)
+    monkeypatch.setattr(initialize, "run", lambda *args, **kwargs: seen.update(kwargs) or "finish")
+    assert initialize.main(["run"]) == 0
+    assert seen["mint_secret_key"] is minted and seen["declared_grid_id"] is None
 
 
 def test_the_stamp_round_trips() -> None:

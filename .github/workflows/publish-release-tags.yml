@@ -359,6 +359,8 @@ jobs:
           path: trivy-release-${{ matrix.image }}.sarif
           if-no-files-found: ignore
           retention-days: 1
+          # A full re-run of this job replaces the earlier attempt's report, not collides with it.
+          overwrite: true
 
   # The findings must be READABLE, not just blocking — a refusal that names a CVE nobody can
   # look up is half a signal. `if: always()` so a blocked release still publishes its report.
