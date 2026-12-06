@@ -67,10 +67,9 @@ def _tree(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _empty_memo():
-    spec_trace._MEMO.clear()
-    yield
-    spec_trace._MEMO.clear()
+def _empty_memo(monkeypatch):
+    monkeypatch.setattr(spec_trace, "_MEMO", {})
+    monkeypatch.setattr(spec_trace, "_CORPUS_MEMO", None)
 
 
 @pytest.mark.spec("req-tap-tree-scanner-memo-1")
@@ -200,3 +199,36 @@ def test_the_fingerprint_separates_names_and_bytes(tmp_path: Path) -> None:
     assert content_fingerprint([b, a]) != content_fingerprint([a, b])
     b.unlink()
     assert content_fingerprint([a, b]) != content_fingerprint([a])
+
+
+@pytest.mark.spec("req-tap-tree-scanner-memo-2")
+def test_a_payload_removed_during_the_parse_is_not_held_as_clean(tmp_path: Path, monkeypatch) -> None:
+    """The key is the existence the parse saw, so a payload deleted just after the parse re-derives next call."""
+    tree = _tree(tmp_path)
+    (tree / "specs" / "spec-memo.md").write_text(
+        _SPEC.replace("Alpha does a thing.", "Alpha does a thing.\n\nTrace: non-python — docker/thing.sh"),
+        encoding="utf-8",
+    )
+    (tree / "docker").mkdir()
+    payload = tree / "docker" / "thing.sh"
+    payload.write_text("#!/bin/sh\n", encoding="utf-8")
+    parse = spec_trace._load_corpus_uncached
+
+    def parse_then_delete(repo_root, observed=None):
+        corpus = parse(repo_root, observed)
+        payload.unlink()
+        return corpus
+
+    monkeypatch.setattr(spec_trace, "_load_corpus_uncached", parse_then_delete)
+    assert not load_corpus(tree).trace_problems
+    monkeypatch.setattr(spec_trace, "_load_corpus_uncached", parse)
+    assert any("docker/thing.sh" in problem for problem in load_corpus(tree).trace_problems)
+
+
+@pytest.mark.spec("req-tap-tree-scanner-memo-4")
+def test_a_caller_cannot_change_the_held_corpus(tmp_path: Path) -> None:
+    tree = _tree(tmp_path)
+    corpus = load_corpus(tree)
+    with pytest.raises(TypeError):
+        corpus.requirements["req-memo-forged"] = corpus.requirements["req-memo-alpha"]  # type: ignore[index]
+    assert "req-memo-forged" not in load_corpus(tree).requirements

@@ -44,7 +44,8 @@ import copy
 import hashlib
 import re
 import tokenize
-from collections.abc import Callable, Hashable, Iterator
+from types import MappingProxyType
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -401,7 +402,7 @@ class Requirement:
 class SpecCorpus:
     """Every requirement, ACID, and bare table-row id defined across the specs."""
 
-    requirements: dict[str, Requirement]
+    requirements: Mapping[str, Requirement]
     acids: frozenset[str]
     other_ids: frozenset[str]
     #: Disposition defects found while parsing — near-miss lines, unknown categories,
@@ -495,7 +496,12 @@ def _normalize(body: str) -> str:
 
 
 def _parse_disposition(
-    body: str, status: str | None, where: str, repo_root: Path, problems: list[str]
+    body: str,
+    status: str | None,
+    where: str,
+    repo_root: Path,
+    problems: list[str],
+    observed: dict[str, bool] | None = None,
 ) -> Disposition | None:
     """One requirement's `Trace:` disposition, validated fail-closed.
 
@@ -517,7 +523,10 @@ def _parse_disposition(
     if category in _PAYLOAD_REQUIRED and payload is None:
         problems.append(f"{where} — `Trace: {category}` requires a payload: {_PAYLOAD_REQUIRED[category]}")
         return None
-    if category == "non-python" and payload is not None and not (repo_root / payload).exists():
+    exists = (repo_root / payload).exists() if category == "non-python" and payload is not None else True
+    if observed is not None and category == "non-python" and payload is not None:
+        observed[payload] = exists
+    if not exists:
         problems.append(f"{where} — `Trace: non-python` names {payload!r}, which does not exist in the tree")
     # Derived buckets reject hand-written markers — one source per fact
     # (`req-tap-traceability-disposition-4`). Doctrine/Disputed derive from status; the
@@ -528,7 +537,7 @@ def _parse_disposition(
     return Disposition(category=category, payload=payload)
 
 
-def _load_corpus_uncached(repo_root: Path) -> SpecCorpus:
+def _load_corpus_uncached(repo_root: Path, observed: dict[str, bool] | None = None) -> SpecCorpus:
     """Parse every spec into the structured requirement model."""
     requirements: dict[str, Requirement] = {}
     all_cells: set[str] = set()
@@ -588,13 +597,18 @@ def _load_corpus_uncached(repo_root: Path) -> SpecCorpus:
                 body=body,
                 content_hash=semantic_hash(_normalize(body)),
                 disposition=_parse_disposition(
-                    body, status, f"{path.relative_to(repo_root).as_posix()} ({rid})", repo_root, trace_problems
+                    body,
+                    status,
+                    f"{path.relative_to(repo_root).as_posix()} ({rid})",
+                    repo_root,
+                    trace_problems,
+                    observed,
                 ),
             )
 
     other_ids = all_cells - set(requirements) - claimed_acids
     return SpecCorpus(
-        requirements=requirements,
+        requirements=MappingProxyType(requirements),
         acids=frozenset(claimed_acids),
         other_ids=frozenset(other_ids),
         trace_problems=tuple(trace_problems),
@@ -702,8 +716,9 @@ _MEMO: dict[str, tuple[Hashable, str, object]] = {}
 def _memoised[T](name: str, args: Hashable, inputs: list[Path], compute: Callable[[], T]) -> T:
     """``compute()``'s value, reused while ``args`` and every input file's bytes are unchanged.
 
-    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@5ce06bb939a1/7d8728ca9f31 (derivation) — the one memo the traceability
-        derivations share; one slot per derivation, replaced on any change.
+    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@5ce06bb939a1/7d8728ca9f31 (derivation) — the memo the claim, marker and
+        citation derivations share (the corpus keeps its own slot in `load_corpus`); one slot per
+        derivation, replaced on any change.
     """
     key = content_fingerprint(inputs)
     held = _MEMO.get(name)
@@ -754,35 +769,38 @@ def collect_citations(repo_root: Path, source_roots: list[Path]) -> list[Citatio
     )
 
 
-def _non_python_payloads(corpus: SpecCorpus, repo_root: Path) -> tuple[tuple[str, bool], ...]:
-    """Each `Trace: non-python` payload and whether it exists — the corpus's one read outside the specs."""
-    return tuple(
-        sorted(
-            (req.disposition.payload, (repo_root / req.disposition.payload).exists())
-            for req in corpus.requirements.values()
-            if req.disposition is not None
-            and req.disposition.category == "non-python"
-            and req.disposition.payload is not None
-        )
-    )
+#: The held corpus: (repo root, spec-file fingerprint, each `Trace: non-python` payload's existence
+#: as the parse observed it, the corpus). Kept apart from `_MEMO` because the corpus reads one
+#: thing outside its spec files, and the key must be what the parse saw, not a later re-check.
+_CORPUS_MEMO: tuple[str, str, tuple[tuple[str, bool], ...], SpecCorpus] | None = None
+
+
+def _payload_state(repo_root: Path, payloads: Iterable[str]) -> tuple[tuple[str, bool], ...]:
+    return tuple(sorted((payload, (repo_root / payload).exists()) for payload in payloads))
 
 
 def load_corpus(repo_root: Path) -> SpecCorpus:
     """Parse every spec into the structured requirement model (memoised; see `_load_corpus_uncached`).
 
-    Besides the spec files, the parse checks that each `Trace: non-python` payload exists, so
-    a held corpus is reused only while those paths' existence is also unchanged.
+    Besides the spec files, the parse checks that each `Trace: non-python` payload exists. The
+    held corpus is keyed on the existence the parse itself observed, and is reused only while
+    those paths still answer the same way.
     """
+    global _CORPUS_MEMO
     files = spec_files(repo_root)
     key = content_fingerprint(files)
-    held = _MEMO.get("load_corpus")
+    held = _CORPUS_MEMO
     if held is not None:
-        held_args, held_key, corpus = held
-        assert isinstance(corpus, SpecCorpus)
-        if held_key == key and held_args == (str(repo_root), _non_python_payloads(corpus, repo_root)):
-            return corpus
-    corpus = _load_corpus_uncached(repo_root)
-    _MEMO["load_corpus"] = ((str(repo_root), _non_python_payloads(corpus, repo_root)), key, corpus)
+        held_root, held_key, held_payloads, held_corpus = held
+        if (
+            held_root == str(repo_root)
+            and held_key == key
+            and _payload_state(repo_root, (payload for payload, _ in held_payloads)) == held_payloads
+        ):
+            return held_corpus
+    observed: dict[str, bool] = {}
+    corpus = _load_corpus_uncached(repo_root, observed)
+    _CORPUS_MEMO = (str(repo_root), key, tuple(sorted(observed.items())), corpus)
     return corpus
 
 
