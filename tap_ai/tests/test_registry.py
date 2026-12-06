@@ -181,9 +181,9 @@ class TestAppDeclaredTools:
     ) -> None:
         registry.register(_echo_tool(), app=apps.get_app_config("tap_health"))
         caplog.set_level(logging.INFO, logger=audit.__name__)
-        registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+        registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
         with pytest.raises(ToolError):
-            registry.call("no.such.tool", {}, caller=admin, adapter="cli")
+            registry.call("no.such.tool", {}, caller=admin, adapter="cli", listed=None)
         known, unknown = (r.message_data for r in _records(caplog))  # type: ignore[attr-defined]
         assert (known["tool"], known["app"]) == ("test.echo", "tap_health")
         assert (unknown["tool"], unknown["app"]) == (audit.UNKNOWN_TOOL, None)
@@ -238,7 +238,7 @@ class TestCallPath:
 
         _register(_echo_tool(fn=fn))
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x"}, caller=CallerContext(user=None), adapter="cli")
+            registry.call("test.echo", {"text": "x"}, caller=CallerContext(user=None), adapter="cli", listed=None)
         assert info.value.code is ErrorCode.MISSING_ACTOR
         assert ran == []
 
@@ -247,10 +247,10 @@ class TestCallPath:
         """req-tap-ai-registry-3: a tool whose capability the caller lacks is absent, and calling it names the capability."""
         _register(_echo_tool())
         _register(_echo_tool(name="test.discover", capability="grid.discover"))
-        assert [t.name for t in registry.list_tools(viewer)] == ["test.echo"]
-        assert registry.list_tools(nobody) == []
+        assert [t.name for t in registry.list_tools(viewer, listed=None)] == ["test.echo"]
+        assert registry.list_tools(nobody, listed=None) == []
         with pytest.raises(ToolError) as info:
-            registry.call("test.discover", {"text": "x"}, caller=viewer, adapter="cli")
+            registry.call("test.discover", {"text": "x"}, caller=viewer, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.CAPABILITY_DENIED
         assert info.value.details["capability"] == "grid.discover"
 
@@ -265,7 +265,7 @@ class TestCallPath:
 
         _register(_echo_tool(fn=fn))
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": 3}, caller=admin, adapter="cli")
+            registry.call("test.echo", {"text": 3}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.INVALID_INPUT
         assert ran == []
 
@@ -279,7 +279,7 @@ class TestCallPath:
         marker = "MARKER-7f3c-rejected-value"
         _register(_echo_tool(fn=lambda i: ToolResult(output={"echo": [marker], "items": []})))
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
         rendered = json.dumps(info.value.as_dict())
         assert marker not in rendered
@@ -295,13 +295,13 @@ class TestCallPath:
 
         before = get_caller_context()
         _register(_echo_tool(fn=fn))
-        registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+        registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
         assert seen == [admin]
         assert get_caller_context() is before
 
     def test_unknown_tool(self, admin: CallerContext) -> None:
         with pytest.raises(ToolError) as info:
-            registry.call("no.such.tool", {}, caller=admin, adapter="cli")
+            registry.call("no.such.tool", {}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.UNKNOWN_TOOL
 
     @pytest.mark.spec("req-tap-ai-registry-3")
@@ -314,9 +314,9 @@ class TestCallPath:
         _register(_echo_tool(name="test.discover", capability="grid.discover"))
         for caller, expected in ((nobody, []), (viewer, ["test.echo"])):
             with pytest.raises(ToolError) as info:
-                registry.call("no.such.tool", {}, caller=caller, adapter="cli")
+                registry.call("no.such.tool", {}, caller=caller, adapter="cli", listed=None)
             assert info.value.code is ErrorCode.UNKNOWN_TOOL
-            assert info.value.details["known"] == expected == [t.name for t in registry.list_tools(caller)]
+            assert info.value.details["known"] == expected == [t.name for t in registry.list_tools(caller, listed=None)]
             assert "test.discover" not in json.dumps(info.value.as_dict())
         with pytest.raises(ToolError) as info:
             registry.get_tool("no.such.tool")
@@ -327,7 +327,7 @@ class TestCallPath:
         out = dict(_ECHO_OUT, properties={**_ECHO_OUT["properties"], "echo": {"description": "Anything."}})  # type: ignore[dict-item]
         _register(_echo_tool(output_schema=out, fn=lambda i: ToolResult(output={"echo": float("nan"), "items": []})))
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli")
+            registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.OUTPUT_SCHEMA_VIOLATION
         with pytest.raises(ValueError):
             registry.encode({"x": float("inf")})
@@ -343,7 +343,7 @@ class TestCallPath:
         }
         _register(_echo_tool(input_schema=free))
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x", "params": {"n": float("nan")}}, caller=admin, adapter="cli")
+            registry.call("test.echo", {"text": "x", "params": {"n": float("nan")}}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.INVALID_INPUT
 
     @pytest.mark.spec("req-tap-ai-registry-3")
@@ -354,9 +354,9 @@ class TestCallPath:
         user.is_active = False  # type: ignore[union-attr]
         user.save(update_fields=["is_active"])  # type: ignore[union-attr]
         inactive = CallerContext(user=user)
-        assert registry.list_tools(inactive) == []
+        assert registry.list_tools(inactive, listed=None) == []
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x"}, caller=inactive, adapter="cli")
+            registry.call("test.echo", {"text": "x"}, caller=inactive, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.INACTIVE_ACTOR
 
 
@@ -379,9 +379,9 @@ class TestBounds:
         """req-tap-ai-bounds-3: over the row bound, refused with the bound, the size and a remedy; no rows."""
         settings.TAP_AI_BOUNDS = {bounds.ROWS_PER_RESULT: 3}
         _register(_echo_tool())
-        assert registry.call("test.echo", {"text": "x", "rows": 3}, caller=admin, adapter="cli")["items"] == [0, 1, 2]
+        assert registry.call("test.echo", {"text": "x", "rows": 3}, caller=admin, adapter="cli", listed=None)["items"] == [0, 1, 2]
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x", "rows": 4}, caller=admin, adapter="cli")
+            registry.call("test.echo", {"text": "x", "rows": 4}, caller=admin, adapter="cli", listed=None)
         err = info.value
         assert err.code is ErrorCode.RESULT_TOO_LARGE
         assert (err.details["bound"], err.details["limit"], err.details["produced"]) == ("rows_per_result", 3, 4)
@@ -392,7 +392,7 @@ class TestBounds:
         settings.TAP_AI_BOUNDS = {bounds.BYTES_PER_RESPONSE: 40}
         _register(_echo_tool())
         with pytest.raises(ToolError) as info:
-            registry.call("test.echo", {"text": "x" * 100}, caller=admin, adapter="cli")
+            registry.call("test.echo", {"text": "x" * 100}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.RESULT_TOO_LARGE
         assert info.value.details["bound"] == "bytes_per_response"
 
@@ -425,9 +425,9 @@ class TestCallLog:
         _register(_echo_tool())
         _register(_echo_tool(name="test.discover", capability="grid.discover"))
         caplog.set_level(logging.INFO, logger=audit.__name__)
-        registry.call("test.echo", {"text": "x", "rows": 2}, caller=admin, adapter="cli")
+        registry.call("test.echo", {"text": "x", "rows": 2}, caller=admin, adapter="cli", listed=None)
         with pytest.raises(ToolError):
-            registry.call("test.discover", {"text": "x"}, caller=viewer, adapter="cli")
+            registry.call("test.discover", {"text": "x"}, caller=viewer, adapter="cli", listed=None)
         ok, denied = (r.message_data for r in _records(caplog))  # type: ignore[attr-defined]
         assert (ok["tool"], ok["adapter"], ok["actor"], ok["outcome"], ok["rows"]) == (
             "test.echo",
@@ -449,7 +449,7 @@ class TestCallLog:
         name = "no.such\nINFO forged-line MARKER-91ab"
         caplog.set_level(logging.INFO, logger=audit.__name__)
         with pytest.raises(ToolError) as info:
-            registry.call(name, {}, caller=admin, adapter="cli")
+            registry.call(name, {}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.UNKNOWN_TOOL
         (record,) = _records(caplog)
         assert record.message_data["tool"] == audit.UNKNOWN_TOOL == "<unknown>"  # type: ignore[attr-defined]
@@ -464,7 +464,7 @@ class TestCallLog:
         secret = "ghp_" + "Zx9" * 12
         _register(_echo_tool())
         caplog.set_level(logging.INFO, logger=audit.__name__)
-        registry.call("test.echo", {"text": secret}, caller=admin, adapter="cli")
+        registry.call("test.echo", {"text": secret}, caller=admin, adapter="cli", listed=None)
         (record,) = _records(caplog)
         rendered = record.getMessage() + json.dumps(record.message_data)  # type: ignore[attr-defined]
         assert record.message_data["tool"] == "test.echo"  # type: ignore[attr-defined]

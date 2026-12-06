@@ -48,7 +48,7 @@ class TestCli:
         code, listed = _run("--user-id", admin_id, "list")
         assert code == 0
         admin = CallerContext(user=get_user_model().objects.get(pk=admin_id))
-        assert [t["name"] for t in listed["tools"]] == [t.name for t in registry.list_tools(admin)]
+        assert [t["name"] for t in listed["tools"]] == [t.name for t in registry.list_tools(admin, listed=None)]
 
         code, described = _run("--user-id", admin_id, "describe", "grid.query")
         assert code == 0
@@ -56,7 +56,7 @@ class TestCli:
 
         code, result = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
         assert code == 0
-        assert result == registry.call("grid.query", QUERY, caller=admin, adapter="test")
+        assert result == registry.call("grid.query", QUERY, caller=admin, adapter="test", listed=None)
 
     @pytest.mark.spec("req-tap-ai-cli-1")
     def test_run_inspect(self, admin_id: str) -> None:
@@ -68,7 +68,7 @@ class TestCli:
         code, result = _run("--user-id", admin_id, "call", "cares.run.inspect", "--input", json.dumps(selector))
         admin = CallerContext(user=get_user_model().objects.get(pk=admin_id))
         assert code == 0
-        assert result == registry.call("cares.run.inspect", selector, caller=admin, adapter="test")
+        assert result == registry.call("cares.run.inspect", selector, caller=admin, adapter="test", listed=None)
         assert result["runs"][0]["conclusion"] == "partial"
         missing = json.dumps({"job_id": "00000000-0000-0000-0000-000000000000"})
         code, err = _run("--user-id", admin_id, "call", "cares.run.inspect", "--input", missing)
@@ -209,7 +209,7 @@ class TestCli:
         """The CLI writes the registry's canonical encoding, so a bound equal to a response's size admits it
         and stdout is exactly that many bytes; one byte less refuses it."""
         admin = CallerContext(user=get_user_model().objects.get(pk=admin_id))
-        size = len(registry.encode(registry.call("grid.query", QUERY, caller=admin, adapter="test")).encode("utf-8"))
+        size = len(registry.encode(registry.call("grid.query", QUERY, caller=admin, adapter="test", listed=None)).encode("utf-8"))
         settings.TAP_AI_BOUNDS = {"bytes_per_response": size}
         out = io.StringIO()
         call_command(

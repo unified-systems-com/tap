@@ -9,12 +9,19 @@ resolve the caller and format the answer; they hold no query, Search, schema, ru
 The call path, in order:
 
 1. a named actor is required (``missing_actor`` otherwise, before anything runs);
-2. the tool's capability is authorized through ``tap_auth.policy`` (``capability_denied`` names it);
-3. the input is validated against the tool's input schema (``invalid_input``);
-4. the tool runs in-process with the caller bound as the active ``CallerContext``;
-5. the result is checked against the set row and byte bounds (``result_too_large``, never cut);
-6. the result is validated against the tool's output schema (a violation is a server error);
-7. one log record is written, whatever happened (req-tap-ai-audit-1).
+2. a bearer caller (one whose context carries a ``scope_ceiling``) must hold ``ai.delegate``, checked before
+   the name is looked up, so the refusal names no tool (``capability_denied`` naming ``ai.delegate``);
+3. the name is resolved within the caller's disclosure set: the adapter's ``listed`` tools (when it passes
+   a list) whose capabilities the caller may use. For a bounded or bearer caller anything outside the set
+   is ``unknown_tool``, except a listed tool the human holds but the token's scopes do not cover, which is
+   ``insufficient_scope`` naming the missing scopes (req-tap-ai-mcp-7, -9; tap#1766 SC4). An unbounded
+   session or CLI caller keeps ``capability_denied`` naming the capability (req-tap-ai-registry-3);
+4. the tool's capability is authorized through ``tap_auth.policy``, the backstop (``capability_denied``);
+5. the input is validated against the tool's input schema (``invalid_input``);
+6. the tool runs in-process with the caller bound as the active ``CallerContext``;
+7. the result is checked against the set row and byte bounds (``result_too_large``, never cut);
+8. the result is validated against the tool's output schema (a violation is a server error);
+9. one log record is written, whatever happened (req-tap-ai-audit-1).
 
 Any app, core or plugin, registers its own tools from its own ``AppConfig.ready()`` with
 :func:`register`, passing itself as ``app``; the registry records that app's label on the tool
@@ -31,7 +38,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -44,7 +51,8 @@ from tap_ai import audit, bounds
 from tap_ai.errors import ErrorCode, ReadOnlyViolation, ToolDeclarationError, ToolError
 from tap_auth import capabilities as caps
 from tap_auth import policy
-from tap_auth.errors import AuthzError, CapabilityDenied, InactiveActor, MissingActor
+from tap_auth.errors import AuthzError, CapabilityDenied, InactiveActor, MissingActor, ScopeDenied
+from tap_auth.policy import DELEGATE_CAPABILITY
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
 
 if TYPE_CHECKING:
@@ -220,9 +228,67 @@ def all_tools() -> list[Tool]:
     return [_REGISTRY[name] for name in sorted(_REGISTRY)]
 
 
-def list_tools(caller: CallerContext) -> list[Tool]:
-    """The tools ``caller`` may call: a tool whose capability it lacks is absent (req-tap-ai-registry-3)."""
-    return [tool for tool in all_tools() if policy.can(caller, tool.capability)]
+def _required(tool: Tool) -> tuple[str, ...]:
+    """The capabilities a call of ``tool`` requires.
+
+    Today that is the tool's one declared capability. ``req-tap-ai-tool-capabilities`` widens it to the tool's
+    whole declared set; every check below already runs over this tuple, so that change lands here only.
+    """
+    return (tool.capability,)
+
+
+def _bound(listed: Collection[str] | None) -> frozenset[str] | None:
+    """The adapter's tool list as a set, or ``None`` when the adapter is not bounded by an install list.
+
+    Raises:
+        TypeError: ``listed`` is a single string, which would otherwise be read as a set of characters.
+    """
+    if listed is None:
+        return None
+    if isinstance(listed, str):
+        raise TypeError("listed must be a collection of tool names, not a string")
+    return frozenset(listed)
+
+
+def _admits(caller: CallerContext, tool: Tool, bound: frozenset[str] | None) -> bool:
+    """Whether ``tool`` is in ``caller``'s disclosure set (req-tap-ai-mcp-7).
+
+    It is on the adapter's list (when there is one), and policy allows every capability it requires. For a
+    bearer caller policy also applies the token's ceiling and the ``ai.delegate`` gate (tap#1766 SC3, SC5).
+    """
+    if bound is not None and tool.name not in bound:
+        return False
+    return all(policy.can(caller, capability) for capability in _required(tool))
+
+
+def _missing_scopes(caller: CallerContext, tool: Tool, bound: frozenset[str] | None) -> list[str]:
+    """The scopes a step-up must add for ``caller`` to call ``tool``, or ``[]`` when this is no step-up.
+
+    A step-up is a listed tool whose every required capability the human holds, while the token's ceiling
+    leaves some out. Holding is judged without the ceiling (``dataclasses.replace``, so nothing else on the
+    context is dropped); the missing scopes are computed here, never read back from a policy error (SC4).
+    The ceiling is compared by identity with ``None``, never by truthiness: an empty ceiling grants nothing
+    (SC2).
+    """
+    ceiling = caller.scope_ceiling
+    if ceiling is None or (bound is not None and tool.name not in bound):
+        return []
+    holder = replace(caller, scope_ceiling=None)
+    if not all(policy.can(holder, capability) for capability in _required(tool)):
+        return []
+    return sorted(capability for capability in _required(tool) if capability not in ceiling)
+
+
+def list_tools(caller: CallerContext, *, listed: Collection[str] | None) -> list[Tool]:
+    """The tools ``caller`` may call: a tool whose capability it lacks is absent (req-tap-ai-registry-3).
+
+    ``listed`` is the adapter's outer bound, the install's tool list for ``/api/mcp/`` (req-tap-ai-mcp-5). It is
+    required so no adapter is unbounded by omission; an adapter with no such list (the CLI) passes ``None``.
+    For a bearer caller the set is also narrowed by the token's ceiling, and is empty without ``ai.delegate``
+    (req-tap-ai-mcp-7, -9).
+    """
+    bound = _bound(listed)
+    return [tool for tool in all_tools() if _admits(caller, tool, bound)]
 
 
 def get_tool(name: str, caller: CallerContext | None = None) -> Tool:
@@ -240,7 +306,7 @@ def get_tool(name: str, caller: CallerContext | None = None) -> Tool:
         return tool
     details: dict[str, Any] = {}
     if caller is not None:
-        details["known"] = [t.name for t in list_tools(caller)]
+        details["known"] = [t.name for t in list_tools(caller, listed=None)]
     raise ToolError(ErrorCode.UNKNOWN_TOOL, f"no tool named {name!r}", **details)
 
 
@@ -266,20 +332,72 @@ def database_reachable(step: str) -> Iterator[None]:
         ) from None
 
 
-def _authorize(caller: CallerContext, tool: Tool) -> None:
-    """Authorize the tool's capability, turning a policy denial into the typed tool error."""
+def _authorize(caller: CallerContext, capability: str, *, operation: str, needed_by: str) -> None:
+    """Authorize one capability, turning a policy denial into the typed tool error."""
     try:
-        policy.authorize(caller, tool.capability, operation=f"agent_tool:{tool.name}")
+        policy.authorize(caller, capability, operation=operation)
     except MissingActor as exc:
         raise ToolError(ErrorCode.MISSING_ACTOR, str(exc)) from exc
     except InactiveActor as exc:
         raise ToolError(ErrorCode.INACTIVE_ACTOR, str(exc)) from exc
+    except ScopeDenied as exc:
+        raise ToolError(
+            ErrorCode.INSUFFICIENT_SCOPE,
+            f"the token's scopes do not cover {capability!r}, which {needed_by} requires",
+            scopes=[capability],
+        ) from exc
     except CapabilityDenied as exc:
         raise ToolError(
             ErrorCode.CAPABILITY_DENIED,
-            f"the caller lacks capability {tool.capability!r}, which {tool.name!r} requires",
-            capability=tool.capability,
+            f"the caller lacks capability {capability!r}, which {needed_by} requires",
+            capability=capability,
         ) from exc
+
+
+def _resolve(name: Any, caller: CallerContext, bound: frozenset[str] | None) -> Tool:
+    """The tool ``name`` names, within ``caller``'s disclosure set; raises the refusal otherwise.
+
+    An unbounded caller with no ceiling (the CLI) keeps req-tap-ai-registry-3: a registered tool it lacks the
+    capability for is found here and refused ``capability_denied`` by the authorize step. A bounded or bearer
+    caller gets one disclosure set (req-tap-ai-mcp-7): everything outside it is ``unknown_tool`` with the same
+    ``known`` list, except the step-up (req-tap-ai-mcp-9).
+
+    Raises:
+        ToolError: ``unknown_tool`` or ``insufficient_scope``.
+    """
+    tool = _REGISTRY.get(name) if isinstance(name, str) else None
+    one_set = bound is not None or caller.scope_ceiling is not None
+    if tool is not None and (not one_set or _admits(caller, tool, bound)):
+        return tool
+    if tool is not None:
+        missing = _missing_scopes(caller, tool, bound)
+        if missing:
+            raise ToolError(
+                ErrorCode.INSUFFICIENT_SCOPE,
+                f"the token's scopes do not cover {', '.join(missing)}, which {tool.name!r} requires; "
+                "the person holds them, so a token granted them can call it",
+                scopes=missing,
+            )
+    known = [t.name for t in list_tools(caller, listed=bound)]
+    raise ToolError(ErrorCode.UNKNOWN_TOOL, f"no tool named {name!r}", known=known)
+
+
+def _check_ambient_ceiling(caller: CallerContext) -> None:
+    """Refuse a caller that dropped the request's scope ceiling.
+
+    A request's ceiling reaches the registry through the context ``CallerContextMiddleware`` bound. An
+    adapter that passes a context rebuilt by hand without it would widen what the token reaches, so a call
+    whose bound context carries a ceiling must carry the same one (tap#1766 SC1).
+
+    Raises:
+        RuntimeError: The ambient ceiling and the caller's differ; recorded as ``internal_error``.
+    """
+    ambient = get_caller_context()
+    if ambient is not None and ambient.scope_ceiling is not None and caller.scope_ceiling != ambient.scope_ceiling:
+        raise RuntimeError(
+            "the caller passed to tap_ai.registry.call does not carry the request's scope ceiling; "
+            "derive it with dataclasses.replace instead of rebuilding it (tap#1766 SC1)"
+        )
 
 
 def _check_bounds(tool: Tool, result: ToolResult, output_bytes: int) -> None:
@@ -361,6 +479,7 @@ def call(
     *,
     caller: CallerContext,
     adapter: str,
+    listed: Collection[str] | None,
     delegator: str | None = None,
     client: str | None = None,
 ) -> dict[str, Any]:
@@ -375,6 +494,9 @@ def call(
         inputs: The input object, validated against the tool's input schema here.
         caller: The bound caller. The adapter resolves it; the registry never invents one.
         adapter: Which door the call came through (``cli``, ``mcp``), for the log.
+        listed: The adapter's outer bound: the install's tool list for ``/api/mcp/`` (req-tap-ai-mcp-5).
+            Required, so no adapter is unbounded by omission; the CLI, which has no such list, passes ``None``.
+            The token's scopes are not a parameter: they are read from ``caller.scope_ceiling`` (tap#1766 SC1).
         delegator: For a delegated call, the human the agent acts for (OAuth phase).
         client: For a delegated call, the OAuth client (OAuth phase).
 
@@ -401,9 +523,19 @@ def call(
     try:
         if user is None:
             raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
+        _check_ambient_ceiling(caller)
+        bound = _bound(listed)
         with database_reachable("authorizing the call"):
-            tool = get_tool(name, caller)
-            _authorize(caller, tool)
+            if caller.scope_ceiling is not None:
+                _authorize(
+                    caller,
+                    DELEGATE_CAPABILITY,
+                    operation="agent_tool:delegate",
+                    needed_by="every call through a delegated token",
+                )
+            tool = _resolve(name, caller, bound)
+            for capability in _required(tool):
+                _authorize(caller, capability, operation=f"agent_tool:{tool.name}", needed_by=repr(tool.name))
         try:
             encode(inputs)
         except ValueError:
@@ -426,6 +558,10 @@ def call(
             result = tool.fn(inputs)
         except ToolError:
             raise
+        except ScopeDenied as exc:
+            # A nested service call needed a capability the token does not grant: a declaration defect
+            # (req-tap-ai-tool-capabilities), refused as a step-up so the client sees what is missing.
+            raise ToolError(ErrorCode.INSUFFICIENT_SCOPE, str(exc), scopes=[exc.capability]) from exc
         except AuthzError as exc:
             # A service function's own gate refused (a capability beyond the tool's own).
             raise ToolError(ErrorCode.CAPABILITY_DENIED, str(exc), capability=getattr(exc, "capability", None)) from exc

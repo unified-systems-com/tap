@@ -85,7 +85,7 @@ def fixed_probes(isolated_probe_registry: Any) -> None:
 
 
 def _call(selection: str, caller: CallerContext) -> dict[str, Any]:
-    return registry.call(TOOL, {"selection": selection}, caller=caller, adapter="cli")
+    return registry.call(TOOL, {"selection": selection}, caller=caller, adapter="cli", listed=None)
 
 
 def _cli(caller: CallerContext, *args: str) -> tuple[int, Any]:
@@ -116,8 +116,8 @@ def test_admins_only(admin: CallerContext, viewer: CallerContext) -> None:
     """health.read is held by tap_admin (through '*') and by no other role; a viewer neither sees nor calls it."""
     holders = [key for key in roles.ROLES if HEALTH_READ_CAPABILITY in roles.role_capabilities(key)]
     assert holders == [roles.ADMIN_ROLE]
-    assert TOOL in [t.name for t in registry.list_tools(admin)]
-    assert TOOL not in [t.name for t in registry.list_tools(viewer)]
+    assert TOOL in [t.name for t in registry.list_tools(admin, listed=None)]
+    assert TOOL not in [t.name for t in registry.list_tools(viewer, listed=None)]
     with pytest.raises(ToolError) as info:
         _call(READINESS, viewer)
     assert (info.value.code, info.value.details["capability"]) == (ErrorCode.CAPABILITY_DENIED, "health.read")
@@ -259,10 +259,10 @@ def test_runner_failure_is_execution_failed(admin: CallerContext, monkeypatch: p
     assert info.value.code is ErrorCode.EXECUTION_FAILED
     assert "internal-marker-31f0" not in json.dumps(info.value.as_dict())
     with pytest.raises(ToolError) as info:
-        registry.call(TOOL, {"selection": "everything"}, caller=admin, adapter="cli")
+        registry.call(TOOL, {"selection": "everything"}, caller=admin, adapter="cli", listed=None)
     assert info.value.code is ErrorCode.INVALID_INPUT
     with pytest.raises(ToolError) as info:
-        registry.call(TOOL, {}, caller=admin, adapter="cli")
+        registry.call(TOOL, {}, caller=admin, adapter="cli", listed=None)
     assert info.value.code is ErrorCode.INVALID_INPUT
 
 
@@ -289,7 +289,7 @@ def test_one_standard_record_per_call(
     for inputs, caller, code in calls:
         caplog.clear()
         try:
-            registry.call(TOOL, inputs, caller=caller, adapter="cli")
+            registry.call(TOOL, inputs, caller=caller, adapter="cli", listed=None)
         except ToolError:
             pass
         records = [r for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]
