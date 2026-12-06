@@ -56,7 +56,7 @@ it does not own any domain route. A route belongs to the app that owns the data 
 | req-tap-api-v1-transition | [The v1 Transition Mount](#the-v1-transition-mount) | Approved for Development | `/api/v1/...` serves the new paths' views for one release, then goes |
 | req-tap-api-compat | [Additive-Only Compatibility](#additive-only-compatibility) | Approved for Development | GitHub's list defines breaking; RFC 9745/8594 deprecation; per-owner `/vN` only |
 | req-tap-api-credentials | [Declared Credentials](#declared-credentials) | Approved for Development | Routes declare kinds with `tap_auth` `Accepts`; registered into `tap_auth` at mount (contract #2, tap#1766, agreed 2026-12-06) |
-| req-tap-api-route-switch | [Route Switch](#route-switch) | Proposed | Operator on/off for mounts accepting a non-session kind; installs off; off answers 404 (l1) |
+| req-tap-api-route-switch | [Route Switch](#route-switch) | Approved for Development | Operator on/off for mounts accepting a non-session kind; installs off; off answers 404 (l1) |
 | req-tap-api-bearer-audience | [Bearer Audience](#bearer-audience) | Approved for Development | One exact instance audience `<origin>/api/` for every bearer route; capabilities and scopes are the boundary (Q8) |
 | req-tap-api-headless | [Headless API Disable](#headless-api-disable) | Proposed | Backlog: the API surface mounted off entirely |
 
@@ -174,7 +174,7 @@ code sits with the owner. `tap_grid` imports Ninja only lazily, inside the hook.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-api-core-routes-1 | New Paths Answer | Proposed | Each "After" path answers with the body its "Before" path answered on the same fixture grid. | |
-| req-tap-api-core-routes-2 | Core Callers Moved | Proposed | No file in core outside `tap_api`'s transition code and its tests names `/api/v1/`. | A guard test greps for it. |
+| req-tap-api-core-routes-2 | Core Callers Moved | Proposed | No runtime call site in core (`.py`, `.js` or `.html` outside `tap_api`'s transition code and the tests) names `/api/v1/`. Specs and docs may name it. | A guard test greps the runtime files. |
 
 ### The v1 Transition Mount
 ----
@@ -201,8 +201,18 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
   same change. It would otherwise capture every `/api/<app_label>/` path.
 - **Logged:** each transition request logs its old path and the authenticated user at `INFO`, so the operator
   can see what still calls the old surface before it goes.
-- **Credentials:** the transition paths are session-only and register nothing with `tap_auth`. Bearer
-  on `/api` is new (`req-tap-api-bearer-audience`) and never meets `/api/v1/`.
+- **Credentials:** the transition paths are session-only, and the dispatch view enforces that itself,
+  before it rewrites anything. When `tap_auth.ninja_auth.has_explicit_credential(request)` is true (any
+  `Authorization` header, an `access_token` query parameter, or the signed-request header of any
+  registered mount), the view raises `refuse_explicit_credential(request, mount="/api/v1/")`. That
+  answers 401 `invalid_token` with one failed-auth audit record, and the destination view never runs. This holds even when the destination operation accepts
+  that credential kind. The transition paths register nothing with `tap_auth`. Bearer on `/api` is new
+  (`req-tap-api-bearer-audience`) and never reaches a destination through `/api/v1/`.
+- **Installed mounts only:** `/api/v1/plugins/<label>/...` dispatches only when `<label>` is an
+  installed app that handed over a router; otherwise it answers 404. Within that mount, every
+  operation of the current router is reachable for the one transition release, including any added
+  after the move. That is acceptable because the alias is session-only and the human's capabilities
+  still apply.
 - **End:** the next release removes the transition mount, and `req-tap-api-route-shape-3` holds.
 
 #### Acceptance Criteria
@@ -211,6 +221,8 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
 | --- | --- | :---: | --- | --- |
 | req-tap-api-v1-transition-1 | Served, Not Redirected | Proposed | A session `POST /api/v1/searches/{id}/execute` with a CSRF header answers 200 with the same body as the new path, with no 3xx, and executes the search once. | |
 | req-tap-api-v1-transition-2 | Plugin Paths Follow | Proposed | `/api/v1/plugins/x/a?b=1` is answered by the view of `/api/x/a?b=1`, query string kept. | |
+| req-tap-api-v1-transition-4 | Session Only, Enforced | Proposed | `POST /api/v1/plugins/x/...` carrying `Authorization: Bearer` answers 401 `invalid_token` and the destination view does not run, even when `/api/x/...` accepts `oauth_bearer`. | AI review round 1 |
+| req-tap-api-v1-transition-5 | Unknown Label | Proposed | `/api/v1/plugins/<label>/...` for a label with no mounted router answers 404. | AI review round 1 |
 | req-tap-api-v1-transition-3 | Deprecation Header | Proposed | Every transition response carries an RFC 9745 `Deprecation` header and a `rel="deprecation"` link. | |
 
 ### Additive-Only Compatibility
@@ -253,8 +265,9 @@ Status: `Approved for Development`
 Each operation declares the credential kinds it accepts. `tap_auth` owns every kind and checks every
 credential (ruling k; `tap_auth/specs/spec-tap-auth-v0.md`). `tap_api` reads the declarations at mount
 and tells `tap_auth` which mounts accept what. The interface between the two is **contract #2 on
-unified-systems-com/tap#1766** (https://github.com/unified-systems-com/tap/issues/1766#issuecomment-7462514241), agreed by tap-auth and tap-api. That comment governs, and this
-section only summarises it.
+unified-systems-com/tap#1766** (https://github.com/unified-systems-com/tap/issues/1766#issuecomment-7462514241), agreed by tap-auth and tap-api. This section and that comment state the
+same rules, and neither may change without the other: a change to the interface is made to the
+comment, with both parties agreeing, and to this spec in the same round.
 
 - **Declaring:** an operation or router sets Ninja's `auth=` to `tap_auth.ninja_auth.Accepts(*kinds)`,
   where the kinds are drawn from `session`, `oauth_bearer` and `signed_request`. With no
@@ -270,12 +283,26 @@ section only summarises it.
   ruling 2026-12-06, tap-api Q3). A public route would bypass both the credential middleware and the
   route switch. The one public operation is `tap_api`'s own `GET /api/`, which is not handed over
   through the hook.
+- **Ships with the switch:** registration and the route switch (`req-tap-api-route-switch`) ship
+  in the same change. No non-session mount serves without the switch. `is_serving` reads off when no
+  switch row exists, and off fails closed.
+- **Signed-request scheme:** an app whose router declares `signed_request` provides its scheme
+  (header, prefix, challenge, key reference, key kind and field, body cap, program actor) through
+  `AppConfig.api_signed_request_scheme()`, and `tap_api` passes it at registration. Boot is refused
+  when a router declares `signed_request` without the hook, or when the hook exists without such an
+  operation (contract #2, M4 and SR1–SR7).
 - **Registering:** for each app whose router has an operation accepting a kind other than session,
   `tap_api` calls `tap_auth.route_credentials.register_mount_credentials("/api/<app_label>/", ...)`,
   with the mount exact and its trailing slash kept. It passes the union of kinds and a zero-argument `is_serving` that reads `req-tap-api-route-switch`
   live. A mount that accepts `oauth_bearer` appears in `tap_auth.bearer_routes` through that same
   registration. This happens when the URLconf is built, never at import. A second registration of
   the same mount raises.
+- **Precedence:** the switch is checked first. On an off mount, an explicit credential to an
+  operation that accepts any non-session kind answers 404, with no audit, before any credential rule
+  below. An explicit credential to a session-only operation answers 401 `invalid_token` with an
+  audit, whether the mount is on or off, because that operation never accepts the credential. A
+  credential is never ignored and never falls back to a cookie. The credential and bearer criteria
+  below describe a serving mount unless they say otherwise.
 - **Enforcing:** the early credential middleware resolves an explicit credential for a mount that
   accepts its kind. The operation's `tap_auth` class then checks that the resolved kind is one *this
   operation* accepts. An explicit credential on an operation that does not accept its kind answers
@@ -294,7 +321,7 @@ section only summarises it.
 ----
 RID: `req-tap-api-route-switch`
 
-Status: `Proposed`
+Status: `Approved for Development`
 
 An operator switch for each mount that accepts a credential other than a session (ruling l1, which
 keeps this flag and drops the rest of the receiver activation machinery).
@@ -326,7 +353,7 @@ keeps this flag and drops the rest of the receiver activation machinery).
 | req-tap-api-route-switch-1 | Installs Off | Proposed | On a fresh grid, a signed or bearer request to a gated operation answers 404 and writes nothing. | |
 | req-tap-api-route-switch-2 | Live | Proposed | Turning a mount on, then off, changes the answer of the next request each time, with no restart. | |
 | req-tap-api-route-switch-4 | Preflight Refuses On | Proposed | With the app's preflight reporting a problem, `api_route on <label>` exits non-zero naming it and leaves the mount off. | hard-things, r3 |
-| req-tap-api-route-switch-3 | Session Path Ungated | Proposed | In an off mount, a logged-in human with no explicit credential still reaches a session-only or mixed operation; the same operation called with a bearer or signed credential answers 404 and writes no audit. | |
+| req-tap-api-route-switch-3 | Session Path Ungated | Proposed | In an off mount, a logged-in human with no explicit credential still reaches a session-only or mixed operation. A mixed operation called with a bearer or signed credential answers 404 and writes no audit. A session-only operation called with one answers 401 `invalid_token` and writes one audit record. | Precedence per `req-tap-api-credentials`; AI review round 1 |
 
 #### Future
 
@@ -345,7 +372,11 @@ Owner rulings 2026-12-06 (tap-api Q8a/b/c) replace the audience split in ruling 
 scopes are the security boundary. A bearer request runs as the token's human, bounded by that human's
 live capabilities and narrowed by the token's scopes (Q72a). The audience only says which instance a
 token belongs to. This settles the open item "does `/api` ever accept bearer" in
-`spec-tap-auth-agent-oauth-v0.md` (`req-tap-auth-oauth-middleware`), which is amended to match.
+`spec-tap-auth-agent-oauth-v0.md` (`req-tap-auth-oauth-middleware`, `req-tap-auth-oauth-audience`).
+That spec still describes the earlier `/mcp`-only audience. It is tap-auth's to amend, and the
+amendment lands in tap-auth's authorization-server PR, before any bearer route serves. Until then,
+this requirement and the amendment on tap#1766 state the ruled behaviour, and no code relies on
+the old text.
 
 - **One instance audience:** every access token's audience is `<canonical origin>/api/`, where the
   canonical origin is `TAP_PASSKEY_ORIGIN` (never the Host header). It is matched exactly. A token
@@ -371,7 +402,7 @@ token belongs to. This settles the open item "does `/api` ever accept bearer" in
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-api-bearer-audience-1 | Instance Audience | Proposed | A valid token issued for this instance's `<origin>/api/` is accepted on `/api/mcp/` and on another app's bearer operation alike; a token whose audience is any other value answers 401 `invalid_token` on both. | Q8a |
+| req-tap-api-bearer-audience-1 | Instance Audience | Proposed | On serving mounts, a valid token issued for this instance's `<origin>/api/` is accepted on `/api/mcp/` and on another app's bearer operation alike; a token whose audience is any other value answers 401 `invalid_token` on both. | Q8a |
 | req-tap-api-bearer-audience-2 | Capabilities Still Bound | Proposed | A valid instance token whose human lacks an operation's capability is refused 403, the same as that human's session would be. | Q8a |
 
 #### Future
