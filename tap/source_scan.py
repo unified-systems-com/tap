@@ -1,6 +1,6 @@
 """Shared source-scanning primitives for TAP's static, tree-walking checks.
 
-TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/fdfe5c13a353 (derivation) — the one home of
+TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/cc649fe87658 (derivation) — the one home of
 the parse-driver / decorator / call-name / scope-stack mechanics every tree scanner shares;
 a scanner hand-rolling any of the four is the duplication this module exists to end.
 
@@ -22,7 +22,9 @@ from __future__ import annotations
 import ast
 import hashlib
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -256,7 +258,7 @@ def parse_file(path: Path) -> ParsedSource | None:
     ``SyntaxError`` — the union of what the individual scanners tolerated.
     """
     try:
-        source = path.read_text(encoding="utf-8")
+        source = read_source_text(path)
     except (OSError, UnicodeDecodeError):
         return None
     try:
@@ -266,6 +268,159 @@ def parse_file(path: Path) -> ParsedSource | None:
     return ParsedSource(path, tree, source)
 
 
+def _python_paths(root: Path) -> list[tuple[Path, Path]]:
+    if not root.is_dir():
+        raise EmptyScanRootError(f"scan root {root} does not exist or is not a directory")
+    root_name = Path(root.resolve().name)
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        scoped = root_name / path.relative_to(root)
+        if not is_excluded_dir(scoped):
+            found.append((path, scoped))
+    return found
+
+
+def _walk_python_root(root: Path) -> Iterator[tuple[Path, Path]]:
+    """Every in-scope `.py` under one root, sorted, as ``(real path, path scoped from the root)``.
+
+    The one walk behind :func:`iter_parsed_sources`. The listing it returns is itself an
+    observation: an active :func:`recording` notes it, so a derivation is keyed on the files
+    its own walk found, never on a separate walk that could disagree.
+    """
+    found = _python_paths(root)
+    note_listing("python", root, [path for path, _ in found])
+    yield from found
+
+
+_UNREADABLE = "unreadable"
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass
+class ReadRecord:
+    """What one derivation observed of the tree: each file's bytes, each path's existence.
+
+    The key a memoised derivation is held under (`req-tap-tree-scanner-memo`). It is recorded by
+    the reads the derivation itself makes, through :func:`read_source_bytes` and
+    :func:`observe_exists`, so the key is exactly what the parse consumed: never a separate read
+    that could disagree with it. A path observed twice with different results marks the record
+    ``conflicted``, and a conflicted derivation is not held.
+    """
+
+    seen: dict[tuple[str, str], str] = field(default_factory=dict)
+    conflicted: bool = False
+
+    def note(self, kind: str, path: Path, value: str) -> None:
+        key = (kind, str(path))
+        held = self.seen.setdefault(key, value)
+        if held != value:
+            self.conflicted = True
+
+    def merge(self, other: ReadRecord) -> None:
+        for (kind, path), value in other.seen.items():
+            self.note(kind, Path(path), value)
+        self.conflicted = self.conflicted or other.conflicted
+
+    def still_holds(self) -> bool:
+        """True while every recorded observation would be made the same way now (checked unrecorded)."""
+        token = _RECORDING.set(())
+        try:
+            return all(_observe(kind, Path(path)) == value for (kind, path), value in self.seen.items())
+        finally:
+            _RECORDING.reset(token)
+
+
+_RECORDING: ContextVar[tuple[ReadRecord, ...]] = ContextVar("tap_source_scan_recording", default=())
+
+
+@contextmanager
+def recording() -> Iterator[ReadRecord]:
+    """Record every read made through this module while the block runs (nesting-safe)."""
+    record = ReadRecord()
+    token = _RECORDING.set((*_RECORDING.get(), record))
+    try:
+        yield record
+    finally:
+        _RECORDING.reset(token)
+
+
+def replay(record: ReadRecord) -> None:
+    """Credit a held derivation's observations to any recording that is reusing it."""
+    for active in _RECORDING.get():
+        active.merge(record)
+
+
+def _note(kind: str, path: Path, value: str) -> None:
+    for active in _RECORDING.get():
+        active.note(kind, path, value)
+
+
+#: How to list each kind of input again, so a held listing can be re-observed on a hit.
+_LISTERS: dict[str, Callable[[Path], list[Path]]] = {
+    "python": lambda root: [path for path, _ in _python_paths(root)],
+}
+
+
+def register_listing(kind: str, lister: Callable[[Path], list[Path]]) -> None:
+    """Name how a listing of ``kind`` is taken again, for :meth:`ReadRecord.still_holds`."""
+    _LISTERS[kind] = lister
+
+
+def note_listing(kind: str, root: Path, paths: Iterable[Path]) -> None:
+    """Record the list of inputs a walk of ``root`` found, for any active :func:`recording`."""
+    _note(f"listing:{kind}", root, names_fingerprint(paths))
+
+
+def _observe(kind: str, path: Path) -> str:
+    if kind == "exists":
+        return "yes" if path.exists() else "no"
+    if kind.startswith("listing:"):
+        try:
+            return names_fingerprint(_LISTERS[kind.removeprefix("listing:")](path))
+        except (OSError, ValueError) as error:  # a refusal now differs from the clean listing held
+            return f"refused:{type(error).__name__}"
+    try:
+        return _digest(path.read_bytes())
+    except OSError:
+        return _UNREADABLE
+
+
+def read_source_bytes(path: Path) -> bytes:
+    """``path.read_bytes()``, recorded for any active :func:`recording`; an ``OSError`` is recorded, then raised."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        _note("bytes", path, _UNREADABLE)
+        raise
+    _note("bytes", path, _digest(data))
+    return data
+
+
+def read_source_text(path: Path) -> str:
+    """The file as ``path.read_text(encoding="utf-8")`` returns it (universal newlines), read once and recorded."""
+    text = read_source_bytes(path).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def observe_exists(path: Path) -> bool:
+    """``path.exists()``, recorded for any active :func:`recording`."""
+    exists = path.exists()
+    _note("exists", path, "yes" if exists else "no")
+    return exists
+
+
+def names_fingerprint(paths: Iterable[Path]) -> str:
+    """A digest of the input list itself, so a file added to or removed from a walk changes the key."""
+    digest = hashlib.sha256()
+    for path in paths:
+        name = str(path).encode("utf-8", "surrogateescape")
+        digest.update(len(name).to_bytes(8, "big") + name)
+    return digest.hexdigest()
+
+
 def iter_parsed_sources(
     roots: Iterable[Path],
     *,
@@ -273,7 +428,7 @@ def iter_parsed_sources(
 ) -> Iterator[ParsedSource]:
     """Walk `roots`, parse each `.py` once, yield the ones that read+parse.
 
-    TAP-IMPLEMENTS: req-tap-tree-scanner-scope@be18a1757df0/391413726c43 (derivation) — the one place a scanner's scope is decided:
+    TAP-IMPLEMENTS: req-tap-tree-scanner-scope@be18a1757df0/e2f81ef441d6 (derivation) — the one place a scanner's scope is decided:
         from the root down, never from where the tree sits on disk.
 
     The single parse driver that replaces the five per-scanner loops. Recurses
@@ -297,14 +452,8 @@ def iter_parsed_sources(
     files a scanner's own ``skip`` drops is fine — that is the scanner's declared decision.
     """
     for root in roots:
-        if not root.is_dir():
-            raise EmptyScanRootError(f"scan root {root} does not exist or is not a directory")
-        root_name = Path(root.resolve().name)
         scannable = examined = parsed_count = 0
-        for path in sorted(root.rglob("*.py")):
-            scoped = root_name / path.relative_to(root)
-            if is_excluded_dir(scoped):
-                continue
+        for path, scoped in _walk_python_root(root):
             scannable += 1
             if skip is not None and skip(scoped):
                 continue
