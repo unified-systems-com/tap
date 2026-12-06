@@ -164,6 +164,18 @@ def test_install_is_pinned_and_hash_checked() -> None:
     assert 'venv_check.py" stamp' in text and 'venv_check.py" check' in text
 
 
+def test_a_failed_venv_is_cleared_before_the_uv_fallback() -> None:
+    """A host python without ensurepip leaves a half-built venv (lib/python3.X, no pip). uv laid over
+    it added a second lib/python3.Y and the check refused the result; seen 2026-12-06 on a Debian host
+    with python 3.13 (no python3-venv) and uv on 3.14. The fallback must start from an empty path."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    fallback = text.index("if ! scripts/py -m venv \"$VENV\"")
+    clear = text.index('rm -rf -- "$VENV"', fallback)
+    uv = text.index('uv venv --seed --no-project "$VENV"', fallback)
+    assert fallback < clear < uv
+    assert "--allow-existing" not in text
+
+
 def test_the_stamped_pinned_venv_passes(tmp_path: Path) -> None:
     _pinned_venv(tmp_path / "venv")
     _venv_check().check(tmp_path / "venv", REQUIREMENTS)

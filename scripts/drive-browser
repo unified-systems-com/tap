@@ -104,8 +104,16 @@ install() {
   else
     # A host python without ensurepip (Debian without python3-venv) cannot make a venv with pip;
     # uv can, seeded with its own pinned pip, when it is installed.
-    scripts/py -m venv "$VENV" 2>/dev/null || { command -v uv >/dev/null && uv venv --seed --no-project --allow-existing "$VENV"; } \
-      || die "cannot create $VENV: install python3-venv, or uv"
+    # A failed `-m venv` still leaves a half-built tree (lib/python3.X with no pip); uv laid over it
+    # adds a second lib/python3.Y and the check refuses it ("2 site-packages directories"). This
+    # branch only runs when $VENV did not exist, so what is there now is this run's own wreckage:
+    # clear it before falling back. ($VENV is never empty: it defaults at the top.)
+    if ! scripts/py -m venv "$VENV" 2>/dev/null; then
+      [[ -n "$VENV" && "$VENV" != "/" ]] || die "refusing to clear an empty or root venv path"
+      rm -rf -- "$VENV"
+      { command -v uv >/dev/null && uv venv --seed --no-project "$VENV"; } \
+        || die "cannot create $VENV: install python3-venv, or uv"
+    fi
     "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
     "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
     scripts/py "$SKILL_DIR/venv_check.py" stamp "$VENV" "$SKILL_DIR/requirements.txt"
