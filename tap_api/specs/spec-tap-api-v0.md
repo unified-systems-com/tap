@@ -342,7 +342,7 @@ keeps this flag and drops the rest of the receiver activation machinery).
   any credential is looked at. No failed-auth audit is written, `tap_auth`'s middleware resolves
   nothing, and its RFC 9728 metadata for the mount answers 404 too (through the same `is_serving`).
 - **Operator settings, one home for every route** (owner ruling 2026-12-06, tap-api Q7; "origins ok"):
-  a route with real operator settings (MCP's `tools` and `allowed_origins`, for example) keeps them on
+  a route with real operator settings (MCP's `allowed_origins`, for example) keeps them on
   a `RunConfiguration` whose `CONFIGURES` edge points at that mount's slimmed `Receiver` node. The
   app declares the schema, and required fields have no default. The route reads its configuration
   live on each request. A route with no settings has no configuration. The switch never carries
