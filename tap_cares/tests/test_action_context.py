@@ -336,6 +336,7 @@ class TestEffects:
         assert not result.objects.exists() and not note.objects.exists()
 
     @pytest.mark.spec("req-tap-cares-run-helper-6")
+    @pytest.mark.spec("req-tap-cares-action-context-8")
     def test_the_listed_write_beside_the_effect_count_takes_the_effect_list_and_nothing_else(
         self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
     ):
@@ -362,6 +363,14 @@ class TestEffects:
             with_a_field = operator.methodcaller("add", "effects_recorded", 1, fields=lambda row: {"effects": []})
             with pytest.raises(TypeError):
                 with_a_field(handle)
+            # The count is never raised without its entry: not by the public call, which a plugin
+            # holding the handle could make, and not by a listed write that leaves the list out.
+            with pytest.raises(ValueError, match="is raised only together with effects"):
+                handle.add("effects_recorded", 1)
+            with pytest.raises(ValueError, match="is raised only together with effects"):
+                handle.add("effects_recorded")
+            with pytest.raises(ValueError, match="is raised only together with effects"):
+                handle._add_listed("effects_recorded", 1, lambda row: {})
             mine = ActionJob.objects.get(entity_id=ctx.job_entity_id)
             assert (mine.status, mine.effects_recorded, mine.effects, mine.secret_ref) == ("running", 0, [], "")
             handle._add_listed("effects_recorded", 1, lambda row: {"effects": [*row.effects, {"via": "test"}]})
@@ -654,6 +663,36 @@ class TestWrites:
         produced: list[Any] = list(Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id))
         assert sorted(str(e.to_entity_id) for e in produced) == sorted(batches)
         assert {e.properties["disposition"] for e in produced} == {"imported"}
+
+    @pytest.mark.spec("req-tap-cares-action-execution-1")
+    def test_an_announcement_and_a_batch_are_the_runs_actors_whatever_actor_is_ambient_at_the_call(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any]
+    ):
+        """The action's own code binds a user with no capability around the calls; they are still the run's."""
+        from django.contrib.auth import get_user_model
+
+        _result, note, _run = action_types
+        other = get_user_model().objects.create_user(username="someone-else-entirely")
+        batches: list[str] = []
+        ambient: list[Any] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            with acting_as(other):
+                ctx.record_effect("outbound_request", "POST /things")
+                result = ctx.submit_grift(kit.doc(kit.note_node("written under a nested actor")))
+                batches.extend(str(b.batch_entity_id) for b in result.imported_batches)
+                bound = get_caller_context()
+                ambient.append(bound.user.pk if bound is not None and bound.user is not None else None)
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        assert (job.effects_recorded, job.results_written) == (2, 1) and note.objects.count() == 1
+        assert ambient == [other.pk], "what was ambient is restored after each call"
+        [batch_id] = batches
+        written: Any = Batch.objects.get(entity_id=batch_id)
+        assert written.actor_id == kit.action_actor().pk and written.actor_id != other.pk
 
     @pytest.mark.spec("req-tap-cares-action-writes-1")
     @pytest.mark.spec("req-tap-cares-run-results-written-6")

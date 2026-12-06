@@ -186,10 +186,18 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
 
 
 @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+@pytest.mark.parametrize(
+    "value",
+    [object(), "x\x00y", {"k\x00": 1}, ["deep", {"er": "\x00"}], "\ud800", {"\udc00": 1}],
+    ids=["not JSON", "NUL in a string", "NUL in a key", "NUL at depth", "lone surrogate", "lone surrogate key"],
+)
 def test_a_file_batch_whose_metadata_cannot_be_stored_is_refused_before_any_byte_is_stored(
-    world: kit.ActionWorld, store: LocalBackend, monkeypatch: pytest.MonkeyPatch
+    world: kit.ActionWorld, store: LocalBackend, monkeypatch: pytest.MonkeyPatch, value: Any
 ):
-    """The holding helper checks the caller's batch metadata first, values included."""
+    """The holding helper checks the caller's batch metadata first, values included.
+
+    Both kinds of value: one Python cannot encode, and one it encodes and the database refuses.
+    """
     stored: list[Any] = []
     create = LocalBackend.create
 
@@ -204,20 +212,74 @@ def test_a_file_batch_whose_metadata_cannot_be_stored_is_refused_before_any_byte
         ctx.report.declare_no_scopes()
         bound = get_caller_context()
         assert bound is not None
+        batches = Batch.objects.count()
         try:
             hold_file(
                 "/reports/unstorable.txt",
                 io.BytesIO(b"x"),
-                caller_context=replace(bound, batch_metadata={"author_key": object()}),
+                caller_context=replace(bound, batch_metadata={"author_key": value}),
             )
         except TypeError as exc:
             refused.append(str(exc))
+        assert Batch.objects.count() == batches, "no batch was minted"
 
     kit.BODIES["conf"] = body
     job = world.run(world.configure("conf"))
     assert job.status == "complete", job.failure
     assert len(refused) == 1 and "cannot store as JSON" in refused[0]
     assert stored == [] and not TapFile.objects.filter(path="/reports/unstorable.txt").exists()
+
+
+@pytest.mark.spec("req-tap-cares-action-execution-1")
+@pytest.mark.spec("req-tap-cares-action-context-6")
+def test_each_file_call_runs_as_the_runs_actor_whatever_actor_is_ambient_at_the_call(
+    world: kit.ActionWorld, store: LocalBackend, monkeypatch: pytest.MonkeyPatch
+):
+    """The action's own code binds another user around each call; the gateway and the batch still see the run's."""
+    from django.contrib.auth import get_user_model
+
+    import tap_files.services as gateway
+    from tap_auth.actors import acting_as
+
+    other = get_user_model().objects.create_user(username="someone-else-entirely")
+    actor = kit.action_actor()
+    identifier = identifier_for(uuid.uuid4())
+    callers: list[tuple[str, Any]] = []
+    ambient: list[Any] = []
+    real_store, real_add = gateway.store_file, gateway.add_file_version
+
+    def seen_store(*args: Any, **kwargs: Any) -> Any:
+        bound = get_caller_context()
+        callers.append(("create", bound.user.pk if bound is not None and bound.user is not None else None))
+        return real_store(*args, **kwargs)
+
+    def seen_add(*args: Any, **kwargs: Any) -> Any:
+        bound = get_caller_context()
+        callers.append(("update", bound.user.pk if bound is not None and bound.user is not None else None))
+        return real_add(*args, **kwargs)
+
+    monkeypatch.setattr(gateway, "store_file", seen_store)
+    monkeypatch.setattr(gateway, "add_file_version", seen_add)
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        with acting_as(other):
+            ctx.files.create(identifier, "a.bin", io.BytesIO(b"one"))
+            ctx.files.update(identifier, 1, "a.bin", io.BytesIO(b"two"))
+            ctx.files.hold("/reports/nested.txt", io.BytesIO(b"x"))
+            bound = get_caller_context()
+            ambient.append(bound.user.pk if bound is not None and bound.user is not None else None)
+
+    kit.BODIES["conf"] = body
+    job = world.run(world.configure("conf"))
+    assert (job.status, job.effects_recorded) == ("complete", 3), job.failure
+    assert callers == [("create", actor.pk), ("update", actor.pk)]
+    assert ambient == [other.pk], "what was ambient is restored after each call"
+    batch: Any = _batch_of("/reports/nested.txt")
+    assert batch.actor_id == actor.pk and batch.actor_id != other.pk
+    stamp = kit.expected_stamp(world, job, "conf")
+    assert {key: batch.metadata[key] for key in stamp} == stamp
+    assert store.stat(identifier).head == 2
 
 
 @pytest.mark.spec("req-tap-cares-action-context-8")
