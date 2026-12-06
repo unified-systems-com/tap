@@ -566,8 +566,10 @@ def test_a_symlink_to_a_valid_key_is_refused_not_served(tmp_path: Path, flock: b
     (tree / ".codespace-secret-key").symlink_to(target)
     ident = tmp_path / "identity.env"
     ident.write_text(_full("cs-link"))
-    env = {} if flock else {"PATH": _no_flock_bin(tmp_path)}
-    proc = _derive(tmp_path, str(ident), **env)
+    if flock:
+        proc = _derive(tmp_path, str(ident))
+    else:
+        proc = _derive(tmp_path, str(ident), PATH=_no_flock_bin(tmp_path))
     assert proc.returncode != 0, proc.stdout
     assert "symlink or not a regular file" in proc.stderr, proc.stderr
     assert target.read_text() == planted + "\n"
