@@ -644,7 +644,7 @@ def import_workers_database_shortfall() -> str:
     The budget grows by the total (above), and a budget is only arithmetic: an operator who sets
     the total and leaves the database's ceiling where it was has a budget the database does not
     honour, and would learn it when connections ran out. So the ceiling is read from the database
-    where the workers are admitted and where they start, and a database below the budget is said
+    when a run that declares workers is admitted and again when it starts, and a database below the budget is said
     so, by name, before any worker exists (maintainer ruling, make-it-fast Q185a, 2026-12-05).
 
     The budget compared is the serving one, with no test lane: the workers are the product's.
