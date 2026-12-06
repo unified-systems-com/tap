@@ -592,7 +592,7 @@ jobs:
           # tag ruleset would make that mistake permanent (tap#1782). This is checked whether or not
           # the tag exists: a run can make the tag and fail before the release, and that version can
           # still be abandoned. `autorelease: tagged` is a re-run of a release that went through.
-          labels="$(gh api "repos/${REPO}/issues/${PR}/labels" --jq '.[].name')" \
+          labels="$(gh api --paginate "repos/${REPO}/issues/${PR}/labels" --jq '.[].name')" \
             || die "could not read the labels of #${PR}"
           if ! grep -qxF 'autorelease: pending' <<< "$labels" && ! grep -qxF 'autorelease: tagged' <<< "$labels"; then
             die "#${PR} is neither 'autorelease: pending' nor 'autorelease: tagged' (an abandoned release); ${TAG} is not tagged or published"

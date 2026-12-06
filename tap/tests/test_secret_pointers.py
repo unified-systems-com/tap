@@ -126,7 +126,7 @@ def test_the_prefix_is_a_segment_boundary_not_a_string_prefix(prefix):
     }
 
 
-@pytest.mark.parametrize("prefix", ["tap/acme//", "tap//acme/"])
+@pytest.mark.parametrize("prefix", ["tap/acme//", "tap//acme/", "/tap/acme"])
 def test_a_prefix_with_an_empty_segment_is_refused(prefix):
     # Review of PR 1784: normalising "tap/acme//" to "tap/acme/" would widen the namespace.
     with pytest.raises(SecretPointerError, match="empty path segment"):
