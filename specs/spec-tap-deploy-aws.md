@@ -2264,6 +2264,10 @@ preset is published from estimates; each is measured on the release it ships wit
 [`req-tap-bake-launch-budget`](spec-tap-baked-instance.md#the-launch-is-timed) times a launch. Which
 instance families and how many presets is [open decision D13](#open-decisions).
 
+Every size is a required launch setting with no default: the instance type, the root volume, the data
+volume and the plugin data volume ([`req-tap-aws-data-volume-4`](#the-data-volume)). A preset fills
+them in; a declaration without a preset states each one.
+
 The box scales **vertically** only:
 
 - **Compute**: stop the box, change the instance type, start it. Derived settings (Postgres memory,

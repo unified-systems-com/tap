@@ -113,7 +113,7 @@ def _secrets_entries(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDeclaration:
     """The record's ``identity`` block, validated, or :class:`IdentityError` naming what is wrong.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/b32814761af7 (derivation) — the one reader of the declaration,
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/780e45975d0b (derivation) — the one reader of the declaration,
         shared by the entrypoint, the initializer, settings and the validated loader.
     """
     where = f"boot record {profile_id!r}"
@@ -159,7 +159,8 @@ def parse_declaration(record: Mapping[str, Any], profile_id: str) -> IdentityDec
     entry = next((e for e in _secrets_entries(record) if e.get("scope") == match[1] and e.get("key") == match[2]), None)
     if entry is None:
         raise IdentityError(
-            f"{where}: identity.secret_key names secret {ref!r}, but the secrets section declares no such entry"
+            f"{where}: identity.secret_key names a secret the secrets section does not declare (the reference "
+            "is not shown: a reference that matches no entry may be a pasted key that happens to look like one)"
         )
     if entry.get("kind") != SECRET_KEY_KIND:
         raise IdentityError(

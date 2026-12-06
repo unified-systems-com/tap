@@ -96,7 +96,7 @@ def test_a_malformed_declaration_is_refused(identity: Any, match: str) -> None:
 @pytest.mark.spec("req-tap-bake-identity-declared-2")
 def test_a_pointer_must_name_a_secrets_entry_of_the_key_kind() -> None:
     pointer = {"grid_id": "mint", "secret_key": {"secret": POINTER_REF}}
-    with pytest.raises(ii.IdentityError, match="declares no such entry"):
+    with pytest.raises(ii.IdentityError, match="does not declare"):
         ii.parse_declaration(_record(pointer, secrets=[]), "acme")
     with pytest.raises(ii.IdentityError, match="of kind 'github_pat'"):
         ii.parse_declaration(_record(pointer, secrets=[_entry("github_pat")]), "acme")
@@ -487,3 +487,12 @@ def test_a_malformed_key_reference_is_refused_without_echoing_it() -> None:
     with pytest.raises(ii.IdentityError) as refused:
         ii.parse_declaration({"identity": {"grid_id": "mint", "secret_key": {"secret": _LEAK_CANARY}}}, "x1")
     assert _LEAK_CANARY not in str(refused.value) and "not a <scope>:<key> reference" in str(refused.value)
+
+
+def test_a_reference_that_matches_no_entry_is_refused_without_echoing_it() -> None:
+    """A pasted key can happen to fit the <scope>:<key> grammar, so an unmatched reference is not shown (PR 1761 review)."""
+    shaped = "tap.installation:" + _LEAK_CANARY.replace("canary-value", "canary_value")
+    assert ii._SECRET_REF.match(shaped), "the canary must take the reference grammar's shape, or this test is vacuous"
+    with pytest.raises(ii.IdentityError) as refused:
+        ii.parse_declaration(_record({"grid_id": "mint", "secret_key": {"secret": shaped}}, secrets=[]), "x1")
+    assert shaped not in str(refused.value) and "does not declare" in str(refused.value)
