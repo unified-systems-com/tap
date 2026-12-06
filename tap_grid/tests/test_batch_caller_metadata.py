@@ -92,6 +92,35 @@ class TestMinted:
             set_caller_context(prior)
         assert result.success and _metadata(result.batch_id) == {"purpose": "ambient"}
 
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-3")
+    @pytest.mark.parametrize("key", ["job", "action", "write_engine"])
+    def test_a_reserved_key_on_the_ambient_context_is_refused_when_the_write_is_passed_none(self, key: str):
+        """`write_batch` takes the ambient context as its own before it checks the metadata.
+
+        So a write passed no context is held to the same refusal, on a mint and on a join, and an
+        ambient key nobody reserved is applied (the test above).
+        """
+        prior = get_caller_context()
+        assert prior is not None
+        before = Batch.objects.count()
+        set_caller_context(replace(_minting(batch_metadata={key: {"entity_id": "x"}}), batch_id=None))
+        try:
+            with pytest.raises(ReservedBatchMetadataKeyError):
+                write_batch([_op()])
+        finally:
+            set_caller_context(prior)
+        assert Batch.objects.count() == before and not Entity.objects.filter(entity_type=TYPE).exists()
+        existing = create_batch(name="opened elsewhere", description="by its owner")
+        set_caller_context(
+            CallerContext(user=prior.user, batch_id=str(existing.entity_id), batch_metadata={key: {"entity_id": "x"}})
+        )
+        try:
+            with pytest.raises(ReservedBatchMetadataKeyError):
+                write_batch([_op()])
+        finally:
+            set_caller_context(prior)
+        assert _metadata(str(existing.entity_id)) == {} and not Entity.objects.filter(entity_type=TYPE).exists()
+
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-5")
     def test_an_explicit_context_does_not_inherit_the_ambient_metadata(self):
         prior = get_caller_context()
@@ -153,6 +182,78 @@ class TestValues:
             write_batch([_op()], caller_context=joining)
         assert _metadata(str(existing.entity_id)) == {"owner": "kept"}
         assert not Entity.objects.filter(entity_type=TYPE).exists()
+
+    @staticmethod
+    def _jsonb_refused() -> list[tuple[str, Any]]:
+        """Values Python encodes and PostgreSQL's jsonb refuses (each tried against the stack's database)."""
+        return [
+            ("NUL in a string", "x\x00y"),
+            ("NUL in a key", {"k\x00": 1}),
+            ("NUL deep in a list in a mapping", {"a": [1, {"b": ["fine", "\x00"]}]}),
+            ("a lone high surrogate", "\ud800"),
+            ("a lone low surrogate", "tail\udc00"),
+            ("a lone surrogate in a key", {"\ud800": 1}),
+            ("a reversed surrogate pair", "\udc00\ud800"),
+        ]
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+    @pytest.mark.parametrize("case", range(7))
+    def test_a_value_the_database_refuses_is_refused_before_any_write_on_a_mint_and_on_a_join(self, case: int):
+        what, value = self._jsonb_refused()[case]
+        before = (Batch.objects.count(), Entity.objects.count())
+        with pytest.raises(TypeError, match="cannot store as JSON in the database") as refused:
+            write_batch([_op()], caller_context=_minting(batch_metadata={"purpose": "fine", "bad": value}))
+        assert "nothing was written" in str(refused.value), what
+        assert "\x00" not in str(refused.value) and "ud800" not in str(refused.value), "the value is not echoed"
+        assert (Batch.objects.count(), Entity.objects.count()) == before, what
+        existing = create_batch(name="opened elsewhere", description="by its owner", metadata={"owner": "kept"})
+        joining = CallerContext(user=_minting().user, batch_id=str(existing.entity_id), batch_metadata={"bad": value})
+        with pytest.raises(TypeError, match="cannot store as JSON in the database"):
+            write_batch([_op()], caller_context=joining)
+        assert _metadata(str(existing.entity_id)) == {"owner": "kept"}, what
+        assert not Entity.objects.filter(entity_type=TYPE).exists(), what
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+    def test_an_integer_past_the_databases_numeric_range_is_refused_and_the_largest_it_holds_is_not(self):
+        """10**131072 - 1 is stored by jsonb and 10**131072 is not: the database's bound, read off it."""
+        import sys
+
+        from tap_grid.caller_context import _jsonb_refusal
+
+        limit = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(0)  # the interpreter's own conversion limit is not what is under test
+        try:
+            assert _jsonb_refusal({"n": [10**131072 - 1, -(10**131072 - 1)]}) == ""
+            assert "131072 digits" in _jsonb_refusal({"n": {"deep": [10**131072]}})
+            assert "131072 digits" in _jsonb_refusal({"n": -(10**131072)})
+            before = (Batch.objects.count(), Entity.objects.count())
+            with pytest.raises(TypeError, match="in the database"):
+                write_batch([_op()], caller_context=_minting(batch_metadata={"n": 10**131072}))
+            assert (Batch.objects.count(), Entity.objects.count()) == before
+        finally:
+            sys.set_int_max_str_digits(limit)
+        # With the interpreter's limit in place such an integer does not even encode: refused all the same.
+        with pytest.raises(TypeError, match="cannot store as JSON"):
+            write_batch([_op()], caller_context=_minting(batch_metadata={"n": 10**131072}))
+        assert (Batch.objects.count(), Entity.objects.count()) == before
+
+    @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+    def test_the_odd_values_the_database_does_hold_are_stored_as_given(self):
+        metadata = {
+            "control characters": "\x01\x1f\x7f",
+            "noncharacters": "\uffff\ufffe",
+            "astral": "\U0001f600",
+            "": "an empty key",
+            "big": 10**400,
+            "floats": [1.5, 5e-324],
+            "true is not an integer here": True,
+        }
+        result = write_batch([_op()], caller_context=_minting(batch_metadata=metadata))
+        assert result.success and _metadata(result.batch_id) == metadata
+        # The largest float is stored too. The database holds it as an exact number, so it reads
+        # back as the integer of the same magnitude, not as the float that was given.
+        largest = write_batch([_op("B")], caller_context=_minting(batch_metadata={"largest": 1e308}))
+        assert largest.success and _metadata(largest.batch_id) == {"largest": 10**308}
 
     @pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
     def test_every_json_value_is_stored_as_given_whatever_its_size_or_depth(self):

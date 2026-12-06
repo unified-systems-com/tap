@@ -816,7 +816,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@3b72a41e8620/898dcd74ba9a (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/898dcd74ba9a (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -986,7 +986,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@3b72a41e8620/5fa9b01b6729 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/134a5c7e921a (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1078,7 +1078,10 @@ class RunHandle:
         durability holds only when `add` is called outside a caller's own transaction: inside one,
         its transaction is a savepoint and commits with the caller's.
 
-        It writes the count and nothing else: it takes no other field.
+        It writes the count and nothing else: it takes no other field. A count core writes a
+        listed column beside (`_listed_beside`: an action job's `effects_recorded`) is not raised
+        here at all, because raising it alone would leave the count ahead of its list; it is
+        refused with `ValueError`, and only core's listed write raises it.
         """
         self._add(name, n, None)
 
@@ -1109,6 +1112,14 @@ class RunHandle:
                     f"its {name} count was not raised (req-tap-cares-run-helper)"
                 )
             values: dict[str, Any] = dict(fields(row)) if fields is not None else {}
+            # A count with a listed column is written only together with it, so the two cannot
+            # disagree: not by the public `add`, and not by a listed write that leaves it out.
+            unwritten = sorted(set(_listed_beside(self.run_type, name)) - set(values))
+            if unwritten:
+                raise ValueError(
+                    f"{self.run_type.__name__}.{name} is raised only together with {', '.join(unwritten)}, in "
+                    "core's own listed write; it was not raised (req-tap-cares-run-helper)"
+                )
             unlisted = sorted(set(values) - set(_listed_beside(self.run_type, name)))
             if unlisted:
                 raise ValueError(

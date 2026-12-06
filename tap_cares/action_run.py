@@ -245,8 +245,36 @@ class ActionContext(RunContext):
         # connection was in autocommit mode then: core's caller's, never the action's
         # (req-tap-cares-action-context-7).
         self._core_transactions: tuple[Any, int, bool] = _open_transactions()
+        # The caller context core built this context under: the `tap_cares.action` actor and the
+        # run's lifecycle batch scope. Every call below runs under it, whatever is ambient when the
+        # action makes the call (req-tap-cares-action-execution-1).
+        from tap_grid.caller_context import get_caller_context
+
+        self._core_caller = get_caller_context()
         #: The file store's gateway bound to this run (req-tap-cares-action-context).
         self.files = ActionFiles(self)
+
+    @contextmanager
+    def _as_the_run(self) -> Iterator[None]:
+        """Bind the caller context this run was started under for the block, then restore what was ambient.
+
+        The action's own code may change the ambient actor (a nested `acting_as`, a helper that
+        binds another user, a thread it started with no context at all). An announcement, a batch
+        and a file operation made through the context are the run's, so they are made as the run's
+        actor in the run's batch scope, not as whoever is ambient at the call.
+        """
+        from tap_grid.caller_context import get_caller_context, set_caller_context
+
+        if self._core_caller is None or self._core_caller.user is None:
+            raise RuntimeError(
+                "this action context was built with no actor bound; core builds it inside the action actor's scope"
+            )
+        prior = get_caller_context()
+        set_caller_context(self._core_caller)
+        try:
+            yield
+        finally:
+            set_caller_context(prior)
 
     # -- effects ---------------------------------------------------------------
 
@@ -317,7 +345,8 @@ class ActionContext(RunContext):
             raise ValueError("record_effect needs a kind: what sort of mutation is about to be made")
         if not isinstance(reference, str):
             raise ValueError(f"record_effect's reference is a string; got {type(reference).__name__}")
-        self._announce(VIA_RECORD_EFFECT, kind, reference)
+        with self._as_the_run():
+            self._announce(VIA_RECORD_EFFECT, kind, reference)
         extra = self.report.redact_values
         logger.info(
             "[f682] action job %s: effect announced (%s) %s",
@@ -360,8 +389,10 @@ class ActionContext(RunContext):
         if on_rejection not in ("abort", "return"):
             raise ValueError(f"on_rejection is 'abort' or 'return'; got {on_rejection!r}")
         stamped = stamp_document(document, self._batch_stamp())
-        self._announce(VIA_SUBMIT_GRIFT, VIA_SUBMIT_GRIFT, _batch_ids(stamped))
-        result = self._run.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
+        # Announced and imported as the run's actor, whatever actor is ambient at the call.
+        with self._as_the_run():
+            self._announce(VIA_SUBMIT_GRIFT, VIA_SUBMIT_GRIFT, _batch_ids(stamped))
+            result = self._run.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
 
         # Only a batch that landed is claimed (req-tap-cares-collector-grift-import-5): one the import
         # executed and rolled back keeps an entry for reporting, but nothing of it exists to link to.
@@ -468,10 +499,12 @@ class ActionFiles:
         """Store a new file as version 1 of the object `identifier` (`tap_files.services.store_file`)."""
         from tap_files.services import store_file
 
-        self._ctx._announce(VIA_FILES, "create", _file_reference(identifier, "an identifier"))
-        return store_file(  # TAP-AUTHZ-COV: store_file self-authorizes files.create as the bound action actor
-            identifier, name, stream, reason=reason, expected_digest=expected_digest
-        )
+        reference = _file_reference(identifier, "an identifier")
+        with self._ctx._as_the_run():
+            self._ctx._announce(VIA_FILES, "create", reference)
+            return store_file(  # TAP-AUTHZ-COV: store_file self-authorizes files.create as the run's action actor, bound here
+                identifier, name, stream, reason=reason, expected_digest=expected_digest
+            )
 
     def update(
         self,
@@ -486,10 +519,12 @@ class ActionFiles:
         """Add a version on top of `expected_version` (`tap_files.services.add_file_version`)."""
         from tap_files.services import add_file_version
 
-        self._ctx._announce(VIA_FILES, "update", _file_reference(identifier, "an identifier"))
-        return add_file_version(  # TAP-AUTHZ-COV: add_file_version self-authorizes files.update as the action actor
-            identifier, expected_version, name, stream, reason=reason, expected_digest=expected_digest
-        )
+        reference = _file_reference(identifier, "an identifier")
+        with self._ctx._as_the_run():
+            self._ctx._announce(VIA_FILES, "update", reference)
+            return add_file_version(  # TAP-AUTHZ-COV: add_file_version self-authorizes files.update as the run's action actor, bound here
+                identifier, expected_version, name, stream, reason=reason, expected_digest=expected_digest
+            )
 
     def hold(self, path: str, stream: BinaryIO, *, media_type: str | None = None, reason: str = "") -> HeldFile:
         """Hold the bytes in `stream` as the file at `path` (`tap_files.holding.hold_file`).
@@ -505,15 +540,22 @@ class ActionFiles:
         from tap_grid.caller_context import get_caller_context, supplying_reserved_batch_metadata
 
         reference = _file_reference(path, "a path")
-        bound = get_caller_context()
-        if bound is None or bound.user is None:
-            raise RuntimeError("ctx.files.hold is called inside act, where the action actor is bound; none is bound")
         stamp = self._ctx._batch_stamp()
-        self._ctx._announce(VIA_FILES, "hold", reference)
-        with supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
-            return hold_file(  # TAP-AUTHZ-COV: hold_file self-authorizes grid.write and the file capabilities as the bound action actor
-                path, stream, media_type=media_type, reason=reason, caller_context=replace(bound, batch_metadata=stamp)
-            )
+        # The run's own actor, bound here: the context the holding helper is handed is built from
+        # it, never from whichever actor is ambient at the call.
+        with self._ctx._as_the_run():
+            bound = get_caller_context()
+            if bound is None:  # `_as_the_run` has just bound it
+                raise RuntimeError("ctx.files.hold: no caller context is bound inside the run's own scope")
+            self._ctx._announce(VIA_FILES, "hold", reference)
+            with supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
+                return hold_file(  # TAP-AUTHZ-COV: hold_file self-authorizes grid.write and the file capabilities as the run's action actor, bound here
+                    path,
+                    stream,
+                    media_type=media_type,
+                    reason=reason,
+                    caller_context=replace(bound, batch_metadata=stamp),
+                )
 
 
 def _file_reference(value: Any, what: str) -> str:

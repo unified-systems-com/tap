@@ -211,12 +211,56 @@ def supplying_reserved_batch_metadata(owner: str) -> Iterator[None]:
         _reserved_batch_metadata_owner.reset(token)
 
 
+# What PostgreSQL's `jsonb` refuses although Python encodes it, each observed against PostgreSQL 18
+# (2026-12-05) with the encoder's own output:
+#   - U+0000 in a string or a key, at any depth (the database says "\u0000 cannot be converted to text");
+#   - a surrogate code point in a string or a key: in a Python `str` one is always unpaired, and
+#     `jsonb` takes a surrogate escape only as half of a pair;
+#   - an integer of more than 131072 digits ("value overflows numeric format": `numeric` holds
+#     that many before the decimal point; 10**131072 - 1 is stored and 10**131072 is refused).
+# Stored as given, also observed: other control characters, noncharacters, an astral character,
+# a 400-digit integer, the smallest float, negative zero, an empty key, 900 levels of nesting.
+# The largest float (1e308) is stored and reads back as the integer 10**308. This is a statement about the database's own limits, not a ceiling of TAP's.
+_JSONB_NUMERIC_DIGITS = 131072
+_jsonb_integer_bound: list[int] = []
+
+
+def _jsonb_refusal(value: Any) -> str:
+    """What in `value` (already known to encode as JSON) `jsonb` would refuse, or "" when nothing.
+
+    Walks every mapping key, every string and every integer, at any depth, with an explicit stack.
+    Names the kind of value and never the value itself.
+    """
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return "a string or key containing U+0000 (NUL)"
+            if any("\ud800" <= char <= "\udfff" for char in item):
+                return "a string or key containing an unpaired surrogate"
+        elif isinstance(item, bool):
+            continue
+        elif isinstance(item, int):
+            if not _jsonb_integer_bound:
+                _jsonb_integer_bound.append(10**_JSONB_NUMERIC_DIGITS)
+            if abs(item) >= _jsonb_integer_bound[0]:
+                return f"an integer of more than {_JSONB_NUMERIC_DIGITS} digits"
+        elif isinstance(item, Mapping):
+            stack.extend(key for key in item if isinstance(key, str))
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return ""
+
+
 def checked_batch_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """A context's `batch_metadata` as a plain dict, or None when it carries none; refused if it may not be set.
 
     Raises:
         TypeError: the value is not a mapping with string keys, or holds a value the batch's JSON
-            column cannot store.
+            column cannot store: one the column's encoder refuses, or one the database's `jsonb`
+            refuses although it encodes (`_jsonb_refusal`).
         ReservedBatchMetadataKeyError: it names a reserved key outside that key's owner's scope.
     """
     if metadata is None:
@@ -238,6 +282,12 @@ def checked_batch_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any]
             f"CallerContext.batch_metadata holds a value a batch's metadata cannot store as JSON ({exc}); "
             "nothing was written (req-grid-service-batch-caller-metadata)"
         ) from None
+    unstorable = _jsonb_refusal(metadata)
+    if unstorable:
+        raise TypeError(
+            f"CallerContext.batch_metadata holds {unstorable}, which a batch's metadata cannot store as JSON "
+            "in the database; nothing was written (req-grid-service-batch-caller-metadata)"
+        )
     supplying = _reserved_batch_metadata_owner.get()
     refused = sorted(
         key
