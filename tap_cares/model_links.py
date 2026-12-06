@@ -119,6 +119,9 @@ LINKS: dict[str, TypeLinks] = {
     # 3: `import_workers` (req-tap-cares-collector-parallel rule 11). A record stated below 3 says
     # nothing about workers, and nothing is derived for it: the field stays unset, which declares none.
     "run_configuration": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
+    # 2: `effects`, the list of announced effects (req-tap-cares-action-context-8). A record stated at
+    # version 1 names no effect, and nothing is derived for it: the field stays unsent.
+    "action_job": TypeLinks({2: Step(_unchanged)}, oldest=1),
     # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
     # (no live edge is refused by it) and the edge carries no properties.
     "CONFIGURES": TypeLinks({2: Step(_unchanged)}, oldest=1),

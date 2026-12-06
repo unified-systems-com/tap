@@ -705,14 +705,18 @@ class ActionJob(BaseModel, RunMixin):
 
     Its own owner job: `owner_job_id` is its entity id, written in the same create
     (req-tap-cares-run-node-6). It records the code that ran, the configuration revision read, how
-    the run was started and on whose authority, and how many mutations the run announced through its
-    context before making them. What started a run is an inbound edge (`TRIGGERED_ACTION` for a
-    scheduled one), never a field here.
+    the run was started and on whose authority, and each mutation the run announced through its
+    context before making it: how many (`effects_recorded`) and which (`effects`, one entry per
+    announcement, as `EmissionJob.sends` holds one per attempt). What started a run is an inbound
+    edge (`TRIGGERED_ACTION` for a scheduled one), never a field here.
 
     Spec: tap_cares/specs/spec-tap-cares-action.md, spec-tap-cares-run.md
     """
 
     ENTITY_TYPE: ClassVar[str] = "action_job"
+    # Version 2: `effects`, the list of announced effects beside their count
+    # (req-tap-cares-action-context-8).
+    MODEL_VERSION: ClassVar[int] = 2
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Action Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -760,6 +764,7 @@ class ActionJob(BaseModel, RunMixin):
         "enqueued_at": {"type": ["string", "null"], "format": "date-time"},
         "task_started_at": {"type": ["string", "null"], "format": "date-time"},
         "effects_recorded": {"type": "integer", "minimum": 0},
+        "effects": {"type": "array", "items": {"type": "object"}},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
@@ -802,6 +807,10 @@ class ActionJob(BaseModel, RunMixin):
     task_started_at = models.DateTimeField(null=True, blank=True)
     # Mutations the run announced through its context before making them (req-tap-cares-action-context).
     effects_recorded = models.PositiveIntegerField(default=0)
+    # One entry per announced effect, appended in the locked step that raises the count
+    # (req-tap-cares-action-context-8): {"operation", "reference", "recorded_at", "via"}, the first
+    # and third named as an emission's send records name theirs. Stored scrubbed. No ceiling.
+    effects = models.JSONField(default=list, blank=True)
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_action_job"

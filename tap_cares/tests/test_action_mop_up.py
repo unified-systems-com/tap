@@ -323,6 +323,33 @@ class TestLifecycleBatch:
         assert worker.errors == [] and during == [BatchStatus.OPEN]
         assert (fresh(job).status, _batch(batch_id).status) == ("abandoned", BatchStatus.FAILED)
 
+    @pytest.mark.spec("req-tap-cares-action-deadline-7")
+    def test_a_deadline_abandoned_job_holds_its_slot_only_while_its_task_is_still_claimed(
+        self, world: kit.ActionWorld, queue: Queue, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Core cannot stop the thread, so the slot is the task's: held while it is claimed, free once it ends."""
+        from tap_cares.run_record import live_action_jobs
+
+        monkeypatch.setattr(kit.SerialAction, "DEADLINE", PAST_AT_ONCE)
+        config = world.configure("serial")
+        during: list[Any] = []
+        job = world.run(config)
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            assert mop_up() == [str(ctx.job_entity_id)]
+            abandoned = ActionJob.objects.get(entity_id=ctx.job_entity_id)
+            during.append((abandoned.status, live_action_jobs().filter(entity_id=abandoned.entity_id).exists()))
+
+        kit.BODIES["serial"] = body
+        worker = Worker("alive")
+        worker.run(_task(queue))
+        assert worker.errors == [] and during == [("abandoned", True)]
+        assert fresh(job).status == "abandoned"
+        assert not live_action_jobs().filter(entity_id=job.entity_id).exists(), "its task has finished"
+        admitted = world.run(config)
+        assert (admitted.status, admitted.refusal_reason) == ("running", "")
+
     def test_a_running_jobs_batch_is_left_open(self, world: kit.ActionWorld, queue: Queue):
         job = world.run(world.configure("conf"))
         batch_id = _task(queue).arguments["args"][2]
@@ -390,6 +417,11 @@ class TestCleanup:
         assert len(CLEANUPS) == 1
         called = CLEANUPS[0]
         assert called["actor"] == kit.action_actor() and called["run"].entity_id == job.entity_id
+        # The hook reads what the run announced from the run it is given (req-tap-cares-action-context-8).
+        assert [(e["via"], e["operation"], e["reference"]) for e in called["run"].effects] == [
+            ("record_effect", "upload", "part 0"),
+            ("record_effect", "upload", "part 1"),
+        ]
         # An ActionConfig built from the revision the run pinned and the credential as it now stands.
         given = called["config"]
         assert isinstance(given, ActionConfig)
@@ -411,6 +443,50 @@ class TestCleanup:
 
         mop_up(ActionJob)
         assert queue.cleanup_tasks() == [] and len(CLEANUPS) == 1, "never dispatched again"
+
+    @pytest.mark.spec("req-tap-cares-action-deadline-4")
+    @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_a_run_whose_only_effect_was_a_stored_file_gets_its_clean_up(
+        self,
+        aborting: kit.ActionWorld,
+        queue: Queue,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Any,
+        settings: Any,
+    ):
+        """It submitted no batch and announced nothing by hand: the held file is the whole of what it left."""
+        import io
+
+        from tap_files.models import TapFile
+        from tap_files.store.local import LocalBackend
+
+        root = tmp_path / "files"
+        root.mkdir()
+        LocalBackend(root).initialise()
+        settings.TAP_FILES_ROOT = str(root)
+        monkeypatch.setattr(AbortingAction, "DEADLINE", PAST_AT_ONCE)
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            ctx.files.hold("/reports/left-behind.txt", io.BytesIO(b"half a report"))
+            assert mop_up(ActionJob) == [str(ctx.job_entity_id)]
+
+        kit.BODIES["aborting"] = body
+        job = aborting.run(aborting.configure("aborting", secret="main"))
+        worker = Worker("overrun")
+        worker.run(_task(queue))
+        assert worker.errors == []
+        job = fresh(job)
+        assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
+        assert (job.effects_recorded, job.results_written) == (1, 0)
+        assert TapFile.objects.filter(path="/reports/left-behind.txt").exists()
+        assert job.cleanup_status == "enqueued" and len(queue.cleanup_tasks()) == 1
+
+        Worker("cleaner").run_next(queue, "cleanup")
+        assert fresh(job).cleanup_status == "succeeded" and len(CLEANUPS) == 1
+        assert [(e["via"], e["operation"], e["reference"]) for e in CLEANUPS[0]["run"].effects] == [
+            ("files", "hold", "/reports/left-behind.txt")
+        ]
 
     @pytest.mark.spec("req-tap-cares-action-deadline-4")
     def test_a_doubled_dispatch_calls_the_hook_once(

@@ -25,8 +25,8 @@ the collector's and the emitter's. What is here for them is the lifecycle batch:
 seals only the batch its job was created in, and `seal_closed_action_batches` is the mop-up's sweep
 for a batch a closed job left open with no execution to seal it.
 
-Not built here: `ctx.files` and the cancel members (`check_cancel`, `cancel_event`). The context
-carries no member that does nothing.
+Not built here: the cancel members (`check_cancel`, `cancel_event`). The context carries no member
+that does nothing.
 """
 
 from __future__ import annotations
@@ -36,15 +36,16 @@ import logging
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 from django.db import transaction
 from django.tasks import task
 
 from tap_cares import run_progress
 from tap_cares.actions.base import ActionConfig
-from tap_cares.exceptions import GriftRejectedError
+from tap_cares.exceptions import EffectInsideTransaction, GriftRejectedError
 from tap_cares.models import Action, ActionJob, ActionRunMode
 from tap_cares.run_context import _SKIPS_RECORDED, RunContext
 from tap_cares.run_lifecycle import RunHandle
@@ -57,10 +58,19 @@ from tap_cares.run_report import (
 )
 from tap_cares.runs import FAILURE_ERROR, RunConclusion, RunStatus, attach_run
 
+if TYPE_CHECKING:
+    from tap_files.holding import HeldFile
+    from tap_files.services.contract import StoredResult
+
 logger = logging.getLogger(__name__)
 
 LIFECYCLE_BATCH_SOURCE = "tap_cares.action"
 EFFECTS_COUNT = "effects_recorded"
+EFFECTS_LIST = "effects"
+# Which context call announced an effect: the `via` of its entry in the job's `effects`.
+VIA_RECORD_EFFECT = "record_effect"
+VIA_SUBMIT_GRIFT = "submit_grift"
+VIA_FILES = "files"
 
 # Call-site tokens of the report's core diagnostics (minted via scripts/log-site-id).
 _SITE_GRIFT_REJECTED = "3942"
@@ -177,11 +187,21 @@ class ActionContext(RunContext):
     read API.
 
     **Every mutation is announced before it is made** (req-tap-cares-action-context-4, -5).
-    `submit_grift` and `record_effect` both begin by raising the job's `effects_recorded` through
-    the run's handle (`RunHandle.add`): one short transaction of its own that locks the job row,
-    refuses with `RunNotRunning` once the run is no longer `running`, and commits the count at
-    once. That durability holds when the call is made outside a transaction of the action's own;
-    inside one, the announcement is a savepoint and commits with the action's transaction.
+    `submit_grift`, `record_effect` and each `files` call begin by raising the job's
+    `effects_recorded` and appending one entry to its `effects` list through the run's handle
+    (`RunHandle.add`): one short transaction of its own that locks the job row, refuses with
+    `RunNotRunning` once the run is no longer `running`, and commits both at once.
+
+    **Not inside a transaction the action opened** (req-tap-cares-action-context-7). There the
+    announcement would be a savepoint, uncommitted when the call returns and rolled back with the
+    action's transaction, so each of those calls refuses with `EffectInsideTransaction` before
+    anything is counted, listed or written. Core tells by counting the atomic blocks open on the
+    calling thread's connection to the job's database and comparing with the number that were open
+    there when it built this context, which is before `act` is called: any more than that were
+    opened by the action. A transaction already open when the context is built is core's caller's
+    (a test's wrapping transaction, or the admission transaction a test's immediate task backend
+    runs the task inside) and is not the action's. On another thread's connection none were open
+    for core, so any transaction there is the action's own.
     """
 
     def __init__(
@@ -215,23 +235,68 @@ class ActionContext(RunContext):
         self.produced_batches: list[tuple[str, str]] = []
         # The run's identity, as every batch it submits carries it; the same for the whole run.
         self._stamp: dict[str, Any] | None = None
+        # The transactions open when core built this context, before `act`: core's caller's, never
+        # the action's (req-tap-cares-action-context-7).
+        self._core_transactions: tuple[Any, int] = _open_transactions()
+        #: The file store's gateway bound to this run (req-tap-cares-action-context).
+        self.files = ActionFiles(self)
 
     # -- effects ---------------------------------------------------------------
 
-    def _announce(self) -> None:
-        """Commit one more announced effect on the job, or raise `RunNotRunning` and change nothing."""
-        self._run.add(EFFECTS_COUNT, 1)
+    def _batch_stamp(self) -> dict[str, Any]:
+        """The reserved keys every batch of this run carries; built once."""
+        from tap_cares.run_record import batch_stamp
+
+        if self._stamp is None:
+            self._stamp = batch_stamp(self._config, self._action_class, self._registry_key)
+        return self._stamp
+
+    def _refuse_inside_own_transaction(self, call: str) -> None:
+        """Raise `EffectInsideTransaction` if the action opened a transaction around this call."""
+        connection, open_now = _open_transactions()
+        core_connection, core_open = self._core_transactions
+        if open_now > (core_open if connection is core_connection else 0):
+            raise EffectInsideTransaction(
+                f"{call} was called inside a database transaction this action opened. The effect is announced "
+                "in a transaction of its own that must commit before the effect is made; inside the action's "
+                "transaction it would not be committed and would roll back with it. Nothing was counted or "
+                "written. Call it outside the transaction (req-tap-cares-action-context-7)."
+            )
+
+    def _announce(self, via: str, operation: str, reference: str = "") -> None:
+        """Commit one more announced effect on the job, or raise and change nothing.
+
+        One locked step (`RunHandle.add`): `effects_recorded` rises by one and one entry is appended
+        to `effects`, both committed before this returns. `RunNotRunning` once the run is closed;
+        `EffectInsideTransaction` inside a transaction the action opened. `operation` and
+        `reference` are stored scrubbed, with every leaf of the run's envelope masked. The list has
+        no ceiling: every announced effect has its entry.
+        """
+        from tap.secret_masker import scrub_text
+
+        self._refuse_inside_own_transaction(f"ctx.{via}" if via != VIA_FILES else f"ctx.files.{operation}")
+        extra = self.report.redact_values
+        entry = {
+            "operation": scrub_text(operation, extra),
+            "reference": scrub_text(reference, extra),
+            "recorded_at": datetime.now(UTC).isoformat(),
+            "via": via,
+        }
+        self._run.add(EFFECTS_COUNT, 1, fields=lambda row: {EFFECTS_LIST: [*(row.effects or []), entry]})
 
     def record_effect(self, kind: str, reference: str = "") -> None:
         """Announce a mutation this action is about to make by a means the context has no method for.
 
         A service-layer verb, an outbound request: call this first, then make the mutation. It
-        raises the job's `effects_recorded`, committed before it returns, so a run killed during the
-        mutation still shows that it left something behind. On a run closed from outside it raises
-        `tap_cares.runs.RunNotRunning` and counts nothing; do not make the mutation then. `kind`
-        says what sort of mutation it is and `reference` what it touches; both are the action's own
-        words and are written to the log, not to the job. They are scrubbed before they are logged,
-        with the run's resolved envelope values masked, so the log record itself never carries one.
+        raises the job's `effects_recorded` and appends an entry to its `effects`, committed before
+        it returns, so a run killed during the mutation still shows that it left something behind,
+        and what. On a run closed from outside it raises `tap_cares.runs.RunNotRunning` and counts
+        nothing; do not make the mutation then. Inside a transaction the action opened it raises
+        `EffectInsideTransaction`, likewise. `kind` says what sort of mutation it is and
+        `reference` what it touches; both are the action's own words. They are the entry's
+        `operation` and `reference`, and are written to the log. Both are scrubbed first, with
+        every leaf of the run's resolved envelope masked, so neither the job nor the log record
+        carries one.
         """
         from tap.secret_masker import scrub_text
 
@@ -239,7 +304,7 @@ class ActionContext(RunContext):
             raise ValueError("record_effect needs a kind: what sort of mutation is about to be made")
         if not isinstance(reference, str):
             raise ValueError(f"record_effect's reference is a string; got {type(reference).__name__}")
-        self._announce()
+        self._announce(VIA_RECORD_EFFECT, kind, reference)
         extra = self.report.redact_values
         logger.info(
             "[f682] action job %s: effect announced (%s) %s",
@@ -274,16 +339,15 @@ class ActionContext(RunContext):
 
         The handle takes the job's row lock inside the import's transaction: a document submitted
         after the run was closed from outside is refused whole with `RunNotRunning`, including one
-        whose effect was announced just before the close. The announced count stands.
+        whose effect was announced just before the close. The announced count and its entry stand
+        (req-tap-cares-action-context-5). The entry's `reference` names the document's batches.
         """
-        from tap_cares.run_record import batch_stamp, stamp_document
+        from tap_cares.run_record import stamp_document
 
         if on_rejection not in ("abort", "return"):
             raise ValueError(f"on_rejection is 'abort' or 'return'; got {on_rejection!r}")
-        if self._stamp is None:
-            self._stamp = batch_stamp(self._config, self._action_class, self._registry_key)
-        stamped = stamp_document(document, self._stamp)
-        self._announce()
+        stamped = stamp_document(document, self._batch_stamp())
+        self._announce(VIA_SUBMIT_GRIFT, VIA_SUBMIT_GRIFT, _batch_ids(stamped))
         result = self._run.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
 
         # Only a batch that landed is claimed (req-tap-cares-collector-grift-import-5): one the import
@@ -345,6 +409,101 @@ class ActionContext(RunContext):
         from tap_cares.run_record import previous_action_job
 
         return cast("ActionJob | None", previous_action_job(self.job_entity_id))
+
+
+def _open_transactions() -> tuple[Any, int]:
+    """This thread's connection to the job's database, and how many atomic blocks are open on it."""
+    connection = transaction.get_connection(ActionJob.objects.db)
+    return connection, len(connection.atomic_blocks)
+
+
+def _batch_ids(document: Any) -> str:
+    """The entity ids of the batches a GRIFT document declares, for the effect entry; "" when none parse."""
+    if not isinstance(document, dict):
+        return ""
+    ids: list[str] = []
+    for batch in document.get("batches") or []:
+        entity = batch.get("batch_entity") if isinstance(batch, dict) else None
+        if isinstance(entity, dict) and entity.get("entity_id"):
+            ids.append(str(entity["entity_id"]))
+    return ", ".join(ids)
+
+
+class ActionFiles:
+    """`ctx.files`: the file store's gateway bound to one action run (req-tap-cares-action-context).
+
+    Three calls, each the core operation of the same purpose with the run's actor and no
+    `caller_context` argument: `create` is the gateway's `store_file`, `update` its
+    `add_file_version`, and `hold` the holding helper's `hold_file`. Each announces its effect first
+    (`ActionContext._announce`): on a run closed from outside it raises `RunNotRunning`, inside a
+    transaction the action opened `EffectInsideTransaction`, and in both cases no file operation is
+    started. `create` and `update` store bytes and write no grid node. `hold` also writes the
+    `tap_file` node, in a batch the holding helper mints; that batch carries the run's two reserved
+    metadata keys (req-tap-cares-action-context-6).
+    """
+
+    def __init__(self, ctx: ActionContext) -> None:
+        self._ctx = ctx
+
+    def create(
+        self, identifier: str, name: str, stream: BinaryIO, *, reason: str = "", expected_digest: str | None = None
+    ) -> StoredResult:
+        """Store a new file as version 1 of the object `identifier` (`tap_files.services.store_file`)."""
+        from tap_files.services import store_file
+
+        self._ctx._announce(VIA_FILES, "create", _file_reference(identifier, "an identifier"))
+        return store_file(  # TAP-AUTHZ-COV: store_file self-authorizes files.create as the bound action actor
+            identifier, name, stream, reason=reason, expected_digest=expected_digest
+        )
+
+    def update(
+        self,
+        identifier: str,
+        expected_version: int,
+        name: str,
+        stream: BinaryIO,
+        *,
+        reason: str = "",
+        expected_digest: str | None = None,
+    ) -> StoredResult:
+        """Add a version on top of `expected_version` (`tap_files.services.add_file_version`)."""
+        from tap_files.services import add_file_version
+
+        self._ctx._announce(VIA_FILES, "update", _file_reference(identifier, "an identifier"))
+        return add_file_version(  # TAP-AUTHZ-COV: add_file_version self-authorizes files.update as the action actor
+            identifier, expected_version, name, stream, reason=reason, expected_digest=expected_digest
+        )
+
+    def hold(self, path: str, stream: BinaryIO, *, media_type: str | None = None, reason: str = "") -> HeldFile:
+        """Hold the bytes in `stream` as the file at `path` (`tap_files.holding.hold_file`).
+
+        The batch the helper mints for the file's nodes carries `metadata.action` and
+        `metadata.run_configuration`: this passes the run's stamp as the caller context's
+        `batch_metadata`, inside core's own scope for its reserved keys
+        (req-grid-service-batch-caller-metadata). An action that calls `hold_file` itself with those
+        keys is refused by the grid.
+        """
+        from tap_cares.run_record import BATCH_KEYS_OWNER
+        from tap_files.holding import hold_file
+        from tap_grid.caller_context import get_caller_context, supplying_reserved_batch_metadata
+
+        reference = _file_reference(path, "a path")
+        bound = get_caller_context()
+        if bound is None or bound.user is None:
+            raise RuntimeError("ctx.files.hold is called inside act, where the action actor is bound; none is bound")
+        stamp = self._ctx._batch_stamp()
+        self._ctx._announce(VIA_FILES, "hold", reference)
+        with supplying_reserved_batch_metadata(BATCH_KEYS_OWNER):
+            return hold_file(  # TAP-AUTHZ-COV: hold_file self-authorizes grid.write and the file capabilities as the bound action actor
+                path, stream, media_type=media_type, reason=reason, caller_context=replace(bound, batch_metadata=stamp)
+            )
+
+
+def _file_reference(value: Any, what: str) -> str:
+    """The identifier or path a file call names, as its effect entry's reference; refused if it is not text."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"a ctx.files call names {what}: a non-empty string; got {value!r}")
+    return value
 
 
 # ---------------------------------------------------------------------------

@@ -3,14 +3,17 @@
 Spec: tap_cares/specs/spec-tap-cares-action.md (req-tap-cares-action-context-1..6, -writes-1, -2, -4,
 -5, -deadline-3, -series-1..4), spec-tap-cares-run-configuration.md (req-tap-cares-runconfig-action-2).
 
-`ctx.files` is not built, so the criteria that name it (-context-4, -context-5, -context-6,
--deadline-3) are proved here for `ctx.record_effect`, `ctx.submit_grift` and a direct grid write only.
+The criteria that name `ctx.files` (-context-4, -context-5, -context-6, -context-7, -deadline-3) are
+proved here for `ctx.record_effect`, `ctx.submit_grift` and a direct grid write, and for the file
+calls in `test_action_files.py`.
 """
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import uuid
+from datetime import datetime
 from typing import Any, cast
 
 import pytest
@@ -19,7 +22,7 @@ from django.db import connection, transaction
 from tap_auth.actors import acting_as
 from tap_cares import run_lifecycle
 from tap_cares.action_run import ActionFailed, run_action_job
-from tap_cares.exceptions import GriftRejectedError
+from tap_cares.exceptions import EffectInsideTransaction, GriftRejectedError
 from tap_cares.models import ActionJob
 from tap_cares.runs import ForeignRunIdRefused, RunNotRunning
 from tap_cares.tests import action_kit as kit
@@ -33,20 +36,8 @@ def _lifecycle_batch_of(job: ActionJob) -> Batch:
 
 
 def _expected_stamp(world: kit.ActionWorld, job: ActionJob, short: str, version: int) -> dict[str, Any]:
-    return {
-        "run_configuration": {
-            "entity_id": str(job.run_configuration_id),
-            "history_id": job.run_configuration_history_id,
-            "version": job.run_configuration_version,
-        },
-        "action": {
-            "entity_id": str(world.actions[short].entity_id),
-            "registry_key": world.key(short),
-            "action_version": version,
-            "plugin_slug": kit.SCOPE,
-            "plugin_release": "",
-        },
-    }
+    assert kit.ACTIONS[short].ACTION_VERSION == version
+    return kit.expected_stamp(world, job, short)
 
 
 # ---------------------------------------------------------------------------
@@ -148,20 +139,12 @@ class TestBatchIdentity:
 
 def _committed_effects(job_id: str) -> int:
     """`effects_recorded` as another connection sees it: only what is committed."""
-    seen: list[int] = []
+    return cast("int", kit.committed(job_id, "effects_recorded"))
 
-    def read() -> None:
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT effects_recorded FROM tap_cares_action_job WHERE entity_id = %s", [job_id])
-                seen.append(cursor.fetchone()[0])
-        finally:
-            connection.close()
 
-    thread = threading.Thread(target=read)
-    thread.start()
-    thread.join()
-    return seen[0]
+def _entries(job: ActionJob) -> list[tuple[str, str, str]]:
+    """Each stored effect as (via, operation, reference), in the order announced."""
+    return [(e["via"], e["operation"], e["reference"]) for e in job.effects]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -187,42 +170,146 @@ class TestEffects:
         assert (job.status, job.effects_recorded, job.results_written) == ("failed", 1, 0)
         assert job.recorded_effects() is True
 
+    @pytest.mark.spec("req-tap-cares-action-context-7")
     @pytest.mark.spec("req-tap-cares-action-context-4")
-    def test_an_effect_announced_inside_the_actions_own_transaction_rolls_back_with_it(
-        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    def test_a_context_mutation_inside_the_actions_own_transaction_is_refused_before_anything_is_counted(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], held_enqueue: list[tuple[str, ...]]
     ):
-        """What happens today, pinned; not something the criterion promises.
+        """Inside a transaction the action opened, the announcement could not be committed first.
 
-        Inside a transaction the action opened, the announcement is a savepoint: it is not committed
-        when `record_effect` returns, and it rolls back with the action's transaction. A mutation
-        made outside the database between the two then stands with nothing on the job to show it.
+        So the call is refused there, and nothing is counted, listed or written; the same calls
+        made outside the transaction go through. Run as a worker runs it, with no transaction open
+        when core builds the context.
         """
-        seen: list[int] = []
-        made: list[str] = []
-
-        class Undo(Exception):
-            pass
+        result, note, _run = action_types
+        refused: list[str] = []
+        seen: list[Any] = []
 
         def body(action: Any, ctx: Any) -> None:
             ctx.report.declare_no_scopes()
-            try:
-                with transaction.atomic():
-                    ctx.record_effect("outbound_request", "POST /things")
-                    seen.append(_committed_effects(str(ctx.job_entity_id)))
-                    made.append("POST /things")  # the mutation: outside the database, so it is not undone
-                    raise Undo
-            except Undo:
-                pass
-            seen.append(_committed_effects(str(ctx.job_entity_id)))
+            assert not connection.in_atomic_block, "core holds no transaction when it calls act"
+            job_id = str(ctx.job_entity_id)
+            with transaction.atomic():
+                for call in (
+                    lambda: ctx.record_effect("outbound_request", "POST /things"),
+                    lambda: ctx.submit_grift(kit.doc(kit.result_node("inside"), kit.note_node("inside"))),
+                ):
+                    try:
+                        call()  # type: ignore[no-untyped-call]
+                    except EffectInsideTransaction as exc:
+                        refused.append(str(exc))
+                # Read on this connection too: a savepoint's write would be visible here.
+                mine = ActionJob.objects.get(entity_id=job_id)
+                seen.append((mine.effects_recorded, mine.effects, _committed_effects(job_id)))
+                with transaction.atomic():  # and however deep the action's own nesting goes
+                    with pytest.raises(EffectInsideTransaction):
+                        ctx.record_effect("outbound_request", "POST /deeper")
+            ctx.record_effect("outbound_request", "POST /things")
+            ctx.submit_grift(kit.doc(kit.result_node("outside")))
+            seen.append(_committed_effects(job_id))
 
         kit.BODIES["conf"] = body
         job = world.run(world.configure("conf"))
         run_action_job.func(*held_enqueue[0])  # as a worker runs it: outside the admission transaction
         job.refresh_from_db()
-        assert made == ["POST /things"]
-        assert seen == [0, 0], "uncommitted while the action's transaction was open, and gone once it rolled back"
-        assert (job.status, job.conclusion, job.effects_recorded) == ("complete", "complete", 0)
-        assert job.recorded_effects() is False
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.failure
+        assert len(refused) == 2
+        assert "ctx.record_effect was called inside a database transaction this action opened" in refused[0]
+        assert "ctx.submit_grift was called inside" in refused[1] and "Nothing was counted" in refused[1]
+        assert seen == [(0, [], 0), 2]
+        assert (job.effects_recorded, job.results_written) == (2, 1)
+        assert [(via, operation) for via, operation, _ in _entries(job)] == [
+            ("record_effect", "outbound_request"),
+            ("submit_grift", "submit_grift"),
+        ]
+        assert list(result.objects.values_list("name", flat=True)) == ["outside"] and not note.objects.exists()
+
+    @pytest.mark.spec("req-tap-cares-action-context-7")
+    def test_a_transaction_on_a_thread_the_action_started_is_the_actions_own(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """Core holds no transaction on another thread's connection, so any open there is the action's."""
+        outcomes: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+
+            def on_a_thread() -> None:
+                try:
+                    ctx.record_effect("outbound_request", "from the thread, no transaction")
+                    outcomes.append("announced")
+                    with transaction.atomic():
+                        try:
+                            ctx.record_effect("outbound_request", "from the thread, in its transaction")
+                        except EffectInsideTransaction:
+                            outcomes.append("refused")
+                finally:
+                    connection.close()
+
+            thread = threading.Thread(target=contextvars.copy_context().run, args=(on_a_thread,))
+            thread.start()
+            thread.join()
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        assert outcomes == ["announced", "refused"]
+        assert (job.status, job.effects_recorded) == ("complete", 1), job.failure
+        assert _entries(job) == [("record_effect", "outbound_request", "from the thread, no transaction")]
+
+    @pytest.mark.spec("req-tap-cares-action-context-8")
+    @pytest.mark.spec("req-tap-cares-action-context-4")
+    def test_each_announced_effect_is_listed_on_the_job_before_the_mutation_is_made(
+        self, world: kit.ActionWorld, action_types: tuple[Any, Any, Any], held_enqueue: list[tuple[str, ...]]
+    ):
+        """One entry per announcement, committed with the count, in order, whatever the call."""
+        seen: list[Any] = []
+        batches: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            job_id = str(ctx.job_entity_id)
+            ctx.record_effect("outbound_request", "POST /things")
+            seen.append((_committed_effects(job_id), len(kit.committed(job_id, "effects"))))
+            document = kit.doc(kit.result_node("one"))
+            batches.extend(str(b["batch_entity"]["entity_id"]) for b in document["batches"])
+            ctx.submit_grift(document)
+            ctx.record_effect("lease")  # a reference is optional
+            seen.append((_committed_effects(job_id), len(kit.committed(job_id, "effects"))))
+            raise RuntimeError("killed after its third effect")
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        before = datetime.fromisoformat(job.started_at.isoformat())
+        with pytest.raises(ActionFailed):
+            run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        assert seen == [(1, 1), (3, 3)] and len(batches) == 1
+        assert (job.status, job.effects_recorded) == ("failed", 3)
+        assert _entries(job) == [
+            ("record_effect", "outbound_request", "POST /things"),
+            ("submit_grift", "submit_grift", batches[0]),
+            ("record_effect", "lease", ""),
+        ]
+        assert all(set(entry) == {"operation", "reference", "recorded_at", "via"} for entry in job.effects)
+        stamps = [datetime.fromisoformat(entry["recorded_at"]) for entry in job.effects]
+        assert stamps == sorted(stamps) and before <= stamps[0]
+
+    @pytest.mark.spec("req-tap-cares-action-context-8")
+    def test_the_list_of_effects_is_never_truncated(self, world: kit.ActionWorld):
+        """No ceiling on how many entries, and none on how long one is."""
+        count, long_reference = 75, "object/" + "x" * 5000
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            for part in range(count):
+                ctx.record_effect("upload", f"{long_reference}/{part}")
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert (job.status, job.effects_recorded, len(job.effects)) == ("complete", count, count), job.failure
+        assert [entry["reference"] for entry in job.effects] == [f"{long_reference}/{part}" for part in range(count)]
 
     @pytest.mark.spec("req-tap-cares-action-context-4")
     def test_an_announced_effect_is_logged_with_the_runs_envelope_values_masked(
@@ -246,6 +333,33 @@ class TestEffects:
         logged = caplog.text + "".join(f"{r.getMessage()} {r.args!r}" for r in caplog.records)
         assert kit.TOKEN not in logged and "destination.invalid" not in logged
         assert kit.TOKEN not in str(job.report) + job.failure
+
+    @pytest.mark.spec("req-tap-cares-action-context-8")
+    @pytest.mark.spec("req-tap-cares-action-secrets-2")
+    def test_a_stored_effect_masks_every_leaf_of_the_runs_envelope(
+        self, world: kit.ActionWorld, held_enqueue: list[tuple[str, ...]]
+    ):
+        """The entry is scrubbed before it is stored, the host as well as the token; its shape stays."""
+        stored: list[str] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            token, url = action.config.secret_data["token"], action.config.secret_data["base_url"]
+            ctx.record_effect(f"call with {token}", f"POST {url}/things?token={token}")
+            stored.append(str(kit.committed(ctx.job_entity_id, "effects")))
+
+        kit.BODIES["tested"] = body
+        job = world.run(world.configure("tested", secret="main"))
+        run_action_job.func(*held_enqueue[0])
+        job.refresh_from_db()
+        assert (job.status, job.effects_recorded, len(job.effects)) == ("complete", 1, 1), job.failure
+        entry = job.effects[0]
+        assert entry["operation"].startswith("call with ") and entry["reference"].startswith("POST ")
+        assert entry["reference"].endswith("/things?token=" + entry["operation"].removeprefix("call with "))
+        for kept in (stored[0], str(job.effects)):
+            assert kit.TOKEN not in kept and "destination.invalid" not in kept, kept
+        history = ActionJob.history.model.objects.filter(entity_id=job.entity_id).values_list("effects", flat=True)
+        assert kit.TOKEN not in str(list(history)) and "destination.invalid" not in str(list(history))
 
     @pytest.mark.spec("req-tap-cares-action-context-4")
     def test_record_effect_needs_a_kind(self, world: kit.ActionWorld):
@@ -319,6 +433,10 @@ class TestEffects:
         # The abandon stands, and nothing announced or submitted after it changed anything.
         assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
         assert (job.effects_recorded, job.results_written) == (2, 1)
+        assert [(via, operation) for via, operation, _ in _entries(job)] == [
+            ("record_effect", "before"),
+            ("submit_grift", "submit_grift"),
+        ], "a refused announcement appends nothing"
         assert list(result.objects.values_list("name", flat=True)) == ["early"] and not note.objects.exists()
         assert _lifecycle_batch_of(job).status == BatchStatus.FAILED
 
@@ -329,8 +447,7 @@ class TestEffects:
         """The abandon boundary inside one `submit_grift`: announced, then closed, then the import.
 
         The import takes the job's row lock, finds the run closed and is refused whole; the
-        announced count stands. Pinned as built: the criterion's last clause ("a call that announced
-        its effect before the close completes") says otherwise, and its amendment is not yet ruled.
+        announced count and its entry stand (ruled 2026-12-05: the shared helper's row lock is the rule).
         """
         result, note, _run = action_types
         refused: list[str] = []
@@ -340,8 +457,8 @@ class TestEffects:
             ctx.report.declare_no_scopes()
             announce = ctx._announce
 
-            def announce_then_close() -> None:
-                announce()
+            def announce_then_close(*announced: str) -> None:
+                announce(*announced)
                 assert run_lifecycle.abandon(
                     ActionJob, ctx.job_entity_id, "deadline_exceeded", "test: closed after the announcement"
                 )
@@ -358,8 +475,33 @@ class TestEffects:
         assert len(refused) == 1 and "its result batch was refused whole" in refused[0]
         assert (job.status, job.closed_by, job.failure_kind) == ("abandoned", "mop_up", "deadline_exceeded")
         assert (job.effects_recorded, job.results_written) == (1, 0)
+        assert [(via, operation) for via, operation, _ in _entries(job)] == [("submit_grift", "submit_grift")]
         assert not result.objects.exists() and not note.objects.exists() and produced == []
         assert not Edge.objects.filter(edge_type="PRODUCED_BATCH", from_entity_id=job.entity_id).exists()
+
+
+@pytest.mark.django_db
+class TestTheHarnessTransactionIsNotTheActions:
+    @pytest.mark.spec("req-tap-cares-action-context-7")
+    def test_a_transaction_open_before_core_built_the_context_does_not_refuse(self, world: kit.ActionWorld):
+        """This test runs inside the harness's own transaction, as most of the suite does.
+
+        That transaction was open when core built the context, so it is not the action's: the
+        calls go through. One the action opens on top of it is refused all the same.
+        """
+        seen: list[Any] = []
+
+        def body(action: Any, ctx: Any) -> None:
+            ctx.report.declare_no_scopes()
+            seen.append(connection.in_atomic_block)
+            ctx.record_effect("outbound_request", "inside the harness transaction only")
+            with transaction.atomic(), pytest.raises(EffectInsideTransaction):
+                ctx.record_effect("outbound_request", "inside the action's own, on top of it")
+
+        kit.BODIES["conf"] = body
+        job = world.run(world.configure("conf"))
+        assert seen == [True]
+        assert (job.status, job.effects_recorded, len(job.effects)) == ("complete", 1, 1), job.failure
 
 
 # ---------------------------------------------------------------------------

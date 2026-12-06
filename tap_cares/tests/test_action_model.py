@@ -241,6 +241,7 @@ class TestActionJob:
             "enqueued_at",
             "task_started_at",
             "effects_recorded",
+            "effects",
         }
         mixin = {f.name for f in RunMixin._meta.get_fields()}
         declared = {f.name for f in ActionJob._meta.get_fields() if hasattr(f, "attname")}
@@ -267,6 +268,7 @@ class TestActionJob:
         job = ActionJob.objects.get(entity_id=job_id)
         assert job.owner_job_id == job.entity_id == job_id
         assert (job.status, job.run_mode, job.requested_by, job.effects_recorded) == ("running", "full", 41, 0)
+        assert job.effects == [], "a new job lists no effect"
         assert (job.action_version, job.run_configuration_history_id, job.deadline_at) == (None, None, None)
         assert view(job.entity.dimensions) == {"tap.cares": "action_job"}
 

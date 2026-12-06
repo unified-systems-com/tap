@@ -968,7 +968,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/e0fc498c1812 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/dcae1dd5c742 (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1050,7 +1050,7 @@ class RunHandle:
             raise ValueError("fail needs a failure_kind")
         self._failed = (failure_kind, str(failure))
 
-    def add(self, name: str, n: int = 1) -> None:
+    def add(self, name: str, n: int = 1, *, fields: Callable[[Any], dict[str, Any]] | None = None) -> None:
         """Raise one of the type's own counts (`RUN_COUNTS`) by `n`: a committed, checked write.
 
         In its own transaction the run row is locked (as `submit_grift` locks it), the write is
@@ -1059,6 +1059,10 @@ class RunHandle:
         the run is killed mid-operation, and nothing is added after the mop-up closed the run. That
         durability holds only when `add` is called outside a caller's own transaction: inside one,
         its transaction is a savepoint and commits with the caller's.
+
+        `fields(row)`, when given, returns what the type writes beside the count in the same
+        locked step, read from the locked row (as `close` takes `fields`): an action's entry in
+        its list of effects. It may not name the count itself.
         """
         from tap_cares.runs import RunNotRunning
 
@@ -1073,7 +1077,11 @@ class RunHandle:
                     f"{self.run_type.__name__} {self.run_id} is {getattr(row, 'status', 'missing')}; "
                     f"its {name} count was not raised (req-tap-cares-run-helper)"
                 )
-            _write_run(self.run_id, {name: int(getattr(row, name) or 0) + n})
+            values: dict[str, Any] = dict(fields(row)) if fields is not None else {}
+            if name in values:
+                raise ValueError(f"add raises {name!r} itself; the fields written beside it may not name it")
+            values[name] = int(getattr(row, name) or 0) + n
+            _write_run(self.run_id, values)
 
     def submit_grift(
         self,
