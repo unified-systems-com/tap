@@ -25,7 +25,7 @@ SPEC_COMPARISON = pytest.mark.spec("req-grid-history-fields-1")
 SPEC_BOOT = pytest.mark.spec("req-grid-history-fields-2")
 SPEC_VALIDATOR = pytest.mark.spec("req-grid-history-fields-3")
 
-_NAMES = ("HistoryFieldsInstance", "HistoryFieldsDate", "HistoryFieldsClean")
+_NAMES = ("HistoryFieldsInstance", "HistoryFieldsDate", "HistoryFieldsClean", "HistoryFieldsBatchFk")
 
 
 def _forget() -> None:
@@ -66,6 +66,15 @@ def node_types() -> Iterator[dict[str, Any]]:
                 "HistoryFieldsDate",
                 "tap_grid__history_fields_date",
                 {"history_date": models.CharField(max_length=64, blank=True, default="")},
+            ),
+            "batch_fk": _node_type(
+                "HistoryFieldsBatchFk",
+                "tap_grid__history_fields_batch_fk",
+                {
+                    "batch": models.ForeignKey(
+                        "tap_grid.Batch", null=True, on_delete=models.DO_NOTHING, related_name="+", db_constraint=False
+                    )
+                },
             ),
             "clean": _node_type(
                 "HistoryFieldsClean",
@@ -128,7 +137,7 @@ def test_the_boot_check_errors_for_a_lost_field(node_types: dict[str, Any]) -> N
     errors = check_every_field_reaches_history(None)
     assert {e.id for e in errors} == {"tap_grid.E007"}
     assert sorted(e.msg.split(":", 1)[0] for e in errors) == sorted(
-        node_types[k]._meta.label for k in ("instance", "history_date")
+        node_types[k]._meta.label for k in ("instance", "history_date", "batch_fk")
     )
 
 
@@ -172,19 +181,33 @@ def test_generated_history_classes_are_forgotten_after_a_test(node_types: dict[s
     assert not labels & set(apps.all_models["tap_grid"])
 
 
-@SPEC_COMPARISON
-def test_a_history_model_not_built_by_tap_is_reported() -> None:
-    """Only TAP's builder's names are checked, so a history model built any other way is itself refused."""
-    history_model = type("ForeignHistory", (), {"_meta": type("M", (), {"label": "x.ForeignHistory"})()})
-    model = type(
-        "Foreign",
+def _fake(label: str, fields: list[tuple[str, str]], **meta: Any) -> Any:
+    field_objs = [type("F", (), {"name": n, "attname": a})() for n, a in fields]
+    return type(
+        label,
         (),
-        {
-            "_meta": type(
-                "M", (), {"label": "x.Foreign", "abstract": False, "simple_history_manager_attribute": "audit"}
-            )(),
-            "audit": type("Mgr", (), {"model": history_model})(),
-        },
+        {"_meta": type("M", (), {"label": label, "abstract": False, "concrete_fields": field_objs, **meta})()},
     )
+
+
+@SPEC_COMPARISON
+def test_a_foreign_key_whose_column_the_history_base_owns_is_reserved(node_types: dict[str, Any]) -> None:
+    """A foreign key named ``batch`` has the column ``batch_id``, which the history base owns: compared by column, it is caught."""
+    model = node_types["batch_fk"]
     [problem] = history_field_problems([model])
-    assert problem.foreign_builder and "not built by TAP" in str(problem)
+    assert "batch" in problem.missing + problem.reserved
+
+
+@SPEC_COMPARISON
+def test_only_tap_built_history_models_are_held_to_tap_builder_names(node_types: dict[str, Any]) -> None:
+    """Every history model TAP builds records its builder; one built otherwise is checked for missing columns only."""
+    from tap_grid.models import BASE_HISTORY
+
+    assert all(m.history.model.tap_history_builder is BASE_HISTORY for m in node_types.values())
+    history_model = _fake("x.ForeignHistory", [("history_date", "history_date")])
+    model = _fake(
+        "x.Foreign", [("history_date", "history_date"), ("lost", "lost")], simple_history_manager_attribute="audit"
+    )
+    model.audit = type("Mgr", (), {"model": history_model})()
+    [problem] = history_field_problems([model])
+    assert (problem.missing, problem.reserved) == (("lost",), ())

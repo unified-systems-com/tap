@@ -23,6 +23,7 @@ History Scope Configuration:
 from __future__ import annotations
 
 import contextvars
+import copy
 import datetime as dt
 import decimal
 import json
@@ -198,6 +199,16 @@ class TapHistoricalRecords(HistoricalRecords):
             return
         super().finalize(sender, **kwargs)
 
+    def create_history_model(self, model: Any, inherited: bool) -> Any:
+        """Build the history model and record on it which builder built it (req-grid-history-fields-1).
+
+        The reserved names :func:`history_reserved_names` reads are this builder's, so the field
+        check applies them only to a history model that carries this mark.
+        """
+        history_model = super().create_history_model(model, inherited)
+        history_model.tap_history_builder = self
+        return history_model
+
 
 def is_history_enabled(model_class: type) -> bool:
     """Return True if history tracking is enabled for a model class.
@@ -308,7 +319,8 @@ def history_reserved_names(model: Any) -> frozenset[str]:
     ``instance_type``, ``next_record``, ``history_date`` and the rest); the history base adds its
     own columns (:class:`HistoricalBatchRecord`). A model field with one of these names is replaced
     on the history model with no error. The set is asked of the builder for this model, never
-    listed here, so a library upgrade that adds a name is covered.
+    listed here, so a library upgrade that adds a name is covered. Each returned field is copied
+    before its column name is derived, so the builder's own field objects are never changed.
     """
     from tap_grid.models import BASE_HISTORY
 
@@ -316,8 +328,9 @@ def history_reserved_names(model: Any) -> frozenset[str]:
     names = set(extra)
     for name, value in extra.items():
         if isinstance(value, models.Field):
-            value.set_attributes_from_name(name)
-            names.add(value.attname)
+            probe = copy.copy(value)
+            probe.set_attributes_from_name(name)
+            names.add(probe.attname)
     names |= {f.name for f in HistoricalBatchRecord._meta.get_fields()}
     names |= {f.attname for f in HistoricalBatchRecord._meta.concrete_fields}
     return frozenset(names)
@@ -331,11 +344,8 @@ class HistoryFieldProblem:
     history_model: str
     missing: tuple[str, ...]
     reserved: tuple[str, ...]
-    foreign_builder: bool = False
 
     def __str__(self) -> str:
-        if self.foreign_builder:
-            return f"{self.model}: {self.history_model} is not built by TAP's history builder (tap_grid.models.BASE_HISTORY)"
         parts = []
         if self.missing:
             parts.append(f"not on {self.history_model}: {', '.join(self.missing)}")
@@ -348,17 +358,18 @@ def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list
     """Every model with a history model that does not record all of the model's own fields.
 
     For each concrete model with a history manager, found by the attribute simple-history records
-    on the model (every installed one when ``models_to_check`` is ``None``), compares the model's concrete fields with the concrete fields
-    of the history model actually built, and with :func:`history_reserved_names`. A field is a
-    problem when the history model has no column of its name, or when its name is one the history
-    model defines itself (its column would hold the builder's value, not the model's). A field the
-    history manager excludes on purpose (``excluded_fields``) is not. It reads the built classes,
-    not source text, so it reports what history will actually record. Every history model in TAP
-    is built by ``BASE_HISTORY``, whose names :func:`history_reserved_names` reads; a history model
-    built any other way is itself a problem (``foreign_builder``), since its names are not the ones
-    checked.
+    on the model (every installed one when ``models_to_check`` is ``None``), compares the model's
+    concrete fields with the concrete fields of the history model actually built, by column name
+    (``attname``, so a foreign key's ``_id`` column is compared as the column it is). A field is
+    ``missing`` when the history model has no column of its column name, whatever built it. For a
+    history model ``BASE_HISTORY`` built (it records itself as ``tap_history_builder``), a field
+    is also ``reserved`` when its name or column name is one that builder defines itself
+    (:func:`history_reserved_names`): its column holds the builder's value, not the model's. A
+    history model another builder made is checked for missing columns only, since its own names
+    are not known here. A field the history manager excludes on purpose (``excluded_fields``) is
+    not reported. It reads the built classes, not source text.
 
-    TAP-IMPLEMENTS: req-grid-history-fields@a8f1f3de69ed/0349bb84fa82 (enforcement) — the one comparison of a model's fields with its history model's
+    TAP-IMPLEMENTS: req-grid-history-fields@357843c0ed86/df8c118677a5 (enforcement) — the one comparison of a model's fields with its history model's
     """
     if models_to_check is None:
         from django.apps import apps
@@ -371,25 +382,22 @@ def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list
         history_model = getattr(getattr(model, manager_name, None), "model", None) if manager_name else None
         if history_model is None or model._meta.abstract:
             continue
-        if not issubclass(history_model, HistoricalBatchRecord):
-            problems.append(
-                HistoryFieldProblem(
-                    model=model._meta.label,
-                    history_model=history_model._meta.label,
-                    missing=(),
-                    reserved=(),
-                    foreign_builder=True,
+        from tap_grid.models import BASE_HISTORY
+
+        excluded = set(getattr(history_model, "_history_excluded_fields", None) or ())
+        columns = {f.attname for f in history_model._meta.concrete_fields}
+        own = [f for f in model._meta.concrete_fields if f.name not in excluded]
+        missing = tuple(sorted(f.name for f in own if f.attname not in columns))
+        reserved: tuple[str, ...] = ()
+        if getattr(history_model, "tap_history_builder", None) is BASE_HISTORY:
+            reserved_names = history_reserved_names(model)
+            reserved = tuple(
+                sorted(
+                    f.name
+                    for f in own
+                    if f.name not in missing and (f.name in reserved_names or f.attname in reserved_names)
                 )
             )
-            continue
-        excluded = set(getattr(history_model, "_history_excluded_fields", None) or ())
-        kept = {f.name for f in history_model._meta.concrete_fields} | {
-            f.attname for f in history_model._meta.concrete_fields
-        }
-        reserved_names = history_reserved_names(model)
-        own = [f for f in model._meta.concrete_fields if f.name not in excluded]
-        missing = tuple(sorted(f.name for f in own if f.name not in kept and f.attname not in kept))
-        reserved = tuple(sorted(f.name for f in own if f.name in reserved_names and f.name not in missing))
         if missing or reserved:
             problems.append(
                 HistoryFieldProblem(
