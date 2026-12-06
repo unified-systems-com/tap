@@ -41,7 +41,7 @@ from django.http import (
 from django.shortcuts import render
 
 from tap.crypto_errors import explain_crypto_error
-from tap_auth.errors import AuthzError
+from tap_auth.errors import AuthzError, ScopeDenied
 from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
 
 if TYPE_CHECKING:
@@ -80,7 +80,7 @@ class CallerContextMiddleware:
         authed = getattr(request.user, "is_authenticated", False)
         user = cast("AbstractUser | None", request.user if authed else None)
         prior = get_caller_context()
-        set_caller_context(CallerContext(user=user))
+        set_caller_context(CallerContext(user=user, scope_ceiling=_scope_ceiling(request)))
         try:
             return self.get_response(request)
         finally:
@@ -116,6 +116,11 @@ class CallerContextMiddleware:
         crypto error) from any non-auth view likewise stays a 500 (a real
         defect): only the login flow, the one place TAP makes outbound IdP calls
         and verifies IdP-signed tokens inside a request, is rescued."""
+        if isinstance(exception, ScopeDenied):
+            logger.warning("[a6b8] web authz denied: reason=%s path=%s", exception.reason, request.path)
+            response = HttpResponseForbidden(b"")
+            response["WWW-Authenticate"] = insufficient_scope_challenge(exception.capability)
+            return response
         if isinstance(exception, AuthzError):
             logger.warning("[a6b7] web authz denied: reason=%s path=%s", exception.reason, request.path)
             return HttpResponseForbidden(f"Forbidden ({exception.reason}). You do not have access to this resource.")
@@ -146,6 +151,19 @@ class CallerContextMiddleware:
                     status=502,
                 )
         return None
+
+
+def _scope_ceiling(request: HttpRequest) -> frozenset[str] | None:
+    """The token's scopes for an OAuth bearer request; ``None`` for a session or a signed request (Q7a)."""
+    credential = getattr(request, "tap_credential", None)
+    if credential is None or credential.kind != "oauth_bearer":
+        return None
+    return frozenset(credential.scopes)
+
+
+def insufficient_scope_challenge(capability: str) -> str:
+    """The ``WWW-Authenticate`` value for a token that lacks ``capability`` (RFC 6750 §3.1)."""
+    return f'Bearer error="insufficient_scope", scope="{capability}"'
 
 
 class TapLoginRequiredMiddleware(LoginRequiredMiddleware):

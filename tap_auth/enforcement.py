@@ -69,7 +69,7 @@ def _resolve_caller_context(kwargs: dict[str, Any]) -> CallerContext | None:
     if ambient is not None and ambient.user is not None:
         from tap_grid.caller_context import CallerContext
 
-        return CallerContext(user=ambient.user, batch_id=explicit.batch_id)
+        return CallerContext(user=ambient.user, batch_id=explicit.batch_id, scope_ceiling=ambient.scope_ceiling)
     return explicit  # type: ignore[no-any-return]
 
 

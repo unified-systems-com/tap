@@ -1,0 +1,125 @@
+"""A bearer token's scopes cap its human's capabilities (req-tap-auth-oauth-scopes; George Q7a, Q7b).
+
+The ceiling rides on ``CallerContext.scope_ceiling``, set by ``CallerContextMiddleware`` for OAuth bearer
+requests only and checked in ``tap_auth.policy``, the one place every capability check runs.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from django.contrib.auth.models import Group
+from django.test import Client
+from django.utils import timezone
+
+from tap_auth import policy, route_credentials
+from tap_auth.errors import CapabilityDenied, ScopeDenied
+from tap_grid.caller_context import CallerContext
+
+pytestmark = pytest.mark.django_db
+
+ORIGIN = "http://localhost:8090"
+MOUNT = "/api/agentapp/"
+_LEAK_CANARY = "scope-ceiling-leak-canary-0123456789"
+
+
+@pytest.fixture
+def admin(django_user_model: Any) -> Any:
+    user = django_user_model.objects.create_user(username="ceiling-admin", password="x")
+    user.groups.add(Group.objects.get(name="tap_admin"))
+    return user
+
+
+def test_no_ceiling_changes_nothing(admin: Any) -> None:
+    assert policy.can(CallerContext(user=admin), "grid.read")
+
+
+def test_a_ceiling_allows_what_it_names(admin: Any) -> None:
+    policy.authorize(CallerContext(user=admin, scope_ceiling=frozenset({"grid.read"})), "grid.read")
+
+
+def test_a_ceiling_denies_what_it_omits_with_a_typed_error(admin: Any) -> None:
+    with pytest.raises(ScopeDenied) as raised:
+        policy.authorize(CallerContext(user=admin, scope_ceiling=frozenset({"grid.read"})), "grid.write")
+    assert raised.value.reason == "insufficient_scope" and raised.value.capability == "grid.write"
+
+
+def test_the_humans_own_grant_is_checked_first(django_user_model: Any) -> None:
+    nobody = django_user_model.objects.create_user(username="no-grants", password="x")
+    with pytest.raises(CapabilityDenied):
+        policy.authorize(CallerContext(user=nobody, scope_ceiling=frozenset({"grid.read"})), "grid.read")
+
+
+@pytest.fixture
+def wired(settings: Any) -> Iterator[None]:
+    settings.ROOT_URLCONF = "tap_auth.tests.credential_api"
+    settings.TAP_AGENT_OAUTH = {"enabled": True}
+    settings.TAP_PASSKEY_ORIGIN = ORIGIN
+    saved = route_credentials._reset_for_tests()
+    route_credentials.register_mount_credentials(
+        MOUNT, kinds=["session", "oauth_bearer"], is_serving=lambda: True, signed_request=None
+    )
+    try:
+        yield
+    finally:
+        route_credentials._restore_for_tests(saved)
+
+
+def _token(user: Any, scopes: list[str]) -> None:
+    from allauth.idp.oidc.models import Client as OAuthClient
+    from allauth.idp.oidc.models import Token
+
+    client = OAuthClient.objects.create(name="ceiling agent", type=OAuthClient.Type.PUBLIC)
+    token = Token(client=client, user=user, type=Token.Type.ACCESS_TOKEN, expires_at=timezone.now() + timedelta(minutes=5))
+    token.set_value(_LEAK_CANARY)
+    token.set_user_auth_hash()
+    token.set_scopes(scopes)
+    token.set_resources([ORIGIN + "/api/"])
+    token.save()
+
+
+def test_a_token_reaches_only_its_scopes_end_to_end(wired: None, admin: Any) -> None:
+    """tap-api's req-tap-api-bearer-audience-3: the human may, the token may not, so 403 insufficient_scope."""
+    _token(admin, ["grid.read"])
+    header = {"HTTP_AUTHORIZATION": f"Bearer {_LEAK_CANARY}"}
+    assert Client().get(MOUNT + "needs/grid.read", **header).status_code == 200
+    denied = Client().get(MOUNT + "needs/grid.write", **header)
+    assert denied.status_code == 403
+    assert denied["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="grid.write"'
+
+
+def test_a_session_has_no_ceiling(wired: None, admin: Any) -> None:
+    client = Client()
+    client.force_login(admin)
+    assert client.get(MOUNT + "needs/grid.write").status_code == 200
+
+
+def _copies_a_callers_user(call: ast.Call) -> bool:
+    for keyword in call.keywords:
+        if keyword.arg == "user":
+            return any(isinstance(n, ast.Attribute) and n.attr == "user" for n in ast.walk(keyword.value))
+    return False
+
+
+def test_every_context_built_from_a_callers_user_carries_its_ceiling() -> None:
+    """A CallerContext rebuilt from another context's user must pass scope_ceiling on, or it widens a token."""
+    root = Path(__file__).resolve().parents[2]
+    offenders = []
+    for path in sorted(root.glob("tap*/**/*.py")):
+        if "/tests/" in str(path) or "/migrations/" in str(path):
+            continue
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", getattr(node.func, "attr", None)) == "CallerContext"
+                and _copies_a_callers_user(node)
+                and not any(k.arg == "scope_ceiling" for k in node.keywords)
+            ):
+                offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert offenders == []

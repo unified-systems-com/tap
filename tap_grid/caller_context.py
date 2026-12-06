@@ -67,6 +67,11 @@ class CallerContext:
             when the write joins an existing batch, as `batch_name` is. A key an owner has reserved
             (`reserve_batch_metadata_keys`) is refused unless that owner's
             `supplying_reserved_batch_metadata` scope is open.
+        scope_ceiling: The capabilities an OAuth bearer request's token was granted, or ``None`` for
+            every other caller. When set, ``tap_auth.policy`` allows a capability only if the actor
+            holds it AND it is in the ceiling (req-tap-auth-oauth-scopes; owner rulings 2026-12-06,
+            Q7a, and Q7b amending Q72a for exactly this one field). A context derived from another
+            caller's identity carries its ceiling forward; dropping it would widen what a token reaches.
     """
 
     user: AbstractUser | None = None
@@ -74,6 +79,7 @@ class CallerContext:
     batch_name: str | None = None
     batch_description: str | None = None
     batch_metadata: Mapping[str, Any] | None = None
+    scope_ceiling: frozenset[str] | None = None
 
 
 def get_caller_context() -> CallerContext | None:

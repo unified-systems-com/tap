@@ -113,7 +113,9 @@ def _fire_ctx(caller_context: CallerContext, batch: Batch) -> CallerContext:
     fire's writes join a batch `_open_fire_batch` already named, so no batch label
     is carried here (req-grid-service-batch-label-required exempts a joined batch).
     """
-    return CallerContext(user=caller_context.user, batch_id=str(batch.entity_id))
+    return CallerContext(
+        user=caller_context.user, batch_id=str(batch.entity_id), scope_ceiling=caller_context.scope_ceiling
+    )
 
 
 def _unfinished_fire_note(fire: ScheduleFire) -> str:

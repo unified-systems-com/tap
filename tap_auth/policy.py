@@ -34,6 +34,7 @@ from tap_auth.errors import (
     CapabilityDenied,
     InactiveActor,
     MissingActor,
+    ScopeDenied,
     UnknownCapability,
 )
 from tap_auth.models import Capability
@@ -94,6 +95,12 @@ def _evaluate(caller_context: CallerContext | None, capability: str) -> None:
 
     if not _has_capability(user, capability):
         raise CapabilityDenied(f"actor lacks capability {capability!r}")
+
+    # A bearer request's token scopes cap its human's capabilities (Q7a). Checked after the actor's own
+    # grant, so a human who lacks the capability gets CapabilityDenied, not a scope error.
+    ceiling = caller_context.scope_ceiling if caller_context is not None else None
+    if ceiling is not None and capability not in ceiling:
+        raise ScopeDenied(f"the token does not grant capability {capability!r}", capability=capability)
 
 
 def authorize(
