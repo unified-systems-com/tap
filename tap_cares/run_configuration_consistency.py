@@ -209,7 +209,13 @@ def check_run_configurations(touched: TouchedEntities) -> list[ConsistencyFailur
     # that merely touches a collector (every job it runs, say) is not refused because the plugin is
     # not loaded here or its declaration changed since; that contradiction refuses the run instead
     # (-mode-switch-2), not every unrelated write.
-    components_touched = {to for cid in written if cid in live_ids for to, live in edges_by_config.get(cid, []) if live}
+    # A receiver's own activation write (activate_receiver, inside `activation_write`) changes no
+    # content: it is not judged against the component here. Its own checks ran before it wrote, and
+    # a deactivation needs none, nor the receiver's class (#1757 review, round 3).
+    from tap_cares.models import _activation_write_allowed as _in_activation_write
+
+    judged = {cid for cid in written if not _in_activation_write(cid)}
+    components_touched = {to for cid in judged if cid in live_ids for to, live in edges_by_config.get(cid, []) if live}
     for component_id in sorted(components_touched):
         component = _component_for_entity(component_id)
         live_configs = list(

@@ -71,7 +71,7 @@ class ServingSnapshot:
 def serving_state(registration: ReceiverRegistration) -> ServingSnapshot:
     """The receiver's serving decision from its run configuration and binding, with no side effect.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@f35a0ee1b86a/12aef4ce31fa (derivation) — serving is the desired state
+    TAP-IMPLEMENTS: req-tap-cares-receiver-activation@1f8357a3e437/12aef4ce31fa (derivation) — serving is the desired state
         active with a binding that is not stale, served from the bound history row, never the latest.
     """
     from tap_cares.models import RunConfigurationDesiredState
@@ -137,14 +137,20 @@ def resolve_serving(registration: ReceiverRegistration) -> ServingSnapshot:
     """The serving decision for one request, taken once (gate step 1).
 
     The first request that meets a stale binding writes the receiver's health ``failed`` /
-    ``activation_stale``, as the shared receiver actor, when it does not say so already; a failure of
-    that write is logged and does not change the decision.
+    ``activation_stale``, as the shared receiver actor, when it does not say so already; so does the
+    first that cannot be served because the bound envelope does not resolve (``envelope_unresolved``,
+    #1757 review, round 3), before the decision's own failure answers it ``500``. A failure of the
+    health write is logged and does not change the decision.
     """
     from dataclasses import replace
 
     from tap_cares.receivers.authenticators import is_session
 
-    snapshot = serving_state(registration)
+    try:
+        snapshot = serving_state(registration)
+    except Exception:
+        _note_unresolved(registration)
+        raise
     if snapshot.receiver_key != registration.key:
         raise ValueError(f"the serving decision answered for {snapshot.receiver_key!r}, not {registration.key!r}")
     if snapshot.reason == REASON_STALE:
@@ -159,6 +165,15 @@ def _note_stale(registration: ReceiverRegistration) -> None:
     if receiver is not None and receiver.health_reason == activation.REASON_ACTIVATION_STALE:
         return
     activation.refresh_health_quietly(registration, stale=True)
+
+
+def _note_unresolved(registration: ReceiverRegistration) -> None:
+    from tap_cares.receivers import activation
+
+    receiver = activation.receiver_node(registration.key)
+    if receiver is not None and receiver.health_reason == activation.REASON_ENVELOPE_UNRESOLVED:
+        return
+    activation.refresh_health_quietly(registration)
 
 
 #: The snapshot of the request in flight on this thread, for the route and the login wall, which are

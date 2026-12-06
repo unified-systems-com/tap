@@ -888,3 +888,52 @@ def test_degraded_only_while_serving(rcv: None) -> None:
     _as_operator(deactivate_receiver, config)
     node = _node(SELF_TESTED_KEY)
     assert (node.observed_health, node.health_reason) == ("failed", "self_test_error")  # not serving
+
+
+# ---------------------------------------------------------------------------
+# #1757 review, round 3
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-2")
+def test_deactivation_needs_no_registered_class(rcv: None) -> None:
+    """A process without the receiver's plugin can still turn it off; it cannot turn it on."""
+    config = kit.activate(WRITE_KEY, max_body_bytes=LIMIT)
+    with isolated_registry(receiver_registry):  # this process does not have the receiver's plugin
+        with pytest.raises(ActivationRefused, match="not registered in this process"):
+            _as_operator(reload_receiver, config)
+        record = _as_operator(deactivate_receiver, config)
+    assert record["receiver"] == WRITE_KEY and record["after"]["desired_state"] == "inactive"
+    assert RunConfiguration.objects.get(entity_id=config.entity_id).desired_state == "inactive"
+    assert _post("/rcv-test").status_code == 302
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-5")
+def test_a_revoked_envelope_fails_health_while_requests_answer_500(rcv: None) -> None:
+    _load_envelope("first-canary")
+    config = kit.seed_configuration(ENVELOPE_RECEIVER_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    _as_operator(activate_receiver, config)
+    assert _node(ENVELOPE_RECEIVER_KEY).observed_health == "ok"
+    _load_envelope(None)  # revoked
+    assert _post("/rcv-secret").status_code == 500
+    node = _node(ENVELOPE_RECEIVER_KEY)
+    assert (node.observed_health, node.health_reason) == ("failed", activation.REASON_ENVELOPE_UNRESOLVED)
+
+
+@pytest.mark.spec("req-tap-cares-receiver-activation-4")
+@pytest.mark.spec("req-tap-cares-receiver-activation-6")
+def test_settings_that_fail_the_present_schema_refuse_activation_and_reload(
+    rcv: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _configure("hello", limits={"max_body_bytes": LIMIT})
+    _as_operator(activate_receiver, config)
+    tightened = {**GREETING_SCHEMA, "properties": {"greeting": {"type": "string", "maxLength": 2, "title": "Greeting"}}}
+    monkeypatch.setattr(ConfiguredReceiver, "CONFIG_SCHEMA", tightened)  # a deploy narrowed the schema
+    with pytest.raises(ActivationRefused) as refused:
+        _as_operator(reload_receiver, config)
+    assert any(reason.startswith("settings.greeting:") for reason in refused.value.reasons), refused.value.reasons
+    assert _post("/rcv-config").content == b"hello"  # the old binding keeps serving
+    _as_operator(deactivate_receiver, config)
+    with pytest.raises(ActivationRefused, match="settings.greeting"):
+        _as_operator(activate_receiver, config)
+    assert RunConfiguration.objects.get(entity_id=config.entity_id).desired_state == "inactive"

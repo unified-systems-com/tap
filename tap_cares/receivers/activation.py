@@ -60,6 +60,8 @@ REASON_NO_CONFIGURATION: Final = "no_configuration"
 REASON_LIMITS_UNSET: Final = "limits_unset"
 REASON_REQUIRED_SETTING_UNSET: Final = "required_setting_unset"
 REASON_AUTHENTICATOR_UNRESOLVED: Final = "authenticator_unresolved"
+#: An active binding whose envelope does not resolve (revoked, or not loaded): its requests answer 500.
+REASON_ENVELOPE_UNRESOLVED: Final = "envelope_unresolved"
 #: The prefix of a health reason that comes from the last self-test: ``self_test_<status>``.
 SELF_TEST_REASON_PREFIX: Final = "self_test_"
 
@@ -349,15 +351,20 @@ def observe_health(
     active = configuration is not None and configuration.desired_state == RunConfigurationDesiredState.ACTIVE
     reason = ""
     if active:
+        unresolved = False
         if stale is None:
             from tap_cares.receivers.serving import serving_state
 
             try:
                 stale = serving_state(registration).reason == "stale"
             except Exception:
-                stale = False  # a binding that is not stale but cannot serve (its envelope) is judged below
+                # Not stale (the code identity is judged before the envelope), but it cannot serve:
+                # the bound envelope does not resolve, and its requests answer 500 (#1757 review).
+                stale, unresolved = False, True
         if stale:
             reason = REASON_ACTIVATION_STALE
+        elif unresolved:
+            reason = REASON_ENVELOPE_UNRESOLVED
     if not reason and configuration is None:
         reason = REASON_NO_CONFIGURATION
     if not reason:
