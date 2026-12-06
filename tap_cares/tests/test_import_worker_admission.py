@@ -295,64 +295,182 @@ def test_the_pin_is_published_in_the_transaction_that_judged_it(
     )
 
 
+def _deliver(collector: Collector, job: uuid.UUID) -> Any:
+    """One delivery of the task's start, as the collector's program actor with the task's own label."""
+    from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
+    from tap_cares import tasks
+
+    with acting_as(
+        get_builtin_actor(COLLECTOR),
+        batch_name=f"Collection run (unscoped): job {job}",
+        batch_description="Bookkeeping for a collection job run without a lifecycle batch, as the task labels it.",
+    ):
+        return tasks._start_collection_job(str(collector.entity_id), str(job))
+
+
+_START_FIELDS = ("status", "task_started_at", "run_configuration_history_id", "run_configuration_version")
+
+
+def _start_of(job: uuid.UUID) -> tuple[Any, ...]:
+    row = CollectionJob.objects.get(entity_id=job)
+    return tuple(getattr(row, name) for name in _START_FIELDS)
+
+
+def _turned_away(caplog: pytest.LogCaptureFixture, job: uuid.UUID) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "[0c4f]" in r.getMessage() and str(job) in r.getMessage()]
+
+
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
 def test_a_second_delivery_writes_no_pin_before_it_claims_the_start(
-    collector: Collector, monkeypatch: pytest.MonkeyPatch
+    collector: Collector, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A delivery of the task changes what the run is counted at only where it claims the start.
+    """A second delivery of a task whose run has started claims nothing and writes nothing.
 
     PR# 1715 - tap (Codex, review 4): the start used to publish the pin in a step of its own,
-    before the task's start was claimed. A second delivery of a task whose run had already
-    started, taking a newer snapshot, then lowered the count admission held for the live run
-    while it had claimed nothing. Staged with two deliveries of one task and an edit between
-    them: until the second claims the start, the run is counted at what the first pinned.
+    before the task's start was claimed, so a second delivery lowered the count admission held
+    for the live run. The pin then moved into the claim's transaction, and the claim was still
+    not exclusive: a second delivery claimed again and re-pinned (Issue# 1747 - tap). Now the
+    start is claimed only while `task_started_at` is empty. Two deliveries of one task, in
+    order, with an edit between them: the run stays counted at what the first pinned.
     """
-    from tap_auth.actors import COLLECTOR, acting_as, get_builtin_actor
-    from tap_cares import run_record, tasks
+    import logging
+
+    from tap_auth.actors import acting_as
+    from tap_cares import run_record
     from tap_cares.services import update_run_configuration
     from tap_grid.caller_context import get_caller_context
 
     operator = cast("Any", get_caller_context()).user
-
-    def deliver() -> Any:
-        """One delivery of the task's start, as the collector's program actor with the task's own label."""
-        with acting_as(
-            get_builtin_actor(COLLECTOR),
-            batch_name=f"Collection run (unscoped): job {job}",
-            batch_description="Bookkeeping for a collection job run without a lifecycle batch, as the task labels it.",
-        ):
-            return tasks._start_collection_job(str(collector.entity_id), str(job))
-
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
     config = _configuration("four", 4)
     job = _live_run(config.entity_id)
 
-    first = deliver()
+    first = _deliver(collector, job)
     assert first is not None and run_record.held_import_workers() == [(job, 4)]
-    pinned_by_first = CollectionJob.objects.get(entity_id=job).run_configuration_history_id
-    assert pinned_by_first is not None, "the first delivery's start write landed"
+    started = _start_of(job)
+    assert started[1] is not None and started[2] is not None, "the first delivery's start write landed"
     with acting_as(operator):
         update_run_configuration(config.entity_id, import_workers=2)
     assert run_record.held_import_workers() == [(job, 4)], "a started run is counted at its pin, not at the edit"
 
-    before_the_claim: list[Any] = []
-    real = run_record.code_identity
+    with caplog.at_level(logging.WARNING, logger="tap_cares.tasks"):
+        second = _deliver(collector, job)
 
-    def counted_before_the_claim(*args: Any, **kwargs: Any) -> Any:
-        # The second delivery has taken its snapshot (two workers) and has claimed nothing yet.
-        before_the_claim.append(
-            (run_record.held_import_workers(), CollectionJob.objects.get(entity_id=job).run_configuration_history_id)
-        )
+    assert second is None, "the start was already claimed"
+    assert _start_of(job) == started, "no start time, pin or status written by the second delivery"
+    assert run_record.held_import_workers() == [(job, 4)], "the reservation stands at what the first pinned"
+    assert len(_turned_away(caplog, job)) == 1, [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
+def test_a_second_delivery_while_the_first_runs_does_not_enter_the_collector(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The first delivery claims and runs; the second arrives while its collector is running."""
+    import logging
+
+    from tap_cares import run_record
+    from tap_cares.tasks import run_collector
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    seen: list[Any] = []
+
+    def run_and_be_delivered_again(self: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        job_id = self.config.collection_job_entity_id
+        Workers.ran.append(job_id)
+        if len(Workers.ran) > 1:
+            return  # a second entry: counted by the assertion below, and it must not deliver again
+        before = _start_of(job_id)
+        # The whole task, as the queue would hand it to a second worker.
+        run_collector.enqueue(str(collector.entity_id), str(job_id), "")
+        seen.append((before, _start_of(job_id), run_record.held_import_workers()))
+
+    monkeypatch.setattr(Workers, "run", run_and_be_delivered_again)
+    with caplog.at_level(logging.WARNING, logger="tap_cares.tasks"):
+        job = run_collection(collector, run_configuration=config)
+
+    assert Workers.ran == [job.entity_id], "the collector's code ran once"
+    ((before, after, held),) = seen
+    assert before == after and before[0] == "running" and before[1] is not None
+    assert held == [(job.entity_id, 4)]
+    assert len(_turned_away(caplog, job.entity_id)) == 1
+    assert (job.status, job.refusal_reason) == ("complete", ""), report_summary(job)
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
+def test_a_delivery_that_reaches_the_claim_after_another_claimed_is_turned_away_there(
+    collector: Collector, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Two deliveries that both read the job unstarted: the row lock decides, and the loser writes nothing.
+
+    Staged in order, with no second thread: the later delivery has read the job and taken its
+    snapshot when the other one starts and claims, between that and the lock. What the later
+    one found on its way (a revision the run did not pin) is dropped with it.
+    """
+    import logging
+
+    from tap_auth.actors import acting_as
+    from tap_cares import run_record
+    from tap_cares.services import update_run_configuration
+    from tap_grid.caller_context import get_caller_context
+
+    operator = cast("Any", get_caller_context()).user
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+    real = run_record.code_identity
+    winner: list[Any] = []
+
+    def another_delivery_claims_first(*args: Any, **kwargs: Any) -> Any:
+        if not winner:
+            winner.append(None)  # the other delivery passes through here too
+            with acting_as(operator):
+                update_run_configuration(config.entity_id, import_workers=2)
+            winner[0] = (_deliver(collector, job), _start_of(job))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(run_record, "code_identity", counted_before_the_claim)
-    second = deliver()
-    assert before_the_claim == [([(job, 4)], pinned_by_first)], before_the_claim
+    monkeypatch.setattr(run_record, "code_identity", another_delivery_claims_first)
+    with caplog.at_level(logging.WARNING, logger="tap_cares.tasks"):
+        later = _deliver(collector, job)
 
-    # Core's start lets a delivery of a task whose run is still `running` claim it again
-    # (req-tap-cares-run-collection-job); the run is then counted at what that delivery pinned,
-    # in the transaction that judged it.
-    assert second is not None and run_record.held_import_workers() == [(job, 2)]
+    claimed, started = winner[0]
+    assert claimed is not None and started[1] is not None, "the other delivery claimed the start"
+    assert later is None
+    assert _start_of(job) == started, "the pin is the claimant's revision, not the one the later delivery read"
+    assert run_record.held_import_workers() == [(job, 2)], "counted at what the claimant pinned"
+    assert len(_turned_away(caplog, job)) == 1
+
+
+@pytest.mark.spec("req-tap-cares-run-collection-job-5")
+def test_a_delivery_retried_before_any_claim_starts_the_run(collector: Collector, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A delivery that died before it claimed left `task_started_at` empty: the retry is a first delivery."""
+    from tap_cares import run_record, tasks
+
+    class WorkerDied(BaseException):
+        """Not an Exception: nothing in the start handles it, as nothing handles a killed worker."""
+
+    monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
+    config = _configuration("four", 4)
+    job = _live_run(config.entity_id)
+    write = tasks._write_task_start
+
+    def died(*args: Any, **kwargs: Any) -> None:
+        raise WorkerDied
+
+    monkeypatch.setattr(tasks, "_write_task_start", died)
+    with pytest.raises(WorkerDied):
+        _deliver(collector, job)
+    assert _start_of(job) == ("running", None, None, None), "the start's transaction rolled back"
+
+    monkeypatch.setattr(tasks, "_write_task_start", write)
+    retried = _deliver(collector, job)
+
+    assert retried is not None
+    assert _start_of(job)[1] is not None and _start_of(job)[2] is not None
+    assert run_record.held_import_workers() == [(job, 4)]
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")

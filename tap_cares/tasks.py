@@ -790,6 +790,12 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
             job.status,
         )
         return None
+    if job.task_started_at is not None:
+        # Another delivery of this task already claimed the start. Read here, before anything a
+        # start can write (a refused configuration closes the run), so this delivery changes
+        # nothing; the claim below reads it again under the row lock, where it is decided.
+        _refuse_second_delivery(collection_job_entity_id, job.task_started_at)
+        return None
     run = attach_run(CollectionJob, collection_job_entity_id)
     snapshot = None
     identity: dict[str, Any] = {}
@@ -851,11 +857,21 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
                 # collector runs. Nothing is written in this transaction.
                 start_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
         # The task's start (req-tap-cares-run-collection-job): the row is already `running`, and is
-        # written only while it still is, under its row lock, so a run the mop-up closed first stays
-        # closed and nothing runs.
+        # written only while it still is and no delivery has started it, under its row lock. So a
+        # run the mop-up closed first stays closed, a run already started is not started again,
+        # and nothing runs.
         locked = cast("CollectionJob", CollectionJob.objects.select_for_update().get(entity_id=collection_job_entity_id))
         if locked.status != RunStatus.RUNNING.value:
             logger.warning("[0c4e] collection job %s was closed as its task started; not running it", job.entity_id)
+            return None
+        if locked.task_started_at is not None:
+            # The start is claimed only while `task_started_at` is empty: the first claim wins
+            # (req-tap-cares-run-collection-job, "One delivery starts the run"; Issue# 1747 - tap). Whether the execution
+            # that claimed it is still alive is not judged here: a run whose task died is
+            # abandoned by the mop-up, by age. Nothing was written in this transaction, and
+            # neither the failure nor the refusal read above is acted on: they are this
+            # delivery's, and this delivery is not the run.
+            _refuse_second_delivery(collection_job_entity_id, locked.task_started_at)
             return None
         if refusal is None and start_failure is None:
             _write_task_start(collection_job_entity_id, now, snapshot, identity)
@@ -867,6 +883,15 @@ def _start_collection_job(collector_entity_id: str, collection_job_entity_id: st
         _refuse_import_workers_at_start(run, refusal)
     job.refresh_from_db()
     return _Started(run=run, job=job, collector=collector, cls=cls, snapshot=snapshot)
+
+
+def _refuse_second_delivery(collection_job_entity_id: str, task_started_at: datetime) -> None:
+    """Say that a delivery of a task whose start is already claimed was turned away; write nothing."""
+    logger.warning(
+        "[0c4f] collection job %s already started at %s in another execution; not run again",
+        collection_job_entity_id,
+        task_started_at.isoformat(),
+    )
 
 
 def _write_task_start(collection_job_entity_id: str, now: datetime, snapshot: Any, identity: dict[str, Any]) -> None:
