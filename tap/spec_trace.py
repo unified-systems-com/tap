@@ -1,6 +1,6 @@
 """Structured specification model + RID citation scanner.
 
-TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/a21fea6ab344 (derivation) — the one
+TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/fecf3e60036d (derivation) — the one
     parser of the spec corpus; every RID definition and citation fact derives here.
 
 The **one** parser of TAP's specification corpus (`req-docs-rid-integrity`). Three layers:
@@ -44,11 +44,17 @@ import copy
 import hashlib
 import re
 import tokenize
-from collections.abc import Iterator
+from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from tap.source_scan import first_party_source_roots, iter_parsed_sources, semantic_hash
+from tap.source_scan import (
+    content_fingerprint,
+    first_party_source_roots,
+    iter_parsed_sources,
+    python_source_paths,
+    semantic_hash,
+)
 
 # `req-` + kebab segments, plus zero or more dotted facets each itself kebab.
 # Matches a RID (`req-example-a`, `req-example-a.sec`) and an ACID (`req-example-a-1`,
@@ -307,10 +313,10 @@ class _DocstringVisitor(ast.NodeVisitor):
         self._visit_scoped(node, node.name)
 
 
-def collect_claims(repo_root: Path, source_roots: list[Path]) -> tuple[list[Claim], list[MalformedClaim]]:
+def _collect_claims_uncached(repo_root: Path, source_roots: list[Path]) -> tuple[list[Claim], list[MalformedClaim]]:
     """Every well-formed claim, and every line that tried to be one and failed.
 
-    TAP-IMPLEMENTS: req-tap-traceability-claim@5b3a517c247e/eddeebeecca5 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-traceability-claim@5b3a517c247e/6fa14db2acc0 (derivation) — the one
         parser of the claim grammar; every guard and tool reads claims through this.
 
     Read from source via `ast.get_docstring`, never from `__doc__`: `python -OO` discards
@@ -522,7 +528,7 @@ def _parse_disposition(
     return Disposition(category=category, payload=payload)
 
 
-def load_corpus(repo_root: Path) -> SpecCorpus:
+def _load_corpus_uncached(repo_root: Path) -> SpecCorpus:
     """Parse every spec into the structured requirement model."""
     requirements: dict[str, Requirement] = {}
     all_cells: set[str] = set()
@@ -672,12 +678,112 @@ def _iter_text_citations(paths: list[Path]) -> Iterator[Citation]:
                 yield Citation(token=token, path=path, lineno=lineno)
 
 
-def collect_citations(repo_root: Path, source_roots: list[Path]) -> list[Citation]:
+def _collect_citations_uncached(repo_root: Path, source_roots: list[Path]) -> list[Citation]:
     """Every `req-*` citation across the living surfaces."""
     citations = list(_iter_python_citations(repo_root, source_roots))
     citations += list(_iter_text_citations(spec_files(repo_root)))
     citations += list(_iter_text_citations(living_markdown(repo_root)))
     return citations
+
+
+# --- memoised derivations (`req-tap-tree-scanner-memo`) -------------------------------
+#
+# Every traceability guard re-derives the same four things — the spec corpus, the claims,
+# the spec markers, the citations — and a guard run used to parse the specs about 130 times
+# and the whole Python tree about 15 times. Each derivation is a pure function of the files
+# it reads, so it is kept once per process and reused while the exact bytes of every input
+# file are unchanged. The key is a content digest, never a modification time; the walk that
+# lists the inputs is the same walk the derivation reads, and it re-runs on every call, so
+# its fail-closed refusals (a symlinked spec, an empty scan root) still fire every time.
+
+_MEMO: dict[str, tuple[Hashable, str, object]] = {}
+
+
+def _memoised[T](name: str, args: Hashable, inputs: list[Path], compute: Callable[[], T]) -> T:
+    """``compute()``'s value, reused while ``args`` and every input file's bytes are unchanged.
+
+    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@5ce06bb939a1/7d8728ca9f31 (derivation) — the one memo the traceability
+        derivations share; one slot per derivation, replaced on any change.
+    """
+    key = content_fingerprint(inputs)
+    held = _MEMO.get(name)
+    if held is not None and held[0] == args and held[1] == key:
+        return held[2]  # type: ignore[return-value]
+    value = compute()
+    _MEMO[name] = (args, key, value)
+    return value
+
+
+def _roots_key(repo_root: Path, roots: list[Path]) -> tuple[str, ...]:
+    return (str(repo_root), *(str(root) for root in roots))
+
+
+def collect_claims(repo_root: Path, source_roots: list[Path]) -> tuple[list[Claim], list[MalformedClaim]]:
+    """Every well-formed claim, and every line that tried to be one and failed (memoised; see `_collect_claims_uncached`)."""
+    claims, malformed = _memoised(
+        "collect_claims",
+        _roots_key(repo_root, source_roots),
+        python_source_paths(source_roots),
+        lambda: _collect_claims_uncached(repo_root, source_roots),
+    )
+    return list(claims), list(malformed)
+
+
+def collect_spec_markers(source_roots: list[Path]) -> list[Citation]:
+    """Every `@pytest.mark.spec("<acid>")` argument (memoised; see `_collect_spec_markers_uncached`)."""
+    return list(
+        _memoised(
+            "collect_spec_markers",
+            _roots_key(Path(), source_roots),
+            python_source_paths(source_roots),
+            lambda: _collect_spec_markers_uncached(source_roots),
+        )
+    )
+
+
+def collect_citations(repo_root: Path, source_roots: list[Path]) -> list[Citation]:
+    """Every `req-*` citation across the living surfaces (memoised; see `_collect_citations_uncached`)."""
+    inputs = [*python_source_paths(source_roots), *spec_files(repo_root), *living_markdown(repo_root)]
+    return list(
+        _memoised(
+            "collect_citations",
+            _roots_key(repo_root, source_roots),
+            inputs,
+            lambda: _collect_citations_uncached(repo_root, source_roots),
+        )
+    )
+
+
+def _non_python_payloads(corpus: SpecCorpus, repo_root: Path) -> tuple[tuple[str, bool], ...]:
+    """Each `Trace: non-python` payload and whether it exists — the corpus's one read outside the specs."""
+    return tuple(
+        sorted(
+            (req.disposition.payload, (repo_root / req.disposition.payload).exists())
+            for req in corpus.requirements.values()
+            if req.disposition is not None
+            and req.disposition.category == "non-python"
+            and req.disposition.payload is not None
+        )
+    )
+
+
+def load_corpus(repo_root: Path) -> SpecCorpus:
+    """Parse every spec into the structured requirement model (memoised; see `_load_corpus_uncached`).
+
+    Besides the spec files, the parse checks that each `Trace: non-python` payload exists, so
+    a held corpus is reused only while those paths' existence is also unchanged.
+    """
+    files = spec_files(repo_root)
+    key = content_fingerprint(files)
+    held = _MEMO.get("load_corpus")
+    if held is not None:
+        held_args, held_key, corpus = held
+        assert isinstance(corpus, SpecCorpus)
+        if held_key == key and held_args == (str(repo_root), _non_python_payloads(corpus, repo_root)):
+            return corpus
+    corpus = _load_corpus_uncached(repo_root)
+    _MEMO["load_corpus"] = ((str(repo_root), _non_python_payloads(corpus, repo_root)), key, corpus)
+    return corpus
 
 
 def citation_key(citation: Citation, repo_root: Path) -> str:
@@ -1277,7 +1383,7 @@ def unresolvable_markers(repo_root: Path) -> list[Citation]:
     return [m for m in markers if m.token not in corpus.defined]
 
 
-def collect_spec_markers(source_roots: list[Path]) -> list[Citation]:
+def _collect_spec_markers_uncached(source_roots: list[Path]) -> list[Citation]:
     """Every `@pytest.mark.spec("<acid>")` argument, read from the AST.
 
     Test modules are parsed, never imported — the scanner runs pre-boot and must not

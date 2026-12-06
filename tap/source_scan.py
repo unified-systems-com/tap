@@ -1,6 +1,6 @@
 """Shared source-scanning primitives for TAP's static, tree-walking checks.
 
-TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/fdfe5c13a353 (derivation) — the one home of
+TAP-IMPLEMENTS: req-tap-tree-scanner-substrate@8b611e0366de/5e8e9a0238ec (derivation) — the one home of
 the parse-driver / decorator / call-name / scope-stack mechanics every tree scanner shares;
 a scanner hand-rolling any of the four is the duplication this module exists to end.
 
@@ -266,6 +266,49 @@ def parse_file(path: Path) -> ParsedSource | None:
     return ParsedSource(path, tree, source)
 
 
+def _walk_python_root(root: Path) -> Iterator[tuple[Path, Path]]:
+    """Every in-scope `.py` under one root, sorted, as ``(real path, path scoped from the root)``.
+
+    The one walk behind both :func:`iter_parsed_sources` and :func:`python_source_paths`, so the
+    files a cached derivation is keyed on are exactly the files the parse driver reads.
+    """
+    if not root.is_dir():
+        raise EmptyScanRootError(f"scan root {root} does not exist or is not a directory")
+    root_name = Path(root.resolve().name)
+    for path in sorted(root.rglob("*.py")):
+        scoped = root_name / path.relative_to(root)
+        if is_excluded_dir(scoped):
+            continue
+        yield path, scoped
+
+
+def python_source_paths(roots: Iterable[Path]) -> list[Path]:
+    """Every `.py` file :func:`iter_parsed_sources` would examine under ``roots`` (no ``skip`` applied)."""
+    return [path for root in roots for path, _ in _walk_python_root(root)]
+
+
+def content_fingerprint(paths: Iterable[Path]) -> str:
+    """A digest of each path's name and exact bytes, in the order given.
+
+    The key every memoised derivation over the tree is checked against (`req-tap-tree-scanner-memo`).
+
+    Keyed on content, never on modification time: an edit that keeps the size and lands
+    within the clock's resolution still changes the key. An unreadable file hashes as a
+    distinct marker, so a file becoming unreadable is a change too.
+    """
+    digest = hashlib.sha256()
+    for path in paths:
+        name = str(path).encode("utf-8", "surrogateescape")
+        digest.update(len(name).to_bytes(8, "big") + name)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            digest.update(b"\xff" * 8)
+            continue
+        digest.update(len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
+
+
 def iter_parsed_sources(
     roots: Iterable[Path],
     *,
@@ -273,7 +316,7 @@ def iter_parsed_sources(
 ) -> Iterator[ParsedSource]:
     """Walk `roots`, parse each `.py` once, yield the ones that read+parse.
 
-    TAP-IMPLEMENTS: req-tap-tree-scanner-scope@be18a1757df0/391413726c43 (derivation) — the one place a scanner's scope is decided:
+    TAP-IMPLEMENTS: req-tap-tree-scanner-scope@be18a1757df0/e2f81ef441d6 (derivation) — the one place a scanner's scope is decided:
         from the root down, never from where the tree sits on disk.
 
     The single parse driver that replaces the five per-scanner loops. Recurses
@@ -297,14 +340,8 @@ def iter_parsed_sources(
     files a scanner's own ``skip`` drops is fine — that is the scanner's declared decision.
     """
     for root in roots:
-        if not root.is_dir():
-            raise EmptyScanRootError(f"scan root {root} does not exist or is not a directory")
-        root_name = Path(root.resolve().name)
         scannable = examined = parsed_count = 0
-        for path in sorted(root.rglob("*.py")):
-            scoped = root_name / path.relative_to(root)
-            if is_excluded_dir(scoped):
-                continue
+        for path, scoped in _walk_python_root(root):
             scannable += 1
             if skip is not None and skip(scoped):
                 continue
