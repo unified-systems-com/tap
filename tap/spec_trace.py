@@ -1,6 +1,6 @@
 """Structured specification model + RID citation scanner.
 
-TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/fecf3e60036d (derivation) — the one
+TAP-IMPLEMENTS: req-docs-rid-integrity@8a1fce055c8f/64376d882513 (derivation) — the one
     parser of the spec corpus; every RID definition and citation fact derives here.
 
 The **one** parser of TAP's specification corpus (`req-docs-rid-integrity`). Three layers:
@@ -44,10 +44,10 @@ import copy
 import hashlib
 import re
 import tokenize
-from types import MappingProxyType
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 from tap.source_scan import (
     content_fingerprint,
@@ -505,7 +505,7 @@ def _parse_disposition(
 ) -> Disposition | None:
     """One requirement's `Trace:` disposition, validated fail-closed.
 
-    TAP-IMPLEMENTS: req-tap-traceability-disposition@d349815b6169/d6ba4a775fc0 (derivation) — the
+    TAP-IMPLEMENTS: req-tap-traceability-disposition@d349815b6169/5fa5c39fe4b2 (derivation) — the
         one parser of the `Trace:` grammar and its closed vocabulary.
 
     Every defect lands in ``problems`` rather than raising: the corpus must stay loadable
@@ -716,7 +716,7 @@ _MEMO: dict[str, tuple[Hashable, str, object]] = {}
 def _memoised[T](name: str, args: Hashable, inputs: list[Path], compute: Callable[[], T]) -> T:
     """``compute()``'s value, reused while ``args`` and every input file's bytes are unchanged.
 
-    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@5ce06bb939a1/7d8728ca9f31 (derivation) — the memo the claim, marker and
+    TAP-IMPLEMENTS: req-tap-tree-scanner-memo@94cbc1fab448/7d8728ca9f31 (derivation) — the memo the claim, marker and
         citation derivations share (the corpus keeps its own slot in `load_corpus`); one slot per
         derivation, replaced on any change.
     """
