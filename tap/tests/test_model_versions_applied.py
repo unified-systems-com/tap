@@ -18,24 +18,36 @@ a grid of that age has it, every type with a link at its chain's floor (or past 
 break, below), through the catalog
 model as that migration state has it. The executor then migrates those apps to their last
 migration, and the catalog is read. While they run, every write of an applied version is
-noted: the type, the version the catalog held before, the version written, and whether the
+noted: the type, the version the catalog held before, the version written, whether the
 write was made by the adapter (``tap_grid.version_migration.apply_version``) or by something
-else.
+else, and the migration the executor was applying when it was made (the executor's own
+progress callback says which).
 
-**What is asked of the upgrade** (rules 29 and 35). For every step of every chain, the adapter
-applied it: one write of the applied version, from the version before the step to the step's
-version, made by the adapter. The adapter carries one version per call and refuses any other
+The database is named after the test database (``<name>_versions``), and the name is checked
+before anything is created or dropped: PostgreSQL cuts a name to ``max_identifier_length``
+bytes, read from the server, so a name longer than that could be another database's, the test
+database's own among them. Such a name is refused, loudly; none is shortened.
+
+**What is asked of the upgrade** (rules 18, 29 and 35). For every step of every chain, the
+adapter applied it in a migration of the chain's own app: one write of the applied version,
+from the version before the step to the step's version, made by the adapter while a migration
+of the app whose ``model_links`` declares the chain was being applied. All the core apps are
+upgraded together, so without that a step one app's migrations leave out would pass wherever
+another app's happened to apply it; the guard this test replaced compared each app's chains
+with that app's own migrations, and this keeps what it held. The adapter carries one version per call and refuses any other
 start, so a chain of three steps is three applications, in one migration or in three. A
 migration that writes a later version itself (``set_applied_version`` from the migration, or a
 write that passes several versions at once) leaves the catalog where the chain arrives and is
 still named, step by step, because no step it passed was applied. And the catalog ends at the
-version the chain arrives at.
+version the chain arrives at: that is asked of every chain with a link, a chain of breaks only
+included.
 
 **A declared break** (rule 14) is not a step, and no migration is asked for it: no step exists
 across it, and the adapter refuses one. A grid at a version below a break is not carried past
 it by any migration, so the upgrade stages a chain that has a break at its last break's
 version, which is the oldest version a migration can still start from, and asks for the steps
-after it. A chain of breaks only is staged where it arrives and asked for nothing. The steps
+after it. A chain of breaks only is staged where it arrives and asked for no application; its
+catalog row must still be there, at that version, when the upgrade ends. The steps
 before a chain's last break are not asked for: a grid that needs them meets the break next.
 No core chain declares a break today; the rule is held by tests on chains made for it.
 
@@ -75,18 +87,20 @@ The tests, and what each can and cannot show:
   This is the case that matters;
 - the seeded defects, each judged against the same upgraded grid with one thing changed: one
   more link on a real chain; a step of a real chain whose application is taken away; two steps
-  replaced by one write that passes both; and chains with breaks. They prove the judgement,
+  replaced by one write that passes both; a step applied by another app's migration, or
+  outside any; and chains with breaks. They prove the judgement,
   not the upgrade: the proof that a migration which does not run, or which writes the version
   without the adapter, is noticed is made by hand (move a migration's ``RunPython`` into a
   branch Django does not select; replace a migration's adapter call with
-  ``set_applied_version``), recorded in the commits that introduced each form.
+  ``set_applied_version``), recorded in the commits that introduced each form;
+- the name of the upgrade's database is refused where the server would cut it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 from unittest.mock import patch
 
@@ -136,6 +150,8 @@ class Write:
     before: int | None  # what the catalog held when the write was made (None: no row)
     after: int
     by_adapter: bool  # made by tap_grid.version_migration.apply_version, and by nothing else
+    #: The migration that was running when the write was made, as (app label, name); None where none was.
+    during: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -148,11 +164,15 @@ class Upgraded:
     ran: tuple[tuple[str, str], ...]
     #: Every write of an applied version the upgrade made, in order.
     writes: tuple[Write, ...] = ()
+    #: Type slug -> the label of the app whose ``model_links`` declares its chain.
+    owners: Mapping[str, str] = field(default_factory=dict)
 
 
 @contextmanager
-def _noting_applied_versions(noted: list[Write]) -> Iterator[None]:
-    """Note every write of an applied version made in the block, and who made it.
+def _noting_applied_versions(noted: list[Write], running: list[tuple[str, str]]) -> Iterator[None]:
+    """Note every write of an applied version made in the block, who made it, and during which migration.
+
+    ``running`` holds the migration the executor is applying, kept by ``_following`` below.
 
     ``set_applied_version`` is the one function that writes it (rule 3; any other write of the
     column is refused by the catalog's manager). It is wrapped where it is defined, and the
@@ -172,10 +192,49 @@ def _noting_applied_versions(noted: list[Write]) -> Iterator[None]:
     def noting(type_slug: str, version: int, *, using: str = "default") -> None:
         before = model_version.applied_version(type_slug, using=using)
         real(type_slug, version, using=using)
-        noted.append(Write(type_slug, before, version, sys._getframe(1).f_code is adapter))
+        during = running[-1] if running else None
+        noted.append(Write(type_slug, before, version, sys._getframe(1).f_code is adapter, during))
 
     with patch.object(model_version, "set_applied_version", noting):
         yield
+
+
+def _following(running: list[tuple[str, str]]) -> Any:
+    """The executor's own progress callback, keeping the migration it is applying in ``running``.
+
+    Django calls it with ``apply_start`` before a migration's operations run and ``apply_success``
+    after them, one migration at a time, so a write made in between was made by that migration.
+    """
+
+    def progress(action: str, migration: Any = None, fake: bool = False) -> None:
+        if action == "apply_start":
+            running.append((migration.app_label, migration.name))
+        elif action == "apply_success":
+            running.pop()
+
+    return progress
+
+
+def scratch_name(home: str, longest: int) -> str:
+    """The name of the database the upgrade is made in, refused where it could name another one.
+
+    PostgreSQL cuts an identifier to ``max_identifier_length`` bytes (63 as built by default:
+    NAMEDATALEN - 1; it is the server's bound, read from the server, and no limit of this
+    test's). A name longer than that is not the database it spells: cut, it can be the test
+    database itself, which the next statement would drop. So a name that does not fit is refused
+    here, before any statement, and no shorter one is made up.
+    """
+    scratch = f"{home}_versions"
+    size = len(scratch.encode())
+    if size > longest:
+        raise RuntimeError(
+            f"the version check will not create its database: the name {scratch!r} is {size} bytes, and this "
+            f"server cuts a name to {longest} (max_identifier_length), so it could name another database, "
+            f"the test database {home!r} among them. Give the test database a shorter name."
+        )
+    if scratch == home:
+        raise RuntimeError(f"the version check will not create its database over the test database {home!r}")
+    return scratch
 
 
 @contextmanager
@@ -189,7 +248,12 @@ def _a_database_of_its_own() -> Iterator[None]:
     from tap.schema_parity import _recreate
 
     home = connection.settings_dict["NAME"]
-    scratch = f"{home}_versions"
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW max_identifier_length")
+        row = cursor.fetchone()
+        assert row is not None
+        longest = int(row[0])
+    scratch = scratch_name(home, longest)  # refuses before any statement below
     connection.close()
     _recreate(scratch)
     connection.settings_dict["NAME"] = scratch
@@ -207,6 +271,7 @@ def upgrade_from_the_floor(chains: Mapping[str, TypeLinks]) -> Upgraded:
     See the module's docstring for the state each migration sees and what is not covered.
     """
     stepped = {slug: chain for slug, chain in chains.items() if chain.links}
+    owners = _owners()
     labels = sorted(module.rpartition(".")[0].rpartition(".")[2] for module in _links_modules())
     with _a_database_of_its_own():
         executor = MigrationExecutor(connection)
@@ -217,32 +282,54 @@ def upgrade_from_the_floor(chains: Mapping[str, TypeLinks]) -> Upgraded:
         with transaction.atomic():
             for slug, chain in sorted(stepped.items()):
                 catalog.objects.update_or_create(slug=slug, defaults={"name": slug, "model_version": _staged_at(chain)})
-        executor = MigrationExecutor(connection)
+        running: list[tuple[str, str]] = []
+        executor = MigrationExecutor(connection, progress_callback=_following(running))
         present = [node for label in labels for node in sorted(executor.loader.graph.leaf_nodes(label))]
         ran = tuple((migration.app_label, migration.name) for migration, _backwards in executor.migration_plan(present))
         noted: list[Write] = []
-        with _noting_applied_versions(noted):
+        with _noting_applied_versions(noted, running):
             executor.migrate(present)
-        return Upgraded({slug: model_version.applied_version(slug) for slug in stepped}, ran, tuple(noted))
+        applied = {slug: model_version.applied_version(slug) for slug in stepped}
+        return Upgraded(applied, ran, tuple(noted), {slug: owners[slug] for slug in stepped})
 
 
 def lagging_catalog_problems(chains: Mapping[str, TypeLinks], upgraded: Upgraded) -> list[str]:
-    """What the upgrade did not do for a chain: a step the adapter never applied, a catalog left behind.
+    """What the upgrade did not do for a chain: a step its own app's migration never applied through
+    the adapter, a catalog that is not where the chain arrives.
 
-    A break asks for nothing (rule 14), and neither does a step before a chain's last break.
+    A break asks for no application (rule 14), and neither does a step before a chain's last break.
+    Where the catalog ends is asked of every chain with a link, a chain of breaks only included.
     """
     problems = []
     for slug, chain in sorted(chains.items()):
-        asked = _steps_asked_for(chain)
-        if not asked:
+        if not chain.links:
             continue
+        asked = _steps_asked_for(chain)
         applied = upgraded.applied.get(slug)
+        owner = upgraded.owners.get(slug)
         mine = [write for write in upgraded.writes if write.slug == slug]
-        stepped = {write.after for write in mine if write.by_adapter and write.before == write.after - 1}
-        # A step the catalog passed with no application of it: another write carried the version.
+        by_step = {write.after: write for write in mine if write.by_adapter and write.before == write.after - 1}
         for version in asked:
-            if version in stepped or applied is None or applied < version:
+            write = by_step.get(version)
+            if write is not None and write.during is not None and write.during[0] == owner:
                 continue
+            if write is not None:
+                # Applied through the adapter, but not by a migration of the app that declares the chain.
+                where = (
+                    f"the migration {write.during[0]}.{write.during[1]}"
+                    if write.during is not None
+                    else "no migration (the write was made while none was being applied)"
+                )
+                problems.append(
+                    f"{slug}: the step from version {version - 1} to {version} was applied by {where}, and "
+                    f"not by a migration of {owner or 'the app that declares its chain'}. A type's step is "
+                    "applied by a migration of the app that declares it (rules 18 and 29), so that app's "
+                    "migrations carry its own types wherever they run."
+                )
+                continue
+            if applied is None or applied < version:
+                continue  # never reached: named below, with the version the grid was left at
+            # A step the catalog passed with no application of it: another write carried the version.
             passing = [w for w in mine if (w.before or 0) < version <= w.after]
             how = (
                 "; ".join(
@@ -257,13 +344,26 @@ def lagging_catalog_problems(chains: Mapping[str, TypeLinks], upgraded: Upgraded
                 f"({how}). Each step is applied by tap_grid.version_migration.apply_version(..., "
                 f"to_version={version}) in a migration (rules 18 and 29)."
             )
-        if applied != _top(chain):
+        if applied == _top(chain):
+            continue
+        missing = [v for v in asked if applied is not None and v > applied]
+        if applied is None:
+            problems.append(
+                f"{slug}: its chain declares version {_top(chain)}, and after the upgrade the catalog has no "
+                f"row for it (it was staged at version {_staged_at(chain)})."
+            )
+        elif missing:
             problems.append(
                 f"{slug}: its chain declares version {_top(chain)}, and a grid whose catalog starts at "
                 f"version {_staged_at(chain)} is left at {applied} by the migrations. No migration that runs applies "
-                f"version{'s' if _top(chain) - (applied or 0) > 1 else ''} "
-                f"{', '.join(str(v) for v in range((applied or _staged_at(chain)) + 1, _top(chain) + 1))} "
+                f"version{'s' if len(missing) > 1 else ''} {', '.join(str(v) for v in missing)} "
                 "(tap_grid.version_migration.apply_version in a migration of its own, rule 18)."
+            )
+        else:
+            problems.append(
+                f"{slug}: its chain declares version {_top(chain)}, and a grid whose catalog starts at "
+                f"version {_staged_at(chain)} is left at {applied} by the migrations, which no step of the "
+                "chain accounts for."
             )
     return problems
 
@@ -298,6 +398,16 @@ def _links_modules() -> list[str]:
             Mapping,
         )
     ]
+
+
+def _owners() -> dict[str, str]:
+    """Type slug -> the label of the core app whose ``model_links`` declares its chain."""
+    owners = {}
+    for module in _links_modules():
+        label = module.rpartition(".")[0].rpartition(".")[2]
+        for slug in _chains_of(module):
+            owners[slug] = label
+    return owners
 
 
 def _declared_now(slug: str) -> int | None:
@@ -445,7 +555,7 @@ def test_a_write_that_passes_two_versions_at_once_names_each_step_it_skipped(upg
 def test_a_break_asks_for_no_migration() -> None:
     """A break carries no stored row, so there is no migration to ask for (rule 14)."""
     chains = {
-        # Breaks only: staged where it arrives, asked for nothing.
+        # Breaks only: staged where it arrives, asked for no application.
         "retired": TypeLinks({2: Break("no step exists")}),
         # A step, a break, a step: staged at the break's version, asked for the step after it.
         "reborn": TypeLinks({2: Step(_unchanged), 3: Break("no step exists"), 4: Step(_unchanged)}),
@@ -453,13 +563,103 @@ def test_a_break_asks_for_no_migration() -> None:
     assert _staged_at(chains["retired"]) == 2 and _steps_asked_for(chains["retired"]) == []
     assert _staged_at(chains["reborn"]) == 3 and _steps_asked_for(chains["reborn"]) == [4]
 
-    carried = Upgraded({"retired": 2, "reborn": 4}, (), (Write("reborn", 3, 4, by_adapter=True),))
+    owners = {"retired": "shop", "reborn": "shop"}
+    applied_by_its_app = Write("reborn", 3, 4, by_adapter=True, during=("shop", "0003_reborn_version_4"))
+    carried = Upgraded({"retired": 2, "reborn": 4}, (), (applied_by_its_app,), owners)
     assert lagging_catalog_problems(chains, carried) == []
 
     # The step after the break is still asked for: with no application of it, it is named.
-    stuck = Upgraded({"retired": 2, "reborn": 3}, (), ())
+    stuck = Upgraded({"retired": 2, "reborn": 3}, (), (), owners)
     problems = lagging_catalog_problems(chains, stuck)
     assert len(problems) == 1, problems
     assert problems[0].startswith(
         "reborn: its chain declares version 4, and a grid whose catalog starts at version 3 is left at 3"
     )
+
+
+@pytest.mark.spec("req-grid-entity-model-version-35")
+def test_a_chain_of_breaks_only_still_ends_where_it_arrives() -> None:
+    """A break asks for no application, and the catalog is still asked to be where the chain arrives.
+
+    Rule 35 asks the second thing of every chain. The first form of the break rule skipped a
+    chain that asked for no step altogether, so a missing row or a wrong version on a retired
+    type passed (Codex on PR# 1752 - tap, third review).
+    """
+    chains = {"retired": TypeLinks({2: Break("no step exists")})}
+    owners = {"retired": "shop"}
+
+    assert lagging_catalog_problems(chains, Upgraded({"retired": 2}, (), (), owners)) == []
+    assert lagging_catalog_problems(chains, Upgraded({"retired": None}, (), (), owners)) == [
+        "retired: its chain declares version 2, and after the upgrade the catalog has no row for it "
+        "(it was staged at version 2)."
+    ]
+    (behind,) = lagging_catalog_problems(chains, Upgraded({"retired": 1}, (), (), owners))
+    assert behind.startswith("retired: its chain declares version 2, and a grid whose catalog starts at version 2")
+    assert "is left at 1 by the migrations, which no step of the chain accounts for" in behind
+
+
+@pytest.mark.spec("req-grid-entity-model-version-35")
+def test_every_step_the_upgrade_applied_was_applied_by_a_migration_of_its_own_app(upgraded: Upgraded) -> None:
+    """What is true today, stated on its own: no core migration applies another app's type."""
+    adapter_writes = [w for w in upgraded.writes if w.by_adapter]
+    assert adapter_writes, "the upgrade applied no step: nothing was checked"
+    crossing = [w for w in adapter_writes if w.during is None or w.during[0] != upgraded.owners[w.slug]]
+    assert not crossing, crossing
+
+
+@pytest.mark.spec("req-grid-entity-model-version-35")
+def test_a_step_applied_by_another_apps_migration_is_named(upgraded: Upgraded) -> None:
+    """The seeded defect: a real chain's first step, its application moved to another app's migration."""
+    chains = _declared_chains()
+    first = _steps_asked_for(chains["collection_job"])[0]
+    assert upgraded.owners["collection_job"] == "tap_cares"
+    seeded = replace(
+        upgraded,
+        writes=tuple(
+            replace(w, during=("tap_grid", "0099_someone_elses"))
+            if (w.slug, w.after) == ("collection_job", first)
+            else w
+            for w in upgraded.writes
+        ),
+    )
+
+    problems = lagging_catalog_problems(chains, seeded)
+
+    assert problems == [
+        f"collection_job: the step from version {first - 1} to {first} was applied by the migration "
+        "tap_grid.0099_someone_elses, and not by a migration of tap_cares. A type's step is applied by a "
+        "migration of the app that declares it (rules 18 and 29), so that app's migrations carry its own "
+        "types wherever they run."
+    ]
+
+
+@pytest.mark.spec("req-grid-entity-model-version-35")
+def test_a_write_made_while_no_migration_runs_applies_no_step(upgraded: Upgraded) -> None:
+    """The seeded defect: the adapter's write for a step, made outside any migration."""
+    chains = _declared_chains()
+    first = _steps_asked_for(chains["collection_job"])[0]
+    seeded = replace(
+        upgraded,
+        writes=tuple(
+            replace(w, during=None) if (w.slug, w.after) == ("collection_job", first) else w for w in upgraded.writes
+        ),
+    )
+
+    (problem,) = lagging_catalog_problems(chains, seeded)
+
+    assert "was applied by no migration (the write was made while none was being applied)" in problem
+
+
+def test_the_upgrades_database_name_is_refused_where_the_server_would_cut_it() -> None:
+    """The name is checked before any statement: a cut name can be the test database's own."""
+    assert scratch_name("test_tap_gw0", 63) == "test_tap_gw0_versions"
+    fits = "t" * (63 - len("_versions"))
+    assert scratch_name(fits, 63) == f"{fits}_versions"
+    with pytest.raises(RuntimeError, match="is 64 bytes, and this server cuts a name to 63"):
+        scratch_name(fits + "t", 63)
+    # Bytes, not characters: PostgreSQL's bound is on the encoded name.
+    with pytest.raises(RuntimeError, match="max_identifier_length"):
+        scratch_name("é" * 30, 63)
+    # A home name already at the bound, the case that would drop the test database itself.
+    with pytest.raises(RuntimeError, match="could name another database"):
+        scratch_name("t" * 63, 63)
