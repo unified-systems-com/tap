@@ -15,7 +15,6 @@ import pytest
 
 from tap import serving
 from tap_cares.exceptions import ParallelImportRefused
-from tap_cares.parallel_import import IMPORT_OUTSIDE_A_RUN
 from tap_cares.run_context import CollectionContext
 from tap_cares.tests.fakes import fake_config
 from tap_cares.tests.test_submit_grift_batches import _batch_id, _doc, _in_grid, _panel, _Parallel
@@ -41,8 +40,6 @@ def contexts() -> Iterator[Any]:
             registry_key="",
             run=None,
             import_workers=workers,
-            # These stage the call, not a queued run: there is no job for admission to have counted.
-            import_job=IMPORT_OUTSIDE_A_RUN,
         )
         made.append(ctx)
         return ctx
@@ -112,7 +109,6 @@ def test_a_workers_batch_is_written_as_the_runs_own_process_writes_it(room: None
             registry_key=key,
             run=None,
             import_workers=workers,
-            import_job=IMPORT_OUTSIDE_A_RUN,
         )
 
     inline, pooled = context(1), context(2)
@@ -228,7 +224,6 @@ def test_the_pool_starts_from_a_thread_of_a_threaded_process(room: None) -> None
             registry_key="",
             run=None,
             import_workers=2,
-            import_job=IMPORT_OUTSIDE_A_RUN,
         )
         try:
             seen["outcomes"] = ctx.submit_grift_batches(documents, on_rejection="abort")

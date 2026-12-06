@@ -117,7 +117,14 @@ def _import_in_fresh_context(descriptor: Any, document: Any, dangling_edge_mode:
     close_old_connections()
     try:
         actor = get_user_model().objects.get(pk=descriptor.actor_id)
-        with acting_as(actor):
+        # The actor, in the batch scope the run's own process holds while it runs: what the import
+        # writes beside its own batch (the run's count of rows) joins the batch it would there.
+        with acting_as(
+            actor,
+            batch_id=descriptor.scope_batch_id,
+            batch_name=descriptor.scope_batch_name,
+            batch_description=descriptor.scope_batch_description,
+        ):
             # The descriptor says how its kind of run imports a document; the worker knows no kind.
             return descriptor.import_one(document, dangling_edge_mode=dangling_edge_mode)
     finally:

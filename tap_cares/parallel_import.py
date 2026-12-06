@@ -19,8 +19,11 @@ their batches landed is not known from here.
 
 **The run's count.** Each document's batch raises the job's ``results_written`` by the rows it
 landed, through ``grift_import``'s ``on_landing`` inside the batch's own transaction (owner ruling
-2026-12-05, Q78a); the inline engine gets that from ``context.import_grift``. A batch is counted
-once, where it commits. The fold never counts an outcome.
+2026-12-05, Q78a). The inline engine gets that from ``context.import_grift``. A worker gets it
+from the descriptor, which carries the job's id and nothing else of the run
+(``run_lifecycle.count_rows_written``). So a batch is counted once, where it commits, in whichever
+process that is, and a worker that dies after its commit has still counted it. The fold never
+counts an outcome: it accounts the batch on the context and leaves the job's count alone.
 """
 
 from __future__ import annotations
@@ -212,18 +215,6 @@ def start_import_workers(workers: int) -> ProcessPoolExecutor:
     )
 
 
-class _OutsideARun:
-    """What a context declares in place of its job when it is no admitted run."""
-
-    def __repr__(self) -> str:
-        return "IMPORT_OUTSIDE_A_RUN"
-
-
-#: Declared by a context that is no admitted run, so that the pool-start check has no run's count
-#: to read and says so on purpose (a test of the call). A missing job is not this: it is refused.
-IMPORT_OUTSIDE_A_RUN = _OutsideARun()
-
-
 def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
     """Refuse a pool the instance has no room for, where the processes are about to start (rule 20).
 
@@ -235,10 +226,11 @@ def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
       else is refused by name, never handed to the executor to fail on;
     - the instance must set a total, and the count must fit it;
     - the database must have the connections the total asks for (``tap.serving``);
-    - the context must name its run (``job_id``), admission must hold workers for that run, the
-      count must be the one it holds (the run's pinned one), and it must fit beside what every
-      other live run holds. A context that names no run is refused. One that is no run, and says
-      so (``IMPORT_OUTSIDE_A_RUN``: a test of the call), gets the instance's checks only.
+    - for a run (``job_id``, the job of the run the context was built with), admission must hold
+      workers for that run, the count must be the one it holds (the run's pinned one), and it
+      must fit beside what every other live run holds. A context that is no run was built with
+      ``run=None``, which every caller has to state, and gets the instance's checks only: there
+      is no run's count to read (a test of the call).
 
     The context's own count is a cooperative guard, not a defence: a component runs in the queue
     worker's process and could change it (plugins inside one TAP are trusted not to, regscale
@@ -266,14 +258,8 @@ def refuse_unadmitted_workers(workers: Any, *, job_id: Any = None) -> None:
     short = serving.import_workers_database_shortfall()
     if short:
         raise ParallelImportRefused(f"{short} (req-tap-cares-collector-parallel rule 20)")
-    if job_id is IMPORT_OUTSIDE_A_RUN:
-        return
     if job_id is None:
-        raise ParallelImportRefused(
-            f"this context asks for {workers} import workers and names no run: core cannot find the count "
-            "admission took for it. A run's context is built with its job, and a context that is no run "
-            "says so (import_job=IMPORT_OUTSIDE_A_RUN) (req-tap-cares-collector-parallel rule 20)"
-        )
+        return
     from tap_cares.run_record import held_import_workers
 
     held = dict(held_import_workers())

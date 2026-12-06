@@ -354,17 +354,22 @@ def test_a_count_that_is_not_a_count_of_workers_is_refused_by_name(
 
 
 def _asking(workers: int, job: Any) -> Any:
-    """A run's context as core builds it, asking for ``workers`` as the run ``job``."""
+    """A run's context as core builds it, asking for ``workers`` as the run ``job``.
+
+    ``job`` is the id of the run the context is built with (a handle on it, as the runner holds),
+    or None for a context that is no run, which is what ``run=None`` states.
+    """
     from tap_cares.run_context import CollectionContext
+    from tap_cares.run_lifecycle import RunHandle
     from tap_cares.tests.fakes import fake_config
 
     return CollectionContext(
         fake_config(),
         collector_class=Workers,
         registry_key=f"{SCOPE}:workers",
-        run=None,
+        # A handle by id, not `attach_run`: these stage runs that have ended or never existed too.
+        run=RunHandle(CollectionJob, uuid.UUID(str(job))) if job is not None else None,
         import_workers=workers,
-        import_job=job,
     )
 
 
@@ -442,11 +447,10 @@ def test_a_run_admitted_with_one_worker_cannot_start_two(
 
 
 @pytest.mark.spec("req-tap-cares-collector-parallel-8")
-def test_a_context_whose_run_is_not_live_or_not_named_starts_no_pool(
+def test_a_context_whose_run_is_not_live_starts_no_pool_and_one_that_is_no_run_is_judged_by_the_instance(
     collector: Collector, monkeypatch: pytest.MonkeyPatch, pool_started: list[int]
 ) -> None:
     from tap_cares.exceptions import ParallelImportRefused
-    from tap_cares.parallel_import import IMPORT_OUTSIDE_A_RUN
 
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "4")
     config = _configuration("two", 2)
@@ -457,13 +461,12 @@ def test_a_context_whose_run_is_not_live_or_not_named_starts_no_pool(
         _asking(2, closed.entity_id).submit_grift_batches([], on_rejection="abort")  # a run that has ended
     with pytest.raises(ParallelImportRefused, match="admission holds none for it"):
         _asking(2, uuid.uuid4()).submit_grift_batches([], on_rejection="abort")  # a job the grid does not hold
-    with pytest.raises(ParallelImportRefused, match="names no run"):
-        _asking(2, None).submit_grift_batches([], on_rejection="abort")  # absence is not a declaration
     assert pool_started == []
 
-    # A context that is no run says so, and gets the instance's checks and no run's count.
-    _asking(2, IMPORT_OUTSIDE_A_RUN).submit_grift_batches([], on_rejection="abort")
+    # A context that is no run was built with `run=None`, which every caller states (the keyword
+    # has no default). It gets the instance's checks and no run's count.
+    _asking(2, None).submit_grift_batches([], on_rejection="abort")
     assert pool_started == [2]
     monkeypatch.setenv(serving.IMPORT_WORKERS_TOTAL_ENV, "1")
     with pytest.raises(ParallelImportRefused, match="more than this instance"):
-        _asking(2, IMPORT_OUTSIDE_A_RUN).submit_grift_batches([], on_rejection="abort")
+        _asking(2, None).submit_grift_batches([], on_rejection="abort")

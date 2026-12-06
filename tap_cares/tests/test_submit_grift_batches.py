@@ -19,7 +19,6 @@ from django.db import transaction
 from tap_cares import parallel_import
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.exceptions import GriftRejectedError, ParallelImportRefused
-from tap_cares.parallel_import import IMPORT_OUTSIDE_A_RUN
 from tap_cares.run_context import CollectionContext, RunContext
 from tap_cares.tests.fakes import fake_config
 from tap_grid.models import Batch, Entity
@@ -47,7 +46,6 @@ def _context(cls: type = _Parallel, *, workers: int | None = 1, config: Any = No
         registry_key="",
         run=run,
         import_workers=workers,
-        import_job=IMPORT_OUTSIDE_A_RUN,
     )
 
 

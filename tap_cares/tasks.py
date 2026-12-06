@@ -991,12 +991,12 @@ def _run_collection_job(
         config,
         collector_class=cls,
         registry_key=collector.collector_registry,
-        # The job every landed batch's rows are counted on (`results_written`, owner ruling Q78a).
+        # The job every landed batch's rows are counted on (`results_written`, owner ruling Q78a),
+        # and the job admission counted import workers for: the pool-start check reads that count
+        # by this run's id (req-tap-cares-collector-parallel rule 20).
         run=run,
         # Core's own reading of the configuration, not part of what the plugin is handed.
         import_workers=snapshot.import_workers if snapshot is not None else None,
-        # The job admission counted workers for: the pool-start check reads that count (rule 20).
-        import_job=uuid.UUID(str(collection_job_entity_id)),
         on_declare=_persist_declaration(collection_job_entity_id),
         on_progress=run_progress.publisher(collection_job_entity_id),
     )

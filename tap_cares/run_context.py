@@ -60,6 +60,17 @@ class ImportDescriptor:
     #: redaction values. A worker is a new process whose masker holds none of them, so it masks
     #: each before it imports, and its log lines are scrubbed as the run's are.
     redact_values: tuple[str, ...] = ()
+    #: The batch scope the run's own process is bound to while it runs (its lifecycle batch, or the
+    #: label a bare context's caller stated): the worker binds the same, so a write the import
+    #: makes beside its own batch, such as the count on the job's row, joins the batch it would
+    #: join in the run's process and never mints an unlabelled one.
+    scope_batch_id: str | None = None
+    scope_batch_name: str | None = None
+    scope_batch_description: str | None = None
+    #: The run's job, by id: the row whose `results_written` each batch this descriptor imports
+    #: raises, in the batch's own transaction, wherever it commits. None for a context that is
+    #: no run, which counts nothing. Only the id crosses: the worker holds no handle of the run.
+    job_id: Any = None
 
     def import_one(self, document: Any, *, dangling_edge_mode: str) -> Any:
         """Import one document as a collector run: its stamp, inside its write and derivation scopes."""
@@ -68,9 +79,15 @@ class ImportDescriptor:
             stamp=self.stamp,
             registry_key=self.registry_key,
             dangling_edge_mode=dangling_edge_mode,
-            # The worker's count is wired with the run's naming, in the commit after this merge.
-            on_landing=None,
+            on_landing=self._count_landing if self.job_id is not None else None,
         )
+
+    def _count_landing(self, batch_entity_id: str, rows: int) -> None:
+        """`grift_import`'s `on_landing` in a worker: the run's own counter, reached by the job's id."""
+        from tap_cares.models import CollectionJob
+        from tap_cares.run_lifecycle import count_rows_written
+
+        count_rows_written(CollectionJob, self.job_id, rows)
 
 
 def import_under_run_scopes(
@@ -175,7 +192,7 @@ class RunContext:
         raise ParallelImportRefused(f"a {type(self).__name__} imports no GRIFT")
 
     def import_job_id(self) -> Any:
-        """The run's job, for the count admission took (rule 20). None names no run, which is refused."""
+        """The run's job, for the count admission took (rule 20). None: this context is no run with one."""
         return None
 
     def account_grift(self, result: Any) -> Any:
@@ -204,7 +221,6 @@ class CollectionContext(RunContext):
         registry_key: str,
         run: RunHandle | None,
         import_workers: int | None = None,
-        import_job: Any = None,
         on_declare: Callable[[list[dict[str, str]]], None] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
@@ -222,11 +238,6 @@ class CollectionContext(RunContext):
         # The run configuration's declared import workers, read by core at run start. It is not on
         # `config`: that is what the plugin's code is handed, and its shape is the plugin's contract.
         self._import_workers = import_workers
-        # The collection job this context's run is, set by core where it builds the context. Like
-        # the count above it is core's and not on `config`. The pool-start check reads the count
-        # admission took for this job (rule 20). None names no run, and a call that would start
-        # workers is then refused; a context that is no run declares `IMPORT_OUTSIDE_A_RUN`.
-        self._import_job = import_job
         # The run's worker processes, started by its first call that needs them and ended with
         # the run (rule 7). None until then, and again after a worker death broke the pool.
         self._import_pool: ProcessPoolExecutor | None = None
@@ -376,11 +387,20 @@ class CollectionContext(RunContext):
             derivation_trusted=True,
             stamp=self._batch_stamp(),
             redact_values=tuple(sorted(redact)),
+            scope_batch_id=caller.batch_id if caller is not None else None,
+            scope_batch_name=caller.batch_name if caller is not None else None,
+            scope_batch_description=caller.batch_description if caller is not None else None,
+            job_id=self.import_job_id(),
         )
 
     def import_job_id(self) -> Any:
-        """The collection job this context's run is, as core set it; or its declaration that it is none."""
-        return self._import_job
+        """The collection job this context's run is: the run core built it with, by id.
+
+        None for a context built with ``run=None``, which is how a context says it is no run (the
+        keyword has no default, so it is always stated). Such a context starts workers under the
+        instance's checks only, and nothing it imports is counted on a job.
+        """
+        return self._run.run_id if self._run is not None else None
 
     def import_pool(self, workers: int) -> ProcessPoolExecutor:
         """The run's worker pool: started by the first call that needs it, reused by the rest (rule 7)."""
