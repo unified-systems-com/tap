@@ -25,7 +25,7 @@ Dimension keys are effectively immutable for the same reason slugs are: they are
 ## Boundaries
 
 - **Not a permission or visibility marker.** A meta node is not more or less privileged than any other; the dimension says what a node *is about*, never who may read it.
-- **Not the same as a plugin's own namespace.** `tap_cares` and `tap.graph` partition by *owner* and *surface*; `tap.meta` partitions by *reflexivity*. A `tap_cares` collector node describes real collection work in the world and is deliberately not meta.
+- **Not the same as a plugin's own namespace.** `tap.cares` and `tap.graph` partition by *owner* and *surface*; `tap.meta` partitions by *reflexivity*. A `tap.cares` collector node describes real collection work in the world and is deliberately not meta.
 - **Values are open in principle, closed in practice.** Only two node types declare it today. New values are minted by adding a self-describing node type, not by writing a taxonomy up front.
 
 ## Neutrality

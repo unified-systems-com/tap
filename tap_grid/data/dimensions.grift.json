@@ -54,14 +54,14 @@
           "entity": {
             "entity_id": "01a1d14c-d80b-725d-8002-eb0d87d7f8e5",
             "entity_type": "dimension",
-            "name": "tap_cares",
+            "name": "tap.cares",
             "dimensions": {
               "tap.meta": "dimension"
             }
           },
           "node": {
-            "name": "tap_cares",
-            "description": "Which part of the collection machinery (tap_cares) a record belongs to: `collector`, `collection_job`, `schedule`, `schedule_fire`. Core stamps it on tap_cares' own models. Not a dotted name; declared under its current name and renamed later if wanted (a rename is one field update on this node)."
+            "name": "tap.cares",
+            "description": "Which part of CARES (the tap_cares app: collectors, emitters, actions, their runs, schedules and run configurations) a record belongs to: `collector`, `emitter`, `action`, `collection_job`, `emission_job`, `action_job`, `schedule`, `schedule_fire`, `run_configuration`. Core stamps it on tap_cares' own models. Named `tap_cares` until unified-systems-com/tap#1659 renamed it, keeping this node's id."
           }
         }
       ],
