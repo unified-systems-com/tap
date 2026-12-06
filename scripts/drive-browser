@@ -33,7 +33,18 @@
 # browser and curl, never echoed); run anything in the container besides the mint.
 # TAP_DRIVE_USER picks the user (default admin); TAP_PLAYWRIGHT_VENV moves the venv.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# Resolve the checkout from where this script lives, not from the caller's directory: run from $HOME,
+# `git rev-parse` failed, the empty `cd ""` silently did nothing, and the relative paths below broke
+# after the venv was already created (seen 2026-12-06). A failed lookup now stops before any write.
+# The checkout is the one the wrapper file itself belongs to (symlinks resolved), whatever the
+# caller's directory: checkout A's wrapper always drives checkout A's stack and .env.local.
+# Each step is checked on its own: a failed `readlink` must not decay to `dirname ""` = `.`, which
+# would quietly select the caller's checkout.
+_self="$(readlink -f -- "${BASH_SOURCE[0]}")" && [[ "$_self" == /* ]] \
+  || { echo "drive-browser: cannot resolve this script's own path" >&2; exit 2; }
+_top="$(git -C "${_self%/*}" rev-parse --show-toplevel)" && [[ "$_top" == /* ]] \
+  || { echo "drive-browser: cannot find the checkout this script belongs to" >&2; exit 2; }
+cd "$_top"
 
 SKILL_DIR="tap_web/skills/drive-browser"
 VENV="${TAP_PLAYWRIGHT_VENV:-$HOME/.cache/tap-playwright/venv}"
@@ -96,6 +107,9 @@ require_venv() {
 }
 
 install() {
+  # Absolute only, checked before anything is read or written: a relative or option-like path
+  # (e.g. `-delete`) could be read by `find` as an expression with `.` — the checkout — as its start.
+  [[ "$VENV" == /?* && "$VENV" != *//* ]] || die "TAP_PLAYWRIGHT_VENV must be an absolute path other than /, got '$VENV'"
   if [[ -e "$VENV" || -L "$VENV" ]]; then
     # An existing venv is reused only when it is already the pinned install: pip would call an
     # unpinned leftover "already satisfied" and never check its hashes.
@@ -104,8 +118,23 @@ install() {
   else
     # A host python without ensurepip (Debian without python3-venv) cannot make a venv with pip;
     # uv can, seeded with its own pinned pip, when it is installed.
-    scripts/py -m venv "$VENV" 2>/dev/null || { command -v uv >/dev/null && uv venv --seed --no-project --allow-existing "$VENV"; } \
-      || die "cannot create $VENV: install python3-venv, or uv"
+    # A failed `-m venv` still leaves a half-built tree (lib/python3.X with no pip); uv laid over it
+    # adds a second lib/python3.Y and the check refuses it ("2 site-packages directories"). So the
+    # fallback must start from an empty directory — but only one this run owns: `mkdir` (no -p) is
+    # the reservation, and it fails if another install created the path first, so a failing run
+    # never clears what a concurrent run built. ($VENV is never empty: it defaults at the top.)
+    mkdir -p -- "${VENV%/*}"
+    mkdir -- "$VENV" 2>/dev/null || die "$VENV appeared while installing (another install?): let it finish, then retry"
+    local reserved
+    reserved="$(stat -c '%d:%i' -- "$VENV")"
+    if ! scripts/py -m venv "$VENV" 2>/dev/null; then
+      command -v uv >/dev/null || die "cannot create $VENV: install python3-venv, or uv"
+      # Clear only the directory this run reserved: if it was replaced since the mkdir, refuse.
+      [[ "$(stat -c '%d:%i' -- "$VENV")" == "$reserved" && ! -L "$VENV" ]] \
+        || die "$VENV is no longer the directory this install created; refusing to clear it"
+      find -P "$VENV" -mindepth 1 -delete
+      uv venv --seed --no-project --allow-existing "$VENV" || die "cannot create $VENV with uv"
+    fi
     "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip --default-pip
     "$VENV/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: -r "$SKILL_DIR/requirements.txt"
     scripts/py "$SKILL_DIR/venv_check.py" stamp "$VENV" "$SKILL_DIR/requirements.txt"
