@@ -360,9 +360,9 @@ def test_off_mount(switches: dict[str, bool], agent_user: Any, human: Any, caplo
 # --- signed requests ------------------------------------------------------------------------------
 
 
-def _signed_post(body: bytes, signature: str | None, **extra: Any) -> Any:
+def _signed_post(body: bytes, signature: str | None, *, content_type: str = "application/json", **extra: Any) -> Any:
     headers: dict[str, Any] = {} if signature is None else {"HTTP_X_TEST_SIGNATURE": signature}
-    return Client().post(SIGNED + "hook", data=body, content_type="application/json", **headers, **extra)
+    return Client().post(SIGNED + "hook", data=body, content_type=content_type, **headers, **extra)
 
 
 def test_valid_signature_runs_as_the_declared_actor(actor: Any) -> None:
@@ -568,3 +568,58 @@ def test_a_form_body_token_is_malformed_and_never_falls_back(
     # The mount accepts bearer, so the middleware refuses the body token before any operation runs.
     assert client.post(AGENT + "session", **form).status_code == 400
     assert _LEAK_CANARY not in caplog.text
+
+
+def test_a_signed_mounts_form_body_is_never_parsed_before_its_bounded_read(
+    actor: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex and Grok review round 2, PR #1785: the form-token check must not read a signed mount's body."""
+    from django.core.handlers.wsgi import WSGIRequest
+
+    def _parsed(self: Any) -> Any:
+        raise AssertionError("the form body was parsed before the signed-request cap")
+
+    monkeypatch.setattr(WSGIRequest, "POST", property(_parsed))
+    body = b"access_token=" + b"x" * 80
+    response = _signed_post(
+        body, sign(_KEY_CANARY, body, prefix="sha256="), content_type="application/x-www-form-urlencoded"
+    )
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize("method", ["put", "patch", "delete"])
+def test_a_form_body_token_is_explicit_for_every_method(method: str, rf: Any) -> None:
+    """Codex review round 2: not only POST."""
+    from tap_auth.route_credentials import explicit_kind
+
+    request = getattr(rf, method)(
+        "/api/plainapp/thing", data=f"access_token={_LEAK_CANARY}", content_type="application/x-www-form-urlencoded"
+    )
+    assert explicit_kind(request, None) == "oauth_bearer"
+
+
+def test_a_resolver_fault_is_audited(
+    agent_user: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Codex review round 2: a presented credential the resolver could not judge still has its record."""
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("resolver down")
+
+    monkeypatch.setattr("tap_auth.agent_tokens.validate_access_token", _boom)
+    assert Client().get(AGENT + "bearer", **_bearer()).status_code == 500
+    [audit] = _audits(caplog)
+    assert audit["reason"] == "resolver_error" and audit["status"] == 500 and audit["mount"] == AGENT
+
+
+def test_the_idp_app_is_refused_while_the_server_is_on_and_nothing_rules_its_routes(settings: Any) -> None:
+    """Grok review round 2: installed-and-off is accounted; installed-and-on fails closed in P1."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from tap_auth.allauth_surface import assert_allauth_apps_accounted
+
+    settings.TAP_AGENT_OAUTH = {}
+    assert_allauth_apps_accounted()
+    settings.TAP_AGENT_OAUTH = {"enabled": True}
+    with pytest.raises(ImproperlyConfigured, match="allauth.idp.oidc"):
+        assert_allauth_apps_accounted()

@@ -121,32 +121,46 @@ class ResolvedCredential:
 _FORM: Final = "application/x-www-form-urlencoded"
 
 
-def token_outside_header(request: object) -> bool:
+def token_outside_header(request: object, mount: MountCredentials | None) -> bool:
     """Whether ``request`` carries ``access_token`` in its query, or in a form-encoded body (RFC 6750 §2.2-2.3).
 
-    Only a form-encoded body is parsed: that is the one body RFC 6750 defines a token field for, and
-    Django has already bounded it by ``DATA_UPLOAD_MAX_MEMORY_SIZE``.
+    The query is always checked. A form-encoded body, the one body RFC 6750 defines a token field for, is
+    checked for any method, but only where a bearer token could be meant: under no registered mount, or
+    under one that accepts ``oauth_bearer``. A mount that does not accept bearer tokens never has its body
+    parsed here, so a signed-request mount's body is read first, and only, by its bounded verifier. Django
+    bounds the parse by ``DATA_UPLOAD_MAX_MEMORY_SIZE`` and raises ``RequestDataTooBig`` above it.
     """
     if "access_token" in getattr(request, "GET", {}):
         return True
+    if mount is not None and "oauth_bearer" not in mount.kinds:
+        return False
     meta = getattr(request, "META", {})
     content_type = str(meta.get("CONTENT_TYPE", "")).split(";", 1)[0].strip().lower()
-    return content_type == _FORM and "access_token" in getattr(request, "POST", {})
+    if content_type != _FORM:
+        return False
+    if getattr(request, "method", "") == "POST":
+        return "access_token" in getattr(request, "POST", {})
+    from django.http import QueryDict
+
+    return "access_token" in QueryDict(getattr(request, "body", b""))
 
 
 def explicit_kind(request: object, mount: MountCredentials | None) -> str | None:
     """The explicit credential kind ``request`` presents, or ``None`` for the session path.
 
-    Any ``Authorization`` header, even an empty one, or an ``access_token`` query parameter or
-    form-encoded body field, is an ``oauth_bearer`` attempt: a header this module does not understand is
-    still an explicit credential and is never ignored in favour of the session cookie (contract 1). The
-    mount's signed-request header is ``signed_request``.
+    Any ``Authorization`` header, even an empty one, or an ``access_token`` query parameter, is an
+    ``oauth_bearer`` attempt: a header this module does not understand is still an explicit credential
+    and is never ignored in favour of the session cookie (contract 1). The mount's signed-request header
+    is ``signed_request``; it is checked before any body is parsed. Last, a form-encoded body token
+    (:func:`token_outside_header`) is an ``oauth_bearer`` attempt.
     """
     meta = getattr(request, "META", {})
-    if "HTTP_AUTHORIZATION" in meta or token_outside_header(request):
+    if "HTTP_AUTHORIZATION" in meta or "access_token" in getattr(request, "GET", {}):
         return "oauth_bearer"
     if mount is not None and mount.signed_request is not None and mount.signed_request.meta_key in meta:
         return "signed_request"
+    if token_outside_header(request, mount):
+        return "oauth_bearer"
     return None
 
 

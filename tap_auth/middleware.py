@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, cast
 import requests
 from django.conf import settings
 from django.contrib.auth.middleware import LoginRequiredMiddleware
+from django.core.exceptions import RequestDataTooBig
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -215,8 +216,12 @@ class CredentialMiddleware:
     def __call__(self, request: HttpRequest) -> HttpResponse:
         try:
             refused = self._resolve(request)
+        except RequestDataTooBig:
+            # The body is over Django's in-memory limit (DATA_UPLOAD_MAX_MEMORY_SIZE): refused, not a fault.
+            return _refusal(413, None)
         except Exception as exc:  # an infrastructure fault: never a request outcome
             logger.error("[c7d0] authentication infrastructure fault: %s", type(exc).__name__)
+            _audit_fault(request)
             return _refusal(500, None)
         if refused is not None:
             return refused
@@ -251,7 +256,7 @@ class CredentialMiddleware:
             request.META.get("HTTP_AUTHORIZATION"),
             resource=instance_audience(),
             metadata_resource=canonical_origin() + mount.mount,
-            query_has_token=token_outside_header(request),
+            query_has_token=token_outside_header(request, mount),
         )
         if not verdict.ok:
             status = 400 if verdict.reason == "malformed" else 401
@@ -306,6 +311,22 @@ class CredentialMiddleware:
             ),
         )
         return None
+
+
+def _audit_fault(request: HttpRequest) -> None:
+    """Best effort: the audit record for a presented credential the resolver could not judge."""
+    from tap_auth.audit import record_auth_failure
+    from tap_auth.route_credentials import explicit_kind, mount_for_path
+
+    try:
+        mount = mount_for_path(request.path_info)
+        kind = explicit_kind(request, mount) if mount is not None else None
+        if mount is not None and kind is not None:
+            record_auth_failure(
+                request, kind=kind, reason="resolver_error", credential_handle="", mount=mount.mount, status=500
+            )
+    except Exception as exc:  # the audit must not turn a sanitized 500 into an unhandled one
+        logger.error("[c7d1] the audit of an authentication fault failed: %s", type(exc).__name__)
 
 
 def _bind(request: HttpRequest, credential: Any) -> None:

@@ -27,7 +27,7 @@ MESSAGE_CODE: Final = "tap_auth.auth_failed"
 
 #: Every reason a record may carry.
 AUDIT_REASONS: Final[frozenset[str]] = (
-    frozenset(BEARER_REASONS) | frozenset(SIGNED_REQUEST_REASONS) | {"kind_not_accepted"}
+    frozenset(BEARER_REASONS) | frozenset(SIGNED_REQUEST_REASONS) | {"kind_not_accepted", "resolver_error"}
 )
 
 #: Every kind a record may carry.
