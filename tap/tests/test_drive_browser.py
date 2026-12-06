@@ -176,6 +176,14 @@ def test_a_failed_venv_is_cleared_before_the_uv_fallback() -> None:
     assert "--allow-existing" not in text
 
 
+def test_the_wrapper_finds_its_checkout_from_its_own_location() -> None:
+    """Run from $HOME, a bare `cd "$(git rev-parse --show-toplevel)"` cd'd nowhere (the empty cd is a
+    no-op even under set -e) and `install` created the venv before its relative paths failed."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    assert 'git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel' in text
+    assert '\ncd "$(git rev-parse --show-toplevel)"' not in text
+
+
 def test_the_stamped_pinned_venv_passes(tmp_path: Path) -> None:
     _pinned_venv(tmp_path / "venv")
     _venv_check().check(tmp_path / "venv", REQUIREMENTS)

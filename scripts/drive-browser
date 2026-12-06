@@ -33,7 +33,12 @@
 # browser and curl, never echoed); run anything in the container besides the mint.
 # TAP_DRIVE_USER picks the user (default admin); TAP_PLAYWRIGHT_VENV moves the venv.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# Resolve the checkout from where this script lives, not from the caller's directory: run from $HOME,
+# `git rev-parse` failed, the empty `cd ""` silently did nothing, and the relative paths below broke
+# after the venv was already created (seen 2026-12-06). A failed lookup now stops before any write.
+_top="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)" \
+  || { echo "drive-browser: cannot find the checkout this script belongs to" >&2; exit 2; }
+cd "$_top"
 
 SKILL_DIR="tap_web/skills/drive-browser"
 VENV="${TAP_PLAYWRIGHT_VENV:-$HOME/.cache/tap-playwright/venv}"
