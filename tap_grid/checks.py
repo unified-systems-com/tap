@@ -298,3 +298,27 @@ def check_grid_models_default_to_live_manager(app_configs: Any, **kwargs: Any) -
         )
         for problem in grid_models_not_defaulting_to_live(registered_grid_models())
     ]
+
+
+@register(Tags.models)
+def check_every_field_reaches_history(app_configs: Any, **kwargs: Any) -> list[Error]:
+    """Every installed model's fields all reach its history model (req-grid-history-fields-2).
+
+    django-simple-history overwrites a copied field whose name it uses itself (``instance``,
+    ``next_record``, ``history_date`` …) with no error, and makemigrations stays clean, so the
+    history of that field is silently never recorded (Issue# 1743 - tap). Fail-closed: an Error,
+    from a comparison of the built classes (``tap_grid.history.history_field_problems``).
+    """
+    from tap_grid.history import history_field_problems
+
+    return [
+        Error(
+            str(problem),
+            hint=(
+                "Rename the field: the history model defines that name itself (tap_grid.history.history_reserved_names "
+                "lists them for a model), so its history would never be recorded."
+            ),
+            id="tap_grid.E007",
+        )
+        for problem in history_field_problems()
+    ]

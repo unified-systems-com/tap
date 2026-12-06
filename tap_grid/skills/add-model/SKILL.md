@@ -150,7 +150,7 @@ class <Model>(BaseModel):
 
 ### Field gotchas
 
-- **Reserved names**: `instance_type` is reserved by django-simple-history. Other Django/HistoricalRecords reserved names: `history`, `history_user`, `history_date`, `history_change_reason`, `history_type`. Avoid them.
+- **Reserved names**: the history model defines these names itself, so a model field with one of them is silently never recorded in history: no error, and makemigrations stays clean. Avoid `instance`, `instance_type`, `next_record`, `prev_record`, `revert_url`, `history`, `history_id`, `history_date`, `history_change_reason`, `history_type`, `history_object`, `history_user`, `history_user_id`, and the history base's `batch_id`, `event_start`, `event_end` and `event_precision`. The boot check `tap_grid.E007` and `validate_plugin`'s `history-fields` check refuse one (`req-grid-history-fields`); `tap_grid.history.history_reserved_names(Model)` gives the exact set for a model. An Anchore field named `instance` was lost this way before it shipped (Issue# 1743 - tap).
 - **Nullable fields**: prefer `blank=True, default=""` for strings, `null=True` for nullable foreign keys / numbers. The dual schema must reflect nullability; see `spec-grid-entity.md` § "Nullable field handling."
 - **Indexes**: add `db_index=True` on fields you'll filter by; Django creates the index in the migration automatically.
 - **JSON fields**: only with a named source (Step 1, item 5b). Use `JSONField(default=dict, blank=True)` and validate with a `jsonschema` entry in `FIELD_VALIDATION_SCHEMA`.

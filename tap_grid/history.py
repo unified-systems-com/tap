@@ -296,6 +296,93 @@ def history_agreement_problems(*, recorded: Mapping[str, bool] | None = None) ->
 
 
 # ---------------------------------------------------------------------------
+# Every field reaches history (req-grid-history-fields)
+# ---------------------------------------------------------------------------
+
+
+def history_reserved_names(model: Any) -> frozenset[str]:
+    """The names a history model built for ``model`` defines itself, read from the live builder.
+
+    django-simple-history builds a ``Historical<Type>`` by copying the model's fields and then
+    overwriting them with its own attributes (``HistoricalRecords.get_extra_fields``: ``instance``,
+    ``instance_type``, ``next_record``, ``history_date`` and the rest); the history base adds its
+    own columns (:class:`HistoricalBatchRecord`). A model field with one of these names is replaced
+    on the history model with no error. The set is asked of the builder for this model, never
+    listed here, so a library upgrade that adds a name is covered.
+    """
+    from tap_grid.models import BASE_HISTORY
+
+    extra = BASE_HISTORY.get_extra_fields(model, {})
+    names = set(extra)
+    for name, value in extra.items():
+        if isinstance(value, models.Field):
+            value.set_attributes_from_name(name)
+            names.add(value.attname)
+    names |= {f.name for f in HistoricalBatchRecord._meta.get_fields()}
+    names |= {f.attname for f in HistoricalBatchRecord._meta.concrete_fields}
+    return frozenset(names)
+
+
+@dataclass(frozen=True)
+class HistoryFieldProblem:
+    """One model whose fields do not all reach its history model."""
+
+    model: str
+    history_model: str
+    missing: tuple[str, ...]
+    reserved: tuple[str, ...]
+
+    def __str__(self) -> str:
+        parts = []
+        if self.missing:
+            parts.append(f"not on {self.history_model}: {', '.join(self.missing)}")
+        if self.reserved:
+            parts.append(f"named as the history model's own attribute: {', '.join(self.reserved)}")
+        return f"{self.model}: field(s) {'; '.join(parts)}"
+
+
+def history_field_problems(models_to_check: Iterable[Any] | None = None) -> list[HistoryFieldProblem]:
+    """Every model with a history model that does not record all of the model's own fields.
+
+    For each concrete model with a ``history`` manager (every installed one when
+    ``models_to_check`` is ``None``), compares the model's concrete fields with the concrete fields
+    of the history model actually built, and with :func:`history_reserved_names`. A field is a
+    problem when the history model has no column of its name, or when its name is one the history
+    model defines itself (its column would hold the builder's value, not the model's). A field the
+    history manager excludes on purpose (``excluded_fields``) is not. It reads the built classes,
+    not source text, so it reports what history will actually record.
+
+    TAP-IMPLEMENTS: req-grid-history-fields@21e71cd64a7e/583ee7c38055 (enforcement) — the one comparison of a model's fields with its history model's
+    """
+    if models_to_check is None:
+        from django.apps import apps
+
+        models_to_check = apps.get_models()
+
+    problems: list[HistoryFieldProblem] = []
+    for model in models_to_check:
+        history_model = getattr(getattr(model, "history", None), "model", None)
+        if history_model is None or model._meta.abstract:
+            continue
+        excluded = set(getattr(history_model, "_history_excluded_fields", None) or ())
+        kept = {f.name for f in history_model._meta.concrete_fields} | {f.attname for f in history_model._meta.concrete_fields}
+        reserved_names = history_reserved_names(model)
+        own = [f for f in model._meta.concrete_fields if f.name not in excluded]
+        missing = tuple(sorted(f.name for f in own if f.name not in kept and f.attname not in kept))
+        reserved = tuple(sorted(f.name for f in own if f.name in reserved_names and f.name not in missing))
+        if missing or reserved:
+            problems.append(
+                HistoryFieldProblem(
+                    model=model._meta.label,
+                    history_model=history_model._meta.label,
+                    missing=missing,
+                    reserved=reserved,
+                )
+            )
+    return sorted(problems, key=lambda p: p.model)
+
+
+# ---------------------------------------------------------------------------
 # TAP History Service Adapter
 # ---------------------------------------------------------------------------
 
