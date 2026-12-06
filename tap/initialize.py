@@ -321,6 +321,14 @@ def classify(identity: dict[str, Any] | None, relations: int, has_tap_schema: bo
     # built: by a concurrent start, or one that was interrupted. It may be empty (activation creates no
     # tables) or hold only what the schema steps made so far (the cache table comes before migrate).
     if not finished:
+        if stamp != ours:
+            # Activation stamps the database before it marks the volume active, so an empty database
+            # with no stamp is not the one this volume was tied to (PR 1751 review, Codex 1).
+            raise InitializeError(
+                "the installation's identity is active but its database carries no stamp from this "
+                "installation: the stores disagree. If the database was deliberately reset, remove the "
+                "installation volume too and start again"
+            )
         return ROAD_FINISH
     if relations == 0:
         raise InitializeError(
@@ -341,7 +349,7 @@ def check_grid_id(declared: str | None, identity: dict[str, Any] | None, stamp: 
     installation (no identity, no stamp) adopts it. Otherwise the volume's grid id and the database's
     must both equal it; under ``mint`` they must equal each other.
 
-    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/d39a8df2c0dd (enforcement) — the one place a grid id is
+    TAP-IMPLEMENTS: req-tap-bake-identity-declared@16cb1e0b7487/ade66fa8f3d1 (enforcement) — the one place a grid id is
         adopted; settings (``installation_identity.settings_identity``) refuses the same volume mismatch for
         a process that never runs the initializer.
     """
@@ -349,19 +357,19 @@ def check_grid_id(declared: str | None, identity: dict[str, Any] | None, stamp: 
     kept = str(identity["grid_id"]) if identity else ""
     if declared is not None and kept and kept != declared:
         raise InitializeError(
-            f"the boot record declares grid id {declared}, but this installation volume carries grid id {kept}: "
+            f"the boot record declares grid id {declared}, but this installation volume carries grid id {_logged_id(kept)}: "
             "refusing to start. A grid id is shared only on purpose: declare the volume's id, or start against an "
             "empty installation"
         )
     if declared is not None and stamped and stamped != declared:
         raise InitializeError(
-            f"the boot record declares grid id {declared}, but the database carries grid id {stamped}: refusing "
+            f"the boot record declares grid id {declared}, but the database carries grid id {_logged_id(stamped)}: refusing "
             "to start. A grid id is shared only on purpose: declare the database's id, or start against an empty "
             "installation"
         )
     if kept and stamped and kept != stamped:
         raise InitializeError(
-            f"this installation volume carries grid id {kept}, but the database carries grid id {stamped}: "
+            f"this installation volume carries grid id {_logged_id(kept)}, but the database carries grid id {_logged_id(stamped)}: "
             "the volume and the database are from different grids"
         )
 
