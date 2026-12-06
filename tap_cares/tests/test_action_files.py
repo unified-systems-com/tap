@@ -156,7 +156,16 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
         ctx.report.declare_no_scopes()
         bound = get_caller_context()
         assert bound is not None
-        for key in ("action", "run_configuration", "collector", "job", "receiver", "reception"):
+        for key in (
+            "action",
+            "run_configuration",
+            "collector",
+            "job",
+            "emitter",
+            "receiver",
+            "reception",
+            "arm_reconcile",
+        ):
             forged = replace(bound, batch_metadata={key: {"entity_id": str(uuid.uuid4())}})
             try:
                 hold_file("/reports/forged.txt", io.BytesIO(b"x"), caller_context=forged)
@@ -169,11 +178,46 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
     kit.BODIES["conf"] = body
     job = world.run(world.configure("conf"))
     assert job.status == "complete", job.failure
-    assert len(refused) == 6 and all("reserved for tap_cares" in text for text in refused)
+    assert len(refused) == 8 and all("reserved for tap_cares" in text for text in refused)
     assert len(stored) == 1 and not TapFile.objects.filter(path="/reports/forged.txt").exists()
     direct = _batch_of("/reports/direct.txt").metadata
     assert direct["author_key"] == "mine" and "action" not in direct and "run_configuration" not in direct
     assert job.effects_recorded == 0, "a write that bypasses the context is not counted"
+
+
+@pytest.mark.spec("req-grid-service-batch-caller-metadata-7")
+def test_a_file_batch_whose_metadata_cannot_be_stored_is_refused_before_any_byte_is_stored(
+    world: kit.ActionWorld, store: LocalBackend, monkeypatch: pytest.MonkeyPatch
+):
+    """The holding helper checks the caller's batch metadata first, values included."""
+    stored: list[Any] = []
+    create = LocalBackend.create
+
+    def counted(self: LocalBackend, *args: Any, **kwargs: Any) -> Any:
+        stored.append(args)
+        return create(self, *args, **kwargs)
+
+    monkeypatch.setattr(LocalBackend, "create", counted)
+    refused: list[str] = []
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        bound = get_caller_context()
+        assert bound is not None
+        try:
+            hold_file(
+                "/reports/unstorable.txt",
+                io.BytesIO(b"x"),
+                caller_context=replace(bound, batch_metadata={"author_key": object()}),
+            )
+        except TypeError as exc:
+            refused.append(str(exc))
+
+    kit.BODIES["conf"] = body
+    job = world.run(world.configure("conf"))
+    assert job.status == "complete", job.failure
+    assert len(refused) == 1 and "cannot store as JSON" in refused[0]
+    assert stored == [] and not TapFile.objects.filter(path="/reports/unstorable.txt").exists()
 
 
 @pytest.mark.spec("req-tap-cares-action-context-8")
