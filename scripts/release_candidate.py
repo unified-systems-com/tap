@@ -28,7 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
+import subprocess  # nosec B404 — one fixed argv (`git show <checked id>:<constant path>`), list form, never a shell
 import sys
 
 #: The one package tap's release-please config declares (`packages."."`).
@@ -62,12 +62,24 @@ def manifest_version(text: str, what: str) -> str:
 
 
 def released_version(head: str, parent: str) -> str:
-    """The version a commit releases: its manifest's, when that differs from its parent's."""
+    """The version a commit releases: its manifest's, when that is later than its parent's.
+
+    Later, not merely different: the release is published as GitHub's latest, which every
+    `latest-release` consumer follows, so a manifest moved backwards (or sideways) is refused
+    rather than becoming the supported release (PR 1732 review, Grok).
+    """
     version = manifest_version(head, "commit's")
     before = manifest_version(parent, "parent's")
     if version == before:
         raise NotARelease(f"the manifest still names {version}, as the parent's does: this commit releases nothing")
+    if _semver(version) < _semver(before):
+        raise NotARelease(f"the manifest moved back from {before} to {version}: a release only moves forward")
     return version
+
+
+def _semver(version: str) -> tuple[int, int, int]:
+    major, minor, patch = (int(part) for part in version.split("."))
+    return major, minor, patch
 
 
 def release_notes(changelog: str, version: str) -> str:
@@ -110,7 +122,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def _show(rev: str, path: str) -> str:
     """The file at `path` in `rev`, read from git; `path` is always one of the constants above."""
-    result = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — argv list, no shell; rev is a checked 40-hex id (or it plus ^1), path a module constant
+    # nosec B603 B607 — fixed argv: `git` resolved from PATH, a checked 40-hex id (or it plus ^1), a module constant.
+    result = subprocess.run(  # nosec B603 B607  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — argv list, no shell; rev is a checked 40-hex id (or it plus ^1), path a module constant
         ["git", "show", f"{rev}:{path}"],
         capture_output=True,
         text=True,

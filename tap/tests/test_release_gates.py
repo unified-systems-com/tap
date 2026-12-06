@@ -93,6 +93,19 @@ def test_the_promotion_uses_the_digest_the_gate_verified() -> None:
     assert "steps.gate.outputs.index" in str(promote.get("env") or {})
 
 
+def test_the_gate_reads_the_digest_candidate_resolved_and_the_scan_checked() -> None:
+    """One resolution per release: scan, attestation gate and retag all act on candidate's digest (PR 1732, Codex 1)."""
+    workflow = _workflow(RELEASE_TAGS_WF)
+    gate = _steps(workflow, "retag")[_step_index(_steps(workflow, "retag"), GATE_STEP)]
+    body = _executable_lines(str(gate["run"]))
+    assert "${ref}@${DIGEST}" in body and "${ref}:${SHA_TAG}" not in body, body
+    assert "needs.candidate.outputs.digests" in str(gate.get("env") or {})
+    scan = _steps(workflow, "release-cve-scan")
+    check = next(s for s in scan if "candidate's" in str(s.get("name") or "") and "digest" in str(s.get("name") or ""))
+    assert "needs.candidate.outputs.digests" in str(check.get("env") or {})
+    assert _step_index(scan, check["name"]) < next(i for i, s in enumerate(scan) if s.get("id") == "trivy")
+
+
 def test_the_gate_checks_provenance_and_both_sbom_predicates() -> None:
     steps = _steps(_workflow(RELEASE_TAGS_WF), "retag")
     env = steps[_step_index(steps, GATE_STEP)].get("env") or {}
@@ -217,6 +230,7 @@ def _run_gate(tmp_path: Path, **overrides: str) -> subprocess.CompletedProcess[s
         "OWNER": "unified-systems-com",
         "IMAGE": "tap-db",
         "SHA_TAG": "sha-207c54c",
+        "DIGEST": _INDEX,
         "VERSION": "0.1.8",
         "COMMIT": "207c54c3",
         "GH_TOKEN": "stub",

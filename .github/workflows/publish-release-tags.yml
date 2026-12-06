@@ -221,6 +221,7 @@ jobs:
       sha_tag: ${{ steps.resolve.outputs.sha_tag }}
       version: ${{ steps.resolve.outputs.version }}
       images: ${{ steps.resolve.outputs.images }}
+      digests: ${{ steps.resolve.outputs.digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -258,11 +259,24 @@ jobs:
               sleep 60
             done
           done
+          # Each image's `:sha-<short>` resolved to its index digest ONCE, here. The CVE scan, the
+          # attestation gate and the retag all act on this digest and refuse any other, so the
+          # bytes promoted are the bytes scanned (PR 1732 review, Codex 1;
+          # req-cicd-supply-chain-provenance-1): a republish that moved the tag mid-run fails the
+          # release instead of promoting what nothing scanned.
+          digests="{"
+          for image in ${IMAGES}; do
+            d="$(docker buildx imagetools inspect "${REGISTRY}/${OWNER}/${image}:sha-${short}" --format '{{.Manifest.Digest}}')"
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not resolve ${image}:sha-${short} to a digest: '${d}'"; exit 1; }
+            digests="${digests}\"${image}\":\"${d}\","
+          done
+          digests="${digests%,}}"
           {
             echo "commit=${COMMIT}"
             echo "sha_tag=sha-${short}"
             echo "version=${VERSION}"
             printf 'images=["%s"]\n' "$(printf '%s' "${IMAGES}" | sed 's/ /","/g')"
+            echo "digests=${digests}"
           } >> "$GITHUB_OUTPUT"
 
   # THE CVE GATE (req-cicd-base-image-lifecycle-2, tap#526). Read-only by construction: the
@@ -314,6 +328,14 @@ jobs:
           from: commit
           commit: ${{ needs.candidate.outputs.commit }}
           images: ${{ matrix.image }}
+      - name: The scanned digest is the candidate's (fail-closed)
+        env:
+          PULLED: ${{ steps.images.outputs.pulled }}
+          WANT: ${{ fromJSON(needs.candidate.outputs.digests)[matrix.image] }}
+        run: |
+          set -euo pipefail
+          [[ "$WANT" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::candidate resolved no digest for this image: '${WANT}'"; exit 1; }
+          [ "${PULLED##*@}" = "$WANT" ] || { echo "::error::the provenance-verified pull is ${PULLED}, not the candidate's ${WANT}: the sha tag moved during this run; nothing is scanned or promoted"; exit 1; }
       - name: Scan the release candidate
         id: trivy
         continue-on-error: true
@@ -430,6 +452,7 @@ jobs:
           SHA_TAG: ${{ needs.candidate.outputs.sha_tag }}
           VERSION: ${{ needs.candidate.outputs.version }}
           COMMIT: ${{ needs.candidate.outputs.commit }}
+          DIGEST: ${{ fromJSON(needs.candidate.outputs.digests)[matrix.image] }}
           PROVENANCE_PREDICATE: https://slsa.dev/provenance/v1
           CYCLONEDX_PREDICATE: https://cyclonedx.org/bom
           SPDX_PREDICATE: https://spdx.dev/Document/v2.3
@@ -437,10 +460,12 @@ jobs:
           set -uo pipefail
           ref="${REGISTRY}/${OWNER}/${IMAGE}"
           # Go templates, not jq: the only externals here are docker and gh.
-          index="$(docker buildx imagetools inspect "${ref}:${SHA_TAG}" --format '{{.Manifest.Digest}}')"
-          children="$(docker buildx imagetools inspect "${ref}:${SHA_TAG}" --format '{{range .Manifest.Manifests}}{{.Digest}} {{end}}')"
+          # The digest `candidate` resolved and `release-cve-scan` scanned, never the tag again.
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::NOT OBSERVABLE: candidate resolved no digest for ${IMAGE}: '${DIGEST}'"; exit 1 ;; esac
+          index="$(docker buildx imagetools inspect "${ref}@${DIGEST}" --format '{{.Manifest.Digest}}')"
+          children="$(docker buildx imagetools inspect "${ref}@${DIGEST}" --format '{{range .Manifest.Manifests}}{{.Digest}} {{end}}')"
           if [ -z "${index}" ] || [ -z "${children}" ]; then
-            echo "::error::NOT OBSERVABLE: could not read ${ref}:${SHA_TAG} — refusing to promote ${VERSION}"
+            echo "::error::NOT OBSERVABLE: could not read ${ref}@${DIGEST} (${SHA_TAG}) — refusing to promote ${VERSION}"
             exit 1
           fi
           blocked=0
@@ -546,15 +571,27 @@ jobs:
           if [ -n "$before" ] && [ "$before" != "$COMMIT" ]; then
             die "${TAG} already names ${before}, not the gated ${COMMIT}; nothing published"
           fi
-          # The release. Creating it creates the tag at COMMIT when there is none (target_commitish
-          # is ignored for a tag that exists, which is why the tag was checked first).
+          # The tag first, as its own ref at COMMIT, and read back, so the release below can only
+          # ever be published on a tag already verified to name the gated commit. Letting the
+          # release POST create it would leave a window between the check above and the POST in
+          # which another tag creator's tag would be used and target_commitish ignored (PR 1732
+          # review, Codex 2). The tag ruleset forbids deleting or moving a vX.Y.Z tag once made.
+          if [ -z "$before" ]; then
+            if ! out="$(gh api -X POST "repos/${REPO}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$COMMIT" 2>&1)"; then
+              printf '%s' "$out" | grep -q 'HTTP 422' || die "creating the tag ${TAG} at ${COMMIT} failed: ${out}"
+              echo "::notice::${TAG} appeared while this job ran; reading it back"
+            fi
+          fi
+          made="$(tag_commit)" || die "could not read ${TAG} back from the forge"
+          [ "$made" = "$COMMIT" ] || die "${TAG} names '${made}', not the gated ${COMMIT}; nothing published"
+          # The release, on the verified tag.
           if out="$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .tag_name 2>&1)"; then
             echo "::notice::the release ${TAG} already exists (a re-run); left as it is"
           elif printf '%s' "$out" | grep -q 'HTTP 404'; then
             notes="${RUNNER_TEMP:?}/release-notes.md"
             printf '%s\n' "$NOTES" > "$notes"
             gh api -X POST "repos/${REPO}/releases" \
-                -f tag_name="$TAG" -f target_commitish="$COMMIT" -f name="$TAG" -F body=@"$notes" \
+                -f tag_name="$TAG" -f name="$TAG" -F body=@"$notes" \
                 -F draft=false -F prerelease=false -f make_latest=true > /dev/null \
               || die "creating the release ${TAG} at ${COMMIT} failed"
             echo "created the release ${TAG} at ${COMMIT}"

@@ -140,6 +140,8 @@ def test_release_please_is_told_not_to_tag_tap() -> None:
 @pytest.mark.spec("req-boot-release-tagged-last-1")
 def test_the_version_is_the_manifest_the_commit_moved() -> None:
     assert candidate.released_version('{".": "0.6.9"}', '{".": "0.6.8"}') == "0.6.9"
+    assert candidate.released_version('{".": "0.6.10"}', '{".": "0.6.9"}') == "0.6.10", "numeric, not text, order"
+    assert candidate.released_version('{".": "1.0.0"}', '{".": "0.9.12"}') == "1.0.0"
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-1")
@@ -151,6 +153,8 @@ def test_the_version_is_the_manifest_the_commit_moved() -> None:
         ('{".": "0.6.9-rc1"}', '{".": "0.6.8"}', "not X.Y.Z"),
         ('{".": "0.6.9"}', "not json", "not JSON"),
         ("[]", '{".": "0.6.8"}', "exactly one package"),
+        ('{".": "0.6.0"}', '{".": "0.6.9"}', "moved back from 0.6.9 to 0.6.0"),
+        ('{".": "0.6.10"}', '{".": "0.7.0"}', "moved back from 0.7.0 to 0.6.10"),
     ],
 )
 def test_anything_but_a_version_bump_is_not_a_release(head: str, parent: str, says: str) -> None:
@@ -368,6 +372,7 @@ exit 0
 _GH = r"""#!/bin/sh
 echo "gh $*" >> "$STUB_DIR/calls"
 case "$*" in
+  *"-X POST repos/"*"/git/refs"*) [ "${STUB_REF_RC:-0}" = 0 ] && exit 0; echo "gh: Reference already exists (HTTP ${STUB_REF_HTTP:-422})" >&2; exit 1 ;;
   *"-X POST repos/"*"/releases -f"*) exit "${STUB_CREATE_RC:-0}" ;;
   *"/releases/tags/"*) [ "$STUB_RELEASE" = yes ] && { echo "$STUB_TAG"; exit 0; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *"-X POST repos/"*"/labels"*) exit 0 ;;
@@ -392,7 +397,7 @@ def _publish(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[st
         "RUNNER_TEMP": str(tmp_path / "runner"),
         "STUB_DIR": str(tmp_path),
         "STUB_TAG": "v0.6.9",
-        # No tag before; the commit after the release creates it.
+        # No tag before; the commit once the tag ref is made.
         "STUB_TAG_1": "",
         "STUB_TAG_LAST": _COMMIT,
         "STUB_RELEASE": "no",
@@ -411,13 +416,16 @@ def test_a_gated_commit_is_tagged_released_as_latest_and_its_pr_marked_tagged(tm
     create = next(
         line for line in calls.splitlines() if "-X POST repos/" in line and line.rstrip().endswith("make_latest=true")
     )
-    for field in ("tag_name=v0.6.9", f"target_commitish={_COMMIT}", "name=v0.6.9", "draft=false", "prerelease=false"):
+    for field in ("tag_name=v0.6.9", "name=v0.6.9", "draft=false", "prerelease=false"):
         assert field in create, field
+    assert "target_commitish" not in create, "the release is published on the tag already made, never told where to make one"
+    ref = next(line for line in calls.splitlines() if "/git/refs" in line)
+    assert "ref=refs/tags/v0.6.9" in ref and f"sha={_COMMIT}" in ref
     assert (tmp_path / "runner" / "release-notes.md").read_text() == "## [0.6.9](x) (d)\n\n* a fix\n"
     order = calls.splitlines()
     add = next(i for i, line in enumerate(order) if "labels[]=autorelease: tagged" in line)
     remove = next(i for i, line in enumerate(order) if "-X DELETE" in line and "autorelease:%20pending" in line)
-    assert order.index(create) < add < remove, "release, then tagged, then no longer pending"
+    assert order.index(ref) < order.index(create) < add < remove, "tag, release, then tagged, then no longer pending"
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-2")
@@ -426,6 +434,14 @@ def test_a_rerun_with_tag_and_release_in_place_creates_nothing(tmp_path: Path) -
     assert done.returncode == 0, done.stdout + done.stderr
     assert "already exists" in done.stdout
     assert "/releases -f" not in calls
+    assert "/git/refs" not in calls, "a tag already naming the commit is not made again"
+
+
+@pytest.mark.spec("req-boot-release-tagged-last-2")
+def test_a_tag_that_appears_mid_job_at_the_gated_commit_is_used(tmp_path: Path) -> None:
+    done, calls = _publish(tmp_path, STUB_REF_RC="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "appeared while this job ran" in done.stdout
 
 
 @pytest.mark.spec("req-boot-release-tagged-last-2")
@@ -433,7 +449,9 @@ def test_a_rerun_with_tag_and_release_in_place_creates_nothing(tmp_path: Path) -
     ("env", "says"),
     [
         ({"STUB_TAG_1": "d" * 40}, f"v0.6.9 already names {'d' * 40}"),
-        ({"STUB_TAG_LAST": "e" * 40}, f"names '{'e' * 40}' after publishing"),
+        ({"STUB_TAG_LAST": "e" * 40}, f"names '{'e' * 40}', not the gated {_COMMIT}; nothing published"),
+        ({"STUB_REF_RC": "1", "STUB_TAG_LAST": "e" * 40}, f"names '{'e' * 40}', not the gated {_COMMIT}; nothing published"),
+        ({"STUB_REF_RC": "1", "STUB_REF_HTTP": "403"}, "creating the tag v0.6.9"),
         ({"STUB_CREATE_RC": "1"}, "creating the release v0.6.9"),
         ({"TAG": "0.6.9"}, "not a vX.Y.Z tag"),
         ({"NOTES": ""}, "no release notes"),
@@ -445,6 +463,8 @@ def test_a_tag_elsewhere_or_a_failed_create_marks_nothing_tagged(
     done, calls = _publish(tmp_path, **env)
     assert done.returncode == 1 and says in done.stdout, done.stdout + done.stderr
     assert "autorelease: tagged" not in calls, "the PR is marked tagged only once the tag names the gated commit"
+    if "nothing published" in says:
+        assert "/releases -f" not in calls, "no release is published on a tag naming another commit"
 
 
 # --------------------------------------------------------------------------- #

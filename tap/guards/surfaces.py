@@ -182,8 +182,10 @@ DECLARED_SURFACES: tuple[DeclaredSurface, ...] = (
         cadence="Per-release (`publish-release-tags.yml` `publish-release`, after `retag`)",
         status="CI-guarded (fail-closed at release)",
         enforced_by=(
-            "`.github/workflows/publish-release-tags.yml`: `release-commit` refuses anything but an untagged "
-            "release-please merge, `publish-release` needs every gate job and alone holds `contents: write`; "
+            "`.github/workflows/publish-release-tags.yml`: `release-commit` refuses anything but a "
+            "release-please merge that moves the version forward and whose tag is absent or already names it "
+            "(a re-run), `publish-release` needs every gate job, alone holds `contents: write`, and makes the "
+            "tag at the gated commit before publishing a release on it; "
             "`release-please-config.json` `skip-github-release` keeps release-please from tagging first; "
             "`tap/tests/test_release_tag_last.py` asserts the order and runs both jobs' bodies against stubs "
             "(tap#1683)."
