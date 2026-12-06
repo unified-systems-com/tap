@@ -612,16 +612,12 @@ def test_a_resolver_fault_is_audited(
     assert audit["reason"] == "resolver_error" and audit["status"] == 500 and audit["mount"] == AGENT
 
 
-def test_the_idp_app_is_refused_while_the_server_is_on_and_nothing_rules_its_routes(settings: Any) -> None:
-    """Grok review round 2: installed-and-off is accounted; installed-and-on fails closed in P1."""
-    from django.core.exceptions import ImproperlyConfigured
-
+def test_the_idp_app_is_accounted_because_its_routes_mount_only_through_the_surface(settings: Any) -> None:
+    """P2 mounts allauth.idp.oidc's routes through IDP_SURFACE (tap_idp_urlpatterns), on or off."""
     from tap_auth.allauth_surface import assert_allauth_apps_accounted
 
-    settings.TAP_AGENT_OAUTH = {}
-    assert_allauth_apps_accounted()
-    settings.TAP_AGENT_OAUTH = {"enabled": True}
-    with pytest.raises(ImproperlyConfigured, match="allauth.idp.oidc"):
+    for block in ({}, {"enabled": True}):
+        settings.TAP_AGENT_OAUTH = block
         assert_allauth_apps_accounted()
 
 

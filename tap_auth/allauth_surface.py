@@ -463,14 +463,9 @@ def assert_allauth_apps_accounted() -> None:
     the wholesale include, have silently added an authentication surface; here it is a
     boot-time error naming the app, so the decision is made by a person.
     """
-    accounted = {"allauth", "allauth.account", "allauth.socialaccount"}
-    # allauth.idp.oidc is accounted only while the agent authorization server is OFF: installed for its
-    # tables (the test runner does this), nothing of it mounted. Until tap_auth mounts its routes through
-    # IDP_SURFACE, an install that turns the server on is refused here, fail closed.
-    from tap_auth.agent_tokens import server_enabled
-
-    if not server_enabled():
-        accounted.add(IDP_APP)
+    # allauth.idp.oidc is accounted: tap_auth.root_urls mounts its routes only through IDP_SURFACE
+    # (tap_idp_urlpatterns), and only while the boot profile enables the server.
+    accounted = {"allauth", "allauth.account", "allauth.socialaccount", IDP_APP}
     unaccounted = sorted(
         config.name
         for config in apps.get_app_configs()
