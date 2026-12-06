@@ -232,7 +232,12 @@ def _stub_openssl(tmp_path: Path, body: str) -> str:
 def _assert_valid_key_or_nothing(tmp_path: Path, proc: subprocess.CompletedProcess[str]) -> None:
     """Either a fallback minted a valid key, or the run failed; never an empty or junk key, never a temp file."""
     tree = tmp_path / "tree"
-    leftovers = sorted(p.name for p in tree.iterdir() if p.name.startswith(".codespace-secret-key."))
+    # The lock file beside the key is kept on purpose (removing a flock file races a waiter); no temp file is.
+    leftovers = sorted(
+        p.name
+        for p in tree.iterdir()
+        if p.name.startswith(".codespace-secret-key.") and p.name != ".codespace-secret-key.lock"
+    )
     assert leftovers == [], leftovers
     key_file = tree / ".codespace-secret-key"
     if proc.returncode == 0:
@@ -378,3 +383,78 @@ def test_the_passkey_origin_is_the_forwarded_origin(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert _line(tmp_path, "TAP_PASSKEY_ORIGIN") == "https://cs-pk-8000.app.github.dev"
     assert _line(tmp_path, "TAP_BASE_URL") == _line(tmp_path, "TAP_PASSKEY_ORIGIN")
+
+
+def _race_two_first_mints(tmp_path: Path, path: str) -> list[str]:
+    """Two runs start together on a tree with no key; openssl is slowed so both pass the first,
+    unlocked check before either has minted. Returns the SECRET_KEY each one reported."""
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    shutil.copy2(REPO / "scripts" / "codespace-env", tree / "scripts" / "codespace-env")
+    ident = tmp_path / "identity.env"
+    ident.write_text(_full("cs-race"))
+    env = {
+        "PATH": path,
+        "HOME": str(tmp_path),
+        "CODESPACES": "true",
+        "CODESPACE_NAME": "",
+        "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN": "app.github.dev",
+        "GITHUB_API_URL": "http://127.0.0.1:9",
+        "TAP_CODESPACE_NAME_WAIT": "3",
+        "TAP_CODESPACE_OWNER_WAIT": "0",
+        "TAP_CODESPACE_IDENTITY": str(ident),
+    }
+    runs = [
+        subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit — running the committed script IS the test; fixed argv  # nosec B603  # noqa: S603
+            ["bash", str(tree / "scripts" / "codespace-env"), "--output", str(tmp_path / f"out{i}.env"), "--force"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for i in range(2)
+    ]
+    for run in runs:
+        _out, err = run.communicate(timeout=120)
+        assert run.returncode == 0, err
+    reported = []
+    for i in range(2):
+        lines = (tmp_path / f"out{i}.env").read_text().splitlines()
+        reported.append(next(line.removeprefix("SECRET_KEY=") for line in lines if line.startswith("SECRET_KEY=")))
+    return reported
+
+
+def _slow_openssl(tmp_path: Path) -> str:
+    """An openssl that waits before minting, so two runs overlap in the mint."""
+    real = shutil.which("openssl")
+    assert real, "needs openssl"
+    return _stub_openssl(tmp_path, f'sleep 1\nexec "{real}" "$@"')
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.skipif(shutil.which("openssl") is None or shutil.which("flock") is None, reason="needs openssl, flock")
+def test_two_first_runs_at_once_end_with_one_key(tmp_path: Path) -> None:
+    reported = _race_two_first_mints(tmp_path, _slow_openssl(tmp_path))
+    stored = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
+    assert reported[0] == reported[1] == stored, "two runs minted, and served, two different keys"
+    assert len(stored) >= 86 and set(stored) <= _URLSAFE
+    leftovers = sorted(p.name for p in (tmp_path / "tree").iterdir() if p.name.startswith(".codespace-secret-key."))
+    assert leftovers == [".codespace-secret-key.lock"], leftovers
+
+
+@pytest.mark.spec("req-tap-bake-hosts-5")
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+def test_without_flock_the_mkdir_lock_still_ends_with_one_key(tmp_path: Path) -> None:
+    """A PATH holding every program the system has except flock: the mkdir lock takes over."""
+    nofl = tmp_path / "no-flock-bin"
+    nofl.mkdir()
+    for directory in os.environ["PATH"].split(os.pathsep):
+        if not os.path.isdir(directory):
+            continue
+        for name in os.listdir(directory):
+            target = os.path.join(directory, name)
+            if name != "flock" and not (nofl / name).exists() and os.access(target, os.X_OK):
+                (nofl / name).symlink_to(target)
+    path = _slow_openssl(tmp_path).replace(os.environ["PATH"], str(nofl))
+    assert shutil.which("flock", path=path) is None
+    reported = _race_two_first_mints(tmp_path, path)
+    stored = (tmp_path / "tree" / ".codespace-secret-key").read_text().strip()
+    assert reported[0] == reported[1] == stored
+    assert not (tmp_path / "tree" / ".codespace-secret-key.lock.d").exists(), "the mkdir lock was not released"

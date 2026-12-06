@@ -64,3 +64,31 @@ def test_a_wider_older_copy_is_replaced_owner_only(tmp_path: Path) -> None:
     assert run.returncode == 0, run.stderr
     assert stat.S_IMODE(old.stat().st_mode) == 0o600
     assert "from-an-earlier-spawn" not in old.read_text(encoding="utf-8")
+
+
+@pytest.mark.spec("req-dev-multisession-admin-bootstrap-7")
+@pytest.mark.parametrize("kind", ["directory", "symlink-to-directory", "symlink-to-file", "dangling-symlink"])
+def test_a_credentials_path_that_is_not_a_regular_file_is_refused(tmp_path: Path, kind: str) -> None:
+    """`mv -f` onto a directory would move the password INTO it and report success."""
+    creds = tmp_path / ".dev-credentials"
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere"
+    elsewhere.mkdir()
+    if kind == "directory":
+        creds.mkdir()
+    elif kind == "symlink-to-directory":
+        creds.symlink_to(elsewhere, target_is_directory=True)
+    elif kind == "symlink-to-file":
+        (elsewhere / "target").write_text("kept\n", encoding="utf-8")
+        creds.symlink_to(elsewhere / "target")
+    else:
+        creds.symlink_to(elsewhere / "missing")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    run = _run(tmp_path)
+    assert run.returncode != 0
+    assert "is not a regular file" in run.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == before, "a temp file was left behind"
+    if kind == "directory":
+        assert list(creds.iterdir()) == [], "the password was moved into the directory"
+    assert _ADMIN_VALUE not in "".join(
+        p.read_text(encoding="utf-8") for p in elsewhere.rglob("*") if p.is_file()
+    ), "the password reached the link's target"
