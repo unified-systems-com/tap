@@ -426,12 +426,34 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
         )
     live: Any
     # Each kind is matched explicitly: nothing falls through to the collector's count.
+    #
+    # Import workers are judged only where they are counted (rule 20): `held_import_workers`
+    # counts live collection runs, and only a collection run's start judges again. A kind whose
+    # runs are not counted is not admitted on a count that leaves it out; it is refused by name,
+    # here, before any overlap rule is read: an overlap refusal returned first would let the caller
+    # record a refused job for a configuration that must be rejected with nothing written
+    # (Codex on PR# 1752 - tap). `RunConfiguration.validate` refuses such a configuration when it
+    # is written, so these two refusals are reached only by a row stored some other way.
     kind = component.entity_type if component is not None else ""
     if kind == "collector":
         live = occupying_collection_jobs()
     elif kind == "emitter":
+        if fresh.import_workers is not None:
+            raise RunConfigurationSelectionError(
+                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
+                f"emitter {registry_key_of(collector)}; an emitter's run cannot hold import workers yet: only "
+                "collection runs are counted against the instance's import workers "
+                "(req-tap-cares-collector-parallel rule 20)"
+            )
         live = live_emission_jobs()
     elif kind == "action":
+        if fresh.import_workers is not None:
+            raise RunConfigurationSelectionError(
+                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
+                f"action {registry_key_of(collector)}; an action's run cannot hold import workers yet: only "
+                "collection runs are counted against the instance's import workers "
+                "(req-tap-cares-collector-parallel rule 20)"
+            )
         live = live_action_jobs()
     else:
         raise RunConfigurationSelectionError(
@@ -453,32 +475,11 @@ def judge_admission(collector: Any, configuration: RunConfiguration) -> Admissio
         first = across.first()
         if first is not None:
             return AdmissionRefusal(first, "across")
-    # Import workers are judged only where they are counted (rule 20): `held_import_workers`
-    # counts live collection runs, and only a collection run's start judges again. A kind whose
-    # runs are not counted is not admitted on a count that leaves it out; it is refused by name.
-    # `RunConfiguration.validate` refuses such a configuration when it is written, so these two
-    # branches are reached only by a row stored some other way.
+    # The count of import workers is a collection run's only: an emitter's or an action's
+    # configuration that declares them was refused above, before the overlap rules.
     if kind == "collector":
         return admit_import_workers(fresh, declaration)
-    if kind == "emitter":
-        if fresh.import_workers is not None:
-            raise RunConfigurationSelectionError(
-                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
-                f"emitter {registry_key_of(collector)}; an emitter's run cannot hold import workers yet: only "
-                "collection runs are counted against the instance's import workers "
-                "(req-tap-cares-collector-parallel rule 20)"
-            )
-        return None
-    if kind == "action":
-        if fresh.import_workers is not None:
-            raise RunConfigurationSelectionError(
-                f"run configuration {fresh.entity_id} declares import_workers = {fresh.import_workers} for the "
-                f"action {registry_key_of(collector)}; an action's run cannot hold import workers yet: only "
-                "collection runs are counted against the instance's import workers "
-                "(req-tap-cares-collector-parallel rule 20)"
-            )
-        return None
-    raise AssertionError(f"unreachable: kind {kind!r} was matched above")
+    return None
 
 
 #: The admission rule for in-run import workers (req-tap-cares-collector-parallel rule 20).
