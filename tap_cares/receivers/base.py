@@ -96,14 +96,21 @@ class InboundRequest:
     no ``cookie`` header, and ``session_user`` is ``None``: the session is never loaded for them
     (req-tap-cares-receiver-gate-3). For ``tap_auth.session``, ``session_user`` is a callable that
     returns the request's logged-in user.
+
+    Its repr names the headers but never shows a header value or the body: a header may carry the
+    credential, and a repr ends up in tracebacks and log lines (req-tap-cares-receiver-authenticators-4).
     """
 
     method: str
     path: str
-    headers: Mapping[str, str]
+    headers: Mapping[str, str] = field(repr=False)
     body: bytes = field(repr=False)
-    config: ReceiverConfig | None
+    config: ReceiverConfig | None = field(repr=False)
     session_user: Any = field(default=None, repr=False)
+
+    def __repr__(self) -> str:
+        names = sorted(str(name) for name in self.headers)
+        return f"InboundRequest(method={self.method!r}, path={self.path!r}, header_names={names!r}, body=<{len(self.body)} bytes>)"
 
 
 class Authenticator(ABC):

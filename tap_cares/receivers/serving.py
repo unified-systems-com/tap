@@ -49,6 +49,9 @@ class ServingSnapshot:
     # Set by `resolve_serving` from the registration: the receiver authenticates by the login
     # session (`tap_auth.session`), so it keeps the login wall and CSRF (Q45).
     session_authenticator: bool = False
+    # Set by `resolve_serving` from the registration: the receiver's own path, so the route matches
+    # against the snapshot and never rereads the registry (req-tap-cares-receiver-gate-10).
+    path: str | None = None
 
     @property
     def login_exempt(self) -> bool:
@@ -80,7 +83,9 @@ def resolve_serving(registration: ReceiverRegistration) -> ServingSnapshot:
     snapshot = _RESOLVER(registration)
     if snapshot.receiver_key != registration.key:
         raise ValueError(f"the serving resolver answered for {snapshot.receiver_key!r}, not {registration.key!r}")
-    return replace(snapshot, session_authenticator=is_session(registration.cls.AUTHENTICATOR))
+    return replace(
+        snapshot, session_authenticator=is_session(registration.cls.AUTHENTICATOR), path=registration.path
+    )
 
 
 #: The snapshot of the request in flight on this thread, for the route and the login wall, which are

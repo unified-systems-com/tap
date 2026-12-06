@@ -83,6 +83,17 @@ CORE_LABELS: Final = AUTHN_REASONS | OUTCOMES | frozenset(
 #: The source of a reception's lifecycle batch.
 LIFECYCLE_BATCH_SOURCE: Final = "tap_cares.reception"
 
+#: The finished record's reason, and the job's conclusion reason, when a GRIFT import was rejected.
+REASON_BATCH_REJECTED: Final = "batch_rejected"
+
+#: The HTTP methods defined as safe (RFC 9110, section 9.2.1). Django's CSRF check exempts them, so a
+#: request using one never writes: `ctx.submit_grift` refuses it, for every receiver (#1741 review).
+SAFE_METHODS: Final = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+
+
+class WriteOnSafeMethodError(RuntimeError):
+    """``ctx.submit_grift`` was called while handling a safe-method request (GET, HEAD, OPTIONS, TRACE)."""
+
 
 
 class VerdictError(RuntimeError):
@@ -138,7 +149,7 @@ class _ReceptionHandle(RunHandle):
 class ReceptionContext:
     """One request's context. Built by the gate; handed to the authenticator and then the handler.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-context@1afd50ce9008/e7886ac9d453 (enforcement) — the fixed vocabulary of a
+    TAP-IMPLEMENTS: req-tap-cares-receiver-context@4c2ce41d0ec6/f14627769904 (enforcement) — the fixed vocabulary of a
         reception, every label held to the declared vocabulary and the label pattern.
     """
 
@@ -149,10 +160,13 @@ class ReceptionContext:
         snapshot: ServingSnapshot,
         correlation_id: str,
         handler_labels: frozenset[str],
+        method: str,
     ) -> None:
         self.registration = registration
         self.snapshot = snapshot
         self.correlation_id = correlation_id
+        # The request's HTTP method: a safe one never writes (`submit_grift`).
+        self.method = method.upper()
         self._vocabulary = frozenset(registration.cls.LABELS) | handler_labels | CORE_LABELS
         self._verdicts: list[Verdict] = []
         self._phase = "authenticate"
@@ -170,6 +184,9 @@ class ReceptionContext:
         self._job: _ReceptionHandle | None = None
         self.batches_committed: list[str] = []
         self.batches_rejected: list[dict[str, str]] = []
+        # True once any submitted import came back with errors, whether or not a batch id names it:
+        # a document-level rejection has none (#1741 review).
+        self.import_rejected = False
 
     # -- labels -------------------------------------------------------------
 
@@ -300,9 +317,15 @@ class ReceptionContext:
         The job's row lock is held from before the import through its commit, so nothing can close
         the job mid-commit, and the rows each landed batch wrote are counted inside that batch's own
         transaction (owner ruling 2026-12-05, Q78a). With ``on_rejection="abort"`` a rejection raises
-        ``GriftRejectedError`` after what landed is committed, counted and recorded.
+        ``GriftRejectedError`` after what landed is committed, counted and recorded; with ``"return"``
+        the handler gets the result and its errors, and the reception is recorded as rejected all the
+        same (its job ``failed``, its finished record ``error`` / ``batch_rejected``).
 
-        TAP-IMPLEMENTS: req-tap-cares-receiver-record@26c0cb8bd2d3/e5a2d5a8a26f (enforcement) — a request that writes gets one
+        Refused on a safe method (GET, HEAD, OPTIONS, TRACE), before anything opens, for every
+        receiver: Django's CSRF check exempts safe methods, so a write on one would be a cross-site
+        write for a session receiver (#1741 review).
+
+        TAP-IMPLEMENTS: req-tap-cares-receiver-record@7601dd040401/b171933e4094 (enforcement) — a request that writes gets one
             ReceptionJob, opened by its first submission and locked through each batch's commit.
         """
         from tap_cares.exceptions import GriftRejectedError
@@ -311,6 +334,10 @@ class ReceptionContext:
         self._require_phase("handle", "submit_grift")
         if on_rejection not in ("abort", "return"):
             raise ValueError(f"on_rejection is 'abort' or 'return', not {on_rejection!r}")
+        if self.method in SAFE_METHODS:
+            raise WriteOnSafeMethodError(
+                f"ctx.submit_grift refused: a {self.method} request never writes (a safe method is CSRF-exempt)"
+            )
         handle = self._open_job()
         stamped = stamp_document(document, self._batch_stamp(handle.run_id))
         result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
@@ -318,10 +345,16 @@ class ReceptionContext:
         skipped = {str(b.batch_entity_id) for b in result.skipped_batches}
         self.batches_committed.extend(landed)
         if result.errors:
+            self.import_rejected = True
             reason = str(getattr(result.errors[0], "code", "") or "rejected")
+            named = False
             for batch_id in _document_batch_ids(stamped):
                 if batch_id not in landed and batch_id not in skipped:
                     self.batches_rejected.append({"batch": batch_id, "reason": reason})
+                    named = True
+            if not named:
+                # Rejected before any batch could be named (a document-level error): still listed.
+                self.batches_rejected.append({"batch": "", "reason": reason})
             if on_rejection == "abort":
                 raise GriftRejectedError(
                     f"the reception's GRIFT import was rejected ({len(result.errors)} issue(s)); "
@@ -349,6 +382,7 @@ class ReceptionContext:
             "caller_id": getattr(user, "pk", None) if user is not None else None,
             "delegator": verdict.delegator,
             "client": verdict.client,
+            "scopes": None if verdict.scopes is None else list(verdict.scopes),
             "external_principal": verdict.principal if verdict.principal_kind == PRINCIPAL_EXTERNAL else "",
         }
 
@@ -370,10 +404,13 @@ class ReceptionContext:
             RECEPTION_KEY: {
                 "job_id": str(job_id),
                 "correlation_id": self.correlation_id,
+                # The actor the handler ran as: the authenticated TAP user, or `tap_cares.receiver`.
+                "receiver_actor": getattr(self.bound_actor, "username", "") or "",
                 "principal_kind": caller["principal_kind"],
                 "caller": caller["caller"],
                 "delegator": caller["delegator"],
                 "client": caller["client"],
+                "scopes": caller["scopes"],
                 "external_principal": caller["external_principal"],
             },
         }
@@ -433,7 +470,8 @@ class ReceptionContext:
                 "plugin_release": identity.get("plugin_release", ""),
                 "plugin_commit": identity.get("plugin_commit", ""),
                 "correlation_id": self.correlation_id,
-                **self._caller_fields(),
+                # The scopes go on the record and the batches, not the job (req-tap-cares-receiver-record).
+                **{k: v for k, v in self._caller_fields().items() if k != "scopes"},
             }
             if config is not None and config.run_configuration_entity_id is not None:
                 fields["run_configuration_id"] = str(config.run_configuration_entity_id)
@@ -469,7 +507,6 @@ class ReceptionContext:
             logger.exception("[3e71] reception %s: closing ReceptionJob %s failed", self.correlation_id, self._job.run_id)
 
     def _close_job(self, handler_raised: BaseException | None) -> None:
-        from tap.secret_masker import safe_exception_text
         from tap_auth.actors import acting_as
         from tap_auth.capabilities import WRITE_CAPABILITY
         from tap_auth.enforcement import authorized
@@ -486,7 +523,7 @@ class ReceptionContext:
         handle = self._job
         outcome = HandlerOutcome.ERROR.value if handler_raised is not None else HandlerOutcome.OK.value
         committed, rejected = list(self.batches_committed), list(self.batches_rejected)
-        if handler_raised is None and not rejected:
+        if handler_raised is None and not rejected and not self.import_rejected:
             status, conclusion, reason, failure_kind, failure = RunStatus.COMPLETE.value, "complete", "", "", ""
         else:
             status, conclusion = RunStatus.FAILED.value, "failed"
@@ -495,16 +532,18 @@ class ReceptionContext:
             elif handler_raised is not None:
                 reason = outcome
             else:
-                reason = "batch_rejected"
+                reason = REASON_BATCH_REJECTED
             failure_kind = (
                 str(getattr(handler_raised, "failure_kind", "") or FAILURE_ERROR)
                 if handler_raised is not None
-                else "batch_rejected"
+                else REASON_BATCH_REJECTED
             )
+            # The handler's exception class only: its message may carry payload text, and the job is
+            # durable (#1741 review). The traceback stays out of the record too.
             failure = (
-                safe_exception_text(handler_raised, [])
+                f"the handler raised {type(handler_raised).__name__}"
                 if handler_raised is not None
-                else f"{len(rejected)} batch(es) rejected"
+                else f"{len(rejected)} import rejection(s)"
             )
         scope = {"kind": "receiver", "key": self.registration.key, "status": conclusion}
         if reason:

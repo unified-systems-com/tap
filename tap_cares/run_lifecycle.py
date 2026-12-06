@@ -18,7 +18,8 @@ For each `running` run, in order (req-tap-cares-run-mopup):
    its own owner (a `CollectionJob`, an `EmissionJob` or an `ActionJob`) is closed directly; a
    collection's or an action's run has its owner job closed first, then the run as in 1
    (req-tap-cares-run-collection-job-3: the one sweep; req-tap-cares-action-job-3);
-4. its owner job does not resolve at all: the reaper's flat-age fallback from `started_at`;
+4. its owner job does not resolve at all, or it is a `ReceptionJob` (no task to judge; its worker
+   died mid-request): the reaper's flat-age fallback from `started_at` (Q84a for receptions);
 5. otherwise it is left alone.
 
 The abandon is the conditional close from `running`, under a row lock, `closed_by = mop_up`, written
@@ -324,9 +325,12 @@ def _mop_up_one(model: type[Any], run: Any) -> bool:
         return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"no owner job resolves; {reason}")
     if isinstance(run, ReceptionJob):
         # A reception has no task to judge, and its deadline_at (step 2) is Backlog with the request
-        # deadline (owner ruling 2026-12-05, Q70; req-tap-cares-receiver-limits-3): in this version
-        # the mop-up leaves a running ReceptionJob alone. It closes when its handler returns.
-        return False
+        # deadline (owner ruling 2026-12-05, Q70; req-tap-cares-receiver-limits-3). It closes when its
+        # handler returns; one left running because its web worker died is closed by the reaper's
+        # existing flat-age fallback from `started_at`, the same one step 4 applies, and no number
+        # of its own (owner ruling 2026-12-05, Q84a).
+        reason = _timeout_reason(run)
+        return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"its worker is gone; {reason}")
     if owner is run:  # an owner job (a collection, an emission or an action): the derive steps on its own task
         # Not yet started by its task: judged as the reaper judged a READY reservation, never by age
         # (req-tap-cares-runconfig-concurrency-12); a queued run waits its turn.

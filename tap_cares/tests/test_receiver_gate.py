@@ -278,6 +278,35 @@ def test_a_session_receiver_checks_csrf_and_the_login(rcv: None, caplog: Any) ->
     assert outcomes == ["denied", "ok", "unauthenticated"]
 
 
+@pytest.mark.spec("req-tap-cares-receiver-gate-12")
+def test_a_session_receiver_reads_a_form_token_from_the_body_it_read(rcv: None, caplog: Any) -> None:
+    """The gate drains wsgi.input itself; the standard form-field token still passes, and the handler gets the body."""
+    capture(caplog)
+    bodies: list[bytes] = []
+
+    def keep_body(_r: Any, ctx: Any) -> None:
+        bodies.append(ctx.body)
+        ctx.answer(200, b"ok", content_type="text/plain")
+
+    SessionReceiver.behaviour = keep_body
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(make_admin_user("rcv-form-token"))
+    with serving(SESSION_KEY, max_body_bytes=LIMIT):
+        token = _csrf_token(client)
+        form = f"csrfmiddlewaretoken={token}&value=1".encode()
+        by_form = client.generic(
+            "POST", "/rcv-session", data=form, content_type="application/x-www-form-urlencoded", **kit.body_extra(form)
+        )
+        by_header = post(client, "/rcv-session", HTTP_X_CSRFTOKEN=token)
+        wrong = b"csrfmiddlewaretoken=not-the-token"
+        refused = client.generic(
+            "POST", "/rcv-session", data=wrong, content_type="application/x-www-form-urlencoded", **kit.body_extra(wrong)
+        )
+    assert (by_form.status_code, by_header.status_code, refused.status_code) == (200, 200, 403)
+    assert bodies == [form, b"{}"]
+    assert [r["outcome"] for r in finished(caplog)] == ["ok", "ok", "denied"]
+
+
 def _csrf_token(client: Client) -> str:
     """A valid CSRF token on ``client``: Django's own, set as its cookie."""
     from django.conf import settings
@@ -298,7 +327,9 @@ def test_paths_are_derived_reserved_always_routed_only_while_serving(rcv: None) 
     from tap_web.reserved import get_reserved_url_prefixes
 
     assert {"/rcv-test", "/rcv-session"} <= set(get_reserved_url_prefixes())
-    snapshot = ServingSnapshot(receiver_key=WRITE_KEY, serving=True, reason="", limits={"max_body_bytes": 1})
+    snapshot = ServingSnapshot(
+        receiver_key=WRITE_KEY, serving=True, reason="", limits={"max_body_bytes": 1}, path="/rcv-test"
+    )
     token = CURRENT_SNAPSHOT.set(snapshot)
     try:
         match = resolve("/rcv-test/x")
@@ -307,7 +338,9 @@ def test_paths_are_derived_reserved_always_routed_only_while_serving(rcv: None) 
     finally:
         CURRENT_SNAPSHOT.reset(token)
     token = CURRENT_SNAPSHOT.set(
-        ServingSnapshot(receiver_key=SESSION_KEY, serving=True, reason="", session_authenticator=True)
+        ServingSnapshot(
+            receiver_key=SESSION_KEY, serving=True, reason="", session_authenticator=True, path="/rcv-session"
+        )
     )
     try:
         assert getattr(resolve("/rcv-session").func, "csrf_exempt", False) is False
@@ -350,6 +383,30 @@ def test_one_snapshot_per_request(rcv: None, caplog: Any) -> None:
     assert second.status_code == 302  # unmounted now: the login redirect
     assert asked == [WRITE_KEY, WRITE_KEY]  # one decision per request
     assert [r["outcome"] for r in finished(caplog)] == ["ok", "inactive"]
+
+
+@pytest.mark.spec("req-tap-cares-receiver-gate-10")
+def test_the_route_resolves_from_the_snapshot_never_the_registry(rcv: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry change after step 1 (receiver gone, or its authenticator changed) does not reach routing."""
+    snapshot = serving_module.resolve_serving(receiver_registry.get(SESSION_KEY))
+    snapshot = ServingSnapshot(
+        receiver_key=snapshot.receiver_key,
+        serving=True,
+        reason="",
+        session_authenticator=snapshot.session_authenticator,
+        path=snapshot.path,
+    )
+    token = CURRENT_SNAPSHOT.set(snapshot)
+    try:
+        with isolated_registry(receiver_registry):  # mid-request: the receiver is no longer registered
+            match = resolve("/rcv-session/x")
+            assert match.url_name == "tap_cares_receiver"
+            assert getattr(match.func, "csrf_exempt", False) is False  # still the session branch
+        # Mid-request: no longer a session receiver.
+        monkeypatch.setattr(SessionReceiver, "AUTHENTICATOR", kit.HeaderAuthenticator)
+        assert getattr(resolve("/rcv-session").func, "csrf_exempt", False) is False
+    finally:
+        CURRENT_SNAPSHOT.reset(token)
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +467,86 @@ def test_no_credential_or_content_in_any_record(rcv: None, caplog: Any) -> None:
         text = record.getMessage() + json.dumps(getattr(record, "message_data", {}), default=str)
         assert marker not in text
         assert digest not in text
+
+
+@pytest.mark.spec("req-tap-cares-receiver-authenticators-4")
+@pytest.mark.spec("req-tap-cares-receiver-record-2")
+def test_a_raising_authenticator_leaves_no_credential_anywhere(rcv: None, caplog: Any) -> None:
+    """An authenticator that raises with the Authorization value (and the request) in its exception."""
+    caplog.set_level("DEBUG")
+    marker = "zq-canary-auth-91c4"
+
+    class RaisingAuthenticator(kit.HeaderAuthenticator):
+        def authenticate(self, request: Any, ctx: Any) -> None:
+            raise ValueError(f"cannot parse {request.headers['authorization']}", request)
+
+    WriteReceiver.behaviour = _answer_ok
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        WriteReceiver.AUTHENTICATOR = RaisingAuthenticator
+        try:
+            response = post(Client(), "/rcv-test", HTTP_AUTHORIZATION=f"Bearer {marker}")
+        finally:
+            WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
+    assert response.status_code == 500
+    assert marker.encode() not in response.content
+    assert CALLS["handle"] == 0
+    (record,) = finished(caplog)
+    assert record["outcome"] == "error"
+    assert marker not in caplog.text  # formatted messages and any traceback
+    for logged in caplog.records:
+        assert logged.exc_info is None or marker not in repr(logged.exc_info)
+        assert marker not in json.dumps(getattr(logged, "message_data", {}), default=str)
+    failures = [r for r in caplog.records if "[d6a1]" in r.getMessage()]
+    assert failures and "ValueError" in failures[0].getMessage() and WRITE_KEY in failures[0].getMessage()
+
+
+def test_an_inbound_request_repr_shows_no_header_value_or_body() -> None:
+    from tap_cares.receivers.base import InboundRequest
+
+    request = InboundRequest(
+        method="POST",
+        path="/rcv-test",
+        headers={"authorization": "Bearer zq-canary-repr"},
+        body=b"zq-canary-body",
+        config=None,
+    )
+    text = repr(request)
+    assert "zq-canary" not in text
+    assert "authorization" in text
+
+
+@pytest.mark.spec("req-tap-cares-receiver-actor-4")
+def test_scopes_go_on_the_record_and_the_batches(rcv: None, caplog: Any) -> None:
+    from tap_grid.models import Batch
+
+    capture(caplog)
+
+    class ScopedAuthenticator(kit.HeaderAuthenticator):
+        def authenticate(self, request: Any, ctx: Any) -> None:
+            ctx.authenticated("external", GOOD_SENDER, scopes=["grid.read", "ingest"])
+
+    def write(_r: Any, ctx: Any) -> None:
+        ctx.submit_grift(kit.node_document("scoped"))
+        ctx.answer(201, b"", content_type="text/plain")
+
+    WriteReceiver.behaviour = write
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        WriteReceiver.AUTHENTICATOR = ScopedAuthenticator
+        try:
+            assert post(Client(), "/rcv-test").status_code == 201
+        finally:
+            WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
+        post(Client(), "/rcv-test")  # the header authenticator reports no scopes
+    scoped, unscoped = finished(caplog)
+    assert scoped["scopes"] == ["grid.read", "ingest"]
+    assert unscoped["scopes"] is None
+    from tap_cares.models import ReceptionJob
+
+    job = ReceptionJob.objects.get(entity_id=scoped["reception_job_id"])
+    (batch_id,) = job.batches_committed
+    reception = Batch.objects.get(entity_id=batch_id).metadata["reception"]
+    assert reception["scopes"] == ["grid.read", "ingest"]
+    assert reception["receiver_actor"] == "tap_cares.receiver"
 
 
 # ---------------------------------------------------------------------------

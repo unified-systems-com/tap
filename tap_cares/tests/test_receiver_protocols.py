@@ -153,6 +153,56 @@ def test_a_dangling_local_ref_is_refused_at_registration(isolated_handlers: None
 
 
 @pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "#/x-annotation/looks_like_a_schema",  # an object inside a custom annotation keyword
+        "#/properties/port/default",  # an object that is a default value, not a schema
+        "#/properties/port/examples/0",  # an example value
+        "#/x-annotation/flag",  # a boolean that is data, not a boolean schema
+    ],
+)
+def test_a_ref_into_data_is_refused_at_registration(isolated_handlers: None, ref: str) -> None:
+    """#1741 review: a ``$ref`` target must sit at a schema position, not merely be an object."""
+
+    class RefIntoData(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["port"],
+            "x-annotation": {"looks_like_a_schema": {"$ref": "#/$defs/missing"}, "flag": False},
+            "properties": {
+                "port": {"type": "object", "default": {"type": "integer"}, "examples": [{"type": "string"}]},
+                "other": {"$ref": ref},
+            },
+        }
+
+    with pytest.raises(ProtocolHandlerError, match=r"\$ref whose (boolean )?target is not at a schema position"):
+        register_protocol_handler("into_data", RefIntoData, scope="example_plugin", description="d")
+    assert "into_data" not in protocol_handler_registry
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
+def test_a_ref_to_a_schema_position_is_accepted(isolated_handlers: None) -> None:
+    class RefToSchemas(SyslogishHandler):
+        PROTOCOL_CONFIG_SCHEMA = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["port"],
+            "$defs": {"port": {"type": "integer"}, "never": False},
+            "properties": {
+                "port": {"$ref": "#/$defs/port"},
+                "absent": {"$ref": "#/$defs/never"},
+                "meta": {"$ref": "https://json-schema.org/draft/2020-12/schema"},
+            },
+        }
+
+    register_protocol_handler("to_schemas", RefToSchemas, scope="example_plugin", description="d")
+    assert protocol_config_errors("to_schemas", {"port": 514}) == []
+    assert protocol_config_errors("to_schemas", {"port": 514, "absent": 1}) != []
+
+
+@pytest.mark.spec("req-tap-cares-receiver-protocol-6")
 def test_a_malformed_supervision_is_named_with_every_other_defect(isolated_handlers: None) -> None:
     """#1699 review, round 2: a non-mapping or non-string supervision is a problem, not an AttributeError."""
 

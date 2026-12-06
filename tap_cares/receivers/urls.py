@@ -44,16 +44,13 @@ class _ServingReceiverPattern:
     regex = re.compile(r"(?!)")
 
     def match(self, path: str) -> tuple[str, tuple[()], dict[str, str]] | None:
-        from tap_cares.receivers.registry import receiver_registry
         from tap_cares.receivers.serving import CURRENT_SNAPSHOT
 
+        # The snapshot alone decides: the registry is never read again (req-tap-cares-receiver-gate-10).
         snapshot = CURRENT_SNAPSHOT.get()
-        if snapshot is None or not snapshot.serving:
+        if snapshot is None or not snapshot.serving or snapshot.path is None:
             return None
-        registration = receiver_registry.get_optional(snapshot.receiver_key)
-        if registration is None or registration.path is None:
-            return None
-        own = registration.path.lstrip("/")
+        own = snapshot.path.lstrip("/")
         if path == own or path.startswith(own + "/"):
             return "", (), {"receiver_key": snapshot.receiver_key}
         return None
@@ -75,15 +72,15 @@ class ServingReceiverRoute(URLPattern):
         super().__init__(_ServingReceiverPattern(), _EXEMPT_VIEW, name="tap_cares_receiver")  # type: ignore[arg-type]
 
     def resolve(self, path: str) -> ResolverMatch | None:
-        from tap_cares.receivers.authenticators import is_session
-        from tap_cares.receivers.registry import receiver_registry
+        from tap_cares.receivers.serving import CURRENT_SNAPSHOT
 
         match = self.pattern.match(path)
-        if not match:
+        snapshot = CURRENT_SNAPSHOT.get()
+        if not match or snapshot is None:
             return None
         _new_path, args, kwargs = match
-        registration = receiver_registry.get(str(kwargs["receiver_key"]))
-        view = _receiver_view if is_session(registration.cls.AUTHENTICATOR) else _EXEMPT_VIEW
+        # CSRF follows the authenticator as the snapshot recorded it at step 1, not the live registry.
+        view = _receiver_view if snapshot.session_authenticator else _EXEMPT_VIEW
         return ResolverMatch(
             view,
             args,

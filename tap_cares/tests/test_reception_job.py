@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from django.db import close_old_connections, connection
@@ -258,7 +258,8 @@ def test_the_lifecycle_is_the_receiver_actor_s_and_the_writes_the_caller_s(rcv: 
     SessionReceiver.behaviour = _writes(node_document("by-user"))
     WriteReceiver.behaviour = _writes(node_document("by-sender"))
     with serving(SESSION_KEY, WRITE_KEY, max_body_bytes=LIMIT):
-        assert kit.get(client, "/rcv-session").status_code == 201
+        # A POST: a safe method never writes. The test client skips CSRF unless asked to enforce it.
+        assert post(client, "/rcv-session").status_code == 201
         assert post(Client(), "/rcv-test").status_code == 201
     receiver_actor = get_builtin_actor(RECEIVER)
     by_user, by_sender = (_job(r) for r in finished(caplog))
@@ -276,7 +277,10 @@ def test_the_lifecycle_is_the_receiver_actor_s_and_the_writes_the_caller_s(rcv: 
         assert lifecycle.source == "tap_cares.reception"
     assert (by_user.principal_kind, by_user.caller) == ("tap_user", "rcv-writer")
     assert (by_sender.principal_kind, by_sender.external_principal) == ("external", kit.GOOD_SENDER)
-    assert Batch.objects.get(entity_id=by_user.batches_committed[0]).metadata["reception"]["caller"] == "rcv-writer"
+    user_reception = Batch.objects.get(entity_id=by_user.batches_committed[0]).metadata["reception"]
+    assert (user_reception["caller"], user_reception["receiver_actor"]) == ("rcv-writer", "rcv-writer")
+    sender_reception = Batch.objects.get(entity_id=by_sender.batches_committed[0]).metadata["reception"]
+    assert sender_reception["receiver_actor"] == "tap_cares.receiver"
     assert finished(caplog)[0]["receiver_actor"] == "rcv-writer"
 
 
@@ -306,6 +310,62 @@ def test_committed_then_raised_is_failed_partial_effect(rcv: None, caplog: Any) 
     assert Batch.objects.get(entity_id=created_in).status == "failed"
     assert Batch.objects.filter(entity_id=committed).exists()  # never claimed undone
     assert record["outcome"] == "error"
+    # The job keeps the exception's class, never its message (which may carry payload text).
+    assert job.failure == "the handler raised RuntimeError"
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-11")
+def test_a_document_level_rejection_is_not_a_completed_reception(rcv: None, caplog: Any) -> None:
+    """An import rejected before any batch can be named still fails the job and the record (#1741 review)."""
+    capture(caplog)
+    seen: list[Any] = []
+    unparsable = b"{not json"  # the importer refuses it whole: no batch id can be recovered
+
+    def behaviour(_r: Any, ctx: Any) -> None:
+        result = ctx.submit_grift(unparsable, on_rejection="return")
+        seen.append(bool(result.errors))
+        ctx.answer(422, b"", content_type="text/plain")
+
+    WriteReceiver.behaviour = behaviour
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
+        response = post(Client(), "/rcv-test")
+    assert response.status_code == 422
+    assert seen == [True]  # the handler saw the rejection
+    (record,) = finished(caplog)
+    assert (record["outcome"], record["reason"]) == ("error", "batch_rejected")
+    job = _job(record)
+    assert (job.status, job.conclusion, job.conclusion_reason) == ("failed", "failed", "batch_rejected")
+    assert job.batches_committed == []
+    (entry,) = job.batches_rejected
+    assert entry["batch"] == "" and entry["reason"]
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-12")
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "TRACE"])
+def test_a_safe_method_never_writes(rcv: None, method: str) -> None:
+    """Refused before any job opens, for every receiver; Django's CSRF check exempts safe methods."""
+    from tap_cares.receivers.context import WriteOnSafeMethodError
+
+    ctx = _context(receiver_registry.get(WRITE_KEY), method=method)
+    with acting_as(get_builtin_actor(RECEIVER)), pytest.raises(WriteOnSafeMethodError):
+        ctx.submit_grift(node_document("never"))
+    assert ctx.reception_job_id is None
+    assert ReceptionJob.objects.count() == 0
+
+
+@pytest.mark.spec("req-tap-cares-receiver-record-12")
+def test_a_session_get_that_writes_is_refused_and_writes_nothing(rcv: None, caplog: Any) -> None:
+    capture(caplog)
+    client = Client()
+    client.force_login(make_admin_user("rcv-get-writer"))
+    batches_before = Batch.all_objects.count()
+    SessionReceiver.behaviour = _writes(node_document("by-get"))
+    with serving(SESSION_KEY, max_body_bytes=LIMIT):
+        response = kit.get(client, "/rcv-session")
+    assert response.status_code == 500
+    assert ReceptionJob.objects.count() == 0
+    assert Batch.all_objects.count() == batches_before
+    assert finished(caplog)[0]["outcome"] == "error"
 
 
 @pytest.mark.spec("req-tap-cares-receiver-record-7")
@@ -366,7 +426,7 @@ def test_a_reception_is_never_given_an_abort_clean_up(rcv: None, caplog: Any) ->
 
 
 def test_the_mop_up_leaves_a_running_reception_alone(rcv: None) -> None:
-    """No task and, in this version, no deadline: the mop-up does not close a running ReceptionJob."""
+    """No task and, in this version, no deadline: a young running ReceptionJob is left alone."""
     registration = receiver_registry.get(WRITE_KEY)
     ctx = _context(registration)
     with acting_as(get_builtin_actor(RECEIVER)):
@@ -375,12 +435,34 @@ def test_the_mop_up_leaves_a_running_reception_alone(rcv: None) -> None:
     assert ReceptionJob.objects.get(entity_id=handle.run_id).status == "running"
 
 
-def _context(registration: Any) -> ReceptionContext:
+@pytest.mark.spec("req-tap-cares-receiver-record-10")
+@pytest.mark.spec("req-tap-cares-run-mopup-8")
+def test_an_orphaned_reception_is_closed_by_the_flat_age_fallback(rcv: None) -> None:
+    """A job its dead worker left running is abandoned once older than the reaper's existing fallback (Q84a)."""
+    from datetime import UTC, datetime, timedelta
+
+    from tap_cares.services import reaper
+
+    registration = receiver_registry.get(WRITE_KEY)
+    young, old = _context(registration), _context(registration)
+    with acting_as(get_builtin_actor(RECEIVER)):
+        young_id, old_id = young._open_job().run_id, old._open_job().run_id
+    # Aged past the reaper's own fallback, read from the reaper: the test sets no number of its own.
+    past = datetime.now(UTC) - reaper._STALE_RUNNING_TIMEOUT - timedelta(seconds=1)
+    cast("Any", ReceptionJob.objects).filter(entity_id=old_id).update(started_at=past)  # django-stubs: BaseModel manager
+    assert run_lifecycle.mop_up(ReceptionJob) == [str(old_id)]
+    orphan = ReceptionJob.objects.get(entity_id=old_id)
+    assert (orphan.status, orphan.failure_kind) == ("abandoned", "abandoned")
+    assert ReceptionJob.objects.get(entity_id=young_id).status == "running"
+
+
+def _context(registration: Any, method: str = "POST") -> ReceptionContext:
     ctx = ReceptionContext(
         registration=registration,
         snapshot=ServingSnapshot(receiver_key=registration.key, serving=True, reason=""),
         correlation_id=uuid.uuid4().hex,
         handler_labels=frozenset(),
+        method=method,
     )
     ctx.authenticated("external", kit.GOOD_SENDER)
     ctx.settle_verdict()

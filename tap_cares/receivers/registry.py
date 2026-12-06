@@ -241,7 +241,7 @@ def register_receiver(key: str, cls: type[ReceiverBase], *, scope: str, name: st
     or is under another receiver's path or any reserved prefix (req-tap-cares-receiver-node-4). A
     receiver class is registered under one key only, because its path is its own.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-node@262da3481c30/1ff500d908ca (enforcement) — the one way a receiver enters the
+    TAP-IMPLEMENTS: req-tap-cares-receiver-node@e8450b567d38/1ff500d908ca (enforcement) — the one way a receiver enters the
         receiver registry: validated, path-checked, and writing nothing to the grid.
     """
     from tap_cares.registry import kinds_holding
@@ -334,7 +334,7 @@ def reconcile_receiver_nodes() -> dict[str, int]:
     or version is patched; ``receiver_registry`` is identity and never patched. Idempotent. Never
     retires a row.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-node@262da3481c30/eddb8cfd02aa (derivation) — the sole writer of Receiver rows,
+    TAP-IMPLEMENTS: req-tap-cares-receiver-node@e8450b567d38/eddb8cfd02aa (derivation) — the sole writer of Receiver rows,
         converged from the registry as the shared receiver actor.
     """
     from tap_auth.actors import RECEIVER, acting_as, get_builtin_actor

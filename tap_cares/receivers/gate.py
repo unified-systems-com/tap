@@ -55,6 +55,8 @@ class FinishedRecord:
     external_principal: str | None = None
     # An id for the credential, never the secret (req-tap-cares-receiver-authenticators-4); out of repr all the same.
     credential_handle: str | None = field(default=None, repr=False)
+    # The scopes the authenticator reported; None when its credential carries none (not "no access").
+    scopes: list[str] | None = None
     authn_verdict: str | None = None
     authn_reason: str | None = None
     operations: list[str] = field(default_factory=list)
@@ -100,7 +102,7 @@ def _gate_answered_view(request: HttpRequest) -> HttpResponse:  # pragma: no cov
 class ReceiverGateMiddleware:
     """The one core gate on receiver paths.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-gate@420afde67eee/4e935b7121b0 (enforcement) — every request to a registered
+    TAP-IMPLEMENTS: req-tap-cares-receiver-gate@c5ca1495a790/4b323b4f2f22 (enforcement) — every request to a registered
         receiver passes one gate, in one order, under one serving snapshot taken at its entry.
     """
 
@@ -138,11 +140,22 @@ class ReceiverGateMiddleware:
                 snapshot=snapshot,
                 correlation_id=correlation_id,
                 handler_labels=_handler_labels(registration.protocol),
+                method=record.method,
             )
             try:
                 response = self._serve(request, registration, snapshot, ctx, record)
-            except Exception:
-                logger.exception("[d6a1] reception %s: the gate failed", correlation_id)
+            except Exception as exc:
+                # An authenticator's or the gate's own failure. Its message and arguments may carry
+                # request content (a header value, the body), so only its class and where it was
+                # raised are logged, never `str(exc)` and never `logger.exception`
+                # (req-tap-cares-receiver-authenticators-4, #1741 review).
+                logger.error(
+                    "[d6a1] reception %s: the gate failed for receiver %s: %s at %s",
+                    correlation_id,
+                    registration.key,
+                    type(exc).__name__,
+                    _raised_at(exc),
+                )
                 record.outcome = rc.OUTCOME_ERROR
                 response = HttpResponse(status=500)
             return _finish_on_close(response, ctx, record, started)
@@ -213,7 +226,11 @@ class ReceiverGateMiddleware:
                 response["WWW-Authenticate"] = challenge
             return response
         if session:
-            refusal = _csrf_refusal(request)  # step 3a: Django's CSRF check, before handle
+            # Step 3a: Django's CSRF check, before handle. The gate has already drained `wsgi.input`,
+            # so the bytes it read are handed back as the request's body: a token in the form field
+            # (`csrfmiddlewaretoken`) is read from them, as a header token is (#1741 review).
+            request._body = body  # pylint: disable=protected-access  # Django's own cache of the read body
+            refusal = _csrf_refusal(request)
             if refusal is not None:
                 record.outcome = rc.OUTCOME_DENIED
                 return refusal
@@ -230,6 +247,7 @@ class ReceiverGateMiddleware:
         record.delegator = verdict.delegator or None
         record.client = verdict.client or None
         record.credential_handle = verdict.credential_handle or None
+        record.scopes = None if verdict.scopes is None else list(verdict.scopes)
 
         # Step 5: handle, inside that binding. The handler sees the body only now.
         raised: BaseException | None = None
@@ -256,6 +274,11 @@ class ReceiverGateMiddleware:
         if ctx.answer_given is None:
             record.outcome, record.reason = rc.OUTCOME_ERROR, "no_answer"
             return HttpResponse(status=500)
+        if ctx.import_rejected:
+            # A GRIFT import the handler submitted was rejected (it saw the rejection, with
+            # `on_rejection="return"`, and answered): the reception did not do what it set out to.
+            record.outcome, record.reason = rc.OUTCOME_ERROR, rc.REASON_BATCH_REJECTED
+            return ctx_answer(ctx)
         record.outcome = rc.OUTCOME_REJECTED if ctx.rejection else rc.OUTCOME_OK
         return ctx_answer(ctx)
 
@@ -268,6 +291,14 @@ def ctx_answer(ctx: rc.ReceptionContext) -> HttpResponse:
     return HttpResponse(  # nosemgrep: python.django.security.audit.xss.direct-use-of-httpresponse.direct-use-of-httpresponse
         answer.body, status=answer.status, content_type=answer.content_type
     )
+
+
+def _raised_at(exc: BaseException) -> str:
+    """Where ``exc`` was raised, as ``file:line in function`` frames: code locations, never values."""
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    return " < ".join(f"{frame.filename}:{frame.lineno} in {frame.name}" for frame in reversed(frames)) or "<no frame>"
 
 
 def _handler_labels(protocol: str) -> frozenset[str]:
