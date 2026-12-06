@@ -816,7 +816,7 @@ def open_run(run_type: type[Any], *, owner_job_id: Any, **fields: Any) -> RunHan
     as a context manager (step 5); without `with`, the run is closed by another process through
     `attach_run`, as an owner job opened at kickoff is closed by its task.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/898dcd74ba9a (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@9616258a41c0/898dcd74ba9a (derivation) —
         the one opener of every run, owner jobs included: registration, the open-time mop-up and
         overlap lock, the owner check, the UUIDv7 mint and the open write.
     """
@@ -955,6 +955,8 @@ class RunHandle:
     """One open run: what `open_run` returns and `attach_run` re-creates (req-tap-cares-run-helper).
 
     - `submit_grift(document)` imports results, stamping `run_id` (step 4);
+    - `count_landing` is the `on_landing` counter for an import made elsewhere on this run's behalf
+      (a collector's context): it raises `results_written` inside each landed batch's transaction;
     - `add(name, n)` raises a count the type declares in `RUN_COUNTS`, committed at once and
       refused once the run is no longer `running`;
     - `fail(failure_kind, failure)` ends the run `failed` when the block leaves;
@@ -968,7 +970,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@de278b902044/e0fc498c1812 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@9616258a41c0/9093b751d3e8 (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1088,7 +1090,8 @@ class RunHandle:
         names another run's id refuses the whole document before anything is written
         (`ForeignRunIdRefused`). In one transaction the run row is locked, the document is refused
         whole (`RunNotRunning`) unless the run is still `running`, the import runs, and
-        `results_written` rises by the run-minted nodes it created. The mop-up's abandon takes the
+        `results_written` rises by the rows each landed batch wrote (nodes and edges created,
+        changed or removed, `count_rows_written`), inside that batch's transaction. The mop-up's abandon takes the
         same row lock, so an abandon and a result batch are serialized (-helper-5). A rejected batch
         commits nothing of itself; with `on_rejection="abort"` the rejection raises
         `GriftRejectedError` after what landed is committed and counted.
@@ -1097,7 +1100,7 @@ class RunHandle:
         from tap_cares.runs import RunNotRunning
         from tap_grid.grift import grift_import
 
-        stamped, minted = self._stamp(document)
+        stamped = self._stamp(document)
         with transaction.atomic():
             row = self.run_type.objects.select_for_update().filter(entity_id=self.run_id).first()
             if row is None or row.status != RunStatus.RUNNING.value:
@@ -1108,19 +1111,25 @@ class RunHandle:
             result = grift_import(  # TAP-AUTHZ-COV: grift_import self-authorizes grid.import_grift as the bound actor
                 stamped,
                 dangling_edge_mode=dangling_edge_mode,  # type: ignore[arg-type]
+                on_landing=self.count_landing,
             )
-            created = _created(result, minted)
-            if created:
-                _write_run(self.run_id, {"results_written": row.results_written + created})
         if result.errors and on_rejection == "abort":
             raise GriftRejectedError(
                 f"GRIFT import rejected {len(result.errors)} issue(s) for run {self.run_id}; "
-                f"{created} result(s) landed and were counted"
+                f"{rows_written(result)} row(s) landed and were counted"
             )
         return result
 
-    def _stamp(self, document: dict[str, Any] | str | bytes) -> tuple[Any, dict[str, dict[str, int]]]:
-        """A copy of `document` with `run_id` on every run-minted node; what each batch mints, by type."""
+    def count_landing(self, batch_entity_id: str, rows: int) -> None:
+        """`grift_import`'s `on_landing` for this run: raise `results_written` by a landed batch's rows.
+
+        Passed by every import that writes this run's results, so the count commits inside the
+        batch's own transaction (spec-tap-cares-run.md, owner ruling 2026-12-05 Q78a).
+        """
+        count_rows_written(self.run_type, self.run_id, rows)
+
+    def _stamp(self, document: dict[str, Any] | str | bytes) -> Any:
+        """A copy of `document` with `run_id` on every run-minted node."""
         import copy
         import json
 
@@ -1130,17 +1139,15 @@ class RunHandle:
             try:
                 document = json.loads(document)
             except ValueError:
-                return document, {}  # not a document: the importer rejects it as it would
+                return document  # not a document: the importer rejects it as it would
         if not isinstance(document, dict):
-            return document, {}
+            return document
         stamped = copy.deepcopy(document)
-        minted: dict[str, dict[str, int]] = {}
         foreign: list[str] = []
         mine = str(self.run_id)
         for batch in stamped.get("batches") or []:
             if not isinstance(batch, dict):
                 continue
-            batch_id = str((batch.get("batch_entity") or {}).get("entity_id", ""))
             for node in batch.get("nodes") or []:
                 entity = node.get("entity") if isinstance(node, dict) else None
                 body = node.get("node") if isinstance(node, dict) else None
@@ -1154,14 +1161,11 @@ class RunHandle:
                     body["run_id"] = mine
                 elif str(named) != mine:
                     foreign.append(f"{entity_type} {entity.get('entity_id', '?')} names run_id {named}")
-                    continue
-                per_batch = minted.setdefault(batch_id, {})
-                per_batch[entity_type] = per_batch.get(entity_type, 0) + 1
         if foreign:
             raise ForeignRunIdRefused(
                 f"run {mine} refused a document naming another run's id; nothing was written: {'; '.join(foreign[:5])}"
             )
-        return stamped, minted
+        return stamped
 
     # -- the close -------------------------------------------------------------
 
@@ -1246,13 +1250,30 @@ def _mints(entity_type: str) -> bool:
     return True
 
 
-def _created(result: Any, minted: dict[str, dict[str, int]]) -> int:
-    """Run-minted nodes the import created: those in batches that landed, less the ones it upserted."""
-    created = 0
-    for batch in result.imported_batches:
-        per_type = minted.get(str(batch.batch_entity_id), {})
-        if not batch.landed or not per_type:
-            continue
-        upserted = sum(1 for u in batch.upserted_entities if u.kind == "node" and u.entity_type in per_type)
-        created += sum(per_type.values()) - upserted
-    return created
+def rows_written(result: Any) -> int:
+    """The rows an import's landed batches wrote: nodes and edges created, changed or removed (Q78a, Q79b)."""
+    return sum(batch.rows_written for batch in result.imported_batches if batch.landed)
+
+
+def count_rows_written(run_type: type[Any], run_id: uuid.UUID | str, rows: int) -> None:
+    """Raise a run's `results_written` by the `rows` one of its batches landed (owner ruling 2026-12-05, Q78a).
+
+    `results_written` counts the rows the run's committed batches created, updated or removed (deleted,
+    retired, purged or swept; Q79b), never an unchanged re-observation (spec-tap-cares-run.md, field
+    table). Every import
+    that writes a run's results passes a counter that calls this as `grift_import`'s `on_landing`,
+    which runs it inside each batch's own transaction: the count commits with the batch or not at
+    all, so a run that is killed or abandoned after a batch committed still shows it, and a batch is
+    counted exactly once wherever it was imported. The row is locked and read, then patched through
+    the service layer like every other run-row write (`_write_run`); under that lock the read and the
+    increment are one atomic step. A run already closed still has the batch counted: the rows landed.
+    """
+    if isinstance(rows, bool) or not isinstance(rows, int) or rows < 0:
+        raise ValueError(f"a batch lands a non-negative integer of rows; got {rows!r}")
+    if rows == 0:
+        return
+    with transaction.atomic():
+        row = run_type.objects.select_for_update().filter(entity_id=run_id).first()
+        if row is None:
+            raise LookupError(f"{run_type.__name__} {run_id} does not exist; the batch's rows cannot be counted on it")
+        _write_run(uuid.UUID(str(run_id)), {"results_written": int(row.results_written or 0) + rows})

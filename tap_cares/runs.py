@@ -173,7 +173,11 @@ class RunMixin(models.Model):
     def recorded_effects(self) -> bool:
         """Whether this run recorded an effect a clean-up may need to undo (req-tap-cares-run-abort-cleanup).
 
-        Default: it wrote results. A run type with another kind of effect overrides it.
+        Default: a committed batch attributed to this run wrote a row (owner ruling 2026-12-05, Q78b).
+        `results_written` is raised inside each batch's own transaction by the rows it created or
+        updated, on every path a run's results are imported (req-tap-cares-run-results-written), so
+        it is exact: a run that only updated rows counts, one that only re-observed unchanged rows
+        does not. A run type with another kind of effect overrides it (`EmissionJob`, `ActionJob`).
         """
         return self.results_written > 0
 
