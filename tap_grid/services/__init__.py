@@ -45,6 +45,7 @@ from tap_grid.batch import batch_row_held
 from tap_grid.batch_consistency import batch_operations_scope
 from tap_grid.caller_context import (
     CallerContext,
+    checked_batch_metadata,
     get_caller_context,
     reset_deferred_hotlink_checks,
     set_caller_context,
@@ -332,6 +333,13 @@ def write_batch(
         (d for d in ((c.batch_description or "").strip() for c in _label_sources) if d), None
     )
 
+    # The metadata a minted batch carries (req-grid-service-batch-caller-metadata): the resolved
+    # context's own, never the ambient one's when a context was passed. Checked here, before
+    # anything is written and whether or not the write mints: a reserved key is refused outside its
+    # owner's scope. A write that joins an existing batch then ignores it, as it ignores the
+    # context's label.
+    mint_metadata = checked_batch_metadata(caller_context.batch_metadata) if caller_context is not None else None
+
     # Resolve or create a batch_id.
     if caller_context and caller_context.batch_id:
         effective_batch_id = caller_context.batch_id
@@ -408,6 +416,7 @@ def write_batch(
                     user,
                     name=mint_name or "",
                     description=mint_description or "",
+                    metadata=mint_metadata,
                 )
             except Exception:
                 logger.exception("[fc60] Failed to ensure Batch entity for batch_id=%s", effective_batch_id)

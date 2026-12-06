@@ -22,7 +22,9 @@ See: req-grid-service-pipeline-context
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -59,12 +61,19 @@ class CallerContext:
             a program actor's scope — labels its writes once here instead of at
             every call. Ignored when the write joins an existing batch.
         batch_description: The description that goes with `batch_name`.
+        batch_metadata: Keys the `metadata` of a batch minted for this context carries
+            (req-grid-service-batch-caller-metadata). Read only from the context the write
+            resolves: the one it was passed, or the ambient one when it was passed none. Ignored
+            when the write joins an existing batch, as `batch_name` is. A key an owner has reserved
+            (`reserve_batch_metadata_keys`) is refused unless that owner's
+            `supplying_reserved_batch_metadata` scope is open.
     """
 
     user: AbstractUser | None = None
     batch_id: str | None = None
     batch_name: str | None = None
     batch_description: str | None = None
+    batch_metadata: Mapping[str, Any] | None = None
 
 
 def get_caller_context() -> CallerContext | None:
@@ -111,6 +120,189 @@ def require_caller_context() -> CallerContext:
             "(req-grid-service-pipeline-context)"
         )
     return ctx
+
+
+# ---------------------------------------------------------------------------
+# Reserved batch metadata keys (req-grid-service-batch-caller-metadata)
+# ---------------------------------------------------------------------------
+#
+# A batch's `metadata` holds keys that are a subsystem's own statement about the batch: which run
+# wrote it, under which configuration revision. The subsystem that owns such a key reserves it
+# here, by name, when its app loads. The grid imports no owner. Its own keys, the ones grid code
+# writes on or reads off a batch as the grid's statement, are reserved below under `tap_grid`.
+#
+# A `CallerContext.batch_metadata` naming a reserved key is refused, whoever the caller is, unless
+# the key's owner has opened `supplying_reserved_batch_metadata` around the write. That scope is
+# the same kind of door as `below_pipeline_write(name)`: a named, deliberate act in the owner's own
+# code, found by a search for its name. It guards against a component setting core's key by
+# mistake or by habit; it is not an anti-forgery control against code in the same process.
+
+_reserved_batch_metadata_keys: dict[str, str] = {}
+
+_reserved_batch_metadata_owner: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "reserved_batch_metadata_owner",
+    default=None,
+)
+
+
+def reserve_batch_metadata_keys(owner: str, keys: Iterable[str]) -> None:
+    """Reserve batch `metadata` keys for `owner`; the same owner reserving a key again changes nothing.
+
+    Raises:
+        ValueError: `owner` or a key is empty, or a key is already reserved by another owner.
+    """
+    if not isinstance(owner, str) or not owner:
+        raise ValueError("a reserved batch metadata key needs a named owner")
+    wanted = list(keys)
+    for key in wanted:
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"a reserved batch metadata key is a non-empty string; got {key!r}")
+        held_by = _reserved_batch_metadata_keys.get(key)
+        if held_by is not None and held_by != owner:
+            raise ValueError(f"batch metadata key {key!r} is already reserved by {held_by!r}; {owner!r} cannot take it")
+    for key in wanted:
+        _reserved_batch_metadata_keys[key] = owner
+
+
+# The grid's own batch metadata keys, reserved when this module loads. No grid code opens
+# `supplying_reserved_batch_metadata(GRID_BATCH_KEYS_OWNER)`: the grid writes each of these on the
+# batch row itself, below the pipeline, never through a caller context.
+#
+# - `write_engine`: which engine wrote the batch and why (`services._impl._record_write_engine`);
+# - `candidates`, `completeness`, `verdicts`: the reconcile records (`tap_grid.candidates`,
+#   `tap_grid.completeness`, `tap_grid.falsifiers` / `tap_grid.reconcile`);
+# - `reconcile_config`: the run's reconcile configuration the grid reads (`reconcile.RUN_CONFIG_KEY`),
+#   set by the opener of a lifecycle batch through `create_batch`;
+# - `removals`: the hard-deleted rows the grid reads off a batch (`tap_grid.batch.batch_counts`).
+#
+# `tap_grid/tests/test_batch_caller_metadata.py` holds each module's own constant to this tuple.
+GRID_BATCH_KEYS_OWNER = "tap_grid"
+GRID_BATCH_METADATA_KEYS = (
+    "write_engine",
+    "candidates",
+    "completeness",
+    "verdicts",
+    "reconcile_config",
+    "removals",
+)
+reserve_batch_metadata_keys(GRID_BATCH_KEYS_OWNER, GRID_BATCH_METADATA_KEYS)
+
+
+def reserved_batch_metadata_keys() -> dict[str, str]:
+    """Each reserved batch `metadata` key and the owner that reserved it (a copy)."""
+    return dict(_reserved_batch_metadata_keys)
+
+
+@contextlib.contextmanager
+def supplying_reserved_batch_metadata(owner: str) -> Iterator[None]:
+    """While open, a context's `batch_metadata` may carry the keys `owner` reserved, and no other owner's.
+
+    For the owner's own code, around the one call that mints the batch its statement belongs on.
+
+    Raises:
+        ValueError: `owner` has reserved no key.
+    """
+    if owner not in _reserved_batch_metadata_keys.values():
+        raise ValueError(f"{owner!r} has reserved no batch metadata key; there is nothing for it to supply")
+    token = _reserved_batch_metadata_owner.set(owner)
+    try:
+        yield
+    finally:
+        _reserved_batch_metadata_owner.reset(token)
+
+
+# What PostgreSQL's `jsonb` refuses although Python encodes it, each observed against PostgreSQL 18
+# (2026-12-05) with the encoder's own output:
+#   - U+0000 in a string or a key, at any depth (the database says "\u0000 cannot be converted to text");
+#   - a surrogate code point in a string or a key: in a Python `str` one is always unpaired, and
+#     `jsonb` takes a surrogate escape only as half of a pair;
+#   - an integer of more than 131072 digits ("value overflows numeric format": `numeric` holds
+#     that many before the decimal point; 10**131072 - 1 is stored and 10**131072 is refused).
+# Stored as given, also observed: other control characters, noncharacters, an astral character,
+# a 400-digit integer, the smallest float, negative zero, an empty key, 900 levels of nesting.
+# The largest float (1e308) is stored and reads back as the integer 10**308. This is a statement about the database's own limits, not a ceiling of TAP's.
+_JSONB_NUMERIC_DIGITS = 131072
+_jsonb_integer_bound: list[int] = []
+
+
+def _jsonb_refusal(value: Any) -> str:
+    """What in `value` (already known to encode as JSON) `jsonb` would refuse, or "" when nothing.
+
+    Walks every mapping key, every string and every integer, at any depth, with an explicit stack.
+    Names the kind of value and never the value itself.
+    """
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return "a string or key containing U+0000 (NUL)"
+            if any("\ud800" <= char <= "\udfff" for char in item):
+                return "a string or key containing an unpaired surrogate"
+        elif isinstance(item, bool):
+            continue
+        elif isinstance(item, int):
+            if not _jsonb_integer_bound:
+                _jsonb_integer_bound.append(10**_JSONB_NUMERIC_DIGITS)
+            if abs(item) >= _jsonb_integer_bound[0]:
+                return f"an integer of more than {_JSONB_NUMERIC_DIGITS} digits"
+        elif isinstance(item, Mapping):
+            stack.extend(key for key in item if isinstance(key, str))
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return ""
+
+
+def checked_batch_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A context's `batch_metadata` as a plain dict, or None when it carries none; refused if it may not be set.
+
+    Raises:
+        TypeError: the value is not a mapping with string keys, or holds a value the batch's JSON
+            column cannot store: one the column's encoder refuses, or one the database's `jsonb`
+            refuses although it encodes (`_jsonb_refusal`).
+        ReservedBatchMetadataKeyError: it names a reserved key outside that key's owner's scope.
+    """
+    if metadata is None:
+        return None
+    if not isinstance(metadata, Mapping) or any(not isinstance(key, str) for key in metadata):
+        raise TypeError("CallerContext.batch_metadata is a mapping with string keys")
+    # Encoded here as the batch's own column would encode it, so a value that cannot be stored is
+    # refused before anything is written, and not when the batch is minted, part-way into the
+    # write. NaN and the infinities are refused too: Python's encoder emits them, and they are not
+    # JSON the database accepts. No size and no depth is checked.
+    import json
+
+    from tap_grid.models import Batch
+
+    try:
+        json.dumps(dict(metadata), cls=Batch._meta.get_field("metadata").encoder, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise TypeError(
+            f"CallerContext.batch_metadata holds a value a batch's metadata cannot store as JSON ({exc}); "
+            "nothing was written (req-grid-service-batch-caller-metadata)"
+        ) from None
+    unstorable = _jsonb_refusal(metadata)
+    if unstorable:
+        raise TypeError(
+            f"CallerContext.batch_metadata holds {unstorable}, which a batch's metadata cannot store as JSON "
+            "in the database; nothing was written (req-grid-service-batch-caller-metadata)"
+        )
+    supplying = _reserved_batch_metadata_owner.get()
+    refused = sorted(
+        key
+        for key in metadata
+        if key in _reserved_batch_metadata_keys and _reserved_batch_metadata_keys[key] != supplying
+    )
+    if refused:
+        from tap_grid.exceptions import ReservedBatchMetadataKeyError
+
+        raise ReservedBatchMetadataKeyError(
+            f"batch_metadata sets {', '.join(refused)}, reserved for "
+            f"{', '.join(sorted({_reserved_batch_metadata_keys[key] for key in refused}))}; a caller does not set a "
+            "reserved batch metadata key (req-grid-service-batch-caller-metadata)"
+        )
+    return dict(metadata)
 
 
 # ---------------------------------------------------------------------------

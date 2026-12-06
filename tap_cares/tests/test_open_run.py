@@ -11,6 +11,8 @@ the way `run_collection` opens one.
 
 from __future__ import annotations
 
+import inspect
+import operator
 import threading
 import time
 import uuid
@@ -263,6 +265,34 @@ def test_add_takes_only_a_declared_count(types: Any) -> None:
         with pytest.raises(ValueError, match="non-negative"):
             run.add("findings", -1)
     assert probe.objects.get(entity_id=run.run_id).findings == 0
+
+
+@pytest.mark.spec("req-tap-cares-run-helper-6")
+def test_add_writes_only_the_count_and_no_run_type_but_an_action_job_lists_a_column(types: Any) -> None:
+    """`add` takes no field; core's listed write names nothing for a plugin's run type."""
+    _, probe = types
+    owner = _owner()
+    with _collector_actor(), open_run(probe, owner_job_id=owner, name="probe") as run:
+        run.report.declare_no_scopes()
+        # `add` has no `fields` parameter, which is the point. Shown twice: by its signature, and by a
+        # call made by name (a plugin's call would fail the same way), so no static checker reads this
+        # test as a call with a bad keyword.
+        assert list(inspect.signature(type(run).add).parameters) == ["self", "name", "n"]
+        with_a_field = operator.methodcaller("add", "findings", 1, fields=lambda row: {"name": "renamed"})
+        with pytest.raises(TypeError):
+            with_a_field(run)
+        for column in ("name", "status", "closed_by", "cleanup_status", "report", "findings", "effects"):
+
+            def forged(row: Any, name: str = column) -> dict[str, Any]:
+                return {name: "forged"}
+
+            with pytest.raises(ValueError, match="may not be written beside") as refused:
+                run._add_listed("findings", 1, forged)
+            assert column in str(refused.value)
+        assert _read_elsewhere(probe, run.run_id) == ("running", 0)
+        run.add("findings", 2)
+    row = probe.objects.get(entity_id=run.run_id)
+    assert (row.status, row.findings, row.name, row.closed_by) == ("complete", 2, "probe", "run")
 
 
 def _read_elsewhere(probe: Any, run_id: uuid.UUID) -> Any:

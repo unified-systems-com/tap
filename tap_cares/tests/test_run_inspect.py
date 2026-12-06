@@ -14,7 +14,7 @@ from django.contrib.auth import get_user_model
 
 from tap.pytest_harness import make_admin_user
 from tap_auth.errors import CapabilityDenied
-from tap_cares.models import CollectionJob
+from tap_cares.models import CollectionJob, EmissionJob
 from tap_cares.services.run_inspect import _run_minted_types, inspect_runs
 from tap_cares.tests.run_inspect_kit import (
     MINTED_TYPE,
@@ -95,6 +95,41 @@ def test_reobservation_does_not_change_an_earlier_answer(minted_types: Any) -> N
     mint(b.entity_id, "a1")  # the same observation, minted again by B: a second node
     after = inspect_runs(run_id=a.entity_id)[0]
     assert (after.report, after.minted) == (before.report, before.minted)
+
+
+@TRANSACTIONAL
+@pytest.mark.spec("req-tap-ai-run-inspect-5")
+def test_the_pinned_revision_is_the_jobs_own_and_null_where_none_was_pinned(minted_types: Any) -> None:
+    """req-tap-ai-run-inspect-5: a collection and an emission job's revision; null for the rest."""
+    _, probe_model = minted_types
+    pinned = closed_job(1, run_configuration_history_id=41, run_configuration_version=3)
+    unpinned = closed_job(2)
+    probe = probe_model.objects.create(name="probe", status="running", owner_job_id=pinned.entity_id)
+    emission = EmissionJob.objects.create(
+        name="sent",
+        status="complete",
+        conclusion="complete",
+        run_configuration_history_id=52,
+        run_configuration_version=4,
+    )
+
+    job_run, probe_run = inspect_runs(job_id=pinned.entity_id)
+    assert (job_run.run_type, job_run.run_configuration_history_id, job_run.run_configuration_version) == (
+        "collection_job",
+        41,
+        3,
+    )
+    # A plugin's own run type pins no revision, whatever its owner job pinned.
+    assert (probe_run.run_id, probe_run.run_type) == (probe.entity_id, PROBE_RUN_TYPE)
+    assert (probe_run.run_configuration_history_id, probe_run.run_configuration_version) == (None, None)
+    [bare] = inspect_runs(run_id=unpinned.entity_id)
+    assert (bare.run_configuration_history_id, bare.run_configuration_version) == (None, None)
+    [sent] = inspect_runs(run_id=emission.entity_id)
+    assert (sent.run_type, sent.run_configuration_history_id, sent.run_configuration_version) == (
+        "emission_job",
+        52,
+        4,
+    )
 
 
 def test_not_found_and_bad_selection() -> None:

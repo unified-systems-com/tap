@@ -4,8 +4,9 @@ One question: how did this run go, and what did it produce? It is answered from 
 only (owner ruling 2026-12-01, Q119d):
 
 - **the run's sealed report**, as core wrote it in the close (req-tap-cares-run-report), with the
-  run's lifecycle status, conclusion and conclusion reason beside it. Nothing is derived from it;
-  the report was sanitized at seal, so it is returned as stored;
+  run's lifecycle status, conclusion and conclusion reason beside it, and the configuration
+  revision the run pinned, as its job holds it. Nothing is derived from it; the report was
+  sanitized at seal, so it is returned as stored;
 - **the nodes the run minted**: every node of a type that keys on `run_id`
   (req-tap-cares-run-id-1) whose `run_id` is the run's id, read through Gryphon on the read-only
   role, the same read path `grid.query` uses. Nothing is inferred from timestamps.
@@ -39,7 +40,9 @@ class RunInspection:
 
     `report` is the run's `report` field byte-for-byte (empty while the run is running).
     `minted` holds whole nodes in the GRIFT subgraph shape of the requested layer, ordered by type
-    then entity id; `minted_by_type` counts them per type.
+    then entity id; `minted_by_type` counts them per type. `run_configuration_history_id` and
+    `run_configuration_version` are the configuration revision the run pinned, as its job row holds
+    them: both null for a job that bound no revision, and for a run type that pins none.
     """
 
     run_id: uuid.UUID
@@ -50,6 +53,8 @@ class RunInspection:
     conclusion_reason: str
     started_at: Any
     finished_at: Any
+    run_configuration_history_id: int | None
+    run_configuration_version: int | None
     report: dict[str, Any]
     minted: list[dict[str, Any]] = field(default_factory=list)
     minted_by_type: dict[str, int] = field(default_factory=dict)
@@ -77,6 +82,24 @@ def _run_types() -> list[type[Any]]:
     return sorted(run_types(), key=lambda m: str(m.ENTITY_TYPE))
 
 
+def _pinned_revision(run: Any) -> tuple[int | None, int | None]:
+    """The configuration revision `run` pinned: `(history_id, version)` as its job row holds them.
+
+    A collection job, an emission job and an action job each record the revision they read at
+    worker start; each kind is read by name. Any other run type (a plugin's own run node) pins no
+    revision and reads as `(None, None)`, as does a job that never bound one.
+    """
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+
+    if isinstance(run, CollectionJob):
+        return run.run_configuration_history_id, run.run_configuration_version
+    if isinstance(run, EmissionJob):
+        return run.run_configuration_history_id, run.run_configuration_version
+    if isinstance(run, ActionJob):
+        return run.run_configuration_history_id, run.run_configuration_version
+    return None, None
+
+
 def _as_uuid(value: uuid.UUID | str, what: str) -> uuid.UUID:
     try:
         return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
@@ -93,12 +116,20 @@ def _select_by_run(run_id: uuid.UUID) -> list[Any]:
 
 
 def _select_by_job(job_id: uuid.UUID) -> list[Any]:
-    """The job's own run first, then every other run it owns, oldest started first."""
-    from tap_cares.models import CollectionJob, EmissionJob
+    """The job's own run first, then every other run it owns, oldest started first.
 
-    job = CollectionJob.objects.filter(entity_id=job_id).first() or EmissionJob.objects.filter(entity_id=job_id).first()
+    A job is a collection job, an emission job or an action job: each kind is looked up by name,
+    and an id that is none of the three is refused, never read as another kind's.
+    """
+    from tap_cares.models import ActionJob, CollectionJob, EmissionJob
+
+    job: Any = CollectionJob.objects.filter(entity_id=job_id).first()
     if job is None:
-        raise ServiceNotFoundError(f"no collection or emission job has id {job_id}")
+        job = EmissionJob.objects.filter(entity_id=job_id).first()
+    if job is None:
+        job = ActionJob.objects.filter(entity_id=job_id).first()
+    if job is None:
+        raise ServiceNotFoundError(f"no collection, emission or action job has id {job_id}")
     owned: list[Any] = []
     for model in _run_types():
         owned.extend(model.objects.filter(owner_job_id=job_id).exclude(entity_id=job_id))
@@ -148,16 +179,16 @@ def inspect_runs(
     layer: str = "full",
     caller_context: CallerContext | None = None,
 ) -> list[RunInspection]:
-    """The selected runs' stored reports and the nodes each minted (req-tap-ai-run-inspect).
+    """The selected runs' stored reports, pinned revisions and the nodes each minted (req-tap-ai-run-inspect).
 
-    TAP-IMPLEMENTS: req-tap-ai-run-inspect@3aa5c561ea53/679c1d719b36 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-run-inspect@eafa95c68baf/16b767fb5709 (derivation) —
         the one gated read: selection by run, job or configuration, the report as stored, minted nodes by run_id.
 
     Exactly one selector:
 
     - `run_id`: the run of any type carrying `RunMixin` with that id (a `CollectionJob`, an
-      `EmissionJob` or a plugin's run node);
-    - `job_id`: that collection or emission job's own run, then every other run whose
+      `EmissionJob`, an `ActionJob` or a plugin's run node);
+    - `job_id`: that collection, emission or action job's own run, then every other run whose
       `owner_job_id` names it;
     - `run_configuration_id` with `count`: that many of the configuration's most recent jobs,
       newest first. `count` is required with it and has no default.
@@ -195,6 +226,7 @@ def inspect_runs(
         for node in nodes:
             slug = str(node.get("entity_type", ""))
             by_type[slug] = by_type.get(slug, 0) + 1
+        history_id, version = _pinned_revision(run)
         out.append(
             RunInspection(
                 run_id=run.entity_id,
@@ -205,6 +237,8 @@ def inspect_runs(
                 conclusion_reason=run.conclusion_reason,
                 started_at=run.started_at,
                 finished_at=run.finished_at,
+                run_configuration_history_id=history_id,
+                run_configuration_version=version,
                 report=run.report,
                 minted=nodes,
                 minted_by_type=by_type,
