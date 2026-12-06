@@ -493,12 +493,13 @@ def test_a_raising_authenticator_leaves_no_credential_anywhere(rcv: None, caplog
             raise ValueError(f"cannot parse {request.headers['authorization']}", request)
 
     WriteReceiver.behaviour = _answer_ok
-    with serving(WRITE_KEY, max_body_bytes=LIMIT):
-        WriteReceiver.AUTHENTICATOR = RaisingAuthenticator
-        try:
+    # The authenticator is set before activation: it is served code, so a swap after it would stale.
+    WriteReceiver.AUTHENTICATOR = RaisingAuthenticator
+    try:
+        with serving(WRITE_KEY, max_body_bytes=LIMIT):
             response = post(Client(), "/rcv-test", HTTP_AUTHORIZATION=f"Bearer {marker}")
-        finally:
-            WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
+    finally:
+        WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
     assert response.status_code == 500
     assert marker.encode() not in response.content
     assert CALLS["handle"] == 0
@@ -619,12 +620,14 @@ def test_scopes_go_on_the_record_and_the_batches(rcv: None, caplog: Any) -> None
         ctx.answer(201, b"", content_type="text/plain")
 
     WriteReceiver.behaviour = write
-    with serving(WRITE_KEY, max_body_bytes=LIMIT):
-        WriteReceiver.AUTHENTICATOR = ScopedAuthenticator
-        try:
+    # Each authenticator is set before its activation: it is served code, so a swap after it would stale.
+    WriteReceiver.AUTHENTICATOR = ScopedAuthenticator
+    try:
+        with serving(WRITE_KEY, max_body_bytes=LIMIT):
             assert post(Client(), "/rcv-test").status_code == 201
-        finally:
-            WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
+    finally:
+        WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
+    with serving(WRITE_KEY, max_body_bytes=LIMIT):
         post(Client(), "/rcv-test")  # the header authenticator reports no scopes
     scoped, unscoped = finished(caplog)
     assert scoped["scopes"] == ["grid.read", "ingest"]

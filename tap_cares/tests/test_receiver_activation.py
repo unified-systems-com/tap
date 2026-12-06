@@ -624,6 +624,19 @@ def test_the_authenticators_code_is_bound_with_the_served_code(rcv: None, monkey
     assert _post("/rcv-served").status_code == 200  # reload binds the new authenticator code
 
 
+def test_two_authenticator_classes_of_one_module_have_different_identities() -> None:
+    """The identity names the class, not only its module: switching between two classes of one
+    unchanged module still changes the digest (#1757 review)."""
+
+    class Other(kit.HeaderAuthenticator):
+        pass
+
+    first = activation.authenticator_identity(kit.HeaderAuthenticator)
+    second = activation.authenticator_identity(Other)
+    assert first.source_hash and second.source_hash
+    assert first.source_hash != second.source_hash
+
+
 @pytest.mark.spec("req-tap-cares-receiver-activation-8")
 def test_a_change_in_served_code_makes_the_receiver_stale_until_reload(rcv: None, tmp_path: Path) -> None:
     config = kit.activate(SERVED_KEY, max_body_bytes=LIMIT)

@@ -149,11 +149,13 @@ def test_labels_never_carry_request_text(rcv: None, caplog: Any) -> None:
     WriteReceiver.behaviour = behaviour
     with serving(WRITE_KEY, max_body_bytes=LIMIT):
         post(Client(), "/rcv-test")
-        WriteReceiver.AUTHENTICATOR = ShoutingAuthenticator
-        try:
+    # The authenticator is served code: the swap comes before its own activation, or it would stale.
+    WriteReceiver.AUTHENTICATOR = ShoutingAuthenticator
+    try:
+        with serving(WRITE_KEY, max_body_bytes=LIMIT):
             post(Client(), "/rcv-test")
-        finally:
-            WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
+    finally:
+        WriteReceiver.AUTHENTICATOR = kit.HeaderAuthenticator
     handled, refused = finished(caplog)
     assert handled["operations"] == [INVALID_LABEL, INVALID_LABEL, "ingest"]
     assert handled["rejection"] == INVALID_LABEL

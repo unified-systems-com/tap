@@ -296,10 +296,13 @@ def authenticator_identity(declared: Any) -> Any:
     if cls not in _AUTHENTICATOR_IDENTITIES:
         module = importlib.import_module(cls.__module__)  # nosemgrep — a resolved authenticator's own, loaded module
         owner = getattr(module, "__package__", None) or cls.__module__
+        # The module's hash says what code is loaded; the class's qualified name says which class in it
+        # authenticates, so a switch between two classes of one unchanged module still changes the digest.
+        which = f"{cls.__module__}.{cls.__qualname__}:{class_source_hash(cls)}"
         _AUTHENTICATOR_IDENTITIES[cls] = CodeIdentity(
             owner=owner.split(".", 1)[0],
             release=_release_of(cls.__module__),
-            source_hash=class_source_hash(cls),
+            source_hash=hashlib.sha256(which.encode()).hexdigest(),
         )
     return _AUTHENTICATOR_IDENTITIES[cls]
 
