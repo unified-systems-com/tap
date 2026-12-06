@@ -84,6 +84,12 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
 - **What `tap_api` itself serves:** the API root `GET /api/` (version metadata, public), the
   interactive docs at `/api/docs` and the schema at `/api/openapi.json`, which is why those names are
   reserved (`req-tap-api-reserved-labels`).
+- **Who may read the description** (owner ruling 2026-12-06, tap-api Q9a/b): `/api/docs` and
+  `/api/openapi.json` follow the same credential rule as an operation. They accept a logged-in
+  session or a valid instance bearer token, and an anonymous request gets 401. Agents read the
+  description to discover routes, so the token is accepted (Q6a). Until now both were public: the
+  login wall exempts `/api/` and Ninja's docs take no credential, so they exposed every route,
+  including token, signed and switched-off ones. The tightening lands in the build PR (Q9b).
 
 #### Acceptance Criteria
 
@@ -91,6 +97,7 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
 | --- | --- | :---: | --- | --- |
 | req-tap-api-route-shape-1 | Mounted At Label | Proposed | An app whose label is `x` and which hands over a router has every operation of that router served under `/api/x/`, and, after the transition release, under no other prefix. During that release, `req-tap-api-v1-transition` also serves it session-only under `/api/v1/plugins/x/`. | AI review round 2 |
 | req-tap-api-route-shape-2 | Label Verbatim | Proposed | A label containing `_` is mounted with the `_`; no hyphenated alias answers. | |
+| req-tap-api-route-shape-4 | Description Not Public | Proposed | An anonymous `GET /api/openapi.json` or `/api/docs` answers 401. With a session, or a valid instance token, both answer 200. | Owner ruling Q9 |
 | req-tap-api-route-shape-3 | No Global Version | Proposed | After the transition release, a request to `/api/v1/<anything>` answers 404. | Until then, `req-tap-api-v1-transition` governs. |
 
 ### Reserved Labels
@@ -190,8 +197,9 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
   body). Ninja attaches a router to one API only, and mounting the operations twice would list
   every route twice in the OpenAPI document. So one `tap_api` view under `/api/v1/` maps the old
   path to its new path, sets `request.path_info` to the new path, and calls the new path's view
-  in-process. The method, body, CSRF check and `tap_auth` `Accepts` checks run exactly as they would
-  on the new path. The view adds no OpenAPI entry.
+  in-process. This happens only after the session-only refusal below has passed: a request with an
+  explicit credential never reaches the rewrite. For the session requests that remain, the method,
+  body, CSRF check and `tap_auth` `Accepts` checks then run exactly as they would on the new path. The view adds no OpenAPI entry.
 - **The mapping:** `/api/v1/entity-types/`, `/searches/...` and `/gryphon/...` to `/api/tap_grid/...`;
   `/api/v1/plugins/<label>/<rest>` to `/api/<label>/<rest>`; `/api/v1/` to `/api/`. Anything else
   under `/api/v1/` answers 404.
@@ -344,7 +352,9 @@ keeps this flag and drops the rest of the receiver activation machinery).
 - **Installs off:** a mount with no recorded state is off. Turning it on is an operator act, recorded
   with who and when.
 - **Off answers 404:** a gated operation of an off mount answers Ninja's plain `404 Not Found`, before
-  any credential is looked at. No failed-auth audit is written, `tap_auth`'s middleware resolves
+  any credential is looked at. That covers an explicit credential, and also a request with no
+  credential at all to an operation that does not accept session (token-only or signature-only). In
+  neither case does an off mount reveal that the operation exists. No failed-auth audit is written, `tap_auth`'s middleware resolves
   nothing, and its RFC 9728 metadata for the mount answers 404 too (through the same `is_serving`).
 - **Operator settings, one home for every route** (owner ruling 2026-12-06, tap-api Q7; "origins ok"):
   a route with real operator settings (MCP's `allowed_origins`, for example) keeps them on
@@ -371,6 +381,7 @@ keeps this flag and drops the rest of the receiver activation machinery).
 | req-tap-api-route-switch-2 | Live | Proposed | Turning a mount on, then off, changes the answer of the next request each time, with no restart. | |
 | req-tap-api-route-switch-5 | Settings Have One Home | Proposed | A mount with required settings and no `RunConfiguration` on its `Receiver` node fails its preflight, so `api_route on` refuses it. Once the configuration is saved, the next request reads it with no restart. | Q7; "origins ok" |
 | req-tap-api-route-switch-4 | Preflight Refuses On | Proposed | With the app's preflight reporting a problem, `api_route on <label>` exits non-zero naming it and leaves the mount off. | hard-things, r3 |
+| req-tap-api-route-switch-6 | Anonymous Off Is Absent | Proposed | On an off mount, a request with no credential to a token-only or signature-only operation answers 404, with no challenge header and no audit record. | AI review round 4 |
 | req-tap-api-route-switch-3 | Session Path Ungated | Proposed | In an off mount, a logged-in human with no explicit credential still reaches a session-only or mixed operation. A mixed operation called with a bearer or signed credential answers 404 and writes no audit. A session-only operation called with one answers 401 `invalid_token` and writes one audit record. | Precedence per `req-tap-api-credentials`; AI review round 1 |
 
 #### Future
@@ -437,7 +448,7 @@ Status: `Approved for Development`
 
 Owner ruling 2026-12-06 ("body limit ok", relayed by mcp-build-support): `/api` request bodies,
 `/api/mcp/` included, get no per-route limit in v0. They are bounded by the site-wide value,
-2,621,440 bytes, at both layers:
+2,621,440 bytes. nginx bounds the total body, and Django bounds what a view reads (detailed below):
 
 - **What each layer bounds:** nginx is the layer that bounds the total request body, file uploads
   included, for all traffic that reaches TAP through it, which is every deployed instance. Django's
