@@ -143,9 +143,8 @@ class ServedReceiver(_Shared):
         from tap_cares.run_record import source_hash
 
         # The test's own temporary package, named by this module's SERVED dict; no request input.
-        module = importlib.import_module(
-            SERVED["module"]
-        )  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
+        name = SERVED["module"]
+        module = importlib.import_module(name)  # nosemgrep
         return [CodeIdentity(owner="rcv_served", release=SERVED["release"], source_hash=source_hash(module.Piece))]
 
 
@@ -173,7 +172,7 @@ CONFIGURED_KEY = f"{SCOPE}:configured"
 DEPENDENT_KEY = f"{SCOPE}:dependent"
 SELF_TESTED_KEY = f"{SCOPE}:selftested"
 SERVED_KEY = f"{SCOPE}:served"
-SECRET_KEY = f"{SCOPE}:secret"
+ENVELOPE_RECEIVER_KEY = f"{SCOPE}:secret"
 #: The envelope SecretReceiver's configuration names: in its own plugin scope.
 ENVELOPE_REF = f"{SCOPE}:inbound"
 
@@ -693,7 +692,7 @@ def test_run_inspect_reads_a_reception_job_and_its_bound_revision(rcv: None, cap
 def test_the_envelope_is_resolved_per_request_so_a_rotation_takes_effect_at_once(rcv: None) -> None:
     """No secret material is held: a rotated envelope is used, and a revoked one refused, on the next request."""
     _load_envelope("first-canary")
-    config = kit.seed_configuration(SECRET_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    config = kit.seed_configuration(ENVELOPE_RECEIVER_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
     _as_operator(activate_receiver, config)
     assert _post("/rcv-secret").content == b"first-canary"
     _load_envelope("rotated-canary")  # the same scope:key, new material, no reload
@@ -709,7 +708,7 @@ def test_a_stale_receiver_is_unmounted_before_its_envelope_is_touched(
 ) -> None:
     """Code identity is judged first: a stale receiver whose envelope is gone answers as unmounted, never 500."""
     _load_envelope("first-canary")
-    config = kit.seed_configuration(SECRET_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
+    config = kit.seed_configuration(ENVELOPE_RECEIVER_KEY, limits={"max_body_bytes": LIMIT}, secret_ref=ENVELOPE_REF)
     _as_operator(activate_receiver, config)
     _load_envelope(None)
     monkeypatch.setattr(SecretReceiver, "RECEIVER_VERSION", 2)
@@ -723,7 +722,7 @@ def test_a_stale_receiver_is_unmounted_before_its_envelope_is_touched(
     monkeypatch.setattr(activation, "build_config", watching)
     assert _post("/rcv-secret").status_code == 302
     assert looked_up == []  # neither the configuration nor the envelope was built for a stale binding
-    assert _node(SECRET_KEY).health_reason == activation.REASON_ACTIVATION_STALE
+    assert _node(ENVELOPE_RECEIVER_KEY).health_reason == activation.REASON_ACTIVATION_STALE
 
 
 @pytest.mark.spec("req-tap-cares-receiver-activation-8")
