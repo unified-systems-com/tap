@@ -10,7 +10,7 @@ This spec gives every run, of a collector, an emitter or an action, one way to b
 
 **Terminate** is force. CPython cannot stop a thread, and injecting an exception into one can corrupt a process that goes on serving other runs. So a run can be terminated only where it is the only run in its worker process, and terminating it means killing that process. It promises that the run stops. It does not promise clean-up, and it does not undo what the run already did elsewhere.
 
-The spec adds a fifth run status, `cancelled`, so that "someone stopped it" is never confused with "it broke" (`failed`) or "its worker died" (`abandoned`). Everything else is the run convention's (`spec-tap-cares-run.md`): the conditional close, the sealed report, the mop-up, the clean-up outbox.
+The spec adds a fifth run status, `cancelled`, so that a cancelled or terminated run is never confused with "it broke" (`failed`) or "its worker died" (`abandoned`). The stop tier is the exception by design: it ends a run by ending its worker, so the run closes `abandoned`, and `failure_kind = stopped` with the operator's name says why. Everything else is the run convention's (`spec-tap-cares-run.md`): the conditional close, the sealed report, the mop-up, the clean-up outbox.
 
 ## Goals
 
@@ -20,7 +20,7 @@ The spec adds a fifth run status, `cancelled`, so that "someone stopped it" is n
 | 2. | Honest       | A request and its outcome are separate facts; a cancel that has not been honoured is shown as unconfirmed, never as done |
 | 3. | Nothing Torn | A cancel stops code only at a checkpoint; terminate uses force only where it ends exactly one run; stop names every run it ends and needs an explicit force to end more than one |
 | 4. | Attributed   | Every request records who asked, when and why |
-| 5. | A Distinct Ending | A stopped run ends `cancelled`, apart from `failed` and `abandoned` |
+| 5. | A Distinct Ending | A cancelled or terminated run ends `cancelled`, apart from `failed` and `abandoned`; a run ended by the stop tier ends `abandoned` with `failure_kind = stopped` |
 | 6. | No New Numbers | No grace period, timer or automatic escalation; a person decides to terminate |
 
 ## Requirements
@@ -63,11 +63,11 @@ Cancel is always tried first. Terminate is for a run that did not honour a cance
 
 The failure kind `cancelled`, which core gives today to a run ended by an interpreter interrupt (`req-tap-cares-run-helper`), is renamed `interrupted`, so that the word `cancelled` means one thing.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-cancel-vocabulary-1 | Two Names Only | Proposed | The service functions, management commands, capabilities and status values for these two acts use `cancel` and `terminate` and no other verb. | |
+| req-tap-cares-cancel-vocabulary-1 | Two Names Only | Proposed | The service functions, management commands, capabilities and status values for cancel and terminate use `cancel` and `terminate` and no other verb; the stop tier's use `stop` and no other. | |
 | req-tap-cares-cancel-vocabulary-2 | Interrupt Renamed | Proposed | A run whose code raised a `BaseException` that is neither an `Exception` nor `RunCancelled` closes `failed` with `failure_kind = interrupted`; no run records `failure_kind = cancelled`. | |
 
 ## The `cancelled` Status
@@ -90,7 +90,7 @@ A cancelled run's `conclusion` is `failed` with `conclusion_reason = cancelled`,
 
 There is no `cancelling` status. A run with a request on it that has not yet closed is `running`; the request fields say the rest.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -129,7 +129,7 @@ Terminate adds four more, written only by `terminate_run` (`req-tap-cares-cancel
 
 The request is a write on a batch of its own, labelled, under the requester's actor, so the history shows who cancelled what.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -154,7 +154,7 @@ The start claim is the other half. Before any component code, the task locks its
 
 So a cancel that lands between the queue handing the task over and the claim is honoured, and a task the queue releases and hands to a second worker (`req-tap-cares-cancel-shutdown`) neither restarts a cancelled run nor closes a live one.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -183,7 +183,7 @@ When a checkpoint finds a request, it marks the run's context acknowledged, sets
 
 **The authoring rule.** A component calls `ctx.check_cancel()` at least once per unit of its outermost loop, and gives every blocking call a timeout. The time a cancel takes to be honoured is the longest stretch the component goes between checkpoints.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -205,7 +205,7 @@ A component that fetches on threads of its own must not call the grid, the ORM o
 
 The event is set by a checkpoint, and a checkpoint runs on the run's thread. A run thread that is only waiting for its fetch threads makes no context call, so nothing would set the event. The authoring rule is therefore that a run thread waiting on its own threads waits in a loop that calls `ctx.check_cancel()` each time round.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -230,7 +230,7 @@ A cancel never leaves part of a batch: each document is one transaction, and `Ru
 
 This is the one place a cancel ends work in flight. It is sound for the reason terminate is: the work being ended is alone in its own process.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -256,7 +256,7 @@ The close is the conditional write of the run convention, and the request never 
 
 The last row is what makes the acknowledgement mean something: once a run has been told to stop, nothing it does afterwards counts as finishing.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -277,7 +277,7 @@ Between the request and the close, the run is `running` with a request on it. Co
 - Nothing escalates on a timer. There is no grace period after which core terminates the run (`req-tap-cares-cancel-backlog`).
 - The deadline still applies. A run that never reaches a checkpoint is closed `abandoned` / `deadline_exceeded` by the mop-up when its deadline passes, as today, and keeps its request fields. Its record then says both things truly: someone asked, and the run never answered.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -299,7 +299,7 @@ Status: `Proposed`
 - **Clean-up.** A cancelled run that recorded an effect and whose class overrides `on_abort` gets the clean-up hook, through the same pending-row outbox and under the same refusals as after an abandonment (`req-tap-cares-run-abort-cleanup`). This widens that hook's trigger from "closed from outside" to "closed from outside, or cancelled". The hook already has to be safe when the run's code may still be alive.
 - **Requests in flight.** A request the component had already sent when the checkpoint raised may still complete on the far side. An emitter's late-evidence rule applies to an outcome that arrives afterwards (`req-tap-cares-v0-emitter`).
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -326,7 +326,7 @@ It reads at the same two moments the dispatch already uses and adds no timer or 
 
 This amends `req-tap-cares-run-abort-cleanup` for all three component kinds. The hook must still be idempotent.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -348,7 +348,7 @@ A run that does not reach a checkpoint before the process exits is closed by the
 
 This delivers the cooperative stop signal the run convention listed as deferred work.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -367,7 +367,7 @@ A cancel cannot reach a thread inside a blocking call. What core can do is stop 
 
 Everything that helper's contract says still holds: the disowned attempt keeps running on its own thread until its call returns, and a request already sent may complete on the far side. Giving up the wait bounds how long the run goes on, not what the remote system already did.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -406,7 +406,7 @@ Core claims a termination only where it knows the signal was delivered to the pr
 
 **Not built until it is sized.** Running one run per process costs memory for each concurrent run. Which runs get such workers, and how many, is decided from a measurement with the owner's approval (`req-tap-cares-cancel-backlog`). Until then no worker qualifies, `terminate_run` refuses every run, and the criteria below stay `Proposed`.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -430,25 +430,28 @@ Stop ends a run now, by ending the steady-queue worker process that holds its ta
 **What it does.** `stop_run(run_id, reason=..., force=...)`, gated on `cares.stop_runs` and reached through `manage.py stop_run`:
 
 1. Finds the run, a collection, emission or action job, and through its `task_result_id` the steady-queue claim on its task and the `Process` holding it.
-2. Refuses, writing and signalling nothing, when the run is not `running`; when its task has no claim (not started, or already ended); when the claiming process runs on another host; when that process is already gone (the mop-up closes its runs once steady-queue records the claim failed); or when no reason is given.
+2. Refuses, writing and signalling nothing, when the run is not `running`; when its task has no claim (not started, or already ended); when the claiming process records another host or none; or when no reason is given.
 3. Lists every other running job the same process holds. If there is one, it refuses unless `force` is given, and names them either way.
-4. Closes each run the kill will end through the mop-up's conditional close (`run_lifecycle.abandon`), `abandoned` with `failure_kind = stopped` and a failure text naming the operator and the reason. A run that closed itself in the meantime is left as it closed.
-5. Sends the process `SIGKILL`.
+4. Opens a handle bound to the process (a pidfd), then checks the process is the child of the supervisor steady-queue recorded for that worker. A process id of 0 or 1, the command's own process, a process with no recorded supervisor, one already gone, or one whose parent is not that supervisor (the number may have been reused) is refused, signalling nothing. The handle means the signal reaches the process that was checked or fails; it can never reach a process that took the number later.
+5. Reads the worker's runs again. A run claimed since the first read is named, and without `force` the stop is refused.
+6. Writes a log line naming the operator, the process, every run and the reason, then sends `SIGKILL` through the handle. A signal that finds the process gone is refused and writes nothing.
+7. Only then closes each run the process held through the mop-up's conditional close (`run_lifecycle.abandon`), `abandoned` with `failure_kind = stopped` and a failure text naming the operator and the reason. A run that closed itself in the meantime is left as it closed.
 
-**What follows.** steady-queue's supervisor sees its worker exit, fails the claimed executions it held (it does not release them, so no task runs twice; read in steady-queue 0.3.0, `Supervisor.handle_claimed_jobs_by`) and starts a replacement. The database rolls back each run's open transaction. The abort clean-up outbox follows the mop-up's rule for each closed run. The scheduler and the web server run in other processes and are untouched.
+**What follows.** steady-queue's supervisor sees its worker exit, fails the claimed executions it held (it does not release them, so no task runs twice; read in steady-queue 0.3.0, `Supervisor.handle_claimed_jobs_by`) and starts a replacement. The database rolls back each run's open transaction. The abort clean-up outbox follows the mop-up's rule for each closed run. Only the checked worker process is signalled; the scheduler's worker and the web server are other processes. Two windows remain and are stated, not closed: a run the worker claims between step 5 and the signal ends with it and is closed by the mop-up from steady-queue's failed claim, without the operator's name; and if the command itself dies between the signal and step 7, the mop-up closes the runs the same way, while the log line from step 6 keeps who and why.
 
 **What stop does not do.** It promises nothing about work a run started elsewhere, it does not revert committed batches, and it signals by process id, so it runs only inside the container that runs the queue (`scripts/dc exec web …`). A run whose code has already closed is never reopened.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-cancel-stop-1 | A Command With A Reason | Implemented | `manage.py stop_run <job> --reason <text> --as <username>` stops the run and prints the process it ended; a stop with no reason is refused and signals nothing. | |
-| req-tap-cares-cancel-stop-2 | Refused When There Is Nothing To Kill Here | Implemented | A run that is not `running`, a run whose task has no claim, and a run claimed by a process on another host are each refused, with nothing written and the process not signalled. | |
-| req-tap-cares-cancel-stop-3 | Collateral Named, Then Forced | Implemented | When the claiming process holds other running jobs, the stop is refused naming each, nothing is written and the process is not signalled; the command's refusal names them too. | |
-| req-tap-cares-cancel-stop-4 | Closed Before The Signal, Then Killed | Implemented | With `force` (or no other runs), every run the process holds is closed `abandoned` with `failure_kind = stopped`, and then the process is killed; a test observes the real process exit by `SIGKILL`. | |
+| req-tap-cares-cancel-stop-2 | Refused When There Is Nothing To Kill Here | Implemented | A run that is not `running`, a run whose task has no claim, and a run claimed by a process recording another host or none are each refused, with nothing written and the process not signalled. | |
+| req-tap-cares-cancel-stop-3 | Collateral Named, Then Forced | Implemented | When the claiming process holds other running jobs, at the first read or at the second just before the signal, the stop is refused naming each, nothing is written and the process is not signalled; the command's refusal names them too. | |
+| req-tap-cares-cancel-stop-4 | Killed, Then Closed | Implemented | With `force` (or no other runs), the process is killed and then every run it held is closed `abandoned` with `failure_kind = stopped`; a test observes the real process exit by `SIGKILL`; a signal that finds the process gone writes nothing. | |
 | req-tap-cares-cancel-stop-5 | Who And Why On The Run | Implemented | A stopped run's failure text names the operator and the reason, and a run stopped as collateral names the run that was the target. | |
 | req-tap-cares-cancel-stop-6 | Gated Apart | Implemented | An actor without `cares.stop_runs` is refused before anything is read or signalled. No program actor holds it. | |
+| req-tap-cares-cancel-stop-7 | Only The Checked Worker | Implemented | The signal goes through a handle bound to the process; a process id of 0 or 1, and a process whose parent is not the supervisor steady-queue recorded for that worker, are refused with nothing written or signalled. | |
 
 ## Capabilities
 ----
@@ -462,9 +465,9 @@ Status: `Proposed`
 | `cares.terminate_runs` (new) | Terminating a run |
 | `cares.stop_runs` (new, built) | Stopping a run by ending its worker process (`req-tap-cares-cancel-stop`) |
 
-Both are grid-wide. They are separate from the run capabilities on purpose: someone who may stop work need not be able to start it, as `cares.toggle_schedules` is separate from `cares.manage_schedules`. No program actor holds either; the shutdown path writes its request as core, with no capability check, because no caller asked.
+All three are grid-wide. They are separate from the run capabilities on purpose: someone who may end work need not be able to start it, as `cares.toggle_schedules` is separate from `cares.manage_schedules`. No program actor holds any of them; the shutdown path writes its request as core, with no capability check, because no caller asked.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -482,7 +485,7 @@ Status: `Proposed`
 - The run list and run detail show the `cancelled` status, and for a run with a request: the requester, the time, the reason, the note, and whether it is acknowledged.
 - A Cancel control on the run detail page follows in the same surface.
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -506,7 +509,7 @@ The collector spec already says core ends import workers when "the run is cancel
 
 Every reader of run status moves in the same build change, as when `CollectionJob` adopted the convention (`req-tap-cares-run-collection-job`).
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
@@ -525,7 +528,7 @@ Status: `Backlog`
 - **A component-declared maximum time between checkpoints**, checked in tests.
 - **Noticing a cancel sooner during a parallel import**, by a poll interval (a number for the owner to approve) or a database notification on the parent's connection (Issue# 1631 - tap).
 
-### Acceptance Criteria
+#### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |

@@ -6,9 +6,10 @@ points the `Process` at a real throwaway child process so the kill is observed, 
 
 from __future__ import annotations
 
+import os
+import signal
 import socket
-import subprocess
-import sys
+import time
 from collections.abc import Iterator
 from io import StringIO
 from typing import Any
@@ -27,16 +28,48 @@ from tap_cares.services.stop import StopRefused, stop_run
 pytestmark = pytest.mark.django_db
 
 
+class _Child:
+    """A real forked process standing in for a steady-queue worker fork; it only sleeps."""
+
+    def __init__(self) -> None:
+        pid = os.fork()
+        if pid == 0:  # the child: sleep until signalled, never return into the test runner
+            try:
+                time.sleep(120)
+            finally:
+                os._exit(0)
+        self.pid = pid
+        self.status: int | None = None
+
+    def poll(self) -> int | None:
+        if self.status is None:
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                self.status = status
+        return self.status
+
+    def wait(self, timeout: float) -> int:
+        deadline = time.monotonic() + timeout
+        while self.poll() is None:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"child {self.pid} still running")
+            time.sleep(0.05)
+        assert self.status is not None
+        return -os.WTERMSIG(self.status) if os.WIFSIGNALED(self.status) else os.WEXITSTATUS(self.status)
+
+    def kill(self) -> None:
+        if self.poll() is None:
+            os.kill(self.pid, signal.SIGKILL)
+            self.wait(timeout=10)
+
+
 @pytest.fixture
-def worker() -> Iterator[subprocess.Popen[bytes]]:
-    """A real process standing in for a steady-queue worker fork."""
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+def worker() -> Iterator[_Child]:
+    child = _Child()
     try:
         yield child
     finally:
-        if child.poll() is None:
-            child.kill()
-        child.wait(timeout=10)
+        child.kill()
 
 
 @pytest.fixture
@@ -46,15 +79,24 @@ def operator(django_user_model: Any) -> Any:
     return user
 
 
-def _process(pid: int, hostname: str | None = None) -> Any:
+def _process(pid: int, hostname: str | None = None, supervisor_pid: int | None = None) -> Any:
+    """A steady-queue worker row whose recorded supervisor is the forking test process."""
     from steady_queue.models import Process
 
+    supervisor = Process.objects.create(
+        kind="Supervisor",
+        last_heartbeat_at=timezone.now(),
+        pid=supervisor_pid if supervisor_pid is not None else os.getpid(),
+        hostname=socket.gethostname(),
+        name=f"supervisor-{pid}-{time.monotonic_ns()}",
+    )
     return Process.objects.create(
         kind="Worker",
         last_heartbeat_at=timezone.now(),
         pid=pid,
         hostname=hostname if hostname is not None else socket.gethostname(),
-        name=f"worker-{pid}",
+        name=f"worker-{pid}-{time.monotonic_ns()}",
+        supervisor=supervisor,
     )
 
 
@@ -81,7 +123,7 @@ def _running_job(process: Any | None, *, status: str = RunStatus.RUNNING, **clos
     return job
 
 
-def _still_running(child: subprocess.Popen[bytes]) -> bool:
+def _still_running(child: _Child) -> bool:
     return child.poll() is None
 
 
@@ -115,6 +157,79 @@ def test_a_run_held_on_another_host_is_refused(worker: Any, operator: Any) -> No
     assert _still_running(worker)
     job.refresh_from_db()
     assert job.status == RunStatus.RUNNING
+
+
+@pytest.mark.spec("req-tap-cares-cancel-stop-2")
+def test_a_process_with_no_recorded_host_is_refused(worker: Any, operator: Any) -> None:
+    job = _running_job(_process(worker.pid, hostname=""))
+    with acting_as(operator), pytest.raises(StopRefused, match="no recorded host"):
+        stop_run(str(job.entity_id), reason="test")
+    assert _still_running(worker)
+
+
+@pytest.mark.spec("req-tap-cares-cancel-stop-7")
+@pytest.mark.parametrize("pid", [0, 1])
+def test_a_process_id_of_zero_or_one_is_refused(pid: int, operator: Any) -> None:
+    job = _running_job(_process(pid))
+    with acting_as(operator), pytest.raises(StopRefused, match="not one this command signals"):
+        stop_run(str(job.entity_id), reason="test")
+    job.refresh_from_db()
+    assert job.status == RunStatus.RUNNING
+
+
+@pytest.mark.spec("req-tap-cares-cancel-stop-7")
+def test_a_process_that_is_not_the_recorded_supervisors_child_is_refused(worker: Any, operator: Any) -> None:
+    """The number may have been reused: the process found is not the worker steady-queue recorded."""
+    job = _running_job(_process(worker.pid, supervisor_pid=os.getpid() + 100000))
+    with acting_as(operator), pytest.raises(StopRefused, match="not a child of steady-queue supervisor"):
+        stop_run(str(job.entity_id), reason="test")
+    assert _still_running(worker)
+    job.refresh_from_db()
+    assert job.status == RunStatus.RUNNING
+
+
+@pytest.mark.spec("req-tap-cares-cancel-stop-4")
+def test_a_signal_that_finds_the_process_gone_writes_nothing(
+    worker: Any, operator: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _running_job(_process(worker.pid))
+
+    def gone(handle: int, sig: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(signal, "pidfd_send_signal", gone)
+    with acting_as(operator), pytest.raises(StopRefused, match="exited before the signal"):
+        stop_run(str(job.entity_id), reason="test")
+    job.refresh_from_db()
+    assert job.status == RunStatus.RUNNING
+
+
+@pytest.mark.spec("req-tap-cares-cancel-stop-3")
+def test_a_run_the_worker_claims_while_the_stop_is_checked_is_named_and_refused(
+    worker: Any, operator: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tap_cares.services import stop as stop_module
+
+    from steady_queue.models import ClaimedExecution, Job
+
+    process = _process(worker.pid)
+    target = _running_job(process)
+    late = _running_job(None)  # running, its task not yet claimed by anyone
+    real_open = stop_module.open_worker
+
+    def open_then_claim(proc: Any) -> int:
+        handle = real_open(proc)
+        # The worker takes the late run's task after the first read and before the signal.
+        ClaimedExecution.objects.create(job=Job.objects.get(pk=int(late.task_result_id)), process=process)
+        return handle
+
+    monkeypatch.setattr(stop_module, "open_worker", open_then_claim)
+    with acting_as(operator), pytest.raises(StopRefused, match="while the stop was checked"):
+        stop_run(str(target.entity_id), reason="test")
+    assert _still_running(worker)
+    for job in (target, late):
+        job.refresh_from_db()
+        assert job.status == RunStatus.RUNNING
 
 
 @pytest.mark.spec("req-tap-cares-cancel-stop-3")
