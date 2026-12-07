@@ -120,6 +120,9 @@ def select(root: Path, changed: list[str]) -> Selection:
     changed_modules: set[str] = set()
     for raw in sorted(set(changed)):
         rel = PurePosixPath(raw)
+        if rel.name == "conftest.py":
+            sel.full = f"{raw}: a conftest changed, which can change every test under it"
+            return sel
         if not raw or raw.startswith(_DOC_PREFIXES) or (len(rel.parts) == 1 and rel.suffix in _ROOT_DOC_SUFFIXES):
             continue
         if "specs" in rel.parts and rel.suffix == ".md":
@@ -173,6 +176,19 @@ def select(root: Path, changed: list[str]) -> Selection:
                     reached.add(importer)
                     frontier.append(importer)
         tests = {modules[m] for m in reached if _is_test_file(PurePosixPath(modules[m]))}
+        # Pytest loads a conftest's fixtures into every test in its directory tree without an import,
+        # so a conftest the change reaches selects all of them.
+        for m in sorted(reached):
+            conftest = PurePosixPath(modules[m])
+            if conftest.name == "conftest.py":
+                scope = root / conftest.parent
+                under = {
+                    rel.as_posix()
+                    for rel in (PurePosixPath(f.relative_to(root).as_posix()) for f in scope.rglob("*.py"))
+                    if _is_test_file(rel)
+                }
+                tests |= under
+                sel.reasons.append(f"{conftest}: imports a changed module, so all {len(under)} test files under it run")
         sel.files.update(tests)
         sel.reasons.append(f"{len(changed_modules)} changed module(s) reach {len(tests)} test file(s) through imports")
 

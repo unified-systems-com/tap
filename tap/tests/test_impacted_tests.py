@@ -124,7 +124,8 @@ def test_a_package_init_change_reaches_dotted_importers(tree: Path) -> None:
 @pytest.mark.spec("req-dev-validation-suite-tiers-9")
 def test_scripts_test_lists_changes_without_hiding_failures_or_following_links() -> None:
     """Review of PR# 1842 - tap: never through a symlink, a directory per run, renames keep their old
-    path, and every listing step's failure is checked, so no error can leave a narrowed walk."""
+    path, and every listing step's failure is checked. A source check only; the failure paths were
+    also run by hand against the real block (a failing sort and a failing selector both ran full)."""
     text = (Path(__file__).resolve().parents[2] / "scripts" / "test").read_text(encoding="utf-8")
     assert "[[ -L .tap-impacted ]]" in text
     assert 'imp_dir=".tap-impacted/run.$$"' in text and 'kill -0 "$old_pid"' in text
@@ -152,3 +153,15 @@ def test_a_package_init_reaches_every_module_loaded_under_it(tree: Path) -> None
     assert "tap_alpha/tests/test_other.py" in select(tree, ["tap_alpha/tests/__init__.py"]).files
     assert "tap_alpha/tests/test_other.py" in select(tree, ["tap_alpha/__init__.py"]).files
     assert "tap_beta/tests/test_views.py" not in select(tree, ["tap_alpha/tests/__init__.py"]).files
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_a_conftest_the_change_reaches_selects_every_test_under_it(tree: Path) -> None:
+    """Review of PR# 1842 - tap: fixtures reach every test under a conftest without an import, so a
+    conftest the change reaches selects its whole directory tree; a changed one is the full walk."""
+    _write(tree, "tap_alpha/tests/conftest.py", "from tap_alpha.core import VALUE\n")
+    sel = select(tree, ["tap_alpha/core.py"])
+    assert sel.full is None
+    assert "tap_alpha/tests/test_other.py" in sel.files  # imports only os; reached through the fixture
+    assert "tap_beta/tests/test_views.py" not in sel.files
+    assert select(tree, ["docs/conftest.py"]).full is not None
