@@ -111,3 +111,21 @@ def test_main_can_print_the_listing_for_a_host_caller(
     assert main(["--root", str(tree), "--changed", str(changed), "--write", "-"]) == 0
     printed = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("#")]
     assert set(printed) == {"tap_beta/tests/test_views.py", *ALWAYS}
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_a_package_init_change_reaches_dotted_importers(tree: Path) -> None:
+    """`import tap_alpha.core` runs tap_alpha/__init__.py, so a change there reaches that importer."""
+    _write(tree, "tap_alpha/tests/test_dotted.py", "import tap_alpha.core\n")
+    sel = select(tree, ["tap_alpha/__init__.py"])
+    assert "tap_alpha/tests/test_dotted.py" in sel.files
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_scripts_test_lists_changes_without_hiding_failures_or_following_links() -> None:
+    """Review of PR# 1842 - tap: a fresh scratch dir, never a symlink; renames keep their old path;
+    no `git diff` inside a pipeline, where its failure would be lost and the lane narrowed anyway."""
+    text = (Path(__file__).resolve().parents[2] / "scripts" / "test").read_text(encoding="utf-8")
+    assert "[[ -L .tap-impacted ]]" in text and "rm -rf .tap-impacted && mkdir .tap-impacted" in text
+    assert 'git diff --no-renames --name-only "$imp_base" > .tap-impacted/diff.txt || imp_rc=5' in text
+    assert "} | sort -u > .tap-impacted" not in text

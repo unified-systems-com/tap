@@ -89,6 +89,10 @@ def _imports(tree: ast.Module, module: str, is_package: bool) -> set[str]:
             if base:
                 found.add(base)
                 found.update(f"{base}.{alias.name}" for alias in node.names)
+    # Importing a.b.c runs a/__init__.py and a/b/__init__.py too, so each parent package is imported.
+    for name in list(found):
+        parts = name.split(".")
+        found.update(".".join(parts[:i]) for i in range(1, len(parts)))
     return found
 
 

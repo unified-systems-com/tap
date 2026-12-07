@@ -237,13 +237,25 @@ elif [[ "$gryphon_mode" == "relevance" ]]; then
     if [[ -z "$imp_base" ]]; then
       echo "impacted tests: no merge-base with origin/main, so the full core walk runs." >&2
     else
-      mkdir -p .tap-impacted
-      { git diff --name-only "$imp_base"; git ls-files --others --exclude-standard; } | sort -u > .tap-impacted/changed.txt
-      imp_rc=0
+      # A fresh directory every run, never a symlink: the redirects below must not follow a planted
+      # link out of the scratch space. Each listing runs on its own so a failure is seen, not hidden
+      # in a pipeline; --no-renames keeps a renamed file's old path, which selects the full walk.
+      if [[ -L .tap-impacted ]]; then
+        echo "impacted tests: .tap-impacted is a symlink; refusing to write through it, so the full core walk runs." >&2
+        imp_rc=4
+      else
+        rm -rf .tap-impacted && mkdir .tap-impacted
+        imp_rc=0
+        git diff --no-renames --name-only "$imp_base" > .tap-impacted/diff.txt || imp_rc=5
+        git ls-files --others --exclude-standard > .tap-impacted/untracked.txt || imp_rc=5
+        [[ "$imp_rc" -eq 0 ]] && sort -u .tap-impacted/diff.txt .tap-impacted/untracked.txt > .tap-impacted/changed.txt
+      fi
       # The listing comes back on stdout and the host writes it: the container's user cannot write
       # into a directory the host created.
-      scripts/dc exec -T web uv run --no-sync python -m tap.impacted_tests --root /app \
-        --changed .tap-impacted/changed.txt --write - > .tap-impacted/core-files.txt || imp_rc=$?
+      if [[ "$imp_rc" -eq 0 ]]; then
+        scripts/dc exec -T web uv run --no-sync python -m tap.impacted_tests --root /app \
+          --changed .tap-impacted/changed.txt --write - > .tap-impacted/core-files.txt || imp_rc=$?
+      fi
       if [[ "$imp_rc" -eq 0 ]]; then
         lane_args+=(--core-files .tap-impacted/core-files.txt)
       elif [[ "$imp_rc" -ne 3 ]]; then
