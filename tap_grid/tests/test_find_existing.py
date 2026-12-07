@@ -190,7 +190,17 @@ class TestIndexIsGeneratedFromTheDeclaration:
         # emitter keys on emitter_registry the same way (req-tap-cares-v0-emitter-4, owner ruling 2026-11-25).
         # action keys on action_registry the same way (req-tap-cares-action-node-3).
         # receiver keys on its registry key the same way (req-tap-cares-receiver-node).
-        assert {t for t, _ in self._keyed_core_models()} == {"page", "panel", "collector", "emitter", "action", "receiver"}
+        # instance_id_acknowledgement keys on (secret_kind, instance_name), the instance it belongs to
+        # (req-tap-cares-secrets-instance-8).
+        assert {t for t, _ in self._keyed_core_models()} == {
+            "page",
+            "panel",
+            "collector",
+            "emitter",
+            "action",
+            "receiver",
+            "instance_id_acknowledgement",
+        }
 
     def test_every_keyed_type_is_index_backed(self) -> None:
         missing: list[str] = []
