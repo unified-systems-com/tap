@@ -241,9 +241,10 @@ def test_an_errored_check_beside_a_failed_one_is_not_hidden(tmp_path: Path) -> N
 def test_the_container_checks_never_sync_the_stack() -> None:
     """A plain `uv run` would prune the stack's boot-installed plugins on every push (tap#1753)."""
     hook = (Path(__file__).resolve().parents[2] / ".githooks" / "pre-push").read_text(encoding="utf-8")
-    runs = re.findall(r"web uv run(?: --no-sync)?", hook)
-    assert runs, "the hook runs no container command"
-    assert all(r == "web uv run --no-sync" for r in runs), runs
+    code = "\n".join(line for line in hook.splitlines() if not line.lstrip().startswith("#"))
+    runs = re.findall(r"\buv run(?: --no-sync)?", code)
+    assert len(runs) >= 3, "the hook runs no container command"
+    assert all(r == "uv run --no-sync" for r in runs), runs  # every uv run, inside `sh -c` too (review of PR# 1852)
 
 
 @pytest.mark.spec("req-dev-localexec-prepush-8")
@@ -386,6 +387,7 @@ def _touched_repo(tmp_path: Path, names: list[str]) -> Path:
     run("commit", "-q", "-m", "base")
     run("update-ref", "refs/remotes/origin/main", "HEAD")
     for name in names:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text("x = 1\n", encoding="utf-8")
     run("add", "-A")
     run("commit", "-q", "-m", "change")
@@ -411,6 +413,10 @@ def test_a_non_ascii_test_name_is_audited_and_a_spaced_one_refused(tmp_path: Pat
     assert out.split("TOUCHED:", 1)[1].split() == ["tap/tests/test_caf\u00e9.py"], out
     out = _select(_touched_repo(tmp_path / "b", ["tap/tests/test_spec reader.py"]))
     assert "FAIL: spec_read_audit: a touched test file's name contains whitespace" in out, out
+    out = _select(_touched_repo(tmp_path / "c", ["tap/tests/test_spec\treader.py"]))
+    assert "FAIL: spec_read_audit: a touched file under tests/ has a name git must quote" in out, out
+    out = _select(_touched_repo(tmp_path / "d", ["tap/tests/sub/deeper/thing_test.py"]))
+    assert out.split("TOUCHED:", 1)[1].split() == ["tap/tests/sub/deeper/thing_test.py"], out
 
 
 @pytest.mark.spec("req-dev-localexec-prepush-9")
@@ -427,3 +433,4 @@ def test_a_touched_file_pytest_cannot_run_is_a_refusal() -> None:
     error records nothing, and --check alone then reports "all listed". Only exit 0 or 1 counts."""
     block = _container_block()
     assert 'prc=$?; if [ "$prc" -gt 1 ]' in block and "exit 3" in block
+    assert "unset PYTEST_ADDOPTS;" in block  # an inherited -k could deselect a touched file

@@ -158,8 +158,14 @@ if _base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
     if ! _changed="$(git -c core.quotePath=false diff --no-renames --name-only --diff-filter=AM "$_base" HEAD)"; then
         note_unchecked "git diff failed — the spec-read audit could not list the touched test files"
     else
-        _cands="$(printf '%s\n' "$_changed" | grep -E '^tap[a-z_]*/tests/(.+/)?test_[^/]+[.]py$' || true)"
-        if printf '%s\n' "$_cands" | grep -q '[[:space:]]'; then
+        # pytest's python_files is test_*.py and *_test.py. Git still quotes a name holding a tab, a
+        # double quote or a backslash ("..."), even with quotePath off; such a name under a tests/
+        # directory is refused rather than dropped by the unquoted pattern.
+        _cands="$(printf '%s\n' "$_changed" | grep -E '^tap[a-z_]*/tests/(.+/)?(test_[^/]+|[^/]+_test)[.]py$' || true)"
+        _quoted="$(printf '%s\n' "$_changed" | grep -E '^"tap[a-z_]*/tests/' || true)"
+        if [ -n "$_quoted" ]; then
+            note_fail "spec_read_audit: a touched file under tests/ has a name git must quote (tab, quote or backslash), which the audit cannot pass safely; rename it:$(printf '%s\n' "$_quoted" | sed 's/^/ /' | tr '\n' ';')"
+        elif printf '%s\n' "$_cands" | grep -q '[[:space:]]'; then
             note_fail "spec_read_audit: a touched test file's name contains whitespace, which the audit cannot pass safely; rename it:$(printf '%s\n' "$_cands" | grep '[[:space:]]' | sed 's/^/ /' | tr '\n' ';')"
         else
             set -f
@@ -228,7 +234,7 @@ else
     if [ -n "$_SPEC_TOUCHED" ]; then
         # shellcheck disable=SC2086 # the list is repository paths without whitespace, split on purpose
         set -f
-        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'd="$(mktemp -d)"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; prc=$?; if [ "$prc" -gt 1 ]; then echo "pytest could not run every touched test file (exit $prc: a collection or usage error), so their spec reads were not observed; run: uv run --no-sync pytest $*"; rm -rf "$d"; exit 3; fi; uv run --no-sync python -m tap.spec_read_audit --check "$d"; rc=$?; rm -rf "$d"; exit $rc' _ $_SPEC_TOUCHED 2>&1)"; then
+        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'unset PYTEST_ADDOPTS; d="$(mktemp -d)"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; prc=$?; if [ "$prc" -gt 1 ]; then echo "pytest could not run every touched test file (exit $prc: a collection or usage error), so their spec reads were not observed; run: uv run --no-sync pytest $*"; rm -rf "$d"; exit 3; fi; uv run --no-sync python -m tap.spec_read_audit --check "$d"; rc=$?; rm -rf "$d"; exit $rc' _ $_SPEC_TOUCHED 2>&1)"; then
             _MISSING="$(printf '%s\n' "$_AUDIT" | grep -E '^  tap' | tr -s ' \n' ' ')"
             if [ -n "$_MISSING" ]; then
                 note_fail "spec_read_audit: these test files read the specs but are not in tap/spec_reader_tests.txt; add each line there, keeping the list sorted:$_MISSING"
