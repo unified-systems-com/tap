@@ -110,20 +110,26 @@ def _copies_a_callers_user(call: ast.Call) -> bool:
 
 def test_every_context_built_from_a_callers_user_carries_its_ceiling() -> None:
     """A CallerContext rebuilt from another context's user must pass scope_ceiling on, or it widens a token."""
+    import os
+
     root = Path(__file__).resolve().parents[2]
     offenders = []
-    for path in sorted(root.glob("tap*/**/*.py")):
-        if "/tests/" in str(path) or "/migrations/" in str(path):
-            continue
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", getattr(node.func, "attr", None)) == "CallerContext"
-                and _copies_a_callers_user(node)
-                and not any(k.arg == "scope_ceiling" for k in node.keywords)
-            ):
-                offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    skipped = {"specs", "tests", "migrations", "__pycache__", "node_modules", "static", "templates"}
+    for top in sorted(p for p in root.iterdir() if p.is_dir() and p.name.startswith("tap")):
+        # Pruned before listing: specs/ is never read, so a specs-only change cannot affect this test.
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = sorted(d for d in dirnames if d not in skipped)
+            for filename in sorted(f for f in filenames if f.endswith(".py")):
+                path = Path(dirpath) / filename
+                tree = ast.parse(path.read_text(), filename=str(path))
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Call)
+                        and getattr(node.func, "id", getattr(node.func, "attr", None)) == "CallerContext"
+                        and _copies_a_callers_user(node)
+                        and not any(k.arg == "scope_ceiling" for k in node.keywords)
+                    ):
+                        offenders.append(f"{path.relative_to(root)}:{node.lineno}")
     assert offenders == []
 
 
