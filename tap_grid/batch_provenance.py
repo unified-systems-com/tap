@@ -59,7 +59,8 @@ def batch_provenance(owner: str, key: str, value: Mapping[str, Any]) -> Iterator
         raise ValueError(f"batch provenance key {key!r} is already open in this context")
     with supplying_reserved_batch_metadata(owner):
         checked = checked_batch_metadata({key: dict(value)})  # the same JSON and jsonb checks as batch_metadata
-    assert checked is not None  # a non-empty mapping always checks to a dict
+    if checked is None:  # a non-empty mapping always checks to a dict; never a silent pass under -O
+        raise TypeError(f"batch provenance value for {key!r} did not check to a mapping")
     token = _open.set({**opened, **checked})
     try:
         yield
