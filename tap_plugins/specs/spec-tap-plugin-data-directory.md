@@ -81,7 +81,12 @@ that is thrown away because the intended volume was not mounted.
 | req-tap-plugin-datadir-backup-facts | [Facts A Backup Will Need](#facts-a-backup-will-need) | Implemented | Durability is recorded and caches are tagged now; building the backup is not in this specification |
 | req-tap-plugin-datadir-size-use | [Using The Declared Size](#using-the-declared-size) | Backlog | What the declared maximum is compared against and what happens when it is exceeded |
 | req-tap-plugin-datadir-free-floor | [Free-Space Floor](#free-space-floor) | Backlog | One floor on free space for the whole volume, checked before large writes |
-| req-tap-plugin-datadir-helpers | [Shared Helpers](#shared-helpers) | Backlog | Staged swap, single-writer lock and dataset age as core helpers |
+| req-tap-plugin-datadir-helpers | [Shared Helpers](#shared-helpers) | Backlog | Single-writer lock and dataset age as core helpers; the staged swap is built as `req-tap-plugin-datadir-staging` |
+| req-tap-plugin-datadir-scratch | [Run Scratch](#run-scratch) | Implemented | Core-owned per-run scratch, no declaration; removed at close, at abandon and by the sweep |
+| req-tap-plugin-datadir-scratch-env | [The Scratch Environment](#the-scratch-environment) | Implemented | HOME, TMPDIR and the XDG homes for a run's child processes and libraries, inside its scratch |
+| req-tap-plugin-datadir-staging | [Staging](#staging) | Implemented | A held stage inside the data directory; orphaned stages swept once their own lock is free |
+| req-tap-plugin-datadir-scratch-hint | [Scratch Sizing Hint](#scratch-sizing-hint) | Implemented | Optional `[scratch] peak_bytes`, reported and never enforced |
+| req-tap-plugin-datadir-scratch-adoption | [Scratch Adoption](#scratch-adoption) | Implemented | `validate_plugin` notes a plugin's own temporary files; never refuses |
 | req-tap-plugin-datadir-nongoals | [v0 Non-Goals](#v0-non-goals) | Implemented | What this specification deliberately does not do |
 
 ### Scope
@@ -192,7 +197,9 @@ The table is absent for a plugin that needs no directory, and such a plugin gets
 for "ephemeral or persistent", because the durability already answers it: `"state"` must be on the
 volume, and `"cache"` is on the volume when the operator enabled one and under the ephemeral root
 when not (`req-tap-plugin-datadir-mount-gate`). A plugin that only wants scratch space that is never
-kept uses the system temporary directory and declares nothing.
+kept declares nothing: its runs ask for core-owned run scratch (`req-tap-plugin-datadir-scratch`;
+owner ruling PS1, 2026-12-07, which replaces the 2026-12-05 rule that every plugin with a CARES
+component declare a directory). The table is for data a plugin keeps between runs.
 
 **Running programs** (ruled 2026-11-16). A plugin that executes anything from its directory declares
 `executes = true`. The convention that goes with it:
@@ -417,7 +424,11 @@ RID: `req-tap-plugin-datadir-lifecycle`
 Status: `Implemented`
 
 Nothing in a plugin data directory is ever deleted by core on its own initiative. Not on boot, not on
-plugin removal, not when a directory is over its declared size, and not for a cache.
+plugin removal, not when a directory is over its declared size, and not for a cache. There is one
+named exception inside a plugin's directory: an orphaned stage in core's reserved `.tap-staging/`
+(`req-tap-plugin-datadir-staging`, owner ruling PS2, 2026-12-07). Run scratch is not in a plugin's
+directory at all; it is core's own tree, `.tap-runs`, and core removes it with the run
+(`req-tap-plugin-datadir-scratch`).
 
 - **Orphans.** A directory under the volume root is an orphan when no installed plugin with that slug
   declares a directory. This covers a removed plugin, a plugin whose slug changed (a new slug is a
@@ -657,6 +668,145 @@ refresh, and record how old a dataset is. Core could offer these once. Deferred 
 specification is built and a second plugin needs them; at that point the helpers are lifted from a
 working plugin, not designed in the abstract.
 
+The first of the three is now built (`req-tap-plugin-datadir-staging`): grype and vuln-mosaic both
+stage a build beside the live one, and a refresh killed mid-way left its stage for good, because both
+prunes skip dot-named entries (survey of 2026-12-07). The single-writer lock and the dataset age stay
+here.
+
+### Run Scratch
+----
+RID: `req-tap-plugin-datadir-scratch`
+
+Status: `Implemented`
+
+Owner ruling PS1, 2026-12-07 (unified-systems-com/tap#1728). A run's files that live only while the run
+runs belong to core, not to the plugin, and need no declaration.
+
+- **The call.** Every run context (collector, emitter, action) offers `ctx.scratch_dir()`. Core creates
+  `<scratch root>/<slug>/<run id>/` on the first call, mode `0700`, and returns the same path on every
+  later one. `<slug>` is the plugin that owns the component; `<run id>` is the run's job id.
+- **The scratch root.** `<TAP_PLUGIN_DATA_ROOT>/.tap-runs` when the plugin data volume is enabled and
+  usable; `.tap-runs` under the ephemeral root when it is not enabled. Scratch is disposable by
+  definition, so it needs no volume; the report and the health probe say which root it is on. An
+  enabled volume that fails its test refuses the call: scratch never falls back to the ephemeral root
+  because the operator's volume is broken, as a cache never does. `.tap-runs` begins with core's
+  reserved prefix, so it is never listed as an orphan or a stray.
+- **Outside a run.** A context with no run behind it raises `ScratchUnavailable`. There is no fallback
+  to the system temporary directory (explicit over silent defaults).
+- **Removal.** Core removes a run's directory once the run's terminal status is committed: at its own
+  close, whatever the status, and when the mop-up abandons it. A sweep is the backstop for a process
+  that died: at boot, after the auth phase, and with every full mop-up (the scheduler's tick, the
+  existing cadence, not a new one), it removes every run directory whose run is not running. It reads
+  which runs are running after listing the directories, so a running run's directory is never
+  removed, and a run that starts in between has no directory yet. An entry whose name is not a run id
+  is left and logged: core removes only what it created.
+- **Not an effect.** Scratch is not recorded on a run's effects, has no abort clean-up, and is not part
+  of a plugin's declared directory, its size or its `max_bytes`.
+- **Reported.** The plugin report carries, per plugin, the scratch location, the run directories present
+  and their measured size (`req-tap-plugin-datadir-report`'s bounded walk); the health probe's context
+  names the scratch root.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-datadir-scratch-1 | No Declaration Needed | Implemented | A run of a component whose plugin declares no `[data_directory]` gets `ctx.scratch_dir()` at `<scratch root>/<slug>/<run id>/`, a real directory with mode `0700`; a second call returns the same path. | |
+| req-tap-plugin-datadir-scratch-2 | Outside A Run Refused | Implemented | A context with no run behind it raises `ScratchUnavailable` and creates nothing. | |
+| req-tap-plugin-datadir-scratch-3 | Removed At Close | Implemented | Once a run's close commits, whatever its status, its scratch directory is gone. | |
+| req-tap-plugin-datadir-scratch-4 | Removed At Abandon | Implemented | A run whose process died mid-way leaves its directory; when the mop-up abandons the run, the directory is gone. | |
+| req-tap-plugin-datadir-scratch-5 | Live Runs Spared | Implemented | With two runs of one plugin running, closing one removes only its own directory; the sweep removes a directory whose run is terminal or does not exist and leaves a running run's directory untouched. | |
+| req-tap-plugin-datadir-scratch-6 | Ephemeral Without A Volume | Implemented | With the setting unset, scratch is under the ephemeral root's `.tap-runs` and the report says `ephemeral`; with an enabled volume that fails its test, `scratch_dir()` raises. | |
+| req-tap-plugin-datadir-scratch-7 | Reported, Not A Stray | Implemented | The plugin report's `scratch` object validates against the report schema and counts the run directories present; `.tap-runs` is never listed as an orphan or a stray. | |
+
+### The Scratch Environment
+----
+RID: `req-tap-plugin-datadir-scratch-env`
+
+Status: `Implemented`
+
+Owner ruling PS3, 2026-12-07. A tool a run starts (`zizmor`, `gh`, the grype CLI) and a library a run
+calls (sigstore's TUF cache) keep a home directory and caches of their own. Left alone they land in
+the container's writable layer, are lost on recreate and are never cleaned. `ctx.scratch_env()` returns
+`HOME`, `TMPDIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`, each a directory inside the
+run's scratch, created `0700`; a plugin passes them to its child process, or points its library at
+them. They go with the run.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-datadir-scratch-env-1 | Inside The Run | Implemented | Every variable `scratch_env()` returns names an existing directory inside the run's scratch directory, and the five names are exactly `HOME`, `TMPDIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`. | |
+
+### Staging
+----
+RID: `req-tap-plugin-datadir-staging`
+
+Status: `Implemented`
+
+Owner ruling PS2, 2026-12-07. `tap_plugins.data_dir_stage(slug)` is a `with` block that yields a fresh
+`<data dir>/.tap-staging/<id>/`. The plugin builds a new copy there and publishes it with `os.replace`
+onto its live path inside the block; whatever is left is removed when the block exits, normally or by
+an exception.
+
+**Which stages are orphans.** The plugin's in-use lock cannot say, because every process that loads
+the plugin holds it shared for as long as it lives. Each stage carries its own lock instead: a sibling
+`<id>.lock`, held exclusive for the life of the block. The kernel drops it when the holder ends,
+however it ends, so the sweep (at boot, in the mount gate, and with every full mop-up) removes a stage
+only when it can take that lock itself without waiting: its holder is gone. A stage name is never
+reused, so removing its lock file cannot let two holders lock two files of one name. Nothing outside
+`.tap-staging/` is touched: this is the one named exception to "nothing is deleted automatically"
+(`req-tap-plugin-datadir-lifecycle`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-datadir-staging-1 | Cleaned At Exit | Implemented | After a `data_dir_stage` block exits, normally or by an exception, its stage and its lock file are gone and what the block published with `os.replace` is in place. | |
+| req-tap-plugin-datadir-staging-2 | Swept Only When Its Holder Is Gone | Implemented | The sweep leaves a stage whose lock is held and removes one whose lock is free, with its lock file. | |
+| req-tap-plugin-datadir-staging-3 | Nothing Else Touched | Implemented | The sweep changes nothing in a plugin directory outside `.tap-staging/`, dot-named entries included. | |
+
+### Scratch Sizing Hint
+----
+RID: `req-tap-plugin-datadir-scratch-hint`
+
+Status: `Implemented`
+
+Owner ruling PS4, 2026-12-07. A plugin may state the most run scratch one run holds at once, to size the
+operator's plugin data volume:
+
+```toml
+[scratch]
+peak_bytes = 402653184
+```
+
+The table is optional and has one key, which is required inside it and must be a positive integer.
+Core reports it (`validate_plugin`, and the report's `scratch` object beside what is measured now) and
+never enforces it or compares it with anything. No new limit comes with it.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-datadir-scratch-hint-1 | Optional, Strict | Implemented | A manifest with no `[scratch]` table loads; a table whose `peak_bytes` is missing, zero, negative, a float, a string or a boolean, or that has any other key, fails the load naming it. | |
+| req-tap-plugin-datadir-scratch-hint-2 | Reported, Never Enforced | Implemented | `validate_plugin` reports the stated `peak_bytes`, and the report's `scratch.peak_bytes` carries it; a run holding more scratch than stated is not refused. | |
+
+### Scratch Adoption
+----
+RID: `req-tap-plugin-datadir-scratch-adoption`
+
+Status: `Implemented`
+
+`validate_plugin` notes, without failing, each non-test file of a plugin that calls `tempfile.mkdtemp`,
+`mkstemp`, `TemporaryDirectory`, `NamedTemporaryFile` or `gettempdir` itself: files there are orphaned
+when the process is killed. The note names `ctx.scratch_dir()` and `ctx.scratch_env()`. It is a static,
+best-effort scan. The fleet moves to run scratch in its own repositories (unified-systems-com/tap#1760).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-plugin-datadir-scratch-adoption-1 | A Note, Never A Refusal | Implemented | A plugin whose code calls one of the listed functions validates, with an informational note naming the file and the function. | |
+
 ### v0 Non-Goals
 ----
 RID: `req-tap-plugin-datadir-nongoals`
@@ -667,7 +817,9 @@ Status: `Implemented`
 - **No mediation of file I/O.** Core does not see, log or limit individual reads and writes inside a
   plugin directory.
 - **No isolation between plugins.** No per-plugin user, no permission barrier, no guard.
-- **No automatic cleanup.** No eviction, no expiry, no deletion of orphans.
+- **No automatic cleanup.** No eviction, no expiry, no deletion of orphans. The two named exceptions
+  are core's own trees: run scratch (`req-tap-plugin-datadir-scratch`) and orphaned stages in
+  `.tap-staging/` (`req-tap-plugin-datadir-staging`).
 - **No size enforcement and no free-space floor.** Both are Backlog requirements above.
 - **No remote storage.** The root is a local filesystem. An object store cannot back a directory that
   holds a SQLite database.
@@ -692,6 +844,14 @@ and marks only the files it runs; the ephemeral root is a fixed core-owned direc
 runtime user's data directory; `max_bytes` is a required key; this repository's compose files enable
 the volume; and the names `TAP_PLUGIN_DATA_ROOT`, `[data_directory]`, `executes`,
 `tap_plugins.data_dir` and `manage.py plugin_data`.
+
+Ruled 2026-12-07 (owner rulings PS1-PS4, unified-systems-com/tap#1728 and tap#1760; proposal and
+fleet survey in the hard-things handoff `2026-12-07-plugin-storage`): run scratch is core's and needs
+no declaration, replacing the 2026-12-05 rule (Q46) that every plugin with a CARES component declare a
+directory; staging is core-swept; a library's home caches follow the scratch environment; and an
+optional `[scratch] peak_bytes` is reported and never enforced. The ruling's text named the scratch
+root `_runs/`; it is `.tap-runs` here, because every name core reserves under a root begins with
+`.tap-` (`req-tap-plugin-datadir-lifecycle`) and any other name would be listed as a stray.
 
 ## What This Settles Elsewhere
 
