@@ -1071,6 +1071,11 @@ def _run_collection_job(
         # there cannot chain the collector's exception into the queue's traceback.
         run_failure = safe_exception_text(exc)[:_SUMMARY_CAP]
         raised_kind = str(getattr(exc, "failure_kind", "") or FAILURE_ERROR)
+    if run_failure is None and ctx.instance_refusal is not None:
+        # A collector that caught confirm_instance's refusal and returned still ends misconfigured, so the
+        # close takes the failure path and reconciles nothing by absence (owner rulings IR5, ID6).
+        run_failure = ctx.instance_refusal[:_SUMMARY_CAP]
+        raised_kind = FAILURE_MISCONFIGURED
 
     pointers: dict[str, Any] = {}
     # The account the credential reached, where the collector confirmed one, goes on the lifecycle
@@ -1080,6 +1085,15 @@ def _run_collection_job(
 
         with _bookkeeping_scope("tap_cares.collector.record_account_identity"):
             record_account_identity(scoped_batch_id, ctx.account_identity)
+    # The confirmed instance goes on the job: the next run of any configuration naming it compares
+    # against it (owner ruling IR5, req-tap-cares-secrets-instance).
+    if run_failure is None and ctx.instance is not None:
+        kind, name, vendor_id = ctx.instance
+        with _bookkeeping_scope("tap_cares.collector.record_instance"):
+            _patch_job(
+                collection_job_entity_id,
+                {"instance_kind": kind, "instance_name": name, "instance_id": vendor_id},
+            )
     # The completeness statement lands on the lifecycle batch first, while it is still open, and the
     # candidate record derived from it beside it; on both paths, so a failed run's evidence is kept.
     _record_completeness(scoped_batch_id, ctx, pointers)
