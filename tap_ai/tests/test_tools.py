@@ -157,7 +157,7 @@ class TestSameAnswerAsTheUi:
         self, admin: CallerContext, viewer: CallerContext, nobody: CallerContext
     ) -> None:
         """The same Gryphon text, as the same user, through grid.query and through the UI's Search
-        endpoint (``POST /api/v1/searches/<id>/execute``) gives the same rows; without grid.read,
+        endpoint (``POST /api/tap_grid/searches/<id>/execute``) gives the same rows; without grid.read,
         both refuse."""
         from django.test import Client
         from tap_plugin.grid_fixtures.models import ConstrainedSource
@@ -167,7 +167,7 @@ class TestSameAnswerAsTheUi:
         search = Search.objects.create(
             name="ai-test same answer", search_type="gryphon", root="node", definition={"query": FIXTURE_QUERY}
         )
-        url = f"/api/v1/searches/{search.entity_id}/execute"
+        url = f"/api/tap_grid/searches/{search.entity_id}/execute"
         for caller in (viewer, admin):
             client = Client()
             client.force_login(caller.user)  # type: ignore[arg-type]  # the fixtures always bind a user

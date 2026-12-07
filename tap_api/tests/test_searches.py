@@ -20,7 +20,7 @@ def _orm_character_search():
 class TestExecuteSearch:
     def test_not_found(self, logged_in_client):
         response = logged_in_client.post(
-            f"/api/v1/searches/{uuid.uuid4()}/execute",
+            f"/api/tap_grid/searches/{uuid.uuid4()}/execute",
             data={},
             content_type="application/json",
         )
@@ -32,19 +32,19 @@ class TestExecuteSearch:
         execute_search. Schema validation runs before the view, so this is 422
         even for a nonexistent search id."""
         response = logged_in_client.post(
-            f"/api/v1/searches/{uuid.uuid4()}/execute",
+            f"/api/tap_grid/searches/{uuid.uuid4()}/execute",
             data={"limit": -1},
             content_type="application/json",
         )
         assert response.status_code == 422
         response = logged_in_client.post(
-            f"/api/v1/searches/{uuid.uuid4()}/execute",
+            f"/api/tap_grid/searches/{uuid.uuid4()}/execute",
             data={"offset": -1},
             content_type="application/json",
         )
         assert response.status_code == 422
         response = logged_in_client.post(
-            f"/api/v1/searches/{uuid.uuid4()}/execute",
+            f"/api/tap_grid/searches/{uuid.uuid4()}/execute",
             data={"offset": 10**33},
             content_type="application/json",
         )
@@ -53,7 +53,7 @@ class TestExecuteSearch:
     def test_happy_path_empty(self, logged_in_client):
         search = _orm_character_search()
         response = logged_in_client.post(
-            f"/api/v1/searches/{search.entity_id}/execute",
+            f"/api/tap_grid/searches/{search.entity_id}/execute",
             data={},
             content_type="application/json",
         )
@@ -70,7 +70,7 @@ class TestExecuteSearch:
         ConstrainedSource.objects.create(description="Hobbit")
         search = _orm_character_search()
         response = logged_in_client.post(
-            f"/api/v1/searches/{search.entity_id}/execute",
+            f"/api/tap_grid/searches/{search.entity_id}/execute",
             data={"inputs": {}},
             content_type="application/json",
         )
@@ -83,7 +83,7 @@ class TestExecuteSearch:
         search — authorization runs before the Search is loaded."""
         search = _orm_character_search()
         response = no_cap_client.post(
-            f"/api/v1/searches/{search.entity_id}/execute",
+            f"/api/tap_grid/searches/{search.entity_id}/execute",
             data={},
             content_type="application/json",
         )
@@ -96,7 +96,7 @@ class TestExecuteSearch:
         cannot distinguish 404 (missing) from 200 (exists). No existence leak
         (req-tap-auth-service-boundary)."""
         response = no_cap_client.post(
-            f"/api/v1/searches/{uuid.uuid4()}/execute",
+            f"/api/tap_grid/searches/{uuid.uuid4()}/execute",
             data={},
             content_type="application/json",
         )
@@ -116,7 +116,7 @@ class TestExecuteSearch:
             },
         )
         response = logged_in_client.post(
-            f"/api/v1/searches/{search.entity_id}/execute",
+            f"/api/tap_grid/searches/{search.entity_id}/execute",
             data={"inputs": {}},
             content_type="application/json",
         )
@@ -131,7 +131,7 @@ class TestExecuteSearch:
         before the Search is loaded, so existence is not leaked.)"""
         search = _orm_character_search()
         response = client.post(
-            f"/api/v1/searches/{search.entity_id}/execute",
+            f"/api/tap_grid/searches/{search.entity_id}/execute",
             data={},
             content_type="application/json",
         )

@@ -130,7 +130,7 @@ class TapPluginConfig(AppConfig):
     def get_api_router(self) -> Any:
         """Return a ninja.Router for this plugin, or None.
 
-        Override to expose endpoints at /api/v1/plugins/<label>/...
+        Override to expose endpoints at /api/<label>/... (req-tap-api-router-hook).
         tap_api discovers and mounts these automatically.
         """
         return None

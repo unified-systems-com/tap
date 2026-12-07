@@ -258,13 +258,14 @@ def test_unknown_handling_reports_code_flaw(captured_logger):
 
 
 # ---------------------------------------------------------------------------
-# Wired instance: plugin mount collision is an `app` Flaw (req-flaw-first-instances)
+# Wired instance: a reserved /api/ label is an `app` Flaw (req-flaw-first-instances)
 # ---------------------------------------------------------------------------
 
 
-class _FakePluginConfig:
+class _FakeAppConfig:
     def __init__(self, label: str, router: object | None):
         self.label = label
+        self.name = f"fake.{label}"
         self.verbose_name = None
         self._router = router
 
@@ -272,22 +273,22 @@ class _FakePluginConfig:
         return self._router
 
 
-def test_plugin_collision_emits_app_flaw_and_refuses():
-    from tap_api import api as api_module
+def test_reserved_api_label_emits_app_flaw_and_refuses():
+    from tap_api import mounts as mounts_module
 
     handler = _Capture()
-    api_module.logger.addHandler(handler)
-    api_module.logger.setLevel(logging.DEBUG)
+    mounts_module.logger.addHandler(handler)
+    mounts_module.logger.setLevel(logging.DEBUG)
     try:
         with pytest.raises(ImproperlyConfigured):
-            api_module.resolve_plugin_mounts([_FakePluginConfig("dup", object()), _FakePluginConfig("dup", object())])
+            mounts_module.resolve_mounts([_FakeAppConfig("docs", object())])
     finally:
-        api_module.logger.removeHandler(handler)
+        mounts_module.logger.removeHandler(handler)
 
     flaws = _flaw_records(handler)
     assert any(
         r.message_data["flaw_class"] == "app"
-        and r.message_data["invariant_id"] == "plugin_mount_collision"
+        and r.message_data["invariant_id"] == "api_reserved_label"
         and r.message_data["flaw_tags"] == ["integration"]
         for r in flaws
     )

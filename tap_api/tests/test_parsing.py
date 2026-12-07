@@ -16,7 +16,7 @@ NUL = chr(0)  # written via chr() — a literal escape would put a raw NUL byte 
 # Carriers: a JSON body (the Gryphon execute endpoint: a top-level string and a nested `inputs`
 # container) and a query string (the type catalog's `kind` filter). Both reach their views only
 # through the API's one configured parser.
-_GRYPHON = "/api/v1/gryphon/execute"
+_GRYPHON = "/api/tap_grid/gryphon/execute"
 _QUERY = "MATCH (n:grid_fixtures__node) RETURN n"
 
 
@@ -34,7 +34,7 @@ class TestNulRejection:
     def test_nul_in_query_param_rejected(self, logged_in_client):
         """%00 in a filter param would ride into a psycopg text bind the same way.
         The querydict path is not wrapped by ninja, so our message survives."""
-        response = logged_in_client.get("/api/v1/entity-types/?kind=%00x")
+        response = logged_in_client.get("/api/tap_grid/entity-types/?kind=%00x")
         assert response.status_code == 400
         assert "NUL" in response.json()["detail"]
 
@@ -64,4 +64,4 @@ class TestNulFreeInput:
             content_type="application/json",
         )
         assert response.status_code == 200
-        assert logged_in_client.get("/api/v1/entity-types/?kind=node").status_code == 200
+        assert logged_in_client.get("/api/tap_grid/entity-types/?kind=node").status_code == 200
