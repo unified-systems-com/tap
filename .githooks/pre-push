@@ -141,6 +141,24 @@ do
 done
 
 # ---------------------------------------------------------------------------
+# Which touched test files the spec-read audit must see (req-dev-localexec-prepush-9). Host side.
+#
+# CI's core_ci line records every test file that reads the specs and fails when one is missing
+# from tap/spec_reader_tests.txt — 16 PRs in 4 weeks, each at the end of a 12-22 minute lane
+# with every test green (tap#1805). Every one was a new or changed test file. A file already
+# listed can never fail that check, so only touched, unlisted core test files need auditing.
+# ---------------------------------------------------------------------------
+
+_SPEC_TOUCHED=""
+if _base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
+    for _f in $(git diff --name-only --diff-filter=AM "$_base" HEAD 2>/dev/null | grep -E '^tap[a-z_]*/tests/(.+/)?test_[^/]+[.]py$' || true); do
+        grep -qxF "$_f" "$ROOT/tap/spec_reader_tests.txt" 2>/dev/null || _SPEC_TOUCHED="$_SPEC_TOUCHED $_f"
+    done
+else
+    note_unchecked "no merge-base with origin/main — the spec-read audit did not run (git fetch origin)"
+fi
+
+# ---------------------------------------------------------------------------
 # Container checks — the three guards that have actually reddened a PR here.
 #
 # They need the stack: mypy runs against the container's interpreter and installed plugin
@@ -150,9 +168,9 @@ done
 # ---------------------------------------------------------------------------
 
 if [ ! -x "$ROOT/scripts/dc" ]; then
-    note_unchecked "scripts/dc missing — mypy ratchet, fragment sync and Map sync did not run"
+    note_unchecked "scripts/dc missing — mypy ratchet, fragment sync, Map sync and the spec-read audit did not run"
 elif ! "$ROOT/scripts/dc" ps --status running 2>/dev/null | grep -q web; then
-    note_unchecked "no running stack — mypy ratchet, fragment sync and Map sync did not run (scripts/dc up -d)"
+    note_unchecked "no running stack — mypy ratchet, fragment sync, Map sync and the spec-read audit did not run (scripts/dc up -d)"
 else
     # ONE pytest process for all three, not three: each process paid Django start-up and a
     # fresh spec/source parse, and the three share both (the parse is memoised per process,
@@ -185,6 +203,21 @@ else
         case "$_OUT" in *"ERROR "*) _UNNAMED_ERROR=1 ;; esac
         if [ -z "$_NAMED" ] || [ -n "$_UNNAMED_ERROR" ]; then
             note_fail "the container checks errored before reporting a result; run them to see why: scripts/dc exec -T web uv run --no-sync pytest '$_MYPY' '$_FRAGMENTS' '$_SPEC_MAP' -q — fixes: mypy . / manage.py guards --sync-accounting --sync-evidence / manage.py guards --sync-map"
+        fi
+    fi
+    # The spec-read audit over the touched, unlisted test files. The tests run only so the audit
+    # can see what they read: their pass or fail is not this hook's business (prepush-4), so only
+    # the audit's own --check decides. A recording that never happened (a collection error) is
+    # still a refusal, because --check says so.
+    if [ -n "$_SPEC_TOUCHED" ]; then
+        # shellcheck disable=SC2086 # the list is repository paths, split on purpose
+        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'd=/tmp/tap-prepush-spec-readers; rm -rf "$d"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; uv run --no-sync python -m tap.spec_read_audit --check "$d"' _ $_SPEC_TOUCHED 2>&1)"; then
+            _MISSING="$(printf '%s\n' "$_AUDIT" | grep -E '^  tap' | tr -s ' \n' ' ')"
+            if [ -n "$_MISSING" ]; then
+                note_fail "spec_read_audit: these test files read the specs but are not in tap/spec_reader_tests.txt; add each line there, keeping the list sorted:$_MISSING"
+            else
+                note_fail "spec_read_audit refused (touched, unlisted:$_SPEC_TOUCHED): $(printf '%s' "$_AUDIT" | tr '\n' ' ')"
+            fi
         fi
     fi
 fi

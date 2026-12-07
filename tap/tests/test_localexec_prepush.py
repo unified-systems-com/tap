@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def _code() -> str:
 
 def test_the_hook_exists_and_is_executable() -> None:
     """
-    TAP-IMPLEMENTS: req-dev-localexec-prepush@93542632ba00/8fea7fc4deda (enforcement) — the
+    TAP-IMPLEMENTS: req-dev-localexec-prepush@23e8473a19ab/8fea7fc4deda (enforcement) — the
         client-side push gate's existence and executability are asserted here; the hook itself is
         shell, so the requirement's enforcement claim lives with the test that holds it to shape.
     """
@@ -157,20 +158,30 @@ def _container_block() -> str:
     return code[start:end]
 
 
-def _run_container_block(tmp_path: Path, pytest_output: str, rc: int) -> list[str]:
-    """Run the real block against a stub `scripts/dc` that reports a running stack and replays a pytest result."""
+def _run_container_block(
+    tmp_path: Path, pytest_output: str, rc: int, touched: str = "", audit_output: str = "", audit_rc: int = 0
+) -> list[str]:
+    """Run the real block against a stub `scripts/dc` that reports a running stack and replays a pytest result.
+
+    The audit call (its command names spec_read_audit) gets its own reply, and every call is logged.
+    """
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     out = tmp_path / "pytest-output.txt"
     out.write_text(pytest_output, encoding="utf-8")
+    audit = tmp_path / "audit-output.txt"
+    audit.write_text(audit_output, encoding="utf-8")
+    calls = tmp_path / "dc-calls.txt"
     dc = scripts / "dc"
     dc.write_text(
-        f'#!/bin/sh\nif [ "$1" = ps ]; then echo "tap_x-web-1 running"; exit 0; fi\ncat {shlex.quote(str(out))}; exit {rc}\n',
+        f'#!/bin/sh\nif [ "$1" = ps ]; then echo "tap_x-web-1 running"; exit 0; fi\necho "$*" >> {shlex.quote(str(calls))}\n'
+        f'case "$*" in *spec_read_audit*) cat {shlex.quote(str(audit))}; exit {audit_rc} ;; esac\n'
+        f"cat {shlex.quote(str(out))}; exit {rc}\n",
         encoding="utf-8",
     )
     dc.chmod(0o755)
     script = (
-        f'ROOT={shlex.quote(str(tmp_path))}\nFAILED=""\nUNCHECKED=""\n'
+        f'ROOT={shlex.quote(str(tmp_path))}\nFAILED=""\nUNCHECKED=""\n_SPEC_TOUCHED={shlex.quote(touched)}\n'
         'note_fail() { echo "FAIL: $1"; }\nnote_unchecked() { echo "UNCHECKED: $1"; }\n' + _container_block()
     )
     # The script is this repository's own hook block plus fixed test scaffolding; nothing comes from outside.
@@ -245,3 +256,99 @@ def test_the_container_run_asks_pytest_to_report_errors() -> None:
     hook = (Path(__file__).resolve().parents[2] / ".githooks" / "pre-push").read_text(encoding="utf-8")
     run = next(line for line in hook.splitlines() if "uv run --no-sync pytest" in line and "_OUT=" in line)
     assert " -rfE " in run, run
+
+
+_GREEN_GUARDS = "3 passed\n"
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_an_unlisted_spec_reader_is_refused_with_its_line(tmp_path: Path) -> None:
+    """The audit's missing file reaches the developer as the line to add (tap#1805)."""
+    audit = (
+        "These test files read the specs but are not in tap/spec_reader_tests.txt, so a specs-tier PR\n"
+        "would skip them:\n  tap/tests/test_new_reader.py\nAdd them (or regenerate: ...).\n"
+    )
+    findings = _run_container_block(
+        tmp_path, _GREEN_GUARDS, rc=0, touched=" tap/tests/test_new_reader.py", audit_output=audit, audit_rc=1
+    )
+    assert len(findings) == 1, findings
+    assert "spec_reader_tests.txt" in findings[0] and "tap/tests/test_new_reader.py" in findings[0]
+    assert "--write" not in findings[0], "regenerating from a partial recording would truncate the list"
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_a_listed_or_absent_reader_passes_and_nothing_touched_runs_nothing(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ok = _run_container_block(
+        tmp_path / "a",
+        _GREEN_GUARDS,
+        rc=0,
+        touched=" tap/tests/test_x.py",
+        audit_output="spec readers: 0 observed, all listed\n",
+    )
+    assert ok == [], ok
+    none = _run_container_block(tmp_path / "b", _GREEN_GUARDS, rc=0, touched="")
+    assert none == []
+    assert "spec_read_audit" not in (tmp_path / "b" / "dc-calls.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_an_audit_that_never_recorded_is_still_a_refusal(tmp_path: Path) -> None:
+    """A touched file that fails to collect leaves no recording; --check says so, and that refuses."""
+    findings = _run_container_block(
+        tmp_path,
+        _GREEN_GUARDS,
+        rc=0,
+        touched=" tap/tests/test_broken.py",
+        audit_output="no spec-readers-*.json under /tmp/tap-prepush-spec-readers: the audit did not run\n",
+        audit_rc=1,
+    )
+    assert len(findings) == 1 and "spec_read_audit refused" in findings[0], findings
+
+
+def _host_spec_block() -> str:
+    code = _text()
+    start = code.index('_SPEC_TOUCHED=""')
+    end = code.index("# Container checks", start)
+    return code[start:end]
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_only_touched_unlisted_core_test_files_are_audited(tmp_path: Path) -> None:
+    """Selection runs on real git: added and modified core test files, minus the listed ones."""
+    git = shutil.which("git")
+    assert git
+    repo = tmp_path / "repo"
+
+    def run(*args: str) -> None:
+        subprocess.run(  # nosec B603  # nosemgrep - fixed argv on a temp repo
+            [git, "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+            check=True,
+            capture_output=True,
+        )
+
+    repo.mkdir()
+    run("init", "-q", "-b", "main")
+    (repo / "tap" / "tests").mkdir(parents=True)
+    (repo / "tap_grid" / "tests").mkdir(parents=True)
+    (repo / "tap" / "spec_reader_tests.txt").write_text("# header\ntap/tests/test_listed.py\n", encoding="utf-8")
+    (repo / "tap" / "tests" / "test_listed.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tap" / "tests" / "test_changed.py").write_text("x = 1\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "base")
+    run("update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "tap" / "tests" / "test_listed.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "tap" / "tests" / "test_changed.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "tap_grid" / "tests" / "test_new.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tap" / "tests" / "conftest.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tap" / "module.py").write_text("x = 1\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "change")
+    script = (
+        f"cd {shlex.quote(str(repo))}\nROOT={shlex.quote(str(repo))}\n"
+        'note_unchecked() { echo "UNCHECKED: $1"; }\n' + _host_spec_block() + 'echo "TOUCHED:$_SPEC_TOUCHED"\n'
+    )
+    done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)  # nosec B603 B607  # nosemgrep
+    touched = done.stdout.split("TOUCHED:", 1)[1].split()
+    assert sorted(touched) == ["tap/tests/test_changed.py", "tap_grid/tests/test_new.py"], done.stdout
