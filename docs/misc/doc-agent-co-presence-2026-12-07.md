@@ -42,15 +42,19 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
 **A presence read tool** (name George's, e.g. `web.presence.current`): "what is my person looking at right now?" It's an ordinary `tap_ai` read tool: `ToolClass.READ`, a declared capability set, described schemas, a projection, the output backstop, and one `tap_ai.tool_call` record (mcp-build).
 
 - **What it returns:** for the calling agent's own human, the most recent *published* context of each open
-  page: the page's route name and title, the entity or Search in view (entity ids, not their contents),
-  the active filters, the selected rows or nodes, and when it was published. The agent reads the
-  contents through the ordinary grid tools, under its own scopes. This tool never carries grid data.
+  page: the page's route name, the entity or Search in view, the selected rows or nodes (all as ids), the
+  names of the fields its active filters use, and when it was published. Never a page title, a filter
+  value or a search term: those can carry record names and field values, so they're grid data. The agent
+  reads everything else through the ordinary grid tools, under its own scopes, so a token holding only
+  the presence capability learns ids and nothing more (PR #1849 review).
 - **Who publishes:** the page does, from the browser. Whenever its view state changes (navigation,
   selection, filter), it sends that state to a small session-authenticated endpoint, debounced. Pages opt
   in one at a time: a page that doesn't declare what it can publish publishes nothing, rather than
   something inferred.
 - **The person's switch:** each page shows when it's sharing with an agent, with one control to stop.
   Sharing is off until the person turns it on for that browser session. Nothing is shared silently.
+  Stopping deletes what that session already published, at once: the next presence call returns nothing
+  from it, not the last snapshot.
 - **Storage:** per person, never in the grid: no history, no GRIFT, not in search. It lives as long as the
   browser session that published it, with no separate timer (no invented limit; a cap, if ever needed,
   goes to George with measurements).
@@ -74,14 +78,14 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
 - **Lifetime and volume:** a suggestion lives as long as the page session that can show it. Whether a new
   suggestion replaces the agent's pending one is a design choice for George; no count cap is invented
   (mcp-build).
-- **Synchronous:** both tools act at call time, with nothing queued (the scope ceiling doesn't follow
+- **Synchronous:** all three tools act at call time, with nothing queued (the scope ceiling doesn't follow
   queued work, tap#1804).
 - **Re-authorized at use:** accepting a *navigate* opens the target as the person, so a target they can't
   open shows them their normal refusal.
 
 ## 3. Delegation, scopes and audit
 
-- **Delegation:** both tools need the token's human to hold `ai.delegate`, like every bearer call
+- **Delegation:** all three tools (presence read, suggest, suggestion-status read) need the token's human to hold `ai.delegate`, like every bearer call
   (req-tap-auth-oauth-delegated-actor-3). The person who sees the suggestion is always that human,
   never another user.
 - **Scopes:** two new capabilities, so a token gets them only when its client was registered with them
@@ -93,11 +97,14 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
   if it becomes a new class, gets the same once-per-call scope-ceiling check as a read tool (mcp-build).
   Neither grants grid access. Anything the agent then reads still needs its grid scopes, under the
   existing scope ceiling.
-- **Audit:** each call is one `tap_ai.tool_call` record (adapter `mcp`), naming the delegated actor and the
-  OAuth client. It holds sizes and identities only (`tap_ai/audit.py`, `CallRecord`). Under
-  req-tap-ai-audit-2 the suggestion's text or target never goes in it, nor a hash of the input. Accepting or dismissing a suggestion is a web-side event naming the person and the
-  suggestion's id (which the suggest tool returns), in that app's own audit, so "the agent proposed X; the person accepted it" reads as two records linked by the id, and the
-  person's resulting action is attributed to the person.
+- **Audit:** each call of each of the three tools is one `tap_ai.tool_call` record (adapter `mcp`), naming
+  the delegated actor and the OAuth client. It holds sizes and identities only (`tap_ai/audit.py`,
+  `CallRecord`). Under req-tap-ai-audit-2 the suggestion's text or target never goes in it, nor a hash of
+  the input. The link to the person's response uses the identity the record already has: the stored
+  suggestion keeps the `correlation_id` of the suggest call that created it. Accepting or dismissing it is
+  a web-side event, in that app's own audit, naming the person, the suggestion and that `correlation_id`.
+  So "the agent proposed X; the person accepted it" reads as two records joined on `correlation_id`, with
+  no new field in `tap_ai.tool_call`, and the person's resulting action is attributed to the person.
 - **Read-only, and why it matters:** the suggest tool stores something the person sees. Today `tap_ai` accepts
   read-class tools only (`tap_ai/registry.py:197`, req-ai-readonly-v0), and "adding a write tool is a
   spec change, not a code change". Whether a non-grid, person-gated suggestion counts as a write is the
@@ -110,7 +117,7 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
 - **Builds on what's there:** `tap_ai`'s registry and audit (tool declarations, capability sets,
   projections, bounds), the OAuth scope ceiling (`tap_auth.policy`), HTMX on the pages, and the session
   auth the pages already use.
-- **What it adds:** two capabilities, two tools, one short-lived per-person store, two small
+- **What it adds:** two capabilities, three tools (presence read, suggest, suggestion-status read), one short-lived per-person store, two small
   session-authenticated endpoints (publish context, poll and accept suggestions), and a per-page opt-in
   declaration with the sharing indicator.
 
@@ -123,7 +130,7 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
 - No server push in phase 1 (it would need SSE and MCP sessions, a reversal of owner ruling D2).
 - No auto-navigate or auto-apply: every suggestion waits for an explicit accept.
 - No cross-client visibility either: one OAuth client can't read another client's suggestions.
-- No queued work: both tools are synchronous (tap#1804).
+- No queued work: all three tools are synchronous (tap#1804).
 - No invented limits: lifetimes follow the page session, and any cap goes to George with measurements.
 
 ## Decisions this needs (George)
