@@ -314,9 +314,13 @@ def get_tool(name: str, caller: CallerContext | None = None) -> Tool:
 
     Raises:
         ToolError: ``unknown_tool``.
-        RuntimeError: ``caller`` is a bearer caller (it carries a ``scope_ceiling``).
+        RuntimeError: ``caller``, or the context bound for the request, is a bearer caller (it carries a
+            ``scope_ceiling``).
     """
-    if caller is not None and caller.scope_ceiling is not None:
+    ambient = get_caller_context()
+    if (caller is not None and caller.scope_ceiling is not None) or (
+        ambient is not None and ambient.scope_ceiling is not None
+    ):
         raise RuntimeError(
             "get_tool is the in-container lookup; a bearer caller resolves tools through call() and "
             "list_tools() with the install's list (req-tap-ai-mcp-7)"

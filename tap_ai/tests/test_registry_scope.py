@@ -288,6 +288,13 @@ class TestGetToolIsTheInContainerLookup:
         with pytest.raises(RuntimeError, match="in-container lookup"):
             registry.get_tool(READ, _bearer(reader, "grid.read"))
         assert registry.get_tool(READ, reader).name == READ
+        previous = get_caller_context()
+        set_caller_context(_bearer(reader, "grid.read"))  # a bearer request bound, no caller passed
+        try:
+            with pytest.raises(RuntimeError, match="in-container lookup"):
+                registry.get_tool(READ)
+        finally:
+            set_caller_context(previous)
 
 
 class TestOneRecordPerRefusal:
