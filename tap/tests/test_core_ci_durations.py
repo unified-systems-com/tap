@@ -18,6 +18,14 @@ def _line_steps() -> list[dict[str, Any]]:
     return steps
 
 
+def _plan_step(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    matches = [s for s in data["jobs"]["shard-plan"]["steps"] if s.get("name") == name]
+    assert len(matches) == 1, f"expected one step named {name!r} in core-ci.yml's shard-plan job"
+    step: dict[str, Any] = matches[0]
+    return step
+
+
 def _step(name: str) -> dict[str, Any]:
     matches = [s for s in _line_steps() if s.get("name") == name]
     assert len(matches) == 1, f"expected one step named {name!r} in core-ci.yml's line job"
@@ -58,7 +66,7 @@ def test_the_durations_stay_out_of_the_tree_and_the_scan_and_never_fail_the_lane
     """Test ids carry synthetic secret-shaped fixture values, so the durations never sit where a secret
     scan reads them out of context: not in the workspace (the secret-pattern guard scans /app) and not
     in the instance scan's directory. The first sharded trial failed both ways (2026-12-07)."""
-    fetch = _step("Fetch the per-test durations to split by")
+    fetch = _plan_step("Fetch the per-test durations to split by, once for every shard")
     lane = _step("Test lane — core_ci")
     copy = _step("Copy out the per-test durations")
     scan = _step("Scan the instance's log and database for credentials")
@@ -89,7 +97,8 @@ def test_the_line_runs_one_shard_per_entry_and_defaults_to_one() -> None:
     line = core["jobs"]["line"]
     assert line["strategy"]["matrix"]["shard"] == "${{ fromJSON(inputs.shard_list) }}"
     assert line["strategy"]["fail-fast"] is False, "one red shard must not cancel the others' evidence"
-    assert line["permissions"] == {"contents": "read", "actions": "read"}
+    assert line["permissions"] == {"contents": "read"}, "only the shard plan reads main's artifacts"
+    assert line["needs"] == "shard-plan"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-15")
@@ -99,9 +108,7 @@ def test_a_shard_runs_its_duration_balanced_share() -> None:
     assert "strategy.job-total > 1" in split, "a one-shard lane runs unsplit, as before"
     assert "--splits {0} --group {1} --splitting-algorithm least_duration" in split
     assert "/tmp/test-durations.json $SPLIT" in lane["run"] and "-e SPLIT" in lane["run"]
-    fetch = _step("Fetch the per-test durations to split by")
-    assert fetch["if"] == "${{ strategy.job-total > 1 }}"
-    assert "--branch main --status success" in fetch["run"] and "test-durations*" in fetch["run"]
+    assert "-p tap.shard_record" in split and "-e TAP_SHARD_RECORD" in lane["run"]
     assert _step("Keep the per-test durations")["with"]["name"] == "test-durations-${{ matrix.shard }}"
 
 
@@ -134,7 +141,7 @@ def test_every_caller_grants_what_the_line_job_requests() -> None:
     """GitHub validates every job of a reusable workflow against each caller's grant, even a job the
     caller's lane skips. The line job requests actions: read, so a caller granting only contents: read
     fails at startup (seen on the first sharding dispatch: startup_failure, zero jobs)."""
-    requested = _workflow("core-ci.yml")["jobs"]["line"]["permissions"]
+    requested = _workflow("core-ci.yml")["jobs"]["shard-plan"]["permissions"]
     for name in ("product-lines.yml", "publish-release-tags.yml"):
         for job_id, job in _workflow(name)["jobs"].items():
             if job.get("uses") == "./.github/workflows/core-ci.yml":
@@ -143,3 +150,27 @@ def test_every_caller_grants_what_the_line_job_requests() -> None:
                     assert granted.get(scope) in (level, "write"), (
                         f"{name} {job_id}: grants {granted}, line requests {requested}"
                     )
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_one_plan_feeds_every_shard_from_trusted_runs_only() -> None:
+    """Review of PR# 1846 - tap: the shard list is 1..N, and every shard splits against one fetched file."""
+    check = _plan_step("Check the shard list is 1..N, each once")
+    assert "list(range(1, len(shards) + 1))" in check["run"]
+    fetch = _plan_step("Fetch the per-test durations to split by, once for every shard")
+    assert "head_repository.full_name == env.REPO" in fetch["run"]
+    assert '.event == "schedule"' in fetch["run"] and "pull_request" not in fetch["run"]
+    assert "sha256sum" in fetch["run"]
+    verify = _step("Check this shard splits as the plan says")
+    assert "needs.shard-plan.outputs.digest" in verify["env"]["DIGEST"]
+    assert "sha256sum -c -" in verify["run"] and '"$TOTAL" != "$PLANNED"' in verify["run"]
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_coverage_check_needs_every_shard_record() -> None:
+    job = _workflow("core-ci.yml")["jobs"]["shard-check"]
+    assert job["needs"] == ["shard-plan", "line"]
+    assert "!cancelled()" in job["if"] and "needs.shard-plan.outputs.shards != '1'" in job["if"]
+    assert any("tap.shard_coverage --check" in (s.get("run") or "") for s in job["steps"])
+    keep = _step("Keep the shard record")
+    assert keep["with"]["if-no-files-found"] == "error" and "continue-on-error" not in keep

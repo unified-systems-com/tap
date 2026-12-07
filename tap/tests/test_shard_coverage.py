@@ -1,0 +1,46 @@
+"""The shard coverage check (tap.shard_coverage, req-dev-validation-product-line-lanes-15)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tap.shard_coverage import check
+
+FULL = ["t.py::a", "t.py::b", "t.py::c", "t.py::d"]
+
+
+def _write(root: Path, group: int, kept: list[str], collected: list[str] = FULL) -> None:
+    record = {"group": group, "collection": "x" * 64, "collected": sorted(collected), "kept": sorted(kept)}
+    (root / f"shard-record-{group}-{len(list(root.iterdir()))}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_partition_passes(tmp_path: Path) -> None:
+    _write(tmp_path, 1, ["t.py::a", "t.py::c"])
+    _write(tmp_path, 2, ["t.py::b"])
+    _write(tmp_path, 3, ["t.py::d"])
+    assert check(tmp_path, 3) == []
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+@pytest.mark.parametrize(
+    ("shards", "expected"),
+    [
+        ([(1, ["t.py::a", "t.py::b"]), (2, ["t.py::c"])], "ran in no shard"),
+        ([(1, ["t.py::a", "t.py::b"]), (2, ["t.py::b", "t.py::c", "t.py::d"])], "more than one shard"),
+        ([(1, ["t.py::a", "t.py::b"]), (1, ["t.py::c", "t.py::d"])], "expected 1..2 once each"),
+    ],
+    ids=["a test ran nowhere", "a test ran twice", "a group missing and one repeated"],
+)
+def test_what_breaks_a_partition_is_named(tmp_path: Path, shards: list[tuple[int, list[str]]], expected: str) -> None:
+    for group, kept in shards:
+        _write(tmp_path, group, kept)
+    assert any(expected in problem for problem in check(tmp_path, 2))
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_no_records_is_a_failure_not_a_pass(tmp_path: Path) -> None:
+    assert check(tmp_path, 3)

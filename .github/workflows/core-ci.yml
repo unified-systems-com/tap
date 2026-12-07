@@ -92,6 +92,69 @@ jobs:
           echo "::error::core-ci.yml: lane '${LANE}' with upgrade_from '${UPGRADE_FROM}' (expected a lane of 'line', 'cold-boot', 'from-zero' or 'upgrade'; upgrade_from 'latest-release' or 'previous-release' on 'upgrade', and empty on every other lane)"
           exit 1
 
+  # The sharded line's plan, made once (review of PR# 1846 - tap): the shard list must be 1..N, each
+  # once, and every shard splits against the SAME durations, fetched here only from this repository's
+  # own trusted runs on main (schedule, dispatch or push; never a pull request, never a fork).
+  shard-plan:
+    name: core_ci shard plan
+    if: inputs.lane == 'line'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      shards: ${{ steps.check.outputs.shards }}
+      digest: ${{ steps.fetch.outputs.digest }}
+    steps:
+      - name: Check the shard list is 1..N, each once
+        id: check
+        env:
+          SHARD_LIST: ${{ inputs.shard_list }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          shards = json.loads(os.environ["SHARD_LIST"])
+          if not (isinstance(shards, list) and shards and shards == list(range(1, len(shards) + 1))):
+              raise SystemExit("::error::shard_list must be [1, 2, ..., N], each once; got " + os.environ["SHARD_LIST"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("shards=" + str(len(shards)) + "\n")
+          PY
+      - name: Fetch the per-test durations to split by, once for every shard
+        id: fetch
+        if: steps.check.outputs.shards != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/durations" "$RUNNER_TEMP/plan"
+          run_id="$(gh api "repos/$REPO/actions/workflows/product-lines.yml/runs?branch=main&status=success&per_page=50" \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push"))][0].id // empty' \
+            2>/dev/null || true)"
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$REPO" --pattern 'test-durations*' \
+              --dir "$RUNNER_TEMP/durations" 2>/dev/null; then
+            echo "durations from main's run $run_id"
+          else
+            echo "::notice::no trusted recorded durations found; the shards are balanced by test count"
+          fi
+          python3 - <<'PY'
+          import json, os, pathlib
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          merged = {}
+          for f in sorted((tmp / "durations").rglob("*.json")):
+              merged.update(json.loads(f.read_text(encoding="utf-8")))
+          (tmp / "plan" / "split-durations.json").write_text(json.dumps(merged, sort_keys=True), encoding="utf-8")
+          print(len(merged), "test durations to split by")
+          PY
+          echo "digest=$(sha256sum "$RUNNER_TEMP/plan/split-durations.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the plan for the shards
+        if: steps.check.outputs.shards != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: split-durations
+          path: ${{ runner.temp }}/plan/split-durations.json
+          if-no-files-found: error
+
   line:
     name: core_ci line
     if: inputs.lane == 'line'
@@ -101,10 +164,9 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(inputs.shard_list) }}
-    # actions: read lets a shard download the per-test durations main's runs recorded.
+    needs: shard-plan
     permissions:
       contents: read
-      actions: read
     # Free GitHub-hosted runner (4 vCPU) — measured at ~9 min for the identical job
     # vs ~7 min on the retired 8-vCPU CodeBuild runner (see product-lines.yml header RUNNER HISTORY).
     runs-on: ubuntu-latest
@@ -167,37 +229,24 @@ jobs:
       # runs core + the booted profile's plugin tests. Worker DBs clone the template.
       # `--require` makes a named suite's execution part of the verdict: on
       # core_ci that is the Gryphon corpus, which a collect-then-skip would otherwise pass.
-      # The times to balance the shards by: the `test-durations*` artifacts of main's latest green
-      # product-lines run, merged. None found (first run, expired, or a caller without actions: read)
-      # means pytest-split balances by test count instead, and says so; the split stays complete.
-      - name: Fetch the per-test durations to split by
+      # The shard plan's durations, the same file for every shard, checked by digest.
+      - name: Take the shard plan's durations
+        if: ${{ strategy.job-total > 1 }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: split-durations
+          path: ${{ runner.temp }}/plan
+      - name: Check this shard splits as the plan says
         if: ${{ strategy.job-total > 1 }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          DIGEST: ${{ needs.shard-plan.outputs.digest }}
+          PLANNED: ${{ needs.shard-plan.outputs.shards }}
+          TOTAL: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
-          # Outside the workspace: the checkout is mounted as /app, where the secret-pattern guard
-          # scans the tree, and these files carry test ids built from synthetic secret-shaped
-          # fixture values (the masker's own tests). The first sharded trial failed on exactly that.
-          mkdir -p "$RUNNER_TEMP/durations"
-          run_id="$(gh run list --repo "$REPO" --workflow product-lines.yml --branch main --status success \
-            --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
-          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$REPO" --pattern 'test-durations*' \
-              --dir "$RUNNER_TEMP/durations" 2>/dev/null; then
-            echo "durations from main's run $run_id"
-          else
-            echo "::notice::no recorded durations found; the shards are balanced by test count"
-          fi
-          python3 - <<'PY'
-          import json, os, pathlib
-          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
-          merged = {}
-          for f in sorted((tmp / "durations").rglob("*.json")):
-              merged.update(json.loads(f.read_text(encoding="utf-8")))
-          (tmp / "split-durations.json").write_text(json.dumps(merged), encoding="utf-8")
-          print(f"{len(merged)} test durations to split by")
-          PY
+          if [ "$TOTAL" != "$PLANNED" ]; then echo "::error::this matrix has $TOTAL shards, the plan $PLANNED"; exit 1; fi
+          echo "$DIGEST  $RUNNER_TEMP/plan/split-durations.json" | sha256sum -c -
+          cp "$RUNNER_TEMP/plan/split-durations.json" "$RUNNER_TEMP/split-durations.json"
       - name: Test lane — core_ci
         # -n auto: workers == cores. Measured on the 4-vCPU free runner (tmpfs pg,
         # so the lane is CPU-bound): -n 4 = 233s, -n 6 = 243s, -n 8 = 256s — and
@@ -215,16 +264,18 @@ jobs:
           # Every other lane records which tests read the specs and fails if one is missing from
           # that list, so the specs tier's narrowing is checked on the PR that would break it.
           AUDIT: ${{ !inputs.specs_only && '/tmp/spec-readers' || '' }}
+          # Where each shard records what it collected and kept, for the coverage check (tap.shard_record).
+          TAP_SHARD_RECORD: ${{ strategy.job-total > 1 && '/tmp/shard-record' || '' }}
           # This shard's share of the tests; empty on a one-shard lane, which runs as before.
           SPLIT: >-
             ${{ strategy.job-total > 1
-            && format('--splits {0} --group {1} --splitting-algorithm least_duration', strategy.job-total, matrix.shard)
+            && format('--splits {0} --group {1} --splitting-algorithm least_duration -p tap.shard_record', strategy.job-total, matrix.shard)
             || '' }}
         run: |
           # The durations to split by go into the container through stdin, never into the tree.
           [ -s "$RUNNER_TEMP/split-durations.json" ] || echo "{}" > "$RUNNER_TEMP/split-durations.json"
           docker compose --env-file .env exec -T web tee /tmp/test-durations.json > /dev/null < "$RUNNER_TEMP/split-durations.json"
-          docker compose --env-file .env exec -T -e SCOPE -e SPLIT -e TAP_SPEC_READ_AUDIT="$AUDIT" web sh -c '
+          docker compose --env-file .env exec -T -e SCOPE -e SPLIT -e TAP_SHARD_RECORD -e TAP_SPEC_READ_AUDIT="$AUDIT" web sh -c '
             set -euo pipefail
             cd /app
             uv run python -m tap.plugin_testing --record boot/core_ci.boot.json --check --plan
@@ -239,6 +290,18 @@ jobs:
             if [ -n "$TAP_SPEC_READ_AUDIT" ]; then uv run python -m tap.spec_read_audit --check "$TAP_SPEC_READ_AUDIT"; fi
           '
           docker compose --env-file .env exec -T web cat /app/lane-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # What this shard collected and kept, for the coverage check: not advisory, a missing record fails it.
+      - name: Copy out the shard record
+        if: ${{ !cancelled() && strategy.job-total > 1 }}
+        run: docker compose --env-file .env cp web:/tmp/shard-record "$RUNNER_TEMP/shard-record"
+      - name: Keep the shard record
+        if: ${{ !cancelled() && strategy.job-total > 1 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: shard-record-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-record
+          if-no-files-found: error
 
       # Every test's duration, by node id (tap#1677): pytest-split's --store-durations, which
       # pytest-split merges across lane_run's invocations and records from the xdist
@@ -300,6 +363,29 @@ jobs:
       - name: Dump web logs on failure
         if: failure()
         run: docker compose --env-file .env logs web | tail -200
+  # Proof the shards ran the whole suite once (tap.shard_record, tap.shard_coverage): every group
+  # reported, no test ran in two shards, none ran in none. Green shards alone prove neither.
+  shard-check:
+    name: core_ci shard coverage
+    needs: [shard-plan, line]
+    if: ${{ !cancelled() && inputs.lane == 'line' && needs.shard-plan.outputs.shards != '1' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: shard-record-*
+          path: ${{ runner.temp }}/records
+      - name: Check the shards partition the collection
+        env:
+          SHARDS: ${{ needs.shard-plan.outputs.shards }}
+        run: python3 -m tap.shard_coverage --check "$RUNNER_TEMP/records" --shards "$SHARDS"
+
   cold-boot:
     # Boots `core_ci` (core + the fixture plugins) and runs scripts/gate over it. The
     # tier rules (which diffs run it, which may skip it) live with the caller.
