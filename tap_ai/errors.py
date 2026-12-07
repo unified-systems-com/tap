@@ -39,6 +39,9 @@ class ErrorCode(StrEnum):
     """A bearer caller's human holds every capability the tool requires, but the token's scopes do not cover
     them all; ``scopes`` names the missing ones. The one refusal that names a tool outside the caller's set,
     so a client can step up (req-tap-ai-mcp-9; tap#1766 SC4)."""
+    BOUNDS_MISCONFIGURED = "bounds_misconfigured"
+    """The instance's ``TAP_AI_BOUNDS`` is invalid (a retired name, a non-positive value, a malformed ``ai.bounds``
+    block), so nothing ran; the message names what is wrong (req-tap-ai-bounds, #1834 review)."""
     DATABASE_UNAVAILABLE = "database_unavailable"
     """The database could not be reached to resolve the actor or authorize the call, so nothing ran; the CLI
     adds the ``db`` health probe's own result as ``db`` (req-tap-ai-cli-4, owner ruling 2026-12-04, Q43d)."""

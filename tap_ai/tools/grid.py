@@ -1,8 +1,8 @@
 """Grid tools: ``grid.query`` (req-tap-ai-query) and ``grid.schema.describe`` (req-tap-ai-schema).
 
-TAP-IMPLEMENTS: req-tap-ai-query@108f22869186/21cd23265499 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-query@29bdd151732e/76e18dde1706 (surface) —
     grid.query's declaration and body: Gryphon on the read-only alias, whole rows, refusals passed through.
-TAP-IMPLEMENTS: req-tap-ai-schema@a34c24e0b86c/21cd23265499 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-schema@a34c24e0b86c/76e18dde1706 (surface) —
     grid.schema.describe's declaration and body, under grid.discover, over the type-catalog service.
 """
 
@@ -51,7 +51,7 @@ QUERY = Tool(
     description=(
         "Run a Gryphon query against the grid and return every result row. Gryphon looks like Cypher "
         "but is not Cypher: call grid.query.help before writing one. Runs on a read-only database role "
-        "as the calling user. The result is always whole; a result over the configured size bound is "
+        "as the calling user. The result is always whole; a result over the 16 MiB size backstop is "
         "refused with result_too_large, and the remedy is to narrow the query or add a LIMIT."
     ),
     input_schema={

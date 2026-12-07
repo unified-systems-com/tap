@@ -184,7 +184,7 @@ def inspect_runs(
 ) -> list[RunInspection]:
     """The selected runs' stored reports, pinned revisions and the nodes each minted (req-tap-ai-run-inspect).
 
-    TAP-IMPLEMENTS: req-tap-ai-run-inspect@0bb06d363ee7/16b767fb5709 (derivation) —
+    TAP-IMPLEMENTS: req-tap-ai-run-inspect@24be88302665/16b767fb5709 (derivation) —
         the one gated read: selection by run, job or configuration, the report as stored, minted nodes by run_id.
 
     Exactly one selector:
