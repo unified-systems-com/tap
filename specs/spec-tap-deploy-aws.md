@@ -369,9 +369,11 @@ playbook in the deploy repository, run two ways (ruled 2026-12-03):
   engine, Compose and the host tools, pulls the images, clones the tap checkout onto the data volume
   ([`req-tap-aws-runtime`](#the-staging-runtime)), fetches and verifies the boot record, and starts the
   stack ([`req-tap-aws-first-boot`](#first-boot-mints-everything)).
-- **Every later change, pushed by the pipeline.** The CLI runs `ansible-playbook` from the pipeline's
-  runner over the declared channel ([`req-tap-aws-access`](#declared-access-channels)): the same
-  playbook, at a new pinned commit, with the play for the operation asked for. Ansible is idempotent,
+- **Every later change, started by the pipeline.** Over `ssh` or `teleport` the CLI runs
+  `ansible-playbook` from the pipeline's runner over the declared channel; over `ssm` the CLI hands
+  the box its inputs through Run Command and the box runs the play locally, as at first boot
+  ([`req-tap-aws-access`](#declared-access-channels)). Either way it is the same playbook, at a new
+  pinned commit, with the play for the operation asked for. Ansible is idempotent,
   so a re-run converges the box to what the environment repository says rather than drifting it.
 
 **One play at a time on the host.** Every play, first-boot `ansible-pull` included, takes an exclusive
@@ -548,7 +550,10 @@ Status: `Proposed`
 Harbor, Artifactory and the like). Images are always named by digest, and mirroring with `crane` or
 `skopeo` keeps digests identical, so one release runs from either registry. Credentials: none for a
 public GHCR image; ECR through the instance profile; any other private registry through a Secrets
-Manager name declared beside the registry, resolved on the host and never written to disk. A box that
+Manager name declared beside the registry, resolved on the host and never written to disk. **Phase 1
+does not log in to a registry yet**, so it refuses a declared credential
+([`req-tap-aws-registry-4`](#images-from-a-declared-registry)); the private non-ECR road and
+`req-tap-aws-registry-3` arrive with that login. A box that
 cannot reach a public registry uses the customer's mirror; there is no image-bundle road (ruled
 2026-12-03).
 
@@ -563,7 +568,7 @@ The usage instructions state that as the customer's obligation for a private reg
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-registry-1 | Registry Required | Proposed | A declaration without `image_registry` is refused, naming the field. | |
 | req-tap-aws-registry-2 | Same Digests Anywhere | Proposed | A release pulled from GHCR and from a mirror runs the same digests, and a digest that differs from the release manifest's is refused after the pull. | |
-| req-tap-aws-registry-3 | No Credential On Disk | Proposed | With a private non-ECR registry, no file on the host holds the registry credential after a pull. | |
+| req-tap-aws-registry-3 | No Credential On Disk | Proposed | With a private non-ECR registry, no file on the host holds the registry credential after a pull. | After registry login exists; phase 1 refuses the credential (`-4`) |
 | req-tap-aws-registry-4 | Credential Refused Until Login Exists | Proposed | Phase 1: a declaration naming `image_registry.credential` is refused, naming the field, because no role logs in to a registry yet; a declared credential is never silently ignored. | Code review of tap-deploy-aws PR 2, 2026-12-07 |
 
 ### The Image Is The Only TAP Artifact
@@ -1247,6 +1252,29 @@ A passkey enrolled on the box, through break-glass or later by an admin, is boun
 declaration's `hostname` is a field the box refuses to change once a passkey exists
 ([`req-tap-aws-declaration`](#the-box-declaration)).
 
+**A box with no identity provider (George, Q135 a, 2026-12-07; Backlog: no deployment needs it yet).**
+A box may run with passkeys only: the boot record's `auth` section declares no provider and
+`local_password_enabled: false`, and the declaration's `login_url` names TAP's passkey page
+(`/auth/passkey/login/`). TAP closes self-registration on every install (`is_open_for_signup` is false),
+so on such a box a person gets an account only from a one-time passkey invitation.
+
+The first admin's road is then a declared choice, never inferred from the record: when this is built,
+the declaration gains a required `first_admin`, with no default (it is not in the first-pass schema and
+not in the field table above until then), which is `idp` (the first admin comes from the identity
+provider, as above) or `operator-link`. With `operator-link`, the box still declares
+`TAP_FIRST_ADMIN_LINK=none`, so no link is ever printed to a log. After first boot an operator opens a
+native Session Manager shell and runs `manage.py enroll_admin --email <them> --if-admin-exists refuse
+--print-token` inside `web`. The person opens the printed one-time link on the declared hostname,
+registers a passkey and lands as admin. `--if-admin-exists add` mints further admins the same way. The
+link is single-use and short-lived, and it appears in that session's transcript, accepted on the same
+reasoning as break-glass: by the time anyone could read it, it is used or expired. The pipeline does not
+mint it: `TAP-EnrollFirstAdmin` stays retired, because its output would carry the link.
+
+What is missing before this is useful beyond admins: TAP has the gated invitation mint
+(`tap_auth.invitations.mint_invitation`, behind `auth.manage_users`) but nothing calls it, so an admin
+cannot yet invite a non-admin user. That is a TAP feature (an admin's "Invite user" with a chosen role),
+not a deployment change, and it is not filed while no deployment needs it.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
@@ -1259,6 +1287,9 @@ declaration's `hostname` is a field the box refuses to change once a passkey exi
 | req-tap-aws-first-admin-7 | First Admin Only | Retired | Retired 2026-12-03 with `TAP-EnrollFirstAdmin`; break-glass uses `--if-admin-exists add` deliberately. | |
 | req-tap-aws-first-admin-8 | Break-Glass Works | Proposed | With the IdP made unreachable, an operator in a native Session Manager shell mints a link with `enroll_admin --if-admin-exists add --print-token`, enrols a passkey on the declared hostname, and lands as an admin; a second use of the same link is refused. | |
 | req-tap-aws-first-admin-4 | Hostname Locked | Proposed | An apply refuses a changed `hostname` on an installation that has any enrolled passkey, naming the consequence. | |
+| req-tap-aws-first-admin-9 | First-Admin Road Declared | Backlog | A declaration without `first_admin`, or with a value other than `idp` or `operator-link`, is refused, naming the field. `idp` with a boot record that declares no provider, or `operator-link` with one whose `login_url` is not the passkey page, is refused at first boot, naming both. | Q135 a |
+| req-tap-aws-first-admin-10 | Operator Link Stays Out Of Logs | Backlog | On an `operator-link` box, after first boot no enrolment token appears in the container log, the journal, the pipeline run's log or the Run Command history; the only link is the one an operator mints in a native Session Manager shell, and a second use of it is refused. | |
+| req-tap-aws-first-admin-11 | Passkey Box Signs In | Backlog | On a box with no provider, an anonymous request to `/` lands on the passkey page, the operator-minted link enrols a passkey bound to the declared hostname, and that person signs in as admin with no password path offered. | |
 
 ### Identity Provider At First Boot
 ----
@@ -1311,7 +1342,7 @@ create and destroy, is added for ongoing CI only after Okta is demonstrated.
 | req-tap-aws-idp-2 | Redirect URI Printed | Proposed | The module's output names the redirect URI, and it is the one allauth expects for the declared hostname and provider id. | |
 | req-tap-aws-idp-3 | Bad IdP Stops Boot | Proposed | A record whose `server_url` does not answer discovery, or whose client credential is missing, stops boot with the provider named. | |
 | req-tap-aws-idp-4 | Group Removal Takes Effect | Proposed | Removing the test user from the mapped admin group in the IdP removes the admin role at that user's next sign-in. | |
-| req-tap-aws-idp-5 | Login Page Declared | Proposed | A declaration without `login_url`, or with one that is not a path, is refused; on a box that declares the IdP's start page, an anonymous request to `/` redirects there, and so does logout. | Proved on x1 2026-12-07 |
+| req-tap-aws-idp-5 | Login Page Declared | Proposed | A declaration without `login_url`, or with one that is not a local path (one or more non-empty segments, each ending in `/`, with no scheme, no host and no `//`), is refused, so the login wall can never redirect off the box; on a box that declares the IdP's start page, an anonymous request to `/` redirects there, and so does logout. | Proved on x1 2026-12-07 |
 
 ### Declared Access Channels
 ----
@@ -1330,7 +1361,7 @@ SELinux refuses the Instance Connect helper inside sshd, so every login failed (
 
 | Channel | How SSH reaches the box | Keys | Box side | Needs |
 | --- | --- | --- | --- | --- |
-| `ssm` | No SSH: SSM Run Command (`AWS-RunShellScript`) hands the box the declaration and the pinned deploy commit, and the box runs the play locally; the CLI follows the run's log to its recap | None: no key is pushed and none persists | The SSM agent; sshd, if present, listens on localhost only; no security-group rule for 22 | IAM only: `ssm:SendCommand` with `AWS-RunShellScript` on the instance and `ssm:GetCommandInvocation`; no network path from the runner |
+| `ssm` | No SSH: SSM Run Command (`AWS-RunShellScript`) hands the box the declaration and the pinned deploy commit, and the box runs the play locally; the CLI follows the run's log to its recap | None: no key is pushed and none persists | The SSM agent; unless `ssh` is also declared, sshd (if present) listens on localhost only and there is no security-group rule for 22 | IAM only: `ssm:SendCommand` with `AWS-RunShellScript` on the instance and `ssm:GetCommandInvocation`; no network path from the runner |
 | `ssh` | Direct to port 22 | Short-lived certificates signed by a declared user CA (`TrustedUserCAKeys`), or declared authorized keys; passwords off | sshd on 22, open only to declared source CIDRs | A runner or bastion inside the network: a hosted runner cannot reach an internal box |
 | `teleport` | Through the customer's Teleport proxy, with the SSH configuration Machine ID (`tbot`) writes | Short-lived certificates from the cluster; the pipeline's `tbot` joins through Teleport's GitHub OIDC join method | A pinned Teleport agent, checked against its hash, joining with the IAM join method (no static join token), carrying declared labels; sshd stays off, since Teleport brings its own SSH service | The proxy address, the join token's name, the agent version and the labels |
 
@@ -1371,10 +1402,19 @@ prints each task and the recap into the pipeline run's log. `AWS-RunShellScript`
 apply role is a privileged host administrator on this channel exactly as on the others
 ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)).
 
+**What the command carries.** The Run Command's script is built by the CLI only from validated values:
+the 40-hex deploy commit, the declaration after schema validation (sent base64-encoded, with its
+sha256), and fixed paths. No operator-supplied text reaches the shell
+([`req-tap-aws-access-3`](#declared-access-channels)).
+
 **Preparing an update takes the host lock.** Before the play starts, the CLI's Run Command writes the
 declaration under review and checks out the pinned deploy commit, both under a non-blocking hold of the
 host execution lock ([`req-tap-aws-host-config-4`](#configured-on-the-host-by-ansible)). If a play already holds the
 lock the command changes nothing and refuses, so no running play has its checkout or declaration swapped.
+The lock is released between that preparation and the play taking it, so the play closes the gap: under
+the lock, before anything else, it refuses unless the pushed declaration has the sha256 the CLI sent and
+the checkout is at the pinned commit. Of two overlapping updates, at most one proceeds, on its own
+inputs.
 
 **A shell for a person** uses a separate role or Teleport role, assumed through a logged path the
 customer controls (for example MFA and a ticket). On a phase 1 staging box it is the ordinary way people
@@ -1395,12 +1435,12 @@ road: a passkey enrolled through it is bound to `localhost`, not to the declared
 | req-tap-aws-access-1 | Nothing On 22 Unless Declared | Proposed | On a box without `ssh` declared, a port scan from outside the instance finds nothing on TCP 22, and sshd (where the `ssm` channel runs it) listens on loopback only. | |
 | req-tap-aws-access-2 | Shell Only For Pipeline And Break-Glass | Proposed | Only the pipeline's apply role and the break-glass role may start a session, send a command or push a key to the box; every other role the module or account set-up creates is denied `ssm:StartSession`, `ssm:SendCommand` and `ec2-instance-connect:SendSSHPublicKey` on it. | IAM policy simulator |
 | req-tap-aws-access-3 | Typed Parameters | Proposed | Every operation's parameters carry a pattern or an allowed list; a parameter containing a shell metacharacter is rejected by the CLI before any play runs. | |
-| req-tap-aws-access-4 | Sessions Logged | Proposed | A native Session Manager break-glass shell's transcript (`ssm`) or a recording (`teleport`) lands in the declared destination; an `ssm` update's Run Command invocation and principal are recorded, its play output is in the per-run log on the box, and its tasks and recap are in the pipeline run's log; an `ssh` login's authentication record reaches the shipped logs. | No transcript is claimed for SSH over SSM |
+| req-tap-aws-access-4 | Sessions Logged | Proposed | A native Session Manager break-glass shell's transcript (`ssm`) or a recording (`teleport`) lands in the declared destination; an `ssm` update's Run Command invocation and principal are recorded, its play output is in the per-run log on the box, and its tasks and recap are in the pipeline run's log; an `ssh` login's authentication record reaches the shipped logs. | No transcript is claimed for an `ssm` update beyond the Run Command record and the play's own output |
 | req-tap-aws-access-5 | Table Is The CLI | Proposed | The CLI's state-changing subcommands are exactly the operations in this table. | A test compares the CLI with the table |
 | req-tap-aws-access-6 | Channel Declared | Proposed | A declaration without `access.channels`, with an unknown channel, or with a channel missing its settings is refused, naming what is missing. | |
 | req-tap-aws-access-7 | No Standing Key | Proposed | On an `ssm` or `teleport` box, no `authorized_keys` entry persists after a pipeline run; an `ssm` update pushes no key at all. | |
-| req-tap-aws-access-8 | SSM Update Runs On The Box | Proposed | On an `ssm` box, `deploy update-tap` opens no SSH connection and needs only `terraform` and the AWS CLI on the runner; it exits with the play's result, read from the recap, and fails when the play ends without one. | aws-box Q131; Issue# 1802 - tap. Proved on x1 2026-12-07 (`ok=83 failed=0`) |
-| req-tap-aws-access-9 | Update Prep Refuses A Held Lock | Proposed | An `ssm` update sent while a play holds the host execution lock changes neither the deploy checkout nor the pushed declaration, and refuses naming the lock. | Code review of tap-deploy-aws PR 2, 2026-12-07 |
+| req-tap-aws-access-8 | SSM Update Runs On The Box | Proposed | On an `ssm` box, `deploy update-tap` opens no SSH connection and needs only `terraform` and the AWS CLI on the runner; it exits with the play's result, read from the recap; it fails when the play ends without one, when the recap shows a failed or unreachable host, or when any of its Run Command invocations ends in a status other than success. | aws-box Q131; Issue# 1802 - tap. Proved on x1 2026-12-07 (`ok=83 failed=0`) |
+| req-tap-aws-access-9 | Overlapping Updates Do Not Mix | Proposed | An `ssm` update sent while a play holds the host execution lock changes neither the deploy checkout nor the pushed declaration, and refuses naming the lock; of two updates submitted back to back, a play whose prepared declaration or checkout was replaced before it took the lock refuses before any other task, naming which. | Code review of tap-deploy-aws PR 2, 2026-12-07 |
 
 ### Narrow Roles
 ----
@@ -1415,7 +1455,7 @@ tags and its installation's resources:
 | --- | --- | --- |
 | **Instance profile** | SSM core where the `ssm` channel is declared; write to its own log groups; `kms:GenerateDataKey`/`Decrypt` on the declared key where `kms: customer`; ECR pull on the release's repositories when `image_registry` is ECR, or `GetSecretValue` on the one registry-credential name otherwise; for the ACM mode, `acm:ExportCertificate` on its one certificate; for the Route 53 mode, change rights on its one record | `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` or any backup API, IAM, `GetSecretValue` on anything else |
 | **Pipeline plan role** | Read everything the module manages, for `plan` and `drift`; trusted only by the declared OIDC subject | Any write |
-| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; on the `ssm` channel, `ssm:SendCommand` with `AWS-RunShellScript` and `ssm:GetCommandInvocation` on instances tagged with this installation (aws-box Q131); trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
+| **Pipeline apply role** | A privileged host administrator once it holds a session ([`req-tap-aws-pipeline`](#driven-by-a-pipeline)). Create and change the module's resources; on the `ssm` channel, `ssm:SendCommand` with `AWS-RunShellScript` and `ssm:GetCommandInvocation` on instances tagged with this installation (aws-box Q131); `ssm:GetCommandInvocation` is not scoped to an instance here: it reads command output only; trusted only by the declared OIDC subject on the protected environment | `GetSecretValue` on any secret, delete on recovery points, KMS key policy changes |
 | **Break-glass role** | Start a session to the box over a declared channel, which carries `sudo`; assumed only through a separate, logged path the customer controls. On a phase 1 staging box it is also the role people use to work on the box ([`req-tap-aws-staging`](#working-on-the-staging-box)) | Anything else; outside staging it is not used for routine operation |
 | **App secrets role** | `secretsmanager:GetSecretValue` on the declared prefix, and nothing else; assumed only by the host's container-credentials service, which the instance profile may `sts:AssumeRole` into ([`req-tap-aws-secrets`](#secrets-from-secrets-manager-in-memory-only)) | Every other AWS action, including any write |
 | **Restore-test profile** | The scratch box's instance profile ([`req-tap-aws-restore-test`](#restores-are-tested-on-a-schedule) (deferred, Issue# 1525 - tap)): SSM core for the pipeline's channel, and image pulls from the declared registry | CloudWatch Logs write, any Secrets Manager secret, any snapshot or backup API |
@@ -1436,7 +1476,7 @@ per the standing rule, and obtains AWS credentials by role.
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-iam-1 | Instance Cannot Delete Backups | Proposed | The instance profile is denied `ec2:DeleteSnapshot`, `ec2:CreateSnapshot` and `backup:*`. | Policy simulator |
 | req-tap-aws-iam-2 | Agent Reads No Secret | Retired | Retired 2026-12-03 with agent operation (`req-tap-aws-agent`); there is no agent role. | |
-| req-tap-aws-iam-3 | Tag Scoped | Proposed | The pipeline apply role cannot start a session to, push a key to, or attach a volume on an instance not tagged with its installation. | |
+| req-tap-aws-iam-3 | Tag Scoped | Proposed | The pipeline apply role cannot start a session to, push a key to, send a command to (`ssm:SendCommand`), or attach a volume on an instance not tagged with its installation. | `SendCommand` added with the Run Command channel (AI review of tap PR 1819) |
 | req-tap-aws-iam-4 | Shell Only By Break-Glass | Retired | Retired 2026-12-03: the pipeline's apply role now holds a session by design; `req-tap-aws-access-2` states the rule. | |
 | req-tap-aws-iam-5 | Updates Only Through Runbooks | Retired | Retired 2026-12-03 with SSM Automation; updates run only behind the pipeline's gate (`req-tap-aws-pipeline-3`). | |
 | req-tap-aws-iam-6 | Instance Cannot Write The Journal | Retired | Retired 2026-12-03 with the backup bucket; the journal's off-volume copy is on the root volume and in the pipeline run (`req-tap-aws-app-update`). | |
@@ -2322,8 +2362,9 @@ them in; a declaration without a preset states each one.
 
 The box scales **vertically** only:
 
-- **Compute**: stop the box, change the instance type, start it. Derived settings (Postgres memory,
-  connection budget) follow at start; the gunicorn worker count is a declared value
+- **Compute**: stop the box, change the instance type, start it. Postgres's two settings are
+  declared, not derived ([`req-tap-aws-postgres`](#postgres-in-the-shipped-container)), so a resize that
+  needs more connections or locks changes the declaration with it; the gunicorn worker count is a declared value
   (`TAP_WEB_WORKERS`, `tap/serving.py`) because it is an input to the connection budget.
 - **Storage**: grow the data volume or the plugin data volume online (EBS elastic volumes) and grow its
   filesystem, through `TAP-GrowVolume`, an allow-listed operation that names which volume. gp3 IOPS and throughput change independently of size.
