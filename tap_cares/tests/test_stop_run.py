@@ -208,9 +208,9 @@ def test_a_signal_that_finds_the_process_gone_writes_nothing(
 def test_a_run_the_worker_claims_while_the_stop_is_checked_is_named_and_refused(
     worker: Any, operator: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tap_cares.services import stop as stop_module
-
     from steady_queue.models import ClaimedExecution, Job
+
+    from tap_cares.services import stop as stop_module
 
     process = _process(worker.pid)
     target = _running_job(process)
