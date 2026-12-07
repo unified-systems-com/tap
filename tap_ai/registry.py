@@ -1,9 +1,9 @@
 """The one transport-neutral agent tool registry (req-tap-ai-registry).
 
-A tool is declared once here — name, description, described input and output schemas, required
-capability, class, and the function it calls — and every adapter (the CLI now; later the
-planned MCP plugin, which is not core code) carries the same declarations through :func:`call` and :func:`list_tools`. Adapters
-resolve the caller and format the answer; they hold no query, Search, schema, run or plugin logic
+A tool is declared once here — name, description, described input and output schemas, the whole set of
+capabilities its service calls require (req-tap-ai-tool-capabilities), class, and the function it calls — and
+every adapter (the CLI now; later the planned MCP plugin, which is not core code) carries the same declarations
+through :func:`call` and :func:`list_tools`. Adapters resolve the caller and format the answer; they hold no query, Search, schema, run or plugin logic
 (req-tap-ai-registry-4).
 
 The call path, in order:
@@ -12,11 +12,12 @@ The call path, in order:
 2. a bearer caller (one whose context carries a ``scope_ceiling``) must hold ``ai.delegate``, checked before
    the name is looked up, so the refusal names no tool (``capability_denied`` naming ``ai.delegate``);
 3. the name is resolved within the caller's disclosure set: the adapter's ``listed`` tools (when it passes
-   a list) whose capabilities the caller may use. For a bounded or bearer caller anything outside the set
+   a list) whose every declared capability the caller may use. For a bounded or bearer caller anything outside the set
    is ``unknown_tool``, except a listed tool the human holds but the token's scopes do not cover, which is
    ``insufficient_scope`` naming the missing scopes (req-tap-ai-mcp-7, -9; tap#1766 SC4). An unbounded
    session or CLI caller keeps ``capability_denied`` naming the capability (req-tap-ai-registry-3);
-4. the tool's capability is authorized through ``tap_auth.policy``, the backstop (``capability_denied``);
+4. every capability in the tool's declared set is authorized through ``tap_auth.policy``, once, before it runs
+   (``capability_denied``; req-tap-ai-tool-capabilities);
 5. the input is validated against the tool's input schema (``invalid_input``);
 6. the tool runs in-process with the caller bound as the active ``CallerContext``;
 7. the result is checked against the fixed byte backstop (``result_too_large``, never cut; no row bound, Q21);
@@ -29,7 +30,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/7f15ad988039 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/e16fce21ac92 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -90,7 +91,10 @@ class Tool:
         description: Written for a model to read: what the tool answers and when to use it.
         input_schema: JSON Schema for the input object; every property described.
         output_schema: JSON Schema for the output object; every property described.
-        capability: The TAP capability a call requires.
+        capability: The capability that admits the tool: the one its own service entry checks first.
+        also_requires: Every other capability a service call or batch the tool makes requires, so that
+            :attr:`capabilities`, the whole declared set, covers every check the call reaches
+            (req-tap-ai-tool-capabilities). Empty when the admitting capability is the only one.
         tool_class: ``read`` in phase 1.
         fn: The tool body. Takes the validated input, returns a :class:`ToolResult`. It calls the
             owning app's service functions and holds no data logic of its own.
@@ -107,8 +111,14 @@ class Tool:
     capability: str
     tool_class: ToolClass
     fn: Callable[[dict[str, Any]], ToolResult]
+    also_requires: tuple[str, ...] = ()
     over_bound_remedy: str | None = None
     app: str | None = None
+
+    @property
+    def capabilities(self) -> tuple[str, ...]:
+        """The whole declared set: the admitting capability first, then the rest in declaration order."""
+        return (self.capability, *self.also_requires)
 
     def describe(self) -> dict[str, Any]:
         """The tool as an adapter presents it: everything but the function, with the app that registered it."""
@@ -117,6 +127,7 @@ class Tool:
             "app": self.app,
             "description": self.description,
             "capability": self.capability,
+            "capabilities": list(self.capabilities),
             "class": self.tool_class.value,
             "input_schema": self.input_schema,
             "output_schema": self.output_schema,
@@ -193,7 +204,7 @@ def mark_ready() -> None:
 def _apply(tool: Tool, app_label: str) -> Tool:
     """Add a tool to the registry, refusing a malformed or forbidden declaration.
 
-    TAP-IMPLEMENTS: req-tap-ai-read-only@57c0c13ce54b/496ab11596fd (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-read-only@57c0c13ce54b/a01234c7c181 (enforcement) —
         every tool enters through here, so a write-class tool is refused at start-up in this one place.
 
     Raises:
@@ -211,8 +222,13 @@ def _apply(tool: Tool, app_label: str) -> Tool:
             f"tool {tool.name!r} is already registered (by app {_REGISTRY[tool.name].app!r}); "
             f"app {app_label!r} cannot register it again"
         )
-    if caps.get_capability(tool.capability) is None:
-        raise ToolDeclarationError(f"tool {tool.name!r} requires unknown capability {tool.capability!r}")
+    if isinstance(tool.also_requires, str) or not isinstance(tool.also_requires, tuple):
+        raise ToolDeclarationError(f"tool {tool.name!r}: also_requires must be a tuple of capability names")
+    if len(set(tool.also_requires)) != len(tool.also_requires) or tool.capability in tool.also_requires:
+        raise ToolDeclarationError(f"tool {tool.name!r}: a capability is declared more than once")
+    for capability in tool.capabilities:
+        if not isinstance(capability, str) or caps.get_capability(capability) is None:
+            raise ToolDeclarationError(f"tool {tool.name!r} requires unknown capability {capability!r}")
     if not tool.description.strip():
         raise ToolDeclarationError(f"tool {tool.name!r} has no description")
     for label, schema in (("input", tool.input_schema), ("output", tool.output_schema)):
@@ -236,14 +252,17 @@ def all_tools() -> list[Tool]:
 
 
 def _required(tool: Tool) -> tuple[str, ...]:
-    """The capabilities a call of ``tool`` requires.
+    """The capabilities a call of ``tool`` requires: its whole declared set (req-tap-ai-tool-capabilities).
 
-    Today that is the tool's one declared capability. ``req-tap-ai-tool-capabilities`` widens it to the tool's
-    whole declared set; every check below already runs over this tuple, so on the registry side that change lands
-    here only. The same change must widen ``tap_auth.idp_adapter.tool_scopes()`` to the union of every read
-    tool's set, or a secondary capability can never be granted as a token scope (tap-auth, #1796 review).
+    Listing (:func:`_admits`), the step-up's missing scopes (:func:`_missing_scopes`) and the once-per-call
+    authorization in :func:`call` all run over this tuple, so a nested service call never needs a capability the
+    top check did not cover. ``tap_auth.idp_adapter.tool_scopes()`` offers the union of every read tool's set as
+    the scope vocabulary, so a secondary capability can be granted as a token scope (tap-auth, #1796 review).
+
+    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@7e75b110ff1f/f17d78d62fef (enforcement) —
+        the whole declared set gates listing, the step-up and the top-of-call check.
     """
-    return (tool.capability,)
+    return tool.capabilities
 
 
 def _bound(listed: Collection[str] | None, caller: CallerContext) -> frozenset[str] | None:
@@ -518,7 +537,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/c98e9ad1b0ef (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@8eb4ec03530e/c98e9ad1b0ef (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 

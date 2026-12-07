@@ -5,7 +5,7 @@ and ``grid.read`` on the bound caller before any read and reads on the read-only
 projects its ``Timeline`` into JSON and derives nothing from it. History is not part of Gryphon, so this
 is the one way an agent reads a row's past versions.
 
-TAP-IMPLEMENTS: req-tap-ai-history@cd07b1aeef87/184fbed33709 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-history@cd07b1aeef87/ec3eb695414f (surface) —
     grid.history.timeline's declaration and body: the timeline() entries as JSON, failures mapped to typed codes.
 """
 
@@ -273,6 +273,7 @@ TIMELINE = Tool(
         },
     },
     capability=READ_HISTORY_CAPABILITY,
+    also_requires=(READ_CAPABILITY,),  # timeline() authorizes both (req-grid-history-timeline rule 7)
     tool_class=ToolClass.READ,
     fn=_timeline,
     over_bound_remedy=(

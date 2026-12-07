@@ -1,8 +1,8 @@
 """Grid tools: ``grid.query`` (req-tap-ai-query) and ``grid.schema.describe`` (req-tap-ai-schema).
 
-TAP-IMPLEMENTS: req-tap-ai-query@29bdd151732e/76e18dde1706 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-query@29bdd151732e/f9e49505e12e (surface) —
     grid.query's declaration and body: Gryphon on the read-only alias, whole rows, refusals passed through.
-TAP-IMPLEMENTS: req-tap-ai-schema@a34c24e0b86c/76e18dde1706 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-schema@21bced127f62/f9e49505e12e (surface) —
     grid.schema.describe's declaration and body, under grid.discover, over the type-catalog service.
 """
 
@@ -210,6 +210,9 @@ SCHEMA = Tool(
         },
     },
     capability=DISCOVER_CAPABILITY,
+    # The catalog is read from EntityType, a table the ORM read guard protects with grid.read
+    # (tap_grid/read_guard.py), so a caller holding grid.discover alone is refused by the guard.
+    also_requires=(READ_CAPABILITY,),
     tool_class=ToolClass.READ,
     fn=_schema,
 )
