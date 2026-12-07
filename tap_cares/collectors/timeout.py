@@ -1,6 +1,6 @@
 """run_with_ceiling — a wall-clock ceiling for one blocking call, for any collector.
 
-TAP-IMPLEMENTS: req-tap-cares-collector-call-ceiling@83395eb1af71/43ccbe4ede6d (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-collector-call-ceiling@83395eb1af71/fb6cacb36076 (derivation) — the
     one place the daemon-thread-join ceiling mechanism itself is defined; every collector that
     wants a wall-clock bound on a blocking call goes through this function.
 
@@ -44,7 +44,6 @@ generic.
 
 from __future__ import annotations
 
-import contextvars
 import threading
 from collections.abc import Callable
 from typing import Any, TypeVar, cast
@@ -71,16 +70,26 @@ def run_with_ceiling(fn: Callable[[], T], ceiling: float, *, name: str = "run-wi
         raise CeilingExceeded("deadline passed before the attempt")
     box: dict[str, Any] = {}
 
+    # A new thread inherits no ContextVar. The caller's identity is handed over explicitly, and nothing
+    # else: its CallerContext (actor, batch scope and token scope ceiling, so the ceiling still bounds
+    # every check inside ``fn``) and its open batch provenance (Q13c). Authorization grants, write
+    # buffers and every other context the caller holds stay behind, so an abandoned thread keeps only
+    # the identity it was given, not a scope its caller has since left.
+    from tap_grid.batch_provenance import current, reopened
+    from tap_grid.caller_context import get_caller_context, set_caller_context
+
+    caller = get_caller_context()
+    provenance = current()
+
     def _run() -> None:
+        set_caller_context(caller)
         try:
-            box["result"] = fn()
+            with reopened(provenance):
+                box["result"] = fn()
         except BaseException as exc:  # noqa: BLE001 — re-raised on the caller's thread
             box["error"] = exc
 
-    # The thread runs in a copy of the caller's context: a new thread inherits no ContextVar, so without
-    # it the caller's actor and its open batch provenance (Q13c) would be gone inside ``fn``.
-    context = contextvars.copy_context()
-    worker = threading.Thread(target=context.run, args=(_run,), name=name, daemon=True)
+    worker = threading.Thread(target=_run, name=name, daemon=True)
     worker.start()
     worker.join(timeout=ceiling)
     if worker.is_alive():

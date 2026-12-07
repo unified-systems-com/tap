@@ -9,12 +9,14 @@ directory is read-only inside the stack. Install it on the host into the shared 
 through a private temporary file so a failed run never truncates a working key and the key is never
 readable by other local users:
 
-    (umask 077 && tmp=$(mktemp) && \
+    (umask 077 && tmp=$(mktemp) && trap 'rm -f "$tmp"' EXIT && \
      scripts/dc exec -T web uv run --no-sync python manage.py mint_dev_oidc_signing_key \
          --key agent-oauth-dev > "$tmp" && \
-     mv -n "$tmp" ~/tap-secrets/auth/agent-oauth-dev.secret.json; rm -f "$tmp")
+     [ ! -e ~/tap-secrets/auth/agent-oauth-dev.secret.json ] && \
+     mv "$tmp" ~/tap-secrets/auth/agent-oauth-dev.secret.json)
 
-``mv -n`` never replaces an existing key: rotating it is a deliberate removal first.
+It exits non-zero unless the key was installed, and never replaces an existing one: rotating the key is a
+deliberate removal first.
 
 The key is RSA 3072: above the 2048-bit floor TAP enforces, at NIST's 128-bit security strength.
 """

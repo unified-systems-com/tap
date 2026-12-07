@@ -12,7 +12,7 @@
       "scope": "auth",
       "key": "agent-oauth-dev",
       "kind": "oidc_signing_key",
-      "note": "The dev agent authorization server's RSA signing key, shared by every dev stack on this host (owner ruling 2026-12-06, Q11a). Mint it once, never commit it, through a private temporary file: (umask 077 && tmp=$(mktemp) && scripts/dc exec -T web uv run --no-sync python manage.py mint_dev_oidc_signing_key --key agent-oauth-dev > \"$tmp\" && mv -n \"$tmp\" ~/tap-secrets/auth/agent-oauth-dev.secret.json; rm -f \"$tmp\")",
+      "note": "The dev agent authorization server's RSA signing key, shared by every dev stack on this host (owner ruling 2026-12-06, Q11a). Mint it once, never commit it, through a private temporary file; this exits non-zero unless the key was installed and never replaces an existing one: (umask 077 && tmp=$(mktemp) && trap 'rm -f \"$tmp\"' EXIT && scripts/dc exec -T web uv run --no-sync python manage.py mint_dev_oidc_signing_key --key agent-oauth-dev > \"$tmp\" && [ ! -e ~/tap-secrets/auth/agent-oauth-dev.secret.json ] && mv \"$tmp\" ~/tap-secrets/auth/agent-oauth-dev.secret.json)",
       "source": "disk"
     }
   ],

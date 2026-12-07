@@ -108,7 +108,11 @@ def test_a_request_joins_its_own_batch_through_write_batch_even_with_a_tuple_val
         return WriteOperation(verb="create_node", type_slug="grid_fixtures__constrained_source", payload={"name": name})
 
     elsewhere = create_batch(source="test", name="elsewhere", description="d")
-    with bp.batch_provenance("test_owner", KEY, {"scopes": ("grid.read",)}):
+    import sys
+
+    # A tuple reads back as a list, and the largest float reads back from jsonb as an integer: neither
+    # may make a request a stranger to its own batch.
+    with bp.batch_provenance("test_owner", KEY, {"scopes": ("grid.read",), "big": sys.float_info.max}):
         first = write_batch(
             [op("A")], caller_context=CallerContext(user=prior.user, batch_name="mine", batch_description="minted")
         )
@@ -118,3 +122,12 @@ def test_a_request_joins_its_own_batch_through_write_batch_even_with_a_tuple_val
         assert again.success, again.errors
         with pytest.raises(bp.ForeignBatchJoinError, match="Q13b"):
             write_batch([op("C")], caller_context=CallerContext(user=prior.user, batch_id=str(elsewhere.entity_id)))
+
+
+@pytest.mark.spec("req-grid-service-batch-request-provenance-2")
+def test_what_a_caller_reads_is_detached_from_what_later_writes_carry() -> None:
+    with bp.batch_provenance("test_owner", KEY, {"client": {"id": "c1"}}):
+        bp.current()[KEY]["client"]["id"] = "forged"
+        stamped = bp.stamp({})
+        stamped[KEY]["client"]["id"] = "forged too"
+        assert bp.current() == {KEY: {"client": {"id": "c1"}}}

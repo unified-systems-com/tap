@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import json
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -34,8 +35,12 @@ class ForeignBatchJoinError(Exception):
 
 
 def current() -> dict[str, Any]:
-    """The provenance open in this context: reserved key -> value. Empty when none is open."""
-    return dict(_open.get() or {})
+    """A detached copy of the provenance open in this context: reserved key -> value. Empty when none is open.
+
+    Detached so that nothing a caller does to what it reads, or to a batch's metadata stamped from it,
+    changes what later writes in this context carry.
+    """
+    return copy.deepcopy(dict(_open.get() or {}))
 
 
 @contextlib.contextmanager
@@ -84,6 +89,8 @@ def refuse_foreign_join(batch_id: str) -> None:
     if not opened:
         return
     from django.db import connection
+    from django.db.models import BooleanField
+    from django.db.models.expressions import RawSQL
 
     from tap_grid.models import Batch
 
@@ -93,8 +100,16 @@ def refuse_foreign_join(batch_id: str) -> None:
     batch = (rows.select_for_update() if connection.in_atomic_block else rows).first()
     if batch is None:
         return
-    stored = dict(getattr(batch, "metadata", None) or {})
-    mismatched = sorted(key for key, value in opened.items() if stored.get(key) != value)
+    # Compared by the database, value to value as `jsonb`: both sides take the column's own
+    # representation, so a number PostgreSQL normalises (the largest float reads back as an integer)
+    # is the same on both and a request is never refused its own batch.
+    mismatched = sorted(
+        key
+        for key, value in opened.items()
+        if not rows.filter(
+            RawSQL("metadata -> %s = %s::jsonb", (key, json.dumps(value)), output_field=BooleanField())
+        ).exists()
+    )
     if mismatched:
         raise ForeignBatchJoinError(
             f"this request's writes may not join batch {batch_id}: it was not created under this request's "

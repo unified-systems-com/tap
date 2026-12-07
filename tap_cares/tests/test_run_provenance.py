@@ -193,3 +193,27 @@ def test_an_admitted_emission_run_records_the_request_provenance() -> None:
             job = world.run(config, dry_run=True)
     stored = EmissionJob.objects.get(entity_id=job.entity_id)
     assert stored.failure_kind != "overlap_refused" and stored.request_provenance == {KEY: VALUE}
+
+
+@pytest.mark.django_db
+def test_the_call_ceiling_thread_carries_the_callers_token_ceiling_and_nothing_else() -> None:
+    """The thread gets the caller's CallerContext (ceiling included) and provenance, never its other context."""
+    import contextvars
+
+    from tap_auth.actors import COLLECTOR, get_builtin_actor
+    from tap_cares.collectors.timeout import run_with_ceiling
+    from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+
+    other: contextvars.ContextVar[str] = contextvars.ContextVar("unrelated_state", default="absent")
+    ceiling = frozenset({"grid.read"})
+    prior = get_caller_context()
+    set_caller_context(CallerContext(user=get_builtin_actor(COLLECTOR), scope_ceiling=ceiling))
+    marker = other.set("present")
+    try:
+        seen = run_with_ceiling(lambda: (get_caller_context(), other.get()), 30)
+    finally:
+        other.reset(marker)
+        set_caller_context(prior)
+    context, unrelated = seen
+    assert context is not None and context.scope_ceiling == ceiling
+    assert unrelated == "absent"
