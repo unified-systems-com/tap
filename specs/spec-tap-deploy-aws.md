@@ -1581,6 +1581,12 @@ TLS mode that has users reach the box directly brings its own ingress rule. It i
 | A non-empty list of IPv4 CIDRs | An internet-facing ALB in public subnets that admits only those ranges on 443 |
 | `"any"` | An internet-facing ALB open to every address |
 
+**Upgrading an existing declaration.** `ingress` is required from the deploy release that introduces it, so a
+declaration written before it is refused until it adds the field; `"internal"` reproduces the earlier
+behaviour exactly (no change to the ALB, its security group or DNS), so the upgrade is to add
+`"ingress": "internal"` before moving the environment's deploy commit, then choose another value deliberately
+later.
+
 A single open-to-all range is always the word `"any"`, never a `/0` in a list, so writing it is deliberate
 and searchable. That is a syntactic marker, not a coverage bound: a list can still cover every address (for
 example `0.0.0.0/1` plus `128.0.0.0/1`), and no lower bound on prefix length is imposed (George, Q142), so a
@@ -1642,7 +1648,7 @@ fallback that would teach users to click through a warning.
 | `customer-supplied` | The customer puts a certificate and key in AWS Secrets Manager under a declared name; `TAP-InstallCertificate` installs it | The customer's, by updating the secret and running the operation | Nothing from the box | Enterprise PKI, wildcard certificates, any CA |
 | `acm-exportable` | An ACM public certificate requested as exportable; `TAP-InstallCertificate` calls `ExportCertificate` with a passphrase it generates and discards, and installs the result | ACM renews ahead of expiry; an EventBridge rule on the renewal event raises an alarm, and the pipeline runs `TAP-InstallCertificate` | The certificate's ARN; `acm:ExportCertificate` on it | Customers who want ACM to own validation and renewal |
 | `private-ca` | A private certificate issued through ACM by AWS Private CA, exported the same way | As `acm-exportable` | A Private CA the customer runs | No public DNS at all; internal-only names; GovCloud enclaves |
-| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an internal ALB the Terraform module creates with an ACM certificate (`tls.terminator: terraform-alb`), or the customer's own (`customer`) | ACM's, on the ALB, for `terraform-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`terraform-alb`), and customers who already front everything with their own load balancer |
+| `external-terminator` | A load balancer in front of the box terminates TLS and forwards to it over a declared backend hop: an ALB the Terraform module creates with an ACM certificate (`tls.terminator: terraform-alb`), internal or internet-facing as `ingress` declares, or the customer's own (`customer`) | ACM's, on the ALB, for `terraform-alb`; the customer's otherwise | The terminator's security group, which becomes the only allowed ingress and the only trusted proxy; a declared `tls.terminator` and `tls.backend` | The recommended way in for internal boxes (`terraform-alb`), and customers who already front everything with their own load balancer |
 
 The brief that commissioned this spec assumed ACM certificates cannot reach an instance without an
 ALB, NLB or CloudFront. That was true until 2025-06-17. ACM now issues **exportable** public
@@ -1658,7 +1664,13 @@ Terraform module creates an internal-scheme ALB in two of the customer's subnets
 holding an ACM certificate: a public certificate validated by one DNS record under a domain the
 customer controls, or one issued by the customer's AWS Private CA. Nothing is exported and nothing is
 installed on the box; ACM renews the certificate on the ALB. The hostname's alias to the ALB lives in a
-Route 53 private hosted zone attached to the VPC, so it resolves only inside it. The listener uses an
+Route 53 private hosted zone attached to the VPC, so it resolves only inside it. **When `ingress` makes the
+ALB internet-facing** (2026-12-07), clients outside the VPC also need a public record for the hostname: either
+the operator's (a CNAME to the module's `alb_dns_name` output, in whatever public DNS holds the domain, which
+the operator updates if the ALB is ever replaced, as an exposure switch does), or the module's own, when the
+box declares a Route 53 public zone (`public_zone`), in which case the module writes the alias and the
+certificate's validation records and keeps them current through any replacement. The private zone stays for
+in-VPC resolution. The listener uses an
 ALB FIPS security policy when `fips` is declared, which terminates TLS in AWS-LC, AWS's FIPS 140-3
 validated module, in commercial regions and GovCloud. This is the industry's standard shape:
 GitLab's AWS guide, Atlassian's Data Center deployment and Mattermost's reference architecture all
