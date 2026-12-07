@@ -102,10 +102,21 @@ def _configured_private_keys() -> tuple[Any, ...]:
 
 
 def tool_scopes() -> list[str]:
-    """The scope vocabulary: every capability a registered ``tap_ai`` read tool declares, sorted."""
+    """The scope vocabulary: every capability in any registered ``tap_ai`` read tool's declared set, sorted.
+
+    The union of the whole sets (req-tap-ai-tool-capabilities), not each tool's admitting capability alone, so a
+    tool's secondary capability (``grid.read`` for ``grid.history.timeline``) can be granted as a scope.
+    """
     from tap_ai import registry
 
-    return sorted({tool.capability for tool in registry.all_tools() if tool.tool_class == registry.ToolClass.READ})
+    return sorted(
+        {
+            capability
+            for tool in registry.all_tools()
+            if tool.tool_class == registry.ToolClass.READ
+            for capability in tool.capabilities
+        }
+    )
 
 
 try:  # allauth.idp.oidc is importable whether or not it is installed; the adapter is only used when it is.

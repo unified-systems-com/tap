@@ -4,7 +4,7 @@ The source is the install registry's report (``tap_plugins.report.get_plugin_rep
 ``plugins.read``), the same report ``manage.py plugins`` and the plugin-status panel show. The tool
 projects it; it imports no plugin module to find anything out.
 
-TAP-IMPLEMENTS: req-tap-ai-plugins@64be668f9f7f/486c72602a0c (surface) —
+TAP-IMPLEMENTS: req-tap-ai-plugins@5a69e9936b06/cead1ffe7553 (surface) —
     plugins.list: slug, release, commit, install source and per-surface registrations from the install report.
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from tap_ai.registry import Tool, ToolClass, ToolResult
+from tap_auth.capabilities import READ_CAPABILITY
 
 _SURFACES = ("models", "edges", "searches", "collectors", "emitters", "editors", "grift")
 
@@ -107,6 +108,9 @@ PLUGINS_LIST = Tool(
         },
     },
     capability="plugins.read",
+    # build_report() reads EntityType, a table the ORM read guard protects with grid.read
+    # (tap_grid/read_guard.py), so a caller holding plugins.read alone is refused by the guard.
+    also_requires=(READ_CAPABILITY,),
     tool_class=ToolClass.READ,
     fn=_list,
 )
