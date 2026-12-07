@@ -10,6 +10,9 @@ Spec: tap_auth/specs/spec-tap-auth-v0.md
 
 from django.apps import AppConfig
 
+#: The batch metadata key tap_auth reserves for credential provenance (owner ruling Q13a).
+CREDENTIAL_PROVENANCE_KEY = "tap_auth.credential"
+
 
 class TapAuthConfig(AppConfig):
     """Configuration for the tap_auth app."""
@@ -38,6 +41,10 @@ class TapAuthConfig(AppConfig):
         # view. See tap_auth/health.py and spec-tap-cares-secrets.md
         # (Conditional Validation Lives In Health Probes).
         import tap_auth.signals  # noqa: F401  (registers the IdpGroupGrant provenance handlers)
+        from tap_grid.caller_context import reserve_batch_metadata_keys
+
+        # Credential provenance on every batch a credentialed request creates (owner ruling Q13a).
+        reserve_batch_metadata_keys("tap_auth", [CREDENTIAL_PROVENANCE_KEY])
         from tap_auth.health import probe_agent_oauth_signing_key, probe_auth_providers
         from tap_health.registry import register_health_probe
         from tap_health.selection import READINESS

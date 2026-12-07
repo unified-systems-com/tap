@@ -1,0 +1,69 @@
+"""Request-scoped batch provenance (tap_grid.batch_provenance; owner rulings 2026-12-06, Q13a and Q13b)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from tap_grid import batch_provenance as bp
+from tap_grid.batch import create_batch
+from tap_grid.caller_context import _reserved_batch_metadata_keys
+
+pytestmark = pytest.mark.django_db
+
+KEY = "test_owner.provenance"
+OTHER = "other_owner.provenance"
+
+
+@pytest.fixture(autouse=True)
+def reserved() -> Iterator[None]:
+    _reserved_batch_metadata_keys[KEY] = "test_owner"
+    _reserved_batch_metadata_keys[OTHER] = "other_owner"
+    try:
+        yield
+    finally:
+        _reserved_batch_metadata_keys.pop(KEY, None)
+        _reserved_batch_metadata_keys.pop(OTHER, None)
+
+
+def test_only_the_owner_of_a_reserved_key_may_open_it() -> None:
+    with pytest.raises(ValueError, match="not reserved"), bp.batch_provenance("someone_else", KEY, {"a": 1}):
+        pass
+    with pytest.raises(ValueError, match="not reserved"), bp.batch_provenance("test_owner", "unreserved.key", {"a": 1}):
+        pass
+
+
+def test_nested_owners_add_and_the_same_key_twice_is_refused() -> None:
+    with bp.batch_provenance("test_owner", KEY, {"a": 1}), bp.batch_provenance("other_owner", OTHER, {"b": 2}):
+        assert bp.current() == {KEY: {"a": 1}, OTHER: {"b": 2}}
+        with pytest.raises(ValueError, match="already open"), bp.batch_provenance("test_owner", KEY, {"a": 2}):
+            pass
+    assert bp.current() == {}
+
+
+def test_a_value_a_batch_cannot_store_is_refused() -> None:
+    with pytest.raises(TypeError), bp.batch_provenance("test_owner", KEY, {"bad": object()}):
+        pass
+
+
+def test_every_batch_created_while_open_carries_it() -> None:
+    with bp.batch_provenance("test_owner", KEY, {"request_id": "r1"}):
+        inside = create_batch(source="test", name="inside", description="d", metadata={"note": "kept"})
+    outside = create_batch(source="test", name="outside", description="d")
+    assert inside.metadata == {"note": "kept", KEY: {"request_id": "r1"}}
+    assert KEY not in outside.metadata
+
+
+def test_joining_a_batch_created_without_the_same_provenance_is_refused() -> None:
+    """Q13b: a credentialed request writes only into batches it creates."""
+    elsewhere = create_batch(source="test", name="elsewhere", description="d")
+    with bp.batch_provenance("test_owner", KEY, {"request_id": "r1"}):
+        own = create_batch(source="test", name="own", description="d")
+        bp.refuse_foreign_join(str(own.entity_id))  # its own batch: allowed
+        bp.refuse_foreign_join("00000000-0000-0000-0000-000000000000")  # not yet created: allowed
+        with pytest.raises(bp.ForeignBatchJoinError, match="Q13b"):
+            bp.refuse_foreign_join(str(elsewhere.entity_id))
+    with bp.batch_provenance("test_owner", KEY, {"request_id": "r2"}), pytest.raises(bp.ForeignBatchJoinError):
+        bp.refuse_foreign_join(str(own.entity_id))  # another request's batch
+    bp.refuse_foreign_join(str(elsewhere.entity_id))  # nothing open: no rule applies

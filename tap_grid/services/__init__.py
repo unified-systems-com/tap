@@ -410,6 +410,10 @@ def write_batch(
                         f"this write mints a new batch and must say what the change is: missing {', '.join(missing)} "
                         "(pass batch_name and batch_description, or join an existing batch via caller_context.batch_id)"
                     )
+            # A credentialed request writes only into batches it creates (owner ruling Q13b).
+            from tap_grid.batch_provenance import refuse_foreign_join
+
+            refuse_foreign_join(effective_batch_id)
             try:
                 _ensure_batch(
                     effective_batch_id,
