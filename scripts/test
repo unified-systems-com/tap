@@ -237,27 +237,41 @@ elif [[ "$gryphon_mode" == "relevance" ]]; then
     if [[ -z "$imp_base" ]]; then
       echo "impacted tests: no merge-base with origin/main, so the full core walk runs." >&2
     else
-      # A fresh directory every run, never a symlink: the redirects below must not follow a planted
-      # link out of the scratch space. Each listing runs on its own so a failure is seen, not hidden
-      # in a pipeline; --no-renames keeps a renamed file's old path, which selects the full walk.
+      # Each run writes its own directory, .tap-impacted/run.<pid>, never through a symlink: the
+      # redirects below must not follow a planted link out of the scratch space, and two runs in one
+      # worktree must not replace each other's listing. The pid survives the final exec, so a
+      # directory whose process is gone is no one's and is removed. Every step's failure is checked
+      # (no pipeline, no unchecked `&&`); --no-renames keeps a renamed file's old path, which selects
+      # the full walk. Any failure runs the full walk.
+      imp_rc=0
       if [[ -L .tap-impacted ]]; then
         echo "impacted tests: .tap-impacted is a symlink; refusing to write through it, so the full core walk runs." >&2
         imp_rc=4
       else
-        rm -rf .tap-impacted && mkdir .tap-impacted
-        imp_rc=0
-        git diff --no-renames --name-only "$imp_base" > .tap-impacted/diff.txt || imp_rc=5
-        git ls-files --others --exclude-standard > .tap-impacted/untracked.txt || imp_rc=5
-        [[ "$imp_rc" -eq 0 ]] && sort -u .tap-impacted/diff.txt .tap-impacted/untracked.txt > .tap-impacted/changed.txt
+        mkdir -p .tap-impacted || imp_rc=4
       fi
+      imp_dir=".tap-impacted/run.$$"
+      if [[ "$imp_rc" -eq 0 ]]; then
+        for old in .tap-impacted/run.*; do
+          [[ -e "$old" || -L "$old" ]] || continue
+          old_pid="${old##*.}"
+          if [[ "$old" == "$imp_dir" ]] || ! [[ "$old_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$old_pid" 2>/dev/null; then
+            rm -rf -- "$old" || imp_rc=4
+          fi
+        done
+      fi
+      [[ "$imp_rc" -eq 0 ]] && { mkdir -- "$imp_dir" || imp_rc=4; }
+      [[ "$imp_rc" -eq 0 ]] && { git diff --no-renames --name-only "$imp_base" > "$imp_dir/diff.txt" || imp_rc=5; }
+      [[ "$imp_rc" -eq 0 ]] && { git ls-files --others --exclude-standard > "$imp_dir/untracked.txt" || imp_rc=5; }
+      [[ "$imp_rc" -eq 0 ]] && { sort -u "$imp_dir/diff.txt" "$imp_dir/untracked.txt" > "$imp_dir/changed.txt" || imp_rc=5; }
       # The listing comes back on stdout and the host writes it: the container's user cannot write
       # into a directory the host created.
       if [[ "$imp_rc" -eq 0 ]]; then
         scripts/dc exec -T web uv run --no-sync python -m tap.impacted_tests --root /app \
-          --changed .tap-impacted/changed.txt --write - > .tap-impacted/core-files.txt || imp_rc=$?
+          --changed "$imp_dir/changed.txt" --write - > "$imp_dir/core-files.txt" || imp_rc=$?
       fi
       if [[ "$imp_rc" -eq 0 ]]; then
-        lane_args+=(--core-files .tap-impacted/core-files.txt)
+        lane_args+=(--core-files "$imp_dir/core-files.txt")
       elif [[ "$imp_rc" -ne 3 ]]; then
         echo "impacted tests: the selection failed (exit $imp_rc), so the full core walk runs." >&2
       fi

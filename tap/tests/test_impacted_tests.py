@@ -123,9 +123,32 @@ def test_a_package_init_change_reaches_dotted_importers(tree: Path) -> None:
 
 @pytest.mark.spec("req-dev-validation-suite-tiers-9")
 def test_scripts_test_lists_changes_without_hiding_failures_or_following_links() -> None:
-    """Review of PR# 1842 - tap: a fresh scratch dir, never a symlink; renames keep their old path;
-    no `git diff` inside a pipeline, where its failure would be lost and the lane narrowed anyway."""
+    """Review of PR# 1842 - tap: never through a symlink, a directory per run, renames keep their old
+    path, and every listing step's failure is checked, so no error can leave a narrowed walk."""
     text = (Path(__file__).resolve().parents[2] / "scripts" / "test").read_text(encoding="utf-8")
-    assert "[[ -L .tap-impacted ]]" in text and "rm -rf .tap-impacted && mkdir .tap-impacted" in text
-    assert 'git diff --no-renames --name-only "$imp_base" > .tap-impacted/diff.txt || imp_rc=5' in text
-    assert "} | sort -u > .tap-impacted" not in text
+    assert "[[ -L .tap-impacted ]]" in text
+    assert 'imp_dir=".tap-impacted/run.$$"' in text and 'kill -0 "$old_pid"' in text
+    assert 'git diff --no-renames --name-only "$imp_base" > "$imp_dir/diff.txt" || imp_rc=5' in text
+    assert '> "$imp_dir/changed.txt" || imp_rc=5; }' in text
+    block = text[text.index('imp_dir=".tap-impacted/run.$$"') : text.index("python -m tap.impacted_tests")]
+    assert "| sort" not in block and "| " not in block.replace("|| ", "")
+    assert '--core-files "$imp_dir/core-files.txt"' in text
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_text_files_are_documentation_only_in_the_docs_tree_or_at_the_root(tree: Path) -> None:
+    """Review of PR# 1842 - tap: a text file inside an app is data its tests may read, and one at the
+    root outside the docs (requirements.txt) is outside the apps, so neither is documentation."""
+    assert select(tree, ["tap_beta/tests/fixtures/example.txt"]).files == {"tap_beta/tests/test_views.py", *ALWAYS}
+    assert select(tree, ["tap/spec_reader_tests.txt"]).full is None
+    assert "tap/tests/test_guards.py" in select(tree, ["tap/spec_reader_tests.txt"]).files
+    assert select(tree, ["requirements.txt"]).full is not None
+    assert select(tree, ["docs/notes.txt", "CHANGELOG.md"]).files == set(ALWAYS)
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_a_package_init_reaches_every_module_loaded_under_it(tree: Path) -> None:
+    """Review of PR# 1842 - tap: loading a test module runs its packages' __init__.py, import or not."""
+    assert "tap_alpha/tests/test_other.py" in select(tree, ["tap_alpha/tests/__init__.py"]).files
+    assert "tap_alpha/tests/test_other.py" in select(tree, ["tap_alpha/__init__.py"]).files
+    assert "tap_beta/tests/test_views.py" not in select(tree, ["tap_alpha/tests/__init__.py"]).files

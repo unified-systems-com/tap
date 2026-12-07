@@ -46,9 +46,10 @@ FULL = 3
 #: Always run: the guards scan the tree by path, so any source change can red one without an import edge.
 ALWAYS = ("tap/tests/test_guards.py",)
 SPEC_READERS = "tap/spec_reader_tests.txt"
-#: Changed paths that select nothing beyond the guards.
+#: Documentation: changed paths that select nothing beyond the guards. Only the docs tree and prose at
+#: the repository root; a text file anywhere else is data an app's tests may read.
 _DOC_PREFIXES = ("docs/",)
-_DOC_SUFFIXES = (".md", ".rst", ".txt")
+_ROOT_DOC_SUFFIXES = (".md", ".rst")
 
 
 @dataclass
@@ -112,12 +113,14 @@ def select(root: Path, changed: list[str]) -> Selection:
         rel = PurePosixPath(parsed.path.relative_to(root).as_posix())
         name = _module_name(rel)
         modules[name] = rel.as_posix()
-        imports[name] = _imports(parsed.tree, name, rel.name == "__init__.py")
+        # Loading any module runs its parent packages' __init__.py first, a test module's included.
+        parents = {".".join(name.split(".")[:i]) for i in range(1, len(name.split(".")))}
+        imports[name] = _imports(parsed.tree, name, rel.name == "__init__.py") | parents
 
     changed_modules: set[str] = set()
     for raw in sorted(set(changed)):
         rel = PurePosixPath(raw)
-        if not raw or raw.startswith(_DOC_PREFIXES) or (rel.suffix in _DOC_SUFFIXES and "specs" not in rel.parts):
+        if not raw or raw.startswith(_DOC_PREFIXES) or (len(rel.parts) == 1 and rel.suffix in _ROOT_DOC_SUFFIXES):
             continue
         if "specs" in rel.parts and rel.suffix == ".md":
             sel.reasons.append(f"{raw}: a spec changed, so the spec readers run")
