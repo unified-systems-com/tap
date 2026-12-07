@@ -44,13 +44,53 @@ def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
     # A copy that fails and a map with no timings are both said, never silent.
     assert copy["run"].count("::warning::") == 2
     assert keep["uses"].startswith("actions/upload-artifact@")
-    assert keep["with"]["name"] == "test-durations"
+    assert keep["with"]["name"].startswith("test-durations")
     names = [s.get("name") for s in _line_steps()]
     assert (
         names.index("Test lane — core_ci")
         < names.index("Copy out the per-test durations")
         < names.index("Keep the per-test durations")
     )
+
+
+def _workflow(name: str) -> dict[Any, Any]:
+    data: dict[Any, Any] = yaml.safe_load((WORKFLOW.parent / name).read_text(encoding="utf-8"))
+    return data
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_the_line_runs_one_shard_per_entry_and_defaults_to_one() -> None:
+    core = _workflow("core-ci.yml")
+    # PyYAML reads the bare key `on` as True.
+    inputs = core[True]["workflow_call"]["inputs"]
+    assert inputs["shard_list"]["default"] == "[1]"
+    line = core["jobs"]["line"]
+    assert line["strategy"]["matrix"]["shard"] == "${{ fromJSON(inputs.shard_list) }}"
+    assert line["strategy"]["fail-fast"] is False, "one red shard must not cancel the others' evidence"
+    assert line["permissions"] == {"contents": "read", "actions": "read"}
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_a_shard_runs_its_duration_balanced_share() -> None:
+    lane = _step("Test lane — core_ci")
+    split = lane["env"]["SPLIT"]
+    assert "strategy.job-total > 1" in split, "a one-shard lane runs unsplit, as before"
+    assert "--splits {0} --group {1} --splitting-algorithm least_duration" in split
+    assert "/tmp/test-durations.json $SPLIT" in lane["run"] and "-e SPLIT" in lane["run"]
+    fetch = _step("Fetch the per-test durations to split by")
+    assert fetch["if"] == "${{ strategy.job-total > 1 }}"
+    assert "--branch main --status success" in fetch["run"] and "test-durations*" in fetch["run"]
+    assert _step("Keep the per-test durations")["with"]["name"] == "test-durations-${{ matrix.shard }}"
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_pull_requests_keep_one_shard_and_a_dispatch_can_choose() -> None:
+    product = _workflow("product-lines.yml")
+    dispatch = product[True]["workflow_dispatch"]["inputs"]["core_ci_shards"]
+    assert dispatch["default"] == "[1]"
+    line = product["jobs"]["line"]
+    assert line["with"]["shard_list"] == "${{ inputs.core_ci_shards || '[1]' }}"
+    assert line["permissions"]["actions"] == "read"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-14")

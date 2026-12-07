@@ -163,7 +163,10 @@ def test_core_ci_is_the_only_line_in_tap_checks(workflow: dict[str, Any]) -> Non
     }
     assert "strategy" not in workflow["jobs"]["line"]
     assert "matrix" not in workflow["jobs"]["setup"].get("outputs", {})
-    assert not (_triggers(workflow)["workflow_dispatch"] or {}).get("inputs"), "one line: nothing to choose"
+    # One line, so no line to choose. The one dispatch input is how many shards that line runs
+    # (req-dev-validation-product-line-lanes-15), which selects no product.
+    dispatch_inputs = (_triggers(workflow)["workflow_dispatch"] or {}).get("inputs") or {}
+    assert set(dispatch_inputs) <= {"core_ci_shards"}, "one line: nothing to choose but its shard count"
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-11")
