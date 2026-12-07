@@ -215,7 +215,7 @@ def test_a_run_the_worker_claims_while_the_stop_is_checked_is_named_and_refused(
     process = _process(worker.pid)
     target = _running_job(process)
     late = _running_job(None)  # running, its task not yet claimed by anyone
-    real_open = stop_module.open_worker
+    real_open = stop_module._open_worker
 
     def open_then_claim(proc: Any) -> int:
         handle = real_open(proc)
@@ -223,7 +223,7 @@ def test_a_run_the_worker_claims_while_the_stop_is_checked_is_named_and_refused(
         ClaimedExecution.objects.create(job=Job.objects.get(pk=int(late.task_result_id)), process=process)
         return handle
 
-    monkeypatch.setattr(stop_module, "open_worker", open_then_claim)
+    monkeypatch.setattr(stop_module, "_open_worker", open_then_claim)
     with acting_as(operator), pytest.raises(StopRefused, match="while the stop was checked"):
         stop_run(str(target.entity_id), reason="test")
     assert _still_running(worker)

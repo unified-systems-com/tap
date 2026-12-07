@@ -93,7 +93,7 @@ def _parent_pid(pid: int) -> int:
     return int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
 
 
-def open_worker(process: Any) -> int:
+def _open_worker(process: Any) -> int:
     """A handle bound to the steady-queue worker `process` names, or a refusal; the caller closes it.
 
     The handle (a pidfd) is opened first and the identity checked after: the kernel binds the handle
@@ -153,7 +153,7 @@ def stop_run(run_id: str, *, reason: str, force: bool = False, caller_context: C
     are closed only once the signal was accepted, so a run is never recorded stopped by a kill that
     did not happen.
 
-    TAP-IMPLEMENTS: req-tap-cares-cancel-stop@9ae90165af64/70bb61153b94 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-cancel-stop@9ae90165af64/06d6fcb61902 (derivation) —
         the lookup, the refusals, the bound signal, then the close.
     """
     from steady_queue.models import ClaimedExecution
@@ -192,7 +192,7 @@ def stop_run(run_id: str, *, reason: str, force: bool = False, caller_context: C
             "Nothing was signalled; repeat with force to stop them all"
         )
 
-    handle = open_worker(process)
+    handle = _open_worker(process)
     try:
         # Read again at the last moment: a run the worker claimed since the first read is named, and
         # without force it stops the stop before anything is written or signalled.
