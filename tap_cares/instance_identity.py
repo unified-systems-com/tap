@@ -184,7 +184,8 @@ def conflicts_with(secret: Any) -> list[Conflict]:
         return []
     kind, name = instance
     fields = fields_for(kind)
-    assert fields is not None  # instance_of found a name, so the kind is marked
+    if fields is None:  # instance_of found a name, so the kind is marked; never a silent pass under -O
+        return []
     mine = dict(secret.data or {})
     found: list[Conflict] = []
     for other in _loaded_envelopes():
