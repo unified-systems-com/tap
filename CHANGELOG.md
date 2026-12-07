@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.7.1](https://github.com/unified-systems-com/tap/compare/v0.7.0...v0.7.1) (2026-12-07)
+
+
+### Features
+
+* **cares:** ID6 (a), a changed install id is always refused; acknowledge_instance_id (PR [#1862](https://github.com/unified-systems-com/tap/issues/1862)) ([d900a70](https://github.com/unified-systems-com/tap/commit/d900a703c473e60fe3d1fac6e5182ed1e59f0e88))
+* **cares:** instance identity across envelopes and runs (owner ruling IR5) ([0ae4350](https://github.com/unified-systems-com/tap/commit/0ae43508c695bc1c23472aea5bfe900681396fef))
+* **cares:** instance identity across envelopes and runs (owner ruling IR5) [via tap-auth] ([8328f65](https://github.com/unified-systems-com/tap/commit/8328f65bfb90af2abe8e084e1b33fdfdd71b7ccb))
+* **cares:** manage.py stop_run force-stops a run by killing the worker that holds it [via action-packed] ([9214251](https://github.com/unified-systems-com/tap/commit/92142513dec90af2b469131cfbbe29c9e03aaf89))
+* **plugins:** core-owned run scratch, core-swept staging and the scratch hint ([24d93e4](https://github.com/unified-systems-com/tap/commit/24d93e4e460b09f2826a39fb8e7e9f566be38c87))
+* **tap_ai:** a tool declares every capability it needs (req-tap-ai-tool-capabilities) [via mcp-build] ([f38a956](https://github.com/unified-systems-com/tap/commit/f38a956153645eb1a458cac8a5311603f71dc5d9))
+* **tap_ai:** grid.query and grid.search.run page by cursor (Q21a, Q22a) ([68e98db](https://github.com/unified-systems-com/tap/commit/68e98dbd0330779dd4de4b5615cd131d3274538d))
+* **tap_ai:** grid.query and grid.search.run page by cursor (Q21a, Q22a) [via mcp-build] ([5468d1a](https://github.com/unified-systems-com/tap/commit/5468d1abe53a7ee15b798e46b746b4f7b6e30a03))
+
+
+### Bug Fixes
+
+* **cares:** instance agreement returns explicitly instead of asserting (PR [#1862](https://github.com/unified-systems-com/tap/issues/1862) Codacy) ([86ceb28](https://github.com/unified-systems-com/tap/commit/86ceb288be14b9afee199430198beed4a88afb1f))
+* **cares:** IR5 review round 1: refusal sticks, drift holds reconcile, exact checks (PR [#1862](https://github.com/unified-systems-com/tap/issues/1862)) ([db52625](https://github.com/unified-systems-com/tap/commit/db52625313f1bb3498ba52ea8d173d0100ad2653))
+* **cares:** IR5 review round 3: caught refusal ends misconfigured, ack writes need cares.configure (PR [#1862](https://github.com/unified-systems-com/tap/issues/1862)) ([8d7e622](https://github.com/unified-systems-com/tap/commit/8d7e622e5c5a1287366890a08c0d3f1941da2aa1))
+* **plugins:** [#1857](https://github.com/unified-systems-com/tap/issues/1857) review round 1, scratch and staging sweeps ([47ffd31](https://github.com/unified-systems-com/tap/commit/47ffd31acf3afc60827ffe251101f3d337fa8753))
+* **plugins:** [#1857](https://github.com/unified-systems-com/tap/issues/1857) review round 3, a dead volume reads unhealthy; the validator sees data_dir_stage ([6c4751e](https://github.com/unified-systems-com/tap/commit/6c4751ea3ef86de1d46d02e841c5ff1678d4aa99))
+* **plugins:** [#1861](https://github.com/unified-systems-com/tap/issues/1861) review round 1, scratch_env and mount-at-target ([cf59e42](https://github.com/unified-systems-com/tap/commit/cf59e42e4372991f95ea555f0878b80ecd18a649))
+* **plugins:** tap[#1859](https://github.com/unified-systems-com/tap/issues/1859), the [#1857](https://github.com/unified-systems-com/tap/issues/1857) review mop-up for run scratch and staging ([f4e3e83](https://github.com/unified-systems-com/tap/commit/f4e3e8387fd5caace20347e2a2196395c11cbdf6))
+* **plugins:** tap[#1859](https://github.com/unified-systems-com/tap/issues/1859), the [#1857](https://github.com/unified-systems-com/tap/issues/1857) review mop-up for run scratch and staging [via hard-things-receivers] ([9a4174c](https://github.com/unified-systems-com/tap/commit/9a4174c18cf8d703fa3342c0bda46ce1933050ff))
+* **tap_ai:** review round 1 — the cursor digest covers what pages repeat; a bad cursor is refused before the Search lookup ([385039c](https://github.com/unified-systems-com/tap/commit/385039c6cefba055e0e4ecc442cea318a9a6925c))
+* **tap_ai:** review round 2 — the result digest is keyed by the call, so cursors cannot be compared across callers ([093ea72](https://github.com/unified-systems-com/tap/commit/093ea720368fbea6b8ff8a928bd967a7a81e8962))
+* **tap_ai:** review round 3 — a genuine Search cursor with another selector is invalid_input ([ad3e881](https://github.com/unified-systems-com/tap/commit/ad3e881e1c29767b3efb49739244c1cd9e6551b6))
+
+
+### Documentation
+
+* **misc:** agent co-presence design note (owner ruling Q23) ([453cee6](https://github.com/unified-systems-com/tap/commit/453cee6316e5e48a7a684969303a37e7b92ec3db))
+* **misc:** agent co-presence design note (owner ruling Q23) [via tap-auth] ([7811d80](https://github.com/unified-systems-com/tap/commit/7811d80d4e67b898a90243374bdd288a661666fa))
+* **misc:** co-presence note answers its first review (PR [#1849](https://github.com/unified-systems-com/tap/issues/1849) round 1) ([a975421](https://github.com/unified-systems-com/tap/commit/a975421e0bd5ae13643139bceab4dab65f25534d))
+* **misc:** co-presence note answers the review of its Q24 update (PR [#1854](https://github.com/unified-systems-com/tap/issues/1854) round 1) ([62395ec](https://github.com/unified-systems-com/tap/commit/62395ecce09119938c048106a3d45ce39e1ad036))
+* **misc:** co-presence note records the owner's Q24 decisions ([0f57b77](https://github.com/unified-systems-com/tap/commit/0f57b77c9e0e097516afe8b863cd02ff8ce02b3d))
+* **misc:** co-presence note records the owner's Q24 decisions [via tap-auth] ([7548ba0](https://github.com/unified-systems-com/tap/commit/7548ba06381e8aef7b4f3bbfc1e9d2956f64a148))
+* **plugins:** [#1857](https://github.com/unified-systems-com/tap/issues/1857) review round 2, purge is the only deletion of what a plugin keeps ([3e01ea6](https://github.com/unified-systems-com/tap/commit/3e01ea677a302825cf49fe2c7f390fd4f4b58e1b))
+* **plugins:** [#1861](https://github.com/unified-systems-com/tap/issues/1861) review round 2, staging-1 states the lock-unlink-failure case ([17a9171](https://github.com/unified-systems-com/tap/commit/17a9171e5e0bc73f74d41f2488bad822ec76f595))
+* **plugins:** run scratch, staging and the scratch hint in the data-directory spec ([7c3528c](https://github.com/unified-systems-com/tap/commit/7c3528cce79ab3cad34993b59b8ebf8f50a2a456))
+* **plugins:** run scratch, staging and the scratch hint in the data-directory spec (+1 more) [via hard-things-receivers] ([4e26998](https://github.com/unified-systems-com/tap/commit/4e2699862dd3c0f28f580a8ddabe024b1979fe5c))
+
 ## [0.7.0](https://github.com/unified-systems-com/tap/compare/v0.6.9...v0.7.0) (2026-12-07)
 
 
