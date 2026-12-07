@@ -276,12 +276,72 @@ def test_a_routes_configuration_is_refused_as_a_schedule_target(routes: list[Any
 
     _reconcile()
     config = _configure(WITH_SETTINGS, {"allowed_origins": []})
-    with acting_as(make_admin_user("route-scheduler")), pytest.raises(Exception, match="req-tap-cares-receiver-shape-3"):
+    with (
+        acting_as(make_admin_user("route-scheduler")),
+        pytest.raises(Exception, match="req-tap-cares-receiver-shape-3"),
+    ):
         create_schedule(name="never", cron_expression="*/5 * * * *", run_configuration=config)
     targeting = Edge.objects.filter(
         to_entity_id=config.entity_id, edge_type="SCHEDULED_TARGET", entity__deleted_at__isnull=True
     )
     assert not targeting.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+@pytest.mark.parametrize(
+    ("who", "ceiling"),
+    [
+        ("no-read", frozenset({"grid.discover"})),  # a grid.discover-only bearer whose human lacks grid.read
+        ("admin", frozenset({"grid.discover"})),  # a human holding grid.read, a token that does not cover it
+        ("admin", frozenset()),  # an empty ceiling (SC2): grants nothing
+    ],
+)
+def test_route_settings_are_read_as_core_not_as_the_bearer(
+    routes: list[Any], django_user_model: Any, caplog: pytest.LogCaptureFixture, who: str, ceiling: frozenset[str]
+) -> None:
+    """tap#1762 item 13 (found by mcp-build): a route's settings are core's own configuration, read as the
+    receiver actor, so the request's bearer, whatever it holds, still gets its configured route."""
+    from tap.pytest_harness import make_admin_user
+    from tap_cares.receivers.nodes import route_settings
+    from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+
+    _reconcile()
+    _configure(WITH_SETTINGS, {"allowed_origins": ["https://a.example"]})
+    user = make_admin_user(f"route-{who}") if who == "admin" else django_user_model.objects.create_user("route-noread")
+    before = get_caller_context()
+    set_caller_context(CallerContext(user=user, scope_ceiling=ceiling))
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert route_settings(WITH_SETTINGS) == {"allowed_origins": ["https://a.example"]}
+    finally:
+        set_caller_context(before)
+    assert not [r for r in caplog.records if "[6d2e]" in r.getMessage() or "unguarded" in r.getMessage()]
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_is_none_for_a_schema_replaced_at_the_same_version(
+    routes: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tap#1762 item 11: settings saved under another schema ($id) at the same version are not served."""
+    from tap_cares.receivers import nodes
+
+    _reconcile()
+    _configure(WITH_SETTINGS, {"allowed_origins": []})
+
+    class _Replaced:
+        CONFIG_SCHEMA = {**_RouteSettings.CONFIG_SCHEMA, "$id": "https://tap.example/tap_cares/tests/other.schema.json"}
+        CONFIG_SCHEMA_VERSION = 1
+
+    monkeypatch.setattr(
+        nodes,
+        "route_declaration",
+        lambda label: nodes.declaration_of(_app(label, auth=BEARER_ONLY, settings=_Replaced)),
+    )
+    assert nodes.route_settings(WITH_SETTINGS) is None
 
 
 @pytest.mark.django_db
