@@ -161,21 +161,29 @@ else
     _MYPY="tap/tests/test_guards.py::test_guard_holds[mypy-static-typing]"
     _FRAGMENTS="tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync"
     _SPEC_MAP="tap/tests/test_guards.py::test_spec_map_in_sync"
-    if ! _OUT="$("$ROOT/scripts/dc" exec -T web uv run pytest "$_MYPY" "$_FRAGMENTS" "$_SPEC_MAP" -q -rf 2>&1)"; then
+    # --no-sync, here and in every hint: a plain `uv run` syncs the stack's venv to the lock
+    # first, which prunes what was installed beside it — the validation_sample editable
+    # install (tap#1753) and boot-installed plugins — and the mypy ratchet then fails on
+    # imports the stack had a moment ago.
+    if ! _OUT="$("$ROOT/scripts/dc" exec -T web uv run --no-sync pytest "$_MYPY" "$_FRAGMENTS" "$_SPEC_MAP" -q -rf 2>&1)"; then
         _NAMED=""
-        case "$_OUT" in *"FAILED $_MYPY"*)
-            _NAMED=1; note_fail "mypy ratchet: scripts/dc exec -T web uv run mypy . — fix the new error, do not add a baseline entry for a file this branch adds" ;;
+        case "$_OUT" in *"FAILED $_MYPY"*|*"ERROR $_MYPY"*)
+            _NAMED=1; note_fail "mypy ratchet: scripts/dc exec -T web uv run --no-sync mypy . — fix the new error, do not add a baseline entry for a file this branch adds" ;;
         esac
-        case "$_OUT" in *"FAILED $_FRAGMENTS"*)
-            _NAMED=1; note_fail "traceability fragments out of sync: scripts/dc exec -T web uv run python manage.py guards --sync-accounting --sync-evidence" ;;
+        case "$_OUT" in *"FAILED $_FRAGMENTS"*|*"ERROR $_FRAGMENTS"*)
+            _NAMED=1; note_fail "traceability fragments out of sync: scripts/dc exec -T web uv run --no-sync python manage.py guards --sync-accounting --sync-evidence" ;;
         esac
-        case "$_OUT" in *"FAILED $_SPEC_MAP"*)
-            _NAMED=1; note_fail "Validation Map out of sync: scripts/dc exec -T web uv run python manage.py guards --sync-map" ;;
+        case "$_OUT" in *"FAILED $_SPEC_MAP"*|*"ERROR $_SPEC_MAP"*)
+            _NAMED=1; note_fail "Validation Map out of sync: scripts/dc exec -T web uv run --no-sync python manage.py guards --sync-map" ;;
         esac
         # A red that names none of the three (a collection error, a crash, the container
         # refusing the exec) is still a refusal: say so, and name every fix, never pass it.
-        if [ -z "$_NAMED" ]; then
-            note_fail "the container checks errored before reporting a result; run them to see why: scripts/dc exec -T web uv run pytest '$_MYPY' '$_FRAGMENTS' '$_SPEC_MAP' -q — fixes: mypy . / manage.py guards --sync-accounting --sync-evidence / manage.py guards --sync-map"
+        # So is an ERROR line beside a named one: one check failing must not hide another
+        # that errored in setup.
+        _UNNAMED_ERROR=""
+        case "$_OUT" in *"ERROR "*) _UNNAMED_ERROR=1 ;; esac
+        if [ -z "$_NAMED" ] || [ -n "$_UNNAMED_ERROR" ]; then
+            note_fail "the container checks errored before reporting a result; run them to see why: scripts/dc exec -T web uv run --no-sync pytest '$_MYPY' '$_FRAGMENTS' '$_SPEC_MAP' -q — fixes: mypy . / manage.py guards --sync-accounting --sync-evidence / manage.py guards --sync-map"
         fi
     fi
 fi

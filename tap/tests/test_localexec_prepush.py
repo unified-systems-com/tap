@@ -8,6 +8,8 @@ that a missing stack degrades visibly instead of silently.
 
 from __future__ import annotations
 
+import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -163,12 +165,12 @@ def _run_container_block(tmp_path: Path, pytest_output: str, rc: int) -> list[st
     out.write_text(pytest_output, encoding="utf-8")
     dc = scripts / "dc"
     dc.write_text(
-        f'#!/bin/sh\nif [ "$1" = ps ]; then echo "tap_x-web-1 running"; exit 0; fi\ncat "{out}"; exit {rc}\n',
+        f'#!/bin/sh\nif [ "$1" = ps ]; then echo "tap_x-web-1 running"; exit 0; fi\ncat {shlex.quote(str(out))}; exit {rc}\n',
         encoding="utf-8",
     )
     dc.chmod(0o755)
     script = (
-        f'ROOT="{tmp_path}"\nFAILED=""\nUNCHECKED=""\n'
+        f'ROOT={shlex.quote(str(tmp_path))}\nFAILED=""\nUNCHECKED=""\n'
         'note_fail() { echo "FAIL: $1"; }\nnote_unchecked() { echo "UNCHECKED: $1"; }\n' + _container_block()
     )
     # The script is this repository's own hook block plus fixed test scaffolding; nothing comes from outside.
@@ -209,3 +211,25 @@ def test_a_red_that_names_no_check_is_still_a_refusal(tmp_path: Path) -> None:
 @pytest.mark.spec("req-dev-localexec-prepush-8")
 def test_a_green_run_reports_nothing(tmp_path: Path) -> None:
     assert _run_container_block(tmp_path, "3 passed\n", rc=0) == []
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_an_errored_check_beside_a_failed_one_is_not_hidden(tmp_path: Path) -> None:
+    """One check failing must not hide another that errored in setup."""
+    output = (
+        "FAILED tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync - assert ...\n"
+        "ERROR tap/tests/test_guards.py::test_spec_map_in_sync - RuntimeError: setup\n"
+        "1 failed, 1 passed, 1 error\n"
+    )
+    findings = _run_container_block(tmp_path, output, rc=1)
+    assert any("traceability fragments out of sync" in f for f in findings), findings
+    assert any("Validation Map out of sync" in f for f in findings), findings
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_the_container_checks_never_sync_the_stack() -> None:
+    """A plain `uv run` would prune the stack's boot-installed plugins on every push (tap#1753)."""
+    hook = (Path(__file__).resolve().parents[2] / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    runs = re.findall(r"web uv run(?: --no-sync)?", hook)
+    assert runs, "the hook runs no container command"
+    assert all(r == "web uv run --no-sync" for r in runs), runs
