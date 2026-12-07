@@ -72,7 +72,8 @@ def _refusal(name: str, inputs: dict[str, Any], caller: CallerContext) -> ToolEr
 class TestQuery:
     @pytest.mark.spec("req-tap-ai-query-1")
     def test_rows_match_the_executor(self, admin: CallerContext) -> None:
-        """req-tap-ai-query-1: the same rows Gryphon's executor returns, all of them, in one response."""
+        """req-tap-ai-query-1: the same rows Gryphon's executor returns, all of them; within the page target, in one
+        response with no page or next_cursor (paging across pages: test_paging)."""
         from tap_grid.gryphon.executor import execute_gryphon_raw
 
         out = _call("grid.query", {"query": BATCH_QUERY}, admin)
@@ -81,6 +82,7 @@ class TestQuery:
         assert out["rows"] == expected
         assert out["columns"] == ["id", "name"]
         assert out["counts"]["rows"] == len(expected)
+        assert "page" not in out and "next_cursor" not in out
 
     def test_parameters_pass_through(self, admin: CallerContext) -> None:
         first = _call("grid.query", {"query": BATCH_QUERY}, admin)["rows"][0]
@@ -119,7 +121,8 @@ class TestQuery:
     def test_over_the_byte_backstop_refused_and_limit_succeeds(
         self, admin: CallerContext, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """req-tap-ai-query-4: over the byte backstop, refused whole; the same query with a LIMIT gets under it."""
+        """req-tap-ai-query-4: a page over the byte backstop is refused, no rows; the same query with a LIMIT gets
+        under it. The result is within the page target, so its one page is the whole result."""
         whole = _call("grid.query", {"query": BATCH_QUERY}, admin)
         total, size = whole["counts"]["rows"], registry.encoded_size(whole)
         assert total >= 2, "vacuous: need at least two batches"
@@ -341,7 +344,8 @@ class TestSearches:
     def test_over_the_byte_backstop_refused_whole(
         self, admin: CallerContext, searches: dict[str, Search], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """grid.search.run is under the same bound rule as grid.query: all rows, or none and the remedy."""
+        """grid.search.run is under the same bound rule as grid.query: a page over the backstop returns no rows,
+        and the remedy. The result is within the page target, so its one page is the whole result."""
         whole = _call("grid.search.run", {"name": "ai-test batches"}, admin)
         assert whole["counts"]["nodes"] >= 2, "vacuous: need at least two batches"
         produced = registry.encoded_size(whole)

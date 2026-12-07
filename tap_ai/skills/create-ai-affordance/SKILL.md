@@ -173,7 +173,8 @@ Say what a row is for this tool (`ToolResult.rows`, recorded in the call log; th
 2026-12-07, Q21b) and write its `over_bound_remedy` — the narrower call an agent should make when the result is over
 the fixed 16 MiB byte backstop (`tap_ai.bounds.BYTES_PER_RESPONSE_BACKSTOP`, Q21c), or where to go when there is none.
 A tool that can return a large set pages by cursor (`cursor` in, `next_cursor` out, a page size the tool chooses;
-Q21a) once the registry supports it. **Invent no number**: no cap, timeout, retry or batch size in code or spec.
+Q21a): build it on `tap_ai.tools.paging` as `grid.query` and `grid.search.run` do (`position_for` before the service
+runs, `page` after), whose page target is derived from the client's limit, not invented (`req-tap-ai-query`). **Invent no number**: no cap, timeout, retry or batch size in code or spec.
 Anything numeric goes to the owner with a measurement and what breaks if it is wrong either way
 (`req-tap-ai-bounds`). Name what the backstop does not bound (work done before the size is known; for health, the
 probe run's time and side effects), as the spec does for Gryphon.

@@ -6,8 +6,8 @@ What this does not claim: a ``module`` runner is handed the read-only alias, but
 code writing through the default connection (tap#1454). The ``read`` class describes what a Search
 is for; it is not an enforced boundary for module runners.
 
-TAP-IMPLEMENTS: req-tap-ai-search@22c35fa5d81a/d28c75624933 (surface) —
-    the three Search tools' declarations and bodies; run calls execute_search whole, every mode.
+TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/43580d3b7a3d (surface) —
+    the three Search tools' declarations and bodies; run calls execute_search whole, every mode, and pages the result.
 """
 
 from __future__ import annotations
@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any
 
 from tap_ai.errors import ErrorCode, ToolError
 from tap_ai.registry import Tool, ToolClass, ToolResult
-from tap_ai.tools.envelope import ENVELOPE_PROPERTIES, ENVELOPE_REQUIRED, from_service
+from tap_ai.tools import paging
+from tap_ai.tools.envelope import ENVELOPE_PROPERTIES, ENVELOPE_REQUIRED
 from tap_auth.capabilities import READ_CAPABILITY
 
 if TYPE_CHECKING:
@@ -34,7 +35,7 @@ _ONE_SELECTOR = [{"required": ["name"]}, {"required": ["entity_id"]}]
 
 _MODES = ["gryphon", "orm", "module"]
 
-# What to do when a whole Search result is over a bound (its max_limit or the byte backstop): a stored
+# What to do when a Search result is over a bound (its max_limit, or one row over the byte backstop): a stored
 # Search's text cannot be edited from here, so the remedy is narrower inputs or an ad-hoc query with a LIMIT.
 _RUN_REMEDY = "Narrow the Search's inputs (add filters), or ask grid.query the same question with a LIMIT."
 
@@ -181,13 +182,37 @@ SEARCH_DESCRIBE = Tool(
 )
 
 
+SEARCH_RUN_NAME = "grid.search.run"
+
+
 def _run(inputs: dict[str, Any]) -> ToolResult:
     from django.core.exceptions import ValidationError
 
     from tap_grid.exceptions import SearchExecutionError
     from tap_grid.search import execute_search
 
-    search = _find(inputs)
+    cursor = inputs.get("cursor")
+    if cursor is not None:
+        paging.verify_issued(SEARCH_RUN_NAME, cursor)  # a bad cursor is invalid_input before the lookup
+        try:
+            search = _find(inputs)
+        except ToolError as exc:
+            # A genuine cursor sent with a selector that no longer resolves to one Search is a cursor sent with
+            # other inputs: invalid_input, with the restart remedy, not the lookup's own code (#1851 review r3).
+            raise ToolError(
+                ErrorCode.INVALID_INPUT,
+                f"cursor continues a grid.search.run call whose Search this selector does not name ({exc.message}); "
+                "send the selector of the call it came from, or call again without a cursor to start over",
+            ) from exc
+    else:
+        search = _find(inputs)
+    # The cursor is bound to the resolved Search (so by name or by entity id continue alike), the inputs as
+    # given, the layer and the caller; it is checked before the Search runs.
+    position = paging.position_for(
+        SEARCH_RUN_NAME,
+        {"search": str(search.entity_id), "inputs": inputs.get("inputs") or {}, "layer": inputs.get("layer", "full")},
+        inputs.get("cursor"),
+    )
     try:
         envelope = execute_search(
             search,
@@ -205,10 +230,11 @@ def _run(inputs: dict[str, Any]) -> ToolResult:
     except SearchExecutionError as exc:
         raise ToolError(ErrorCode.EXECUTION_FAILED, str(exc)) from exc
     if search.max_limit is not None:
-        # The Search's declared cap (owner ruling Q16, 2026-12-03): the run stays whole, so a result
-        # over it is refused, never cut. Counted after the run: a page of max_limit + 1 is not the
-        # same query (the service clamps any page to max_limit, Gryphon pages after it has run, and a
-        # module runner is handed the limit to interpret as it likes).
+        # The Search's declared cap (owner ruling Q16, 2026-12-03): a cap, not a page. The run stays
+        # whole, so a result over it is refused, never cut, and paging happens within the allowed
+        # result. Counted after the run: a page of max_limit + 1 is not the same query (the service
+        # clamps any page to max_limit, Gryphon pages after it has run, and a module runner is handed
+        # the limit to interpret as it likes).
         produced = _primary_count(search, envelope)
         if produced > search.max_limit:
             raise ToolError(
@@ -219,17 +245,23 @@ def _run(inputs: dict[str, Any]) -> ToolResult:
                 limit=search.max_limit,
                 produced=produced,
             )
-    output, rows = from_service(envelope)
-    return ToolResult(output={"search": _summary(search), **output}, rows=rows)
+    query = search.definition.get("query") if isinstance(search.definition, dict) else None
+    # Only a Gryphon Search's order can be read from its text; an orm or module runner's order is its
+    # author's, so it is kept (and the cursor's digest refuses a re-run that orders differently).
+    declared = search.search_type != "gryphon" or not isinstance(query, str) or paging.gryphon_declares_order(query)
+    return paging.page(position, envelope, declared_order=declared, extra={"search": _summary(search)})
 
 
 SEARCH_RUN = Tool(
-    name="grid.search.run",
+    name=SEARCH_RUN_NAME,
     description=(
         "Run a stored Search by name or entity id with inputs, validated against its input_schema with "
-        "defaults filled as a page fills them, and return every row it produces: the same rows a page "
-        "gets. The result is always whole: one over the Search's own max_limit, or over the 16 MiB "
-        "size backstop, is refused with result_too_large, never cut."
+        "defaults filled as a page fills them, and return what it produces: the same rows a page gets. "
+        "A result over the Search's own max_limit is refused with result_too_large, never cut. A small "
+        "result comes back whole; a larger one a page at a time, with page and next_cursor: call again "
+        "with the same selector, inputs and layer and that cursor for the next page, until a page has no "
+        "next_cursor. Every page runs the Search again; if its result changes between pages the cursor "
+        "is refused cursor_stale: start again without one."
     ),
     input_schema={
         "type": "object",
@@ -242,6 +274,7 @@ SEARCH_RUN = Tool(
                 "enum": ["lite", "full", "extended"],
                 "description": "How much of each whole node or edge to return. Defaults to full.",
             },
+            "cursor": paging.CURSOR_INPUT,
         },
         "oneOf": _ONE_SELECTOR,
     },
@@ -252,6 +285,7 @@ SEARCH_RUN = Tool(
         "properties": {
             "search": {**_SUMMARY_SCHEMA, "description": "The Search that ran."},
             **ENVELOPE_PROPERTIES,
+            **paging.PAGE_PROPERTIES,
         },
     },
     capability=READ_CAPABILITY,

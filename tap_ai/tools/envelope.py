@@ -3,7 +3,8 @@
 Gryphon and the Search service both answer with the canonical envelope — ``nodes``, ``edges`` and,
 for a projecting or aggregating query, ``rows`` (``req-grid-gryphon-rows``). The tools return it as
 the service built it, plus counts and the projected columns, so an agent reads the same rows a page
-reads.
+reads. A result too large for one response is paged by ``tap_ai.tools.paging``, which cuts pages from this
+same shape.
 """
 
 from __future__ import annotations
@@ -36,7 +37,10 @@ ENVELOPE_PROPERTIES: dict[str, Any] = {
     },
     "counts": {
         "type": "object",
-        "description": "How many of each the result holds. The result is always whole: nothing is paged or cut.",
+        "description": (
+            "How many of each this response holds: the whole result, or, when page is present, this page "
+            "(page.total counts the whole result). Nothing is ever cut without a page and its totals saying so."
+        ),
         "properties": {
             "nodes": {"type": "integer", "description": "Number of nodes."},
             "edges": {"type": "integer", "description": "Number of edges."},

@@ -17,11 +17,13 @@ one-off `manage.py shell` scripts sessions used to write.
 **What "read" does and does not promise.** `grid.query` runs on the read-only database role, so the
 database refuses a write. `grid.search.run` runs every Search mode, and a `module` Search runs plugin
 code that can still write through the default connection (tap#1454): the tool's `read` class says
-what it is for, not what the database enforces. No row, rate or time bound applies to the CLI, and
-`grid.search.run` runs a Search unpaginated, so a large answer comes back whole, unless it is over the
-fixed 16 MiB byte backstop every adapter applies, or the Search declares a `max_limit`: then it is
-refused with `result_too_large` (never cut), and the remedy is narrower inputs or `grid.query` with a
-`LIMIT`. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
+what it is for, not what the database enforces. No row, rate or time bound applies to the CLI.
+`grid.query` and `grid.search.run` return a small answer whole and a large one a page at a time: the
+response carries `page` (its `offset` and the whole result's `total`) and `next_cursor`. Call again
+with the same inputs plus `"cursor": <next_cursor>` until a page has no `next_cursor`, and never
+present one page as the whole answer. Every page re-runs the query. A Search's `max_limit` is a cap,
+not a page: a run over it is refused with `result_too_large` (never cut), and the remedy is narrower
+inputs or `grid.query` with a `LIMIT`. Narrow what you ask for rather than paging through a huge result.
 
 This skill grants no shell command in `allowed-tools`, so every `scripts/dc exec` below goes
 through the host's normal approval. A wildcard over `manage.py agent_tools` would also match
@@ -85,14 +87,18 @@ a non-zero exit. The codes you will meet:
 - `query_rejected` — Gryphon refused the query. Its message names the fix (for example, a per-type
   field is `<var>.data.<field>`, and projection-mode `ORDER BY` names a RETURN alias). Fix the query;
   `grid.query.help` has the dialect.
-- `result_too_large` — the result is over the 16 MiB byte backstop (or a Search's `max_limit`).
+- `cursor_stale` — the grid changed between pages, so the next page could repeat or skip rows. Start
+  again without a cursor.
+- `result_too_large` — one page is over the 16 MiB byte backstop (a single huge row, or huge warnings every page repeats), or a
+  Search's result is over its `max_limit`.
   Nothing is returned, never a partial list. Narrow the query (a tighter `WHERE`, fewer `RETURN`
   columns) or add a `LIMIT`, and say in your answer that you did. Do not retry the same query. For `cares.run.inspect`, ask for fewer runs or
   the `lite` layer; the message names the remedy.
 - `ambiguous` — several Searches share the name; call again with one of the `entity_ids` given.
 - `not_found` — the Search, type, run, job or run configuration the input names does not exist.
 - `capability_denied` — the user you named lacks the capability the error names.
-- `invalid_input` — the input fails the tool's schema or the Search's `input_schema`.
+- `invalid_input` — the input fails the tool's schema or the Search's `input_schema`, or a `cursor` was
+  altered or sent with inputs other than the call it came from (send them unchanged, or drop the cursor).
 - `database_unavailable` — the database could not be reached to resolve the user or authorize the call, so nothing
   ran. The error's `db` field is the `db` health probe's own result (`status`, `code` such as `db.query_failed`).
   Retrying the call will not help until the database is back; say so rather than guessing at an answer.
