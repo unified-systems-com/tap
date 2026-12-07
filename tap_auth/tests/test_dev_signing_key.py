@@ -73,3 +73,11 @@ def test_core_dev_turns_the_server_on_with_the_shared_dev_key() -> None:
     declared = profile["secrets"][0]
     assert (declared["scope"], declared["key"], declared["kind"]) == ("auth", "agent-oauth-dev", "oidc_signing_key")
     validate_auth_section(profile["auth"])
+
+
+def test_the_signing_key_entry_is_not_stale_in_core_dev() -> None:
+    """req-boot-required-secrets-4: an enabled agent server's signing key counts as a reference."""
+    from tap_boot.profile import load_profile
+
+    profile = load_profile("core_dev")
+    assert any(entry.ref == "auth:agent-oauth-dev" for entry in profile.required_secrets)

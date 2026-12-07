@@ -27,6 +27,7 @@ def reserved() -> Iterator[None]:
         _reserved_batch_metadata_keys.pop(OTHER, None)
 
 
+@pytest.mark.spec("req-grid-service-batch-request-provenance-1")
 def test_only_the_owner_of_a_reserved_key_may_open_it() -> None:
     with pytest.raises(ValueError, match="not reserved"), bp.batch_provenance("someone_else", KEY, {"a": 1}):
         pass
@@ -34,6 +35,7 @@ def test_only_the_owner_of_a_reserved_key_may_open_it() -> None:
         pass
 
 
+@pytest.mark.spec("req-grid-service-batch-request-provenance-1")
 def test_nested_owners_add_and_the_same_key_twice_is_refused() -> None:
     with bp.batch_provenance("test_owner", KEY, {"a": 1}), bp.batch_provenance("other_owner", OTHER, {"b": 2}):
         assert bp.current() == {KEY: {"a": 1}, OTHER: {"b": 2}}
@@ -47,6 +49,7 @@ def test_a_value_a_batch_cannot_store_is_refused() -> None:
         pass
 
 
+@pytest.mark.spec("req-grid-service-batch-request-provenance-2")
 def test_every_batch_created_while_open_carries_it() -> None:
     with bp.batch_provenance("test_owner", KEY, {"request_id": "r1"}):
         inside = create_batch(source="test", name="inside", description="d", metadata={"note": "kept"})
@@ -55,6 +58,7 @@ def test_every_batch_created_while_open_carries_it() -> None:
     assert KEY not in outside.metadata
 
 
+@pytest.mark.spec("req-grid-service-batch-request-provenance-3")
 def test_joining_a_batch_created_without_the_same_provenance_is_refused() -> None:
     """Q13b: a credentialed request writes only into batches it creates."""
     elsewhere = create_batch(source="test", name="elsewhere", description="d")
@@ -67,3 +71,31 @@ def test_joining_a_batch_created_without_the_same_provenance_is_refused() -> Non
     with bp.batch_provenance("test_owner", KEY, {"request_id": "r2"}), pytest.raises(bp.ForeignBatchJoinError):
         bp.refuse_foreign_join(str(own.entity_id))  # another request's batch
     bp.refuse_foreign_join(str(elsewhere.entity_id))  # nothing open: no rule applies
+
+
+@pytest.mark.spec("req-grid-service-batch-request-provenance-5")
+def test_reopened_restores_recorded_provenance_and_skips_unreserved_keys() -> None:
+    """Q13c: a worker re-opens what a run's job recorded; a key nobody reserves now opens nothing."""
+    with bp.reopened({KEY: {"client_id": "c1"}, "nobody.reserved": {"x": 1}}):
+        assert bp.current() == {KEY: {"client_id": "c1"}}
+    assert bp.current() == {}
+    with bp.reopened({}):
+        assert bp.current() == {}
+
+
+@pytest.mark.spec("req-grid-service-batch-request-provenance-5")
+def test_reopened_inside_the_same_open_value_is_a_no_op_and_a_different_one_is_refused() -> None:
+    """A synchronous task runs inside the request that recorded the value; a mismatch is a defect."""
+    with bp.batch_provenance("test_owner", KEY, {"client_id": "c1"}):
+        with bp.reopened({KEY: {"client_id": "c1"}}):
+            assert bp.current() == {KEY: {"client_id": "c1"}}
+        with pytest.raises(ValueError, match="different value"), bp.reopened({KEY: {"client_id": "c2"}}):
+            pass
+
+
+@pytest.mark.spec("req-grid-service-batch-request-provenance-5")
+def test_reopened_compares_values_as_stored() -> None:
+    """A value opened with a tuple reads back from its job as a list: the same value, not a mismatch."""
+    with bp.batch_provenance("test_owner", KEY, {"scopes": ("grid.read",)}):
+        with bp.reopened({KEY: {"scopes": ["grid.read"]}}):
+            assert KEY in bp.current()

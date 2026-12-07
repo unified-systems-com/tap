@@ -176,6 +176,9 @@ def run_emission(
                         "blocked_by_job_id": str(refusal.blocking_job_id),
                     }
                 )
+                from tap_cares.run_provenance import current_request_provenance
+
+                payload["request_provenance"] = current_request_provenance()  # Q13c
                 created = _create_node_internal("emission_job", payload, caller_context=ctx, entity_id=job_id)
                 if not created.success:
                     raise RuntimeError(

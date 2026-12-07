@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -92,3 +93,33 @@ def refuse_foreign_join(batch_id: str) -> None:
             f"provenance ({', '.join(mismatched)}); a credentialed request writes only into batches it creates "
             "(owner ruling 2026-12-06, Q13b)"
         )
+
+
+@contextlib.contextmanager
+def reopened(stored: Mapping[str, Any] | None) -> Iterator[None]:
+    """Re-open provenance recorded earlier (a run's job record) for work that runs later, in a worker.
+
+    Each key is re-opened for the owner that reserves it now. A key no owner reserves any more is skipped:
+    nothing could have opened it, and the batch it lands on stays unstamped for that key. A key already
+    open with the same value is left as it is: the work runs inside the request that recorded it (a
+    synchronous task backend).
+
+    Raises:
+        ValueError: a key is already open in this context with a different value.
+    """
+    from tap_grid.caller_context import reserved_batch_metadata_keys
+
+    owners = reserved_batch_metadata_keys()
+    opened = current()
+    with contextlib.ExitStack() as stack:
+        for key, value in sorted((stored or {}).items()):
+            owner = owners.get(key)
+            if owner is None or not isinstance(value, Mapping):
+                continue
+            if key in opened:
+                # Compared as stored: a value opened with a tuple reads back as a list.
+                if json.loads(json.dumps(opened[key])) != json.loads(json.dumps(dict(value))):
+                    raise ValueError(f"batch provenance key {key!r} is already open with a different value")
+                continue
+            stack.enter_context(batch_provenance(owner, key, value))
+        yield

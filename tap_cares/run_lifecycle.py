@@ -584,7 +584,13 @@ def run_abort_cleanup(model_label: str, run_id: str) -> None:
     Whatever escapes reaches the queue scrubbed with the envelope the hook was given, as its own
     class (`tap_cares.queue_boundary`).
     """
-    at_queue_boundary(lambda boundary: _run_abort_cleanup(boundary, model_label, run_id))
+    from tap_cares.run_provenance import recorded_provenance
+    from tap_grid.batch_provenance import reopened
+
+    # A clean-up's batches carry the credential of the run they undo (Q13c; a plugin run type without
+    # the field records none).
+    with reopened(recorded_provenance(_model(model_label), run_id)):
+        at_queue_boundary(lambda boundary: _run_abort_cleanup(boundary, model_label, run_id))
 
 
 def _run_abort_cleanup(boundary: QueueBoundary, model_label: str, run_id: str) -> None:

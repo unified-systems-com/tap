@@ -711,6 +711,7 @@ def _write_token(user: Any) -> Any:
     return token
 
 
+@pytest.mark.spec("req-grid-service-batch-request-provenance-2")
 def test_a_credentialed_requests_batches_carry_its_provenance(writer: Any) -> None:
     """Owner ruling Q13a: every batch a bearer request creates records which credential made it."""
     token = _write_token(writer)
@@ -725,6 +726,7 @@ def test_a_credentialed_requests_batches_carry_its_provenance(writer: Any) -> No
     assert "tap_auth.credential" not in session.post(AGENT + "batch").json()["metadata"]
 
 
+@pytest.mark.spec("req-grid-service-batch-request-provenance-3")
 def test_a_credentialed_request_may_not_join_a_batch_it_did_not_create(writer: Any) -> None:
     """Owner ruling Q13b: refused, never left unstamped."""
     from tap_grid.batch import create_batch

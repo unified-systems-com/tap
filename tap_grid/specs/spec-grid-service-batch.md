@@ -34,6 +34,7 @@ Batch records should also be legible as first-class change events. They need eno
 | req-grid-service-batch-caller-name | [Caller-Named Service Batches](#caller-named-service-batches) | Implemented | `write_batch` and every single-operation verb accept `batch_name` / `batch_description` for the batch the call mints; made mandatory by `req-grid-service-batch-label-required` |
 | req-grid-service-batch-label-required | [A Minted Batch Must Say What The Change Is](#a-minted-batch-must-say-what-the-change-is) | Implemented | A service write that mints its batch without a name and description is refused with `batch_label_required`, nothing written; joining an existing batch is exempt |
 | req-grid-service-batch-caller-metadata | [Caller Context Batch Metadata](#caller-context-batch-metadata) | Implemented | A `CallerContext` may carry `batch_metadata` for the batch a service write mints for it; ignored on a join, as the context's label is; a key a subsystem reserved is refused outside that subsystem's own scope |
+| req-grid-service-batch-request-provenance | [Request Batch Provenance](#request-batch-provenance) | Implemented | Facts about the request that every batch it creates carries, opened by the key's owner around the request; a write under it may not join a batch created without it; a run carries it to its worker through its job |
 | req-grid-service-batch-setbased | [Set-Based Batch Execution](#set-based-batch-execution) | In Development | `write_batch` reads, locks and writes a batch's rows as sets, a bounded number of statements per entity type, with the same results, rows, history and records as the per-operation pipeline; a batch the set engine cannot take runs per operation and says why |
 | req-grid-service-batch-matrix | [The Write Matrix](#the-write-matrix) | In Development | A corpus of write-path scenarios as data, each run under `per_row` and under the buffered engine from the same grid and held to the same results and rows; the scenarios for parallel import and cancel are data until those features exist |
 
@@ -368,6 +369,34 @@ A boundary that binds a `CallerContext` for a known purpose can already label th
 | req-grid-service-batch-caller-metadata-5 | An Explicit Context Does Not Inherit | Implemented | With an ambient context carrying `batch_metadata`, a write passed its own context without it mints a batch with none of the ambient keys. | |
 | req-grid-service-batch-caller-metadata-6 | The Grid's Own Keys Are Reserved | Implemented | `write_engine`, `candidates`, `completeness`, `verdicts`, `reconcile_config` and `removals` are reserved under `tap_grid` with no fixture's help; a caller context whose `batch_metadata` names one raises `ReservedBatchMetadataKeyError` and writes nothing, so a batch written by the default engine carries no `write_engine` a caller chose. | Added 2026-12-05 (PR# 1736 - tap review). |
 | req-grid-service-batch-caller-metadata-7 | An Unstorable Value Is Refused First | Implemented | A caller context whose `batch_metadata` holds a value the batch's JSON column cannot store (a value the column's encoder refuses, `NaN`, an infinity, and what encodes but PostgreSQL's `jsonb` refuses: U+0000 or an unpaired surrogate in a string or a key at any depth, an integer of more than 131072 digits) raises `TypeError` from `write_batch` with no batch and no entity written, on a minting write and on a joining one, and from the file store's holding helper before any bytes are stored; any JSON value is stored as given, whatever its size or depth. | Added 2026-12-05 (PR# 1736 - tap review, round 3); the database's own refusals added in round 4. |
+
+
+### Request Batch Provenance
+----
+RID: `req-grid-service-batch-request-provenance`
+
+Status: `Implemented`
+
+A batch written while serving a request made with an explicit credential records which credential made it (owner rulings 2026-12-06, Q13a-c; design by action-packed). `batch_metadata` (`req-grid-service-batch-caller-metadata`) cannot carry this: it is a caller's statement about the one batch its write mints, deliberately not inherited, and a context rebuilt part-way through a request drops it. Provenance is a fact about the whole request.
+
+#### Implementation
+
+- **The slot.** `tap_grid.batch_provenance` holds a `ContextVar`. The owner of a reserved key opens it with `batch_provenance(owner, key, value)` around the request; nobody else can, the same key cannot be opened twice in one context, several owners' keys stack, and the value gets the same JSON and `jsonb` checks as `batch_metadata`. `tap_auth` reserves `tap_auth.credential` and its credential middleware opens it around every request with a valid token or signature (`spec-tap-auth-agent-oauth-v0`).
+- **Every batch carries it.** `tap_grid.batch.create_batch`, the one place every batch is created, merges what is open into the new row's `metadata`. No code in between passes it on, so nothing can drop it.
+- **No joining another batch (Q13b).** While provenance is open, `write_batch` refuses a write that joins an existing batch unless that batch carries the open provenance exactly, raising `ForeignBatchJoinError` before anything is written: a credentialed request writes only into batches it created. With nothing open (scheduled, boot and session work) it never refuses.
+- **A run carries it to its worker (Q13c).** `CollectionJob`, `EmissionJob` and `ActionJob` record what the starting request had open in `request_provenance`, in the write that creates the job (`{}` when nothing was open). The run's task, and the abort clean-up task for the run, re-open it with `reopened(...)` around the whole body, so every batch the run creates later carries it. A key no owner reserves any more is skipped; a key already open with the same value (a synchronous task backend runs the task inside the request) is left as it is, compared as stored; a different value is refused. A missing job re-opens nothing and is logged (`[c7e2]`). The token's scope ceiling is not carried: the run executes as its component's program actor (owner ruling 2026-12-06, Q17a; tap#1804).
+- **New threads.** A thread inherits no `ContextVar`. Code that starts one to do a run's work runs it in `contextvars.copy_context()`, as `tap_cares.collectors.timeout.run_with_ceiling` does. The mop-up and reaper act outside any request, so a batch they create carries no provenance, by design.
+- **Written once.** Nothing patches `request_provenance` after the job is created. Core has no write-once field mechanism, so this is a convention, as for `requested_by`.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-service-batch-request-provenance-1 | Only The Owner Opens It | Implemented | `batch_provenance` raises `ValueError` for a key the caller does not own or a key already open in the context; owners' keys stack. | |
+| req-grid-service-batch-request-provenance-2 | Every Created Batch Carries It | Implemented | A batch created while provenance is open has the open keys in its `metadata`; with none open, nothing is added. | |
+| req-grid-service-batch-request-provenance-3 | No Joining A Foreign Batch | Implemented | Under open provenance, a write joining an existing batch created without the same provenance raises `ForeignBatchJoinError` and writes nothing; with none open, a join is never refused. | Q13b. |
+| req-grid-service-batch-request-provenance-4 | A Run's Worker Re-Opens It | Implemented | A run started under open provenance records it on its job, and a batch its task creates later, outside the request, carries it; a run started with none open records `{}` and stamps nothing; the call-ceiling helper's thread carries it. | Q13c. |
+| req-grid-service-batch-request-provenance-5 | Re-Opening Is Exact | Implemented | `reopened` skips keys no owner reserves, leaves an identical open value as it is (compared as stored), and refuses a different one. | |
 
 ### Batch ID As Infrastructure
 ----

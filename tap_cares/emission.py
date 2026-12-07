@@ -45,6 +45,7 @@ from tap_cares.models import EmissionJob, EmissionOutcome, EmissionRunMode, RunC
 from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.run_context import RunContext
 from tap_cares.run_lifecycle import RunHandle
+from tap_cares.run_provenance import carries_request_provenance
 from tap_cares.run_report import (
     REASON_NOT_READY,
     Sealed,
@@ -679,6 +680,7 @@ def _emitter_scope(job_entity_id: str, batch_id: str | None) -> Iterator[None]:
 
 
 @task()
+@carries_request_provenance(EmissionJob, "emission_job_entity_id")
 def run_emitter(emitter_entity_id: str, emission_job_entity_id: str, lifecycle_batch_entity_id: str = "") -> None:
     """Execute one emitter run as the `tap_cares.emitter` program actor (req-tap-cares-v0-emitter-11).
 

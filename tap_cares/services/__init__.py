@@ -784,6 +784,9 @@ def run_collection(
                         "blocked_by_job_id": blocked_by,
                     }
                 )
+                from tap_cares.run_provenance import current_request_provenance
+
+                payload["request_provenance"] = current_request_provenance()  # Q13c
                 job_create = _create_node_internal("collection_job", payload, caller_context=ctx, entity_id=job_id)
                 if not job_create.success:
                     raise RuntimeError(

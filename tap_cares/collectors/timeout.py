@@ -1,6 +1,6 @@
 """run_with_ceiling — a wall-clock ceiling for one blocking call, for any collector.
 
-TAP-IMPLEMENTS: req-tap-cares-collector-call-ceiling@83395eb1af71/c596fd439c48 (derivation) — the
+TAP-IMPLEMENTS: req-tap-cares-collector-call-ceiling@83395eb1af71/43ccbe4ede6d (derivation) — the
     one place the daemon-thread-join ceiling mechanism itself is defined; every collector that
     wants a wall-clock bound on a blocking call goes through this function.
 
@@ -44,6 +44,7 @@ generic.
 
 from __future__ import annotations
 
+import contextvars
 import threading
 from collections.abc import Callable
 from typing import Any, TypeVar, cast
@@ -76,7 +77,10 @@ def run_with_ceiling(fn: Callable[[], T], ceiling: float, *, name: str = "run-wi
         except BaseException as exc:  # noqa: BLE001 — re-raised on the caller's thread
             box["error"] = exc
 
-    worker = threading.Thread(target=_run, name=name, daemon=True)
+    # The thread runs in a copy of the caller's context: a new thread inherits no ContextVar, so without
+    # it the caller's actor and its open batch provenance (Q13c) would be gone inside ``fn``.
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=context.run, args=(_run,), name=name, daemon=True)
     worker.start()
     worker.join(timeout=ceiling)
     if worker.is_alive():
