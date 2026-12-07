@@ -12,7 +12,7 @@
 
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
-| `req-tap-api-bearer-audience` | Approved for Development | Tested | — | `req-tap-api-bearer-audience-1`, `req-tap-api-bearer-audience-2` |
+| `req-tap-api-bearer-audience` | Approved for Development | Verified | `new_api._authz_denied` | `req-tap-api-bearer-audience-1`, `req-tap-api-bearer-audience-2`, `req-tap-api-bearer-audience-3` |
 | `req-tap-api-body-bound` | Approved for Development | Tested | — | `req-tap-api-body-bound-1`, `req-tap-api-body-bound-2` |
 | `req-tap-api-compat` | Approved for Development | Verified | `apply_deprecations` | `req-tap-api-compat-1`, `req-tap-api-compat-2` |
 | `req-tap-api-core-routes` | Approved for Development | Verified | `build_router` | `req-tap-api-core-routes-1`, `req-tap-api-core-routes-2` |

@@ -22,7 +22,8 @@ from tap_api.deprecation import apply_deprecations
 from tap_api.docs_access import docs_access
 from tap_api.mounts import DOCS_SEGMENT, OPENAPI_SEGMENT
 from tap_api.parsing import NulForbiddingParser
-from tap_auth.errors import AuthzError
+from tap_auth.errors import AuthzError, ScopeDenied
+from tap_auth.middleware import insufficient_scope_challenge
 from tap_auth.ninja_auth import SESSION, CredentialRefused
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ def new_api(urls_namespace: str) -> NinjaAPI:
     the NUL-refusing parser, the refusal and denial handlers, and the public ``GET /`` root.
 
     Production has one (:data:`api`); tests build another to mount fixture apps the same way.
-    TAP-IMPLEMENTS: req-tap-api-route-shape@d21bd5200457/204abbe22638 (surface) — the one API under /api/: root, docs, openapi.json and the per-label mounts
+    TAP-IMPLEMENTS: req-tap-api-route-shape@d21bd5200457/0ddd64ddbb11 (surface) — the one API under /api/: root, docs, openapi.json and the per-label mounts
     """
     target = NinjaAPI(
         title="TAP API",
@@ -69,8 +70,19 @@ def new_api(urls_namespace: str) -> NinjaAPI:
         edge layers translate denials to 403). Covers missing/inactive actor,
         unknown capability, capability denied, and actor-kind errors. The
         `unguarded_operation` defect is NOT an AuthzError and remains a 500 — it is
-        an internal wiring flaw, not a denial."""
-        return target.create_response(request, {"detail": str(exc), "reason": exc.reason}, status=403)
+        an internal wiring flaw, not a denial.
+
+        A ``ScopeDenied`` (the human holds the capability, the token's scopes do not grant it) also
+        carries ``WWW-Authenticate: Bearer error="insufficient_scope", scope="<capability>"``, so a
+        client can ask for a token that grants it (RFC 6750 §3.1; contract #2 SC on tap#1766; owner
+        ruling Q7a).
+
+        TAP-IMPLEMENTS: req-tap-api-bearer-audience@b3a4c039115f/a62c11174f5f (enforcement) — the 403 for a token whose scopes do not grant the operation's capability names that capability
+        """
+        response = target.create_response(request, {"detail": str(exc), "reason": exc.reason}, status=403)
+        if isinstance(exc, ScopeDenied):
+            response["WWW-Authenticate"] = insufficient_scope_challenge(exc.capability)
+        return response
 
     @target.get("/", auth=None, tags=["Meta"])
     def api_root(request: HttpRequest) -> dict[str, Any]:

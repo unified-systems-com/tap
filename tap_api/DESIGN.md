@@ -14,7 +14,7 @@ tap_api owns the one Django Ninja API under `/api/`: it mounts each app's router
 
 **Credentials are tap_auth's.** The API's default auth is `tap_auth.ninja_auth.SESSION`. An operation that takes more declares exactly one `Accepts(*kinds)`. `auth=None`, `auth=[]`, a foreign callable, an `Accepts` subclass, or several callbacks refuse boot. A mount whose operations accept a non-session kind is registered with `tap_auth.route_credentials` (contract #2, tap#1766), with its live switch reader and, for `signed_request`, the app's `api_signed_request_scheme()`.
 
-**The route switch.** One `ApiRoute` row per switched mount, with simple-history; no row means off, and a read fault means off. Flipped only by `manage.py api_route on|off <label> --as <user>` (capability `cares.activate_receivers`, since routes replace receiver activation); `on` runs the app's required `api_route_preflight()` first. The admin shows it read-only.
+**The route switch.** One `ApiRoute` row per switched mount, with simple-history; no row means off, and a read fault means off. Flipped only by `manage.py api_route on|off <label> --as <user>` (capability `cares.activate_receivers`: routes replaced receiver activation, and the capability kept its name with a new description, so it now switches API routes); `on` runs the app's required `api_route_preflight()` first. The admin shows it read-only.
 
 **The description is not public.** `/api/docs` and `/api/openapi.json` take a session or a valid instance bearer token (`docs_access.py`; owner ruling Q9).
 
