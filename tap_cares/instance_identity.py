@@ -304,7 +304,7 @@ def run_envelope_instance(secret_ref: str) -> tuple[str, str]:
 
 
 def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str, Any]]:
-    """Configuration id → (instance name, id, finished_at) of its latest complete run of ``kind``.
+    """Configuration id → (instance name, id, started_at) of its latest complete run of ``kind``.
 
     Across run types. The latest run is chosen before anything is compared, so a configuration whose
     instance or id has since changed counts only as it is now.
@@ -312,7 +312,7 @@ def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str, Any]]:
     from tap_cares.models import CollectionJob, EmissionJob
     from tap_cares.runs import RunStatus
 
-    rows: list[tuple[Any, Any, Any, Any]] = []
+    rows: list[tuple[Any, Any, Any, Any, Any]] = []
     for model in (CollectionJob, EmissionJob):
         rows.extend(
             model.objects.filter(  # type: ignore[misc]  # django-stubs sees the BaseModel manager
@@ -321,11 +321,13 @@ def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str, Any]]:
                 conclusion__in=("complete", "partial"),
                 instance_kind=kind,
                 instance_id__isnull=False,
-            ).values_list("run_configuration_id", "instance_name", "instance_id", "finished_at")
+            ).values_list("run_configuration_id", "instance_name", "instance_id", "finished_at", "started_at")
         )
     latest: dict[str, tuple[str, str, Any]] = {}
-    for config_id, name, vendor_id, finished in sorted(rows, key=lambda r: r[3], reverse=True):
-        latest.setdefault(str(config_id), (str(name), str(vendor_id), finished))
+    for config_id, name, vendor_id, finished, started in sorted(rows, key=lambda r: r[3], reverse=True):
+        # The third element is when the run started: its id was confirmed after that, so a run that
+        # started before an acknowledgement predates it however late it finishes.
+        latest.setdefault(str(config_id), (str(name), str(vendor_id), started or finished))
     return latest
 
 
@@ -344,8 +346,8 @@ def acknowledged(kind: str, name: str) -> tuple[str, Any] | None:
 def check_instance_id(kind: str, name: str, vendor_id: str, configuration_id: Any) -> InstanceIdCheck:
     """Compare ``vendor_id`` with the instance's acknowledgement and every configuration's latest record.
 
-    An acknowledgement (``manage.py acknowledge_instance_id``) is the baseline: records from before it no
-    longer count, and its id must match.
+    An acknowledgement (``manage.py acknowledge_instance_id``) is the baseline: records of runs that started
+    before it no longer count, however late they finished, and its id must match.
     """
     mine = str(configuration_id)
     latest = _latest_per_configuration(kind)  # every configuration of the kind, its latest record each
@@ -386,3 +388,40 @@ def mismatch_message(kind: str, name: str, vendor_id: str, check: InstanceIdChec
         f"{'; '.join(held)}. One instance_name names one install (owner rulings IR5, ID6). If the install "
         f"changed legitimately, acknowledge the new id: {ACKNOWLEDGE_COMMAND}"
     )
+
+
+ACK_WRITE_CODE: Final[str] = "instance_acknowledgement_needs_configure"
+ACK_WRITE_CAPABILITY: Final[str] = "cares.configure"
+
+
+def check_acknowledgement_writes(touched: Any) -> list[Any]:
+    """Batch check: any write of an ``instance_id_acknowledgement`` needs ``cares.configure``, by any path.
+
+    The acknowledged id decides which install's data a name accepts, so a generic grid write (the service
+    layer, GRIFT, the editor) must not move it without the capability the command requires
+    (req-tap-cares-secrets-instance-8). Registered at app ready as ``tap_cares.instance_acknowledgement``.
+    """
+    from tap_auth import policy
+    from tap_cares.models import InstanceIdAcknowledgement
+    from tap_grid.batch_consistency import ConsistencyFailure
+    from tap_grid.caller_context import get_caller_context
+
+    written = set(touched.written_ids)
+    if not written:
+        return []
+    ids = sorted(
+        InstanceIdAcknowledgement.all_objects.filter(entity_id__in=written).values_list(
+            "entity_id", flat=True
+        )
+    )
+    if not ids or policy.can(get_caller_context(), ACK_WRITE_CAPABILITY):
+        return []
+    return [
+        ConsistencyFailure(
+            entity_id,
+            ACK_WRITE_CODE,
+            f"instance id acknowledgement {entity_id} can be written only by an actor holding {ACK_WRITE_CAPABILITY} "
+            "(manage.py acknowledge_instance_id; req-tap-cares-secrets-instance-8)",
+        )
+        for entity_id in ids
+    ]

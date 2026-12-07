@@ -638,6 +638,29 @@ class TestCredential:
 ACCOUNT: dict[str, str] = {}
 
 
+class SwallowsInstanceRefusal(Regional):
+    """A collector that caught confirm_instance's refusal and returned (the latch is what confirm_instance
+    sets before raising), having declared it saw everything."""
+
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        ctx._instance_refusal = "misconfigured: instance_id_mismatch: test instance reports another id"
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-4")
+@pytest.mark.django_db(transaction=True)
+def test_a_caught_instance_refusal_still_ends_the_run_misconfigured(collectors, envelopes):
+    """#1862 review round 2: catching the refusal must not reach the success close or reconcile."""
+    register_collector(key="swallows", cls=SwallowsInstanceRefusal, scope=SCOPE, name="rr swallows", description="ii")
+    reconcile_collector_nodes()
+    collector = cast("Collector", Collector.objects.get(collector_registry=f"{SCOPE}:swallows"))
+    create_run_configuration(
+        component=f"{SCOPE}:swallows", name="s", settings={"regions": ["a"]}, secret_ref=f"{SCOPE}:account_a"
+    )
+    job = run_collection(collector)
+    assert job.status == RunStatus.FAILED and "instance_id_mismatch" in report_summary(job)
+
+
 class VerifiesAccount(Regional):
     def run(self, ctx: Any) -> None:
         ctx.report.declare_no_scopes()

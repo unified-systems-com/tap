@@ -184,17 +184,20 @@ def test_the_probe_reports_each_conflict_once(envelopes: Any) -> None:
 # --- the vendor's id ----------------------------------------------------------------------------
 
 
-def _complete_run(config_id: uuid.UUID, name: str, vendor_id: str, *, minutes_ago: int) -> None:
+def _complete_run(
+    config_id: uuid.UUID, name: str, vendor_id: str, *, minutes_ago: int, started_minutes_ago: int | None = None
+) -> None:
     from tap_cares.models import CollectionJob
     from tap_cares.runs import RunStatus
 
     at = timezone.now() - timedelta(minutes=minutes_ago)
+    began = timezone.now() - timedelta(minutes=started_minutes_ago) if started_minutes_ago is not None else at
     job = CollectionJob.objects.create(
         name="ir5 run",
         description="fixture",
         status=RunStatus.COMPLETE,
         conclusion="complete",
-        started_at=at,
+        started_at=began,
         finished_at=at,
         run_configuration_id=config_id,
         instance_kind=KIND,
@@ -387,3 +390,60 @@ def test_acknowledging_needs_the_capability_and_keeps_history() -> None:
         call_command(
             "acknowledge_instance_id", "unmarked_kind", "prod", vendor_id="x", operator=operator.username, reason="r"
         )
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-8")
+@pytest.mark.django_db
+def test_a_run_that_started_before_the_acknowledgement_does_not_undo_it(envelopes: Any) -> None:
+    """#1862 review round 2: a long run confirms sub-1, the operator acknowledges sub-2, then the old run
+    finishes. It started before the acknowledgement, so it does not count."""
+    from tap_auth.actors import acting_as
+    from tap_cares.services.instance_identity import acknowledge_instance_id
+    from tap_cares.tests.test_run_configuration_model import _operator
+
+    first, second = uuid.uuid4(), uuid.uuid4()
+    _complete_run(first, "prod", "sub-1", minutes_ago=30)
+    with acting_as(_operator("cares.configure", "grid.read", "grid.write")):
+        acknowledge_instance_id(secret_kind=KIND, instance_name="prod", vendor_id="sub-2", reason="reinstall")
+    _complete_run(second, "prod", "sub-1", minutes_ago=0, started_minutes_ago=20)  # finished after the ack
+    assert ii.outcome(ii.check_instance_id(KIND, "prod", "sub-2", first)) == ii.AGREES
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-8")
+@pytest.mark.django_db
+def test_no_generic_write_can_move_the_acknowledged_id() -> None:
+    """#1862 review round 2: a grid writer without cares.configure cannot create, change or retire the node."""
+    from tap_auth.actors import acting_as
+    from tap_cares.services.instance_identity import acknowledge_instance_id
+    from tap_cares.tests.test_run_configuration_model import _operator
+    from tap_grid.caller_context import CallerContext
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    writer = _operator("cares.configure", "grid.read", "grid.write")
+    with acting_as(writer):
+        node = acknowledge_instance_id(secret_kind=KIND, instance_name="prod", vendor_id="sub-2", reason="r")
+    plain = _operator("grid.read", "grid.write", "grid.delete")  # may write the grid, may not configure
+    ctx = CallerContext(user=plain, batch_name="generic", batch_description="a generic write")
+    patch = WriteOperation(verb="patch_node", target=node.entity_id, payload={"acknowledged_id": "sub-x"})
+    create = WriteOperation(
+        verb="create_node",
+        type_slug="instance_id_acknowledgement",
+        payload={
+            "name": "x",
+            "secret_kind": KIND,
+            "instance_name": "other",
+            "acknowledged_id": "sub-x",
+            "reason": "r",
+            "acknowledged_by": writer.pk,
+            "acknowledged_at": "2026-12-07T00:00:00+00:00",
+        },
+    )
+    retire = WriteOperation(verb="delete_node", target=node.entity_id)
+    for op in (patch, create, retire):
+        with acting_as(plain):
+            result = write_batch([op], caller_context=ctx)
+        assert not result.success, op.verb
+        assert ii.ACK_WRITE_CODE in repr(result), (op.verb, result)
+    node.refresh_from_db()
+    assert node.acknowledged_id == "sub-2"

@@ -243,6 +243,9 @@ class TapCaresConfig(AppConfig):
 
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
         register_batch_check("tap_cares.schedules", check_schedule_writes)
+        from tap_cares.instance_identity import check_acknowledgement_writes
+
+        register_batch_check("tap_cares.instance_acknowledgement", check_acknowledgement_writes)
 
         # The one typed editor for every component's run configurations, drawn from its
         # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers

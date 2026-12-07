@@ -966,6 +966,8 @@ class InstanceIdAcknowledgement(BaseModel):
     # acknowledged_at is when the operator acted in TAP, not an event in the world (req-grid-entity-event-time).
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "instance_id_acknowledgement"}
+    # Any write of this type, by any path (the command, the generic service layer, GRIFT, the editor), needs
+    # cares.configure: the batch check tap_cares.instance_identity.check_acknowledgement_writes refuses the rest.
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         "name": {"type": "string", "minLength": 1},

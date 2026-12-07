@@ -229,6 +229,12 @@ class CollectionContext(RunContext):
             )
         self.account_identity = identity
 
+    @property
+    def instance_refusal(self) -> str | None:
+        """The summary confirm_instance refused this run with, or None: core ends such a run misconfigured
+        even when the collector caught the exception (owner rulings IR5, ID6)."""
+        return self._instance_refusal
+
     def confirm_instance(self, vendor_id: str) -> None:
         """Say which install of the vendor this run reached, by the id the vendor reports for it (IR5).
 
