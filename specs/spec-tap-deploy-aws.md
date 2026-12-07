@@ -1056,6 +1056,7 @@ requires every field in the first table, and none has a default:
 | `updates` | The host patch window, the reboot policy and live patching | [`req-tap-aws-os-update`](#updating-the-host) |
 | `postgres` | `max_connections` and `max_locks_per_transaction`, the two server settings the box starts `tap-db` with | [`req-tap-aws-postgres`](#postgres-in-the-shipped-container) |
 | `login_url` | Where TAP sends a visitor who is not signed in, and where logout lands | [`req-tap-aws-idp`](#identity-provider-at-first-boot) |
+| `ingress` | Who may reach the HTTPS front door: `"internal"`, a non-empty list of IPv4 CIDRs, or `"any"` | [`req-tap-aws-network`](#ingress-and-egress) |
 
 Fields that belong to deferred requirements are **not accepted** in the first pass: the schema refuses
 them, naming the issue, rather than requiring them. They arrive with their feature:
@@ -1569,6 +1570,24 @@ lists instead, and TCP 22 is opened only from the `ssh` channel's declared sourc
 channel is declared ([`req-tap-aws-access`](#declared-access-channels)). Nothing else. The box sits in
 a private subnet with no public address.
 
+**Front-door exposure is declared (George, aws-box Q138b and Q140, 2026-12-07).** The declaration's
+`ingress` is required and has no default, so a box is never exposed by omission. It is one of three things:
+
+| `ingress` | The front door |
+| --- | --- |
+| `"internal"` | An internal-scheme ALB, reached from inside the VPC (`network.alb_client_cidrs`) or through an SSM port forward |
+| A non-empty list of IPv4 CIDRs | An internet-facing ALB in public subnets that admits only those ranges on 443 |
+| `"any"` | An internet-facing ALB open to every address |
+
+Open-to-all is always the word `"any"`, never a `/0` in a list, so it is deliberate and searchable. A list
+entry must be canonical (no host bits set). A list can still add up to most of the address space (for example
+`0.0.0.0/1` plus `128.0.0.0/1`); no lower bound on prefix length is imposed (George, Q142). On a public ALB
+the declared ranges are the only ones admitted: the in-VPC client ranges no longer apply, because a public
+ALB's name resolves to public addresses even inside the VPC, so in-VPC traffic arrives from the NAT's public
+address. Either way the box itself stays in a private subnet with no public address, and nothing listens on
+22. Switching an existing box between internal and public replaces its ALB (AWS cannot change a scheme in
+place): a short outage and a new ALB DNS name for the public record.
+
 **Egress.** Outbound is TCP 443 only, to any destination: git, the image registries, the identity
 provider, SSM, Secrets Manager, KMS and the Amazon Linux repositories all use HTTPS. DNS and time go
 through the VPC's own resolver and Amazon Time Sync, which a security group does not need to open.
@@ -1592,6 +1611,10 @@ from ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
 | --- | --- | :---: | --- | --- |
 | req-tap-aws-network-1 | One Port In | Proposed | A port scan from outside the box's security group finds nothing open, and from the ALB's security group finds only 443; 22 opens only with the `ssh` channel declared, from its declared sources. | |
 | req-tap-aws-network-4 | Outbound 443 Only | Proposed | The box's security group allows outbound TCP 443 only, and a connection from the box to another port (for example outbound 22 or 25) fails, while HTTPS to the image registry and the identity provider succeeds. | |
+| req-tap-aws-network-5 | Exposure Declared | Proposed | A declaration without `ingress`, with an empty list, with a `/0` in any spelling inside a list, with a non-canonical CIDR, or with any value other than `"internal"`, `"any"` or a CIDR list is refused, naming the field. | Q138b |
+| req-tap-aws-network-6 | Only The Declared Ranges | Proposed | On a box whose `ingress` is a CIDR list, the ALB is internet-facing and its security group admits 443 from exactly those ranges and nothing else; a request from an address outside them gets no answer. | Proved on x1 2026-12-07: 99.123.5.224 answered, the NAT's 3.32.92.86 refused |
+| req-tap-aws-network-7 | Public Needs Public Subnets | Proposed | A plan that makes the ALB internet-facing on a subnet with no default route to an internet gateway is refused before anything is created. | |
+| req-tap-aws-network-8 | Exposure Switch Does Not Deadlock | Proposed | Switching an existing box between internal and public completes in one apply: the ALB's security group is created before the old one is destroyed. | x1's first switch stalled on the box rule that referenced the old group (2026-12-07) |
 | req-tap-aws-network-2 | Egress Disclosed | Backlog | Deferred 2026-12-03 with per-plugin declared egress; see Issue# 1528 - tap. | |
 | req-tap-aws-network-3 | Strict Works | Backlog | Deferred 2026-12-03 with the strict-egress mode; see Issue# 1528 - tap. | |
 
@@ -1625,7 +1648,7 @@ Nitro Enclaves remains the other road to an ACM key on an instance, but it rewri
 Apache configuration and does not fit a terminator that runs in a container. Sources are in
 Development.
 
-**The recommended way in: an internal ALB (ruled 2026-12-02).** For a box on an internal VPC, the
+**The recommended way in: an internal ALB (ruled 2026-12-02; `ingress` may make it public, 2026-12-07).** For a box on an internal VPC, the
 Terraform module creates an internal-scheme ALB in two of the customer's subnets, with an HTTPS listener
 holding an ACM certificate: a public certificate validated by one DNS record under a domain the
 customer controls, or one issued by the customer's AWS Private CA. Nothing is exported and nothing is
