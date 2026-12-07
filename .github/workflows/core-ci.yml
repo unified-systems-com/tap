@@ -171,12 +171,44 @@ jobs:
             set -euo pipefail
             cd /app
             uv run python -m tap.plugin_testing --record boot/core_ci.boot.json --check --plan
+            # Every test is timed into /tmp/test-durations.json (pytest-split). The flags go on the
+            # lane_run arguments, never PYTEST_ADDOPTS: that would reach every pytest a test starts
+            # itself, which then writes the same file and prints different output. The file starts
+            # as the durations to split by, or empty; pytest-split reads it, then adds this run.
+            echo "{}" > /tmp/test-durations.json
             TAP_TEST_DB_TEMPLATE=tap_test_template uv run python -m tap.lane_run \
               --root /app --record boot/core_ci.boot.json $SCOPE \
-              --summary /app/lane-summary.md -- -n auto --dist worksteal --durations=40 -p tap.spec_read_audit
+              --summary /app/lane-summary.md -- -n auto --dist worksteal --durations=40 -p tap.spec_read_audit \
+              --store-durations --durations-path /tmp/test-durations.json
             if [ -n "$TAP_SPEC_READ_AUDIT" ]; then uv run python -m tap.spec_read_audit --check "$TAP_SPEC_READ_AUDIT"; fi
           '
           docker compose --env-file .env exec -T web cat /app/lane-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Every test's duration, by node id (tap#1677): pytest-split's --store-durations, which
+      # pytest-split merges across lane_run's invocations and records from the xdist
+      # controller. Kept as an artifact so two runs can be diffed by test id, and so a
+      # duration-balanced split of this lane has measured times to split by. After a red lane
+      # too: the tests that ran still timed.
+      - name: Copy out the per-test durations
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/test-durations.json"
+          if ! docker compose --env-file .env exec -T web cat /tmp/test-durations.json > "$out"; then
+            rm -f "$out"
+            echo "::warning::the per-test durations could not be copied out of the container; this run keeps none"
+            exit 0
+          fi
+          if [ "$(tr -d ' \n' < "$out")" = "{}" ]; then
+            echo "::warning::no test was timed on this run (the lane stopped before pytest ran one); the durations artifact is empty"
+          fi
+      - name: Keep the per-test durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-durations
+          path: ${{ runner.temp }}/test-durations.json
+          if-no-files-found: ignore
 
       # What the booted instance wrote, scanned for credential shapes (req-tap-cares-secrets-masker-8):
       # the web container's log (boot, server, tasks) and its run records and task-queue tables.
