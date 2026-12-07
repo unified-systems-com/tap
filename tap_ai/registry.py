@@ -29,7 +29,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/d6ad2a56dc4c (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/018411930b16 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -514,7 +514,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/4d7866c3bba8 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/c8a2b2a97a53 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -552,6 +552,9 @@ def call(
     try:
         if user is None:
             raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
+        # A stale or invalid TAP_AI_BOUNDS (a retired name, a non-positive value) fails every call loudly,
+        # CLI included, even though only the route enforces the four remaining bounds (req-tap-ai-bounds).
+        bounds.configured()
         _check_ambient_ceiling(caller)
         bound = _bound(listed, caller)
         with database_reachable("authorizing the call"):

@@ -75,10 +75,14 @@ def test_schema_rejects_malformed_ai_section(boot_dir: Path, ai: dict[str, Any])
 
 
 @pytest.mark.spec("req-boot-ai-section-2")
-def test_read_ai_section_is_tolerant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_read_ai_section_is_tolerant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr("tap_ai.boot._profile_path", lambda pid: tmp_path / f"{pid}.boot.json")
     assert read_ai_section("") == {}
-    assert read_ai_section("absent") == {}
+    with caplog.at_level("WARNING", logger="tap_ai.boot"):
+        assert read_ai_section("absent") == {}
+    assert any("does not exist" in r.getMessage() for r in caplog.records)
     (tmp_path / "broken.boot.json").write_text("{not json")
     assert read_ai_section("broken") == {}
     (tmp_path / "ok.boot.json").write_text(json.dumps({"version": 1, "ai": {"bounds": _DEV_BOUNDS}}))
@@ -176,3 +180,24 @@ def test_only_the_dev_agent_record_declares_bounds() -> None:
     declaring = {name: ai for name, ai in declaring.items() if ai is not None}
     assert list(declaring) == ["core_dev_agent"]
     assert declaring["core_dev_agent"]["bounds"] == _DEV_BOUNDS
+
+
+@pytest.mark.spec("req-boot-ai-section-3")
+def test_an_oversized_env_value_is_kept_raw_and_refused(monkeypatch: pytest.MonkeyPatch, settings: Any) -> None:
+    """Past Python's int-digit limit, int() raises; the reader keeps the raw string, so settings still load."""
+    monkeypatch.setenv(_env("concurrent_calls"), "9" * 5000)
+    resolved = bounds_from_section({"bounds": _DEV_BOUNDS})
+    assert isinstance(resolved["bounds"]["concurrent_calls"], str)
+    settings.TAP_AI_BOUNDS = resolved["bounds"]
+    with pytest.raises(ImproperlyConfigured):
+        bounds.configured()
+
+
+@pytest.mark.spec("req-boot-ai-section-3")
+def test_an_integral_float_from_the_profile_is_accepted(settings: Any) -> None:
+    """JSON Schema's integer accepts 4.0, so configured() must too: boot validation and runtime agree."""
+    settings.TAP_AI_BOUNDS = {**_DEV_BOUNDS, "concurrent_calls": 4.0}
+    assert bounds.configured()["concurrent_calls"] == 4
+    settings.TAP_AI_BOUNDS = {**_DEV_BOUNDS, "concurrent_calls": 4.5}
+    with pytest.raises(ImproperlyConfigured):
+        bounds.configured()

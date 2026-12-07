@@ -90,6 +90,9 @@ def configured() -> dict[str, int]:
         raise ImproperlyConfigured(f"TAP_AI_BOUNDS names unknown bound(s) {unknown}; known: {list(BOUND_NAMES)}")
     out: dict[str, int] = {}
     for name, value in raw.items():
+        if isinstance(value, float) and value.is_integer():
+            # JSON Schema's ``integer`` accepts 4.0, so a profile that passed boot validation means 4.
+            value = int(value)
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ImproperlyConfigured(f"TAP_AI_BOUNDS[{name!r}] must be a positive integer, got {value!r}")
         out[name] = value

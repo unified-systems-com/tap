@@ -60,6 +60,7 @@ def read_ai_section(profile_id: str) -> dict[str, Any]:
         return {}
     path = _profile_path(profile_id)
     if not path.is_file():
+        logger.warning("[6a1f] ai section not read: boot profile %s does not exist", path)
         return {}
     try:
         data = load_json_file(path)
@@ -73,7 +74,10 @@ def read_ai_section(profile_id: str) -> dict[str, Any]:
 def _coerce_env(raw: Any) -> Any:
     """An environment value as an integer when it reads as one; otherwise the raw value, unchanged."""
     if isinstance(raw, str) and _INTEGER.fullmatch(raw.strip()):
-        return int(raw.strip())
+        try:
+            return int(raw.strip())
+        except ValueError:  # past Python's int-digit limit: keep it raw, so configured() refuses it loudly
+            return raw
     return raw
 
 
