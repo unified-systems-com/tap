@@ -34,7 +34,33 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-scripts/py - "$@" <<'PY'
+# The code hash is a digest of the AST, and the AST differs between Python minors: a check
+# or a stamp made on the host's 3.13 disagrees with CI's 3.14 (tap#1409, PR# 1816 - tap). So
+# this tool runs on exactly CI's minor, never on whatever `scripts/py` would accept: first a
+# `python3.14` or `python3` that IS that minor, else uv's managed one, else it refuses.
+# The minor is restated here, so the wrapper can choose an interpreter before any Python
+# runs (it would need one to parse pyproject.toml); a test holds the two equal
+# (req-tap-traceability-minting-4).
+_ci_python=3.14    # == the lower bound of requires-python in pyproject.toml
+_run=()
+for _cand in "python$_ci_python" python3; do
+    if command -v "$_cand" >/dev/null 2>&1 &&
+        [ "$("$_cand" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" = "$_ci_python" ]; then
+        _run=("$_cand")
+        break
+    fi
+done
+if [ "${#_run[@]}" -eq 0 ]; then
+    if command -v uv >/dev/null 2>&1; then
+        _run=(uv run --no-project --quiet --python "$_ci_python" -- python)
+    else
+        echo "implements-tag: needs Python $_ci_python, the version CI hashes claims with; another" >&2
+        echo "  minor hashes them differently. Install python$_ci_python or uv, or run it in the stack." >&2
+        exit 2
+    fi
+fi
+
+"${_run[@]}" - "$@" <<'PY'
 import sys
 from pathlib import Path
 
