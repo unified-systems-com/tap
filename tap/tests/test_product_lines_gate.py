@@ -224,7 +224,9 @@ def test_a_release_gates_on_core_ci_not_on_the_union() -> None:
         assert (
             job["with"]["ref"] == "${{ needs.release-commit.outputs.commit }}"
         ), "the release candidate is the release commit release-commit resolved"
-        assert job["permissions"] == {"contents": "read"}
+        # actions: read because core-ci.yml's line job requests it (sharded durations) and GitHub checks
+        # every nested job against the caller's grant; still read-only, nothing more.
+        assert job["permissions"] == {"contents": "read", "actions": "read"}
     for gated in ("candidate", "retag"):
         needs = release["jobs"][gated]["needs"]
         needs = [needs] if isinstance(needs, str) else needs

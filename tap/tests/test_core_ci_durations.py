@@ -119,3 +119,18 @@ def test_no_quote_breaks_a_container_script() -> None:
         for step in job.get("steps", []):
             for body in re.findall(r"sh -c '(.*?)\n\s*'", step.get("run") or "", re.S):
                 assert "'" not in body, f"{job_id} / {step.get('name')}: a quote inside its sh -c script"
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-15")
+def test_every_caller_grants_what_the_line_job_requests() -> None:
+    """GitHub validates every job of a reusable workflow against each caller's grant, even a job the
+    caller's lane skips. The line job requests actions: read, so a caller granting only contents: read
+    fails at startup (seen on the first sharding dispatch: startup_failure, zero jobs)."""
+    requested = _workflow("core-ci.yml")["jobs"]["line"]["permissions"]
+    for name in ("product-lines.yml", "publish-release-tags.yml"):
+        for job_id, job in _workflow(name)["jobs"].items():
+            if job.get("uses") == "./.github/workflows/core-ci.yml":
+                granted = job.get("permissions", {})
+                for scope, level in requested.items():
+                    assert granted.get(scope) in (level, "write"), f"{name} {job_id}: grants {granted}, line requests {requested}"
+

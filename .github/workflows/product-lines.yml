@@ -363,6 +363,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: cold-boot
@@ -395,6 +396,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: from-zero
@@ -408,6 +410,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: upgrade
