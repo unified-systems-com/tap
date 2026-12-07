@@ -55,10 +55,14 @@ class RunContext:
         """The id of the run this context belongs to, or ``None`` for a context with no run behind it."""
         return None
 
+    def _scratch_run_model(self) -> Any:
+        """The run type of :meth:`_scratch_run_id`, whose row says whether the run is still running."""
+        return None
+
     def scratch_dir(self) -> Any:
         """This run's private scratch directory, created on first call; core removes it when the run ends.
 
-        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/53fd0f549031 (surface) — every kind of
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/6d0b83c6c942 (surface) — every kind of
             component gets the one call, with no declaration in its manifest.
 
         Raises ``ScratchUnavailable`` for a context with no run behind it (there is no fallback to the
@@ -67,10 +71,19 @@ class RunContext:
         from tap_plugins.datadir import ScratchUnavailable, run_scratch_dir
 
         run_id = self._scratch_run_id()
-        if run_id is None or not self._scratch_slug:
+        model = self._scratch_run_model()
+        if run_id is None or model is None or not self._scratch_slug:
             raise ScratchUnavailable(
                 f"a {type(self).__name__} with no run behind it has no scratch directory; scratch belongs to a run"
             )
+        # A run that is over has no scratch: a context kept past its run's close (an emitter that caught
+        # the exception its close raised, say) must not recreate what the close removed (PR #1857 review,
+        # Codex 3). Read from the run's own row, as RunHandle's count helpers read it.
+        from tap_cares.runs import RunStatus
+
+        status = model.objects.filter(entity_id=run_id).values_list("status", flat=True).first()
+        if status != RunStatus.RUNNING.value:
+            raise ScratchUnavailable(f"run {run_id} is {status or 'missing'}, not running; its scratch is gone")
         return run_scratch_dir(self._scratch_slug, run_id)
 
     def scratch_env(self) -> dict[str, str]:
@@ -167,6 +180,9 @@ class CollectionContext(RunContext):
 
     def _scratch_run_id(self) -> Any:
         return self._run.run_id if self._run is not None else None
+
+    def _scratch_run_model(self) -> Any:
+        return self._run.run_type if self._run is not None else None
 
     # -- completeness (req-grid-reconcile-evidence) ---------------------------
 

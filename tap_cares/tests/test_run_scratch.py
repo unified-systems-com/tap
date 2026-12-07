@@ -64,6 +64,26 @@ def test_a_run_gets_scratch_with_no_declaration_and_loses_it_at_its_close(
 
 
 @pytest.mark.spec("req-tap-plugin-datadir-scratch-3")
+def test_a_context_kept_past_its_runs_close_cannot_recreate_its_scratch(
+    world: Any, ephemeral: Path, django_capture_on_commit_callbacks: Any
+) -> None:
+    """PR #1857 review: a context held after its run closed (an emitter that caught the exception its close
+    raised, say) must not recreate the scratch the close removed."""
+    seen: dict[str, Any] = {}
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        seen.update(ctx=ctx, path=ctx.scratch_dir())
+
+    job = _run(world, body, django_capture_on_commit_callbacks)
+    assert job.status == "complete", job.failure
+    assert not seen["path"].exists()
+    with pytest.raises(ScratchUnavailable, match="not running"):
+        seen["ctx"].scratch_dir()
+    assert not seen["path"].exists(), "a closed run's scratch is never recreated"
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-3")
 def test_a_failed_run_loses_its_scratch_too(
     world: Any, ephemeral: Path, django_capture_on_commit_callbacks: Any
 ) -> None:

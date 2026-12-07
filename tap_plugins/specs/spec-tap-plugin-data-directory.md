@@ -58,8 +58,8 @@ that is thrown away because the intended volume was not mounted.
 
 |    |                |                                                                                          |
 | :---: | ---         | ---                                                                                      |
-| 1. | One Answer      | Every plugin that needs disk gets it the same way: declare it, ask core for the path     |
-| 2. | Never Silent    | Data never lands on throw-away storage unnoticed, and nothing is deleted automatically   |
+| 1. | One Answer      | Every plugin that keeps data declares it and asks core for the path; a run's scratch needs no declaration (`req-tap-plugin-datadir-scratch`) |
+| 2. | Never Silent    | Data never lands on throw-away storage unnoticed. Nothing a plugin keeps is deleted automatically: core removes only inside its own reserved trees, `.tap-runs/` and `.tap-staging/` |
 | 3. | Declared Kind   | A directory says whether it is a re-fetchable cache or state that must be kept           |
 | 4. | Visible Outline | An operator can see which plugins hold disk, where, how much, and what is in it          |
 | 5. | Small           | Core provides a directory and facts about it; it does not mediate the plugin's file I/O  |
@@ -75,7 +75,7 @@ that is thrown away because the intended volume was not mounted.
 | req-tap-plugin-datadir-mount-gate | [Mount Gate](#mount-gate) | Implemented | Boot refuses when a plugin declares a directory and the root is not a mounted, writable volume |
 | req-tap-plugin-datadir-accessor | [The Accessor](#the-accessor) | Implemented | One function returns a plugin's directory; an undeclared plugin is refused |
 | req-tap-plugin-datadir-sharing | [Sharing Between Plugins](#sharing-between-plugins) | Implemented | Use the owning plugin's interface; not enforced |
-| req-tap-plugin-datadir-lifecycle | [Lifecycle And Purge](#lifecycle-and-purge) | Implemented | Nothing is deleted automatically; orphans are listed; purge is an explicit command |
+| req-tap-plugin-datadir-lifecycle | [Lifecycle And Purge](#lifecycle-and-purge) | Implemented | Nothing a plugin keeps is deleted automatically (core's own `.tap-runs/` and `.tap-staging/` excepted); orphans are listed; purge is an explicit command |
 | req-tap-plugin-datadir-report | [Reported Facts](#reported-facts) | Implemented | The plugin report carries each directory's facts and a bounded listing of its contents |
 | req-tap-plugin-datadir-health | [Health Probe](#health-probe) | Implemented | A probe reports the root and each declared directory as usable or not |
 | req-tap-plugin-datadir-backup-facts | [Facts A Backup Will Need](#facts-a-backup-will-need) | Implemented | Durability is recorded and caches are tagged now; building the backup is not in this specification |
@@ -753,9 +753,13 @@ the plugin holds it shared for as long as it lives. Each stage carries its own l
 `<id>.lock`, held exclusive for the life of the block. The kernel drops it when the holder ends,
 however it ends, so the sweep (at boot, in the mount gate, and with every full mop-up) removes a stage
 only when it can take that lock itself without waiting: its holder is gone. A stage name is never
-reused, so removing its lock file cannot let two holders lock two files of one name. Nothing outside
-`.tap-staging/` is touched: this is the one named exception to "nothing is deleted automatically"
-(`req-tap-plugin-datadir-lifecycle`).
+reused, so removing its lock file cannot let two holders lock two files of one name. The sweep turns
+only a lock whose name is one `data_dir_stage` makes (32 lowercase hex digits) into a path, so no
+other file there can point it anywhere else. Its creator publishes the lock before taking it and
+makes the stage only after; the sweep never removes a lock that has no stage, so it cannot catch a
+creator in that moment. A creator killed in that moment leaves only a zero-byte lock file. Nothing
+outside `.tap-staging/` is touched. This and `.tap-runs/` are the only exceptions to "nothing a plugin
+keeps is deleted automatically" (`req-tap-plugin-datadir-lifecycle`).
 
 #### Acceptance Criteria
 

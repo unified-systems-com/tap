@@ -312,19 +312,17 @@ def _remove_scratch_on_commit(run_id: Any) -> None:
 
 
 def live_run_ids() -> set[str]:
-    """Every run id whose row is ``running`` now, across every run type (read as the mop-up reads)."""
-    from tap_auth.actors import acting_as
-    from tap_auth.capabilities import READ_CAPABILITY
-    from tap_auth.enforcement import authorized
-    from tap_grid.caller_context import CallerContext
+    """Every run id whose row is ``running`` now, across every run type, each read as its owner's actor.
 
-    actor = _actor_for("collector")
+    Read exactly as the mop-up reads each type (`_as_owner`), not as one actor for all of them, so a run
+    type another actor cannot see is never silently read as "nothing running" and its live scratch swept
+    (PR #1857 review, Grok). Any failure raises, and the sweep then removes nothing.
+    """
+    from tap_auth.capabilities import READ_CAPABILITY
+
     live: set[str] = set()
-    with (
-        acting_as(actor),
-        authorized(CallerContext(user=actor), READ_CAPABILITY, operation="tap_cares.run.scratch_sweep"),
-    ):
-        for model in run_types():
+    for model in run_types():
+        with _as_owner(model, READ_CAPABILITY):
             running = (
                 cast("Any", model).objects.filter(status=RunStatus.RUNNING.value).values_list("entity_id", flat=True)
             )

@@ -419,6 +419,11 @@ class EmissionContext(RunContext):
     def _scratch_run_id(self) -> Any:
         return self.job_id or None
 
+    def _scratch_run_model(self) -> Any:
+        from tap_cares.models import EmissionJob
+
+        return EmissionJob
+
     def delivery_outcome(self) -> str:
         """The job's delivery outcome as its attempts and conclusion stand now (req-tap-cares-v0-emitter-9).
 

@@ -145,14 +145,15 @@ def test_the_sweep_takes_only_stages_whose_holder_is_gone(pd: Any) -> None:
     staging = home / STAGING_DIRNAME
     staging.mkdir(mode=0o700)
     # An orphan: a stage whose lock file exists and nobody holds (its process was killed).
-    orphan = staging / "dead"
+    dead, busy = uuid.uuid4().hex, uuid.uuid4().hex
+    orphan = staging / dead
     orphan.mkdir()
     (orphan / "partial").write_bytes(b"x" * 64)
-    (staging / "dead.lock").touch()
+    (staging / f"{dead}.lock").touch()
     # A live stage: held exclusive by this process for the duration.
-    live = staging / "busy"
+    live = staging / busy
     live.mkdir()
-    fd = os.open(staging / "busy.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(staging / f"{busy}.lock", os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
         # Taken from another descriptor, as another process would: the held lock refuses it.
@@ -160,9 +161,32 @@ def test_the_sweep_takes_only_stages_whose_holder_is_gone(pd: Any) -> None:
     finally:
         os.close(fd)
     assert removed == [str(orphan)]
-    assert not orphan.exists() and not (staging / "dead.lock").exists()
-    assert live.exists() and (staging / "busy.lock").exists()
+    assert not orphan.exists() and not (staging / f"{dead}.lock").exists()
+    assert live.exists() and (staging / f"{busy}.lock").exists()
     assert (home / ".keep-me").is_dir() and (home / "data.db").read_bytes() == b"live"
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-staging-3")
+def test_the_sweep_ignores_a_lock_name_it_did_not_make_and_a_lock_with_no_stage(pd: Any) -> None:
+    """PR #1857 review: a malformed lock name never becomes a path to delete (an empty or ".." stem would
+    point at the staging root or the plugin's own directory), and a lock whose stage does not exist yet
+    (its creator between publishing and taking it) is never unlinked."""
+    pd.enable()
+    home = pd.declare("acme")
+    (home / "data.db").write_bytes(b"live")
+    staging = home / STAGING_DIRNAME
+    staging.mkdir(mode=0o700)
+    (staging / "keep").mkdir()
+    (staging / "keep" / "sentinel").write_bytes(b"s")
+    for odd in (".lock", "...lock", "keep.lock", "NOT-HEX.lock"):
+        (staging / odd).touch()
+    fresh = uuid.uuid4().hex
+    (staging / f"{fresh}.lock").touch()  # published, not yet held, no stage yet
+    assert sweep_staging(["acme"]) == []
+    assert (home / "data.db").read_bytes() == b"live"
+    assert (staging / "keep" / "sentinel").read_bytes() == b"s"
+    assert all((staging / odd).exists() for odd in (".lock", "...lock", "keep.lock", "NOT-HEX.lock"))
+    assert (staging / f"{fresh}.lock").exists()
 
 
 # --------------------------------------------------------------------------- the sizing hint

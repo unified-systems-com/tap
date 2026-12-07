@@ -25,6 +25,7 @@ import contextlib
 import fcntl
 import logging
 import os
+import re
 import shutil
 import stat
 import uuid
@@ -41,6 +42,8 @@ RUNS_DIRNAME = ".tap-runs"
 #: Staging's name inside a plugin's data directory: core's, by the reserved prefix.
 STAGING_DIRNAME = ".tap-staging"
 _LOCK_SUFFIX = ".lock"
+# The only stage names data_dir_stage makes: uuid4().hex.
+_STAGE_NAME = re.compile(r"[0-9a-f]{32}")
 
 #: The child-process environment ``scratch_env`` sets, each to a directory inside the run's scratch
 #: (PS3: a library's home-directory cache follows the run, not the container's writable layer).
@@ -227,7 +230,7 @@ def sweep_scratch(live_run_ids: Callable[[], Iterable[object]]) -> list[str]:
 def data_dir_stage(slug: str) -> Iterator[Path]:
     """A fresh staging directory inside plugin *slug*'s data directory, held for the ``with`` block.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@c43abcc17808/684457c41d1f (surface) — where a plugin
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@233d7e67c04a/684457c41d1f (surface) — where a plugin
         builds a new copy before publishing it with ``os.replace``.
 
     The plugin moves what it built out of the stage (``os.replace`` onto its live path) inside the
@@ -257,7 +260,7 @@ def data_dir_stage(slug: str) -> Iterator[Path]:
 def sweep_staging(slugs: Iterable[str]) -> list[str]:
     """Remove every orphaned stage in these plugins' data directories; the stages removed. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@c43abcc17808/0724a70dd58f (enforcement) — a stage is
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@233d7e67c04a/33ee02ecfc63 (enforcement) — a stage is
         removed only when its own lock can be taken, that is, when its holder is gone.
     """
     from tap_plugins.datadir._api import data_dir
@@ -271,7 +274,13 @@ def sweep_staging(slugs: Iterable[str]) -> list[str]:
         if not staging.is_dir() or staging.is_symlink():
             continue
         for lock in sorted(staging.glob(f"*{_LOCK_SUFFIX}")):
-            stage = staging / lock.name[: -len(_LOCK_SUFFIX)]
+            name = lock.name[: -len(_LOCK_SUFFIX)]
+            # Only a name data_dir_stage itself makes (uuid4 hex) is ever turned into a path to delete:
+            # anything else, an empty or ".." stem included, is left alone (PR #1857 review, Codex 1).
+            if not _STAGE_NAME.fullmatch(name):
+                logger.warning("[5c24] staging: %s is not a stage lock; left as it is", lock)
+                continue
+            stage = staging / name
             try:
                 fd = os.open(lock, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
             except OSError:
@@ -281,6 +290,12 @@ def sweep_staging(slugs: Iterable[str]) -> list[str]:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue  # its holder is alive
+                if not stage.is_dir():
+                    # Its creator publishes the lock before it takes it and makes the stage only after:
+                    # a lock with no stage may be one caught in that moment, so it is never unlinked
+                    # (PR #1857 review, Codex 2 and Grok). A creator killed in that moment leaves a
+                    # zero-byte lock file and no stage, which is all that can be left behind.
+                    continue
                 _remove_tree(stage)
                 os.unlink(lock)
                 removed.append(str(stage))
