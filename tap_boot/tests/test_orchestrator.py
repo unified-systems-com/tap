@@ -133,9 +133,8 @@ def test_seed_population_runs_and_is_idempotent(django_capture_on_commit_callbac
     from tap_grid.models import Entity
 
     profile = _profile(SeedPluginStep(plugin="validation_sample", enabled=True))
-    # The seed writes the sample receiver's configuration, and that receiver's health is written once
-    # the batch commits (transaction.on_commit), as on a real boot; the test's transaction never
-    # commits, so the callbacks are run here, or the second boot's reconcile would write it instead.
+    # Callbacks registered with transaction.on_commit run here, as on a real boot; the test's
+    # transaction never commits, so they would otherwise run nowhere.
     with django_capture_on_commit_callbacks(execute=True):
         run_boot(profile)
     after_first = Entity.objects.count()

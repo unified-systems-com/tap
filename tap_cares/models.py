@@ -858,22 +858,14 @@ class ActionJob(BaseModel, RunMixin):
         return self.effects_recorded > 0
 
 
-class ReceiverHealth(models.TextChoices):
-    """A receiver's observed health (req-tap-cares-receiver-activation), reported by core, never set by an operator."""
-
-    OK = "ok", "Ok"
-    DEGRADED = "degraded", "Degraded"
-    FAILED = "failed", "Failed"
-
-
 class Receiver(BaseModel):
-    """An on-grid tap_cares receiver: a listening endpoint (req-tap-cares-receiver-node).
+    """One switched tap_api mount on the grid (req-tap-cares-receiver-node).
 
-    Materialized only by `reconcile_receiver_nodes()` from what `register_receiver` recorded at
-    `ready()`, written as the shared receiver actor. Its id is assigned at create, never derived;
-    reconcile finds it by its unique `receiver_registry`. The desired state and the activation
-    binding live on the receiver's run configuration; this node carries the observed health, written
-    by core only (`req-tap-cares-receiver-activation`): two fields apart, and `pending_reload` a third.
+    A route that accepts a credential other than the session (``tap_api.mounts.switched_labels()``)
+    has one node, keyed by its app label. It is the target of the route's run configuration, when its
+    app declares settings (``AppConfig.api_route_settings()``, req-tap-api-route-switch-5), and the
+    source of the ``HAS_RECEPTION_JOB`` edge of every opt-in reception job. Written only by
+    ``tap_cares.receivers.nodes.reconcile_receiver_nodes()``, as the shared receiver actor.
 
     Spec: tap_cares/specs/spec-tap-cares-receiver.md
     """
@@ -881,14 +873,14 @@ class Receiver(BaseModel):
     ENTITY_TYPE: ClassVar[str] = "receiver"
     ENTITY_NAME: ClassVar[str] = "Receiver"
     ENTITY_DESCRIPTION: ClassVar[str] = (
-        "A registered endpoint that receives data over a declared protocol, authenticates the sender, and "
-        "writes what it received to the grid. A request that writes leaves a Reception Job."
+        "An API route that accepts a credential other than the session, such as a signed request or an "
+        "OAuth bearer token: the place its operator settings attach and its receptions are recorded from."
     )
-    # 2: the observed health (`observed_health`, `health_reason`, `health_checked_at`), `pending_reload`
-    # with `pending_changes`, and `last_self_test` (req-tap-cares-receiver-activation). A version-1 row
-    # has observed nothing, and nothing is derived for it: every new field stays unset.
-    MODEL_VERSION: ClassVar[int] = 2
-    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("receiver_registry",)
+    # 3: receivers became tap_api routes (ruling l1, tap#1766). The node keeps its name and description
+    # and is keyed by the route's app label; the protocol, authenticator, role, version and health
+    # fields are gone.
+    MODEL_VERSION: ClassVar[int] = 3
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("api_label",)
     # No field of this type says when a thing happened in the world (req-grid-entity-event-time rule 1).
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "receiver"}
@@ -901,63 +893,18 @@ class Receiver(BaseModel):
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         "name": {"type": "string", "minLength": 1},
         "description": {"type": "string"},
-        "receiver_registry": {"type": "string", "minLength": 3},
-        "protocol": {"type": "string", "minLength": 1},
-        "protocol_config": {"type": "object"},
-        "authenticator": {"type": "string", "minLength": 1},
-        "role": {"type": "string", "minLength": 1},
-        "receiver_version": {"type": "integer", "minimum": 1},
-        "actor_username": {"type": "string", "minLength": 1},
-        # Observed, written by core only (req-tap-cares-receiver-activation); null until observed.
-        "observed_health": {"type": ["string", "null"], "enum": ["ok", "degraded", "failed", None]},
-        "health_reason": {"type": "string"},
-        "health_checked_at": {"type": ["string", "null"], "format": "date-time"},
-        "pending_reload": {"type": "boolean"},
-        "pending_changes": {"type": "array", "items": {"type": "string"}},
-        "last_self_test": {"type": "string"},
+        "api_label": {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z0-9_]*$"},
     }
-    CREATE_REQUIRED: ClassVar[list[str]] = [
-        "name",
-        "receiver_registry",
-        "protocol",
-        "protocol_config",
-        "authenticator",
-        "role",
-        "receiver_version",
-        "actor_username",
-    ]
+    CREATE_REQUIRED: ClassVar[list[str]] = ["name", "api_label"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
     }
 
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
-    receiver_registry = models.CharField(max_length=512, unique=True)
-    protocol = models.CharField(max_length=64)
-    # As declared; the handler's schema admits no secret in it.
-    protocol_config = models.JSONField()
-    # A core authenticator's name, or the dotted path of the receiver's own class.
-    authenticator = models.CharField(max_length=512)
-    # The declared role: the ceiling once locked down (req-tap-cares-receiver-lockdown), not enforced yet.
-    role = models.CharField(max_length=255)
-    receiver_version = models.PositiveIntegerField()
-    # The program actor its bookkeeping runs as, and every request whose authenticator yields no TAP user.
-    actor_username = models.CharField(max_length=150)
-
-    # Observed health (req-tap-cares-receiver-activation), never the desired state, which is the run
-    # configuration's `desired_state`. Null until core has observed it.
-    observed_health = models.CharField(  # noqa: DJ001 - null is "not observed yet", never a health
-        max_length=16, choices=ReceiverHealth.choices, null=True, blank=True
-    )
-    # Why: `activation_stale`, `required_setting_unset`, `self_test_error`, ...; empty when `ok`.
-    health_reason = models.CharField(max_length=255, blank=True, default="")
-    health_checked_at = models.DateTimeField(null=True, blank=True)
-    # A third field: true while a change staged on the configuration or a required setting waits for
-    # reload; `pending_changes` names what differs from the binding.
-    pending_reload = models.BooleanField(default=False)
-    pending_changes = models.JSONField(default=list, blank=True)
-    # The status the self-test reported at the last activation or reload; empty when none ran.
-    last_self_test = models.CharField(max_length=32, blank=True, default="")
+    # The mount's app label, verbatim: the route is served at /api/<api_label>/ (req-tap-api-route-shape).
+    # 100 is Django's own bound on an app label's column (`django_content_type.app_label`).
+    api_label = models.CharField(max_length=100, unique=True)
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_receiver"
@@ -968,44 +915,6 @@ class Receiver(BaseModel):
     def __str__(self) -> str:
         return self.name
 
-    #: Written by core only, as the receiver actor, inside `health_write` (req-tap-cares-receiver-activation).
-    HEALTH_FIELDS: ClassVar[tuple[str, ...]] = (
-        "observed_health",
-        "health_reason",
-        "health_checked_at",
-        "pending_reload",
-        "pending_changes",
-        "last_self_test",
-    )
-
-    def validate(self) -> None:
-        """The scope:key format on `receiver_registry`; the health fields written only by core's health writer."""
-        value = self.receiver_registry or ""
-        if ":" not in value:
-            raise ValidationError({"receiver_registry": ["Must use scope:key format; short keys are not allowed."]})
-        scope_part, key_part = value.rsplit(":", 1)
-        try:
-            _validate_collector_token(scope_part)
-            _validate_collector_token(key_part)
-        except InvalidCollectorRegistryKeyError as exc:
-            raise ValidationError({"receiver_registry": [str(exc)]}) from exc
-        # The health fields are core's observation (#1757 review): a change to any of them outside
-        # `health_write` is refused per field, as an activation field outside `activation_write` is.
-        if not _health_write_allowed(self.entity_id or getattr(self, "_pending_entity_id", None)):
-            stored = (
-                type(self).objects.filter(entity_id=self.entity_id).values(*self.HEALTH_FIELDS).first()
-                if self.entity_id is not None
-                else None
-            )
-            errors: dict[str, list[str]] = {}
-            for name in self.HEALTH_FIELDS:
-                field = cast("models.Field[Any, Any]", Receiver._meta.get_field(name))
-                before = stored[name] if stored is not None else field.get_default()
-                if getattr(self, name) != before:
-                    errors.setdefault(name, []).append(f"{name} is written only by core's receiver health writer")
-            if errors:
-                raise ValidationError(errors)
-
 
 class HandlerOutcome(models.TextChoices):
     """How a receiver's `handle` ended (req-tap-cares-receiver-record). Empty while it runs."""
@@ -1015,17 +924,16 @@ class HandlerOutcome(models.TextChoices):
 
 
 class ReceptionJob(BaseModel, RunMixin):
-    """The run of one receiver request that wrote to the grid (req-tap-cares-receiver-record).
+    """The run of one API request that opted into a reception job (req-tap-cares-receiver-record).
 
-    Opened lazily by the request's first `ctx.submit_grift`, through `open_run`, as its own owner
-    (req-tap-cares-run-node-7), and closed when the handler returns or raises, never at the
-    response's `close()`. Its lifecycle is written by the shared `tap_cares.receiver` actor on a
-    lifecycle batch of its own; the request's grid writes are the bound caller's. A request that
-    writes nothing has no job, only its log records.
-
-    `recorded_effects` is the run convention's default: `results_written`, the rows its committed
-    batches landed (owner ruling 2026-12-05, Q78a). A receiver has no `on_abort` hook, so a
-    reception is never given an abort clean-up.
+    Opt-in (ruling l1): a route whose write mints run-keyed nodes opens one through
+    ``tap_cares.receivers.reception.reception``; a route that writes persistent nodes needs none: its
+    batches name their actor, and are to carry their credential (``tap_auth.credential``, tap_auth's
+    follow-up, not built yet). The job is opened
+    lazily by the request's first ``submit_grift``, through ``open_run``, as its own owner
+    (req-tap-cares-run-node-7), and closed when the route's block exits. Its lifecycle is written by the
+    shared ``tap_cares.receiver`` actor on a lifecycle batch of its own; the request's grid writes are the
+    caller's.
 
     Spec: tap_cares/specs/spec-tap-cares-receiver.md, spec-tap-cares-run.md
     """
@@ -1034,9 +942,12 @@ class ReceptionJob(BaseModel, RunMixin):
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Reception Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
-        "One request to a receiver that wrote to the grid: the receiver code that handled it, who sent it, "
-        "the batches it committed or had rejected, and how its handler ended."
+        "One request to an API route that recorded its run: the route, who sent it and with what kind of "
+        "credential, the batches it committed or had rejected, and how the route's handling ended."
     )
+    # 2: receivers became tap_api routes (ruling l1, tap#1766). The route is named by its app label;
+    # the receiver code identity and the bound configuration revision are gone.
+    MODEL_VERSION: ClassVar[int] = 2
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = "a run: an act of this grid"
     EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
@@ -1051,22 +962,12 @@ class ReceptionJob(BaseModel, RunMixin):
         **RUN_FIELD_CRUD_SCHEMA,
         "name": {"type": "string"},
         "description": {"type": "string"},
-        "receiver_registry": {"type": "string", "maxLength": 512},
-        "receiver_version": {"type": ["integer", "null"], "minimum": 1},
-        "source_hash": {"type": "string", "maxLength": 64},
-        "plugin_slug": {"type": "string", "maxLength": 255},
-        "plugin_release": {"type": "string", "maxLength": 64},
-        "plugin_commit": {"type": "string", "maxLength": 64},
-        "run_configuration_id": {"type": ["string", "null"], "format": "uuid"},
-        "run_configuration_history_id": {"type": ["integer", "null"], "minimum": 1},
-        "run_configuration_version": {"type": ["integer", "null"], "minimum": 1},
+        "api_label": {"type": "string", "maxLength": 100},
         "correlation_id": {"type": "string", "maxLength": 64},
-        "principal_kind": {"type": "string", "enum": ["tap_user", "external"]},
+        "credential_kind": {"type": "string", "maxLength": 32},
         "caller": {"type": "string", "maxLength": 255},
         "caller_id": {"type": ["integer", "null"], "minimum": 1},
-        "delegator": {"type": "string", "maxLength": 255},
         "client": {"type": "string", "maxLength": 255},
-        "external_principal": {"type": "string", "maxLength": 255},
         "handler_outcome": {"type": "string", "enum": ["", *(o.value for o in HandlerOutcome)]},
         "batches_committed": {"type": "array", "items": {"type": "string"}},
         "batches_rejected": {
@@ -1079,37 +980,26 @@ class ReceptionJob(BaseModel, RunMixin):
             },
         },
     }
-    CREATE_REQUIRED: ClassVar[list[str]] = ["name", "receiver_registry", "correlation_id", "principal_kind"]
+    CREATE_REQUIRED: ClassVar[list[str]] = ["name", "api_label", "correlation_id", "credential_kind"]
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_VALIDATION_SCHEMA,
-        "principal_kind": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["principal_kind"]},
         "handler_outcome": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["handler_outcome"]},
     }
 
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
-    receiver_registry = models.CharField(max_length=512, db_index=True)
-    # The receiver code that handled the request (req-tap-cares-receiver-record).
-    receiver_version = models.PositiveIntegerField(null=True, blank=True)
-    source_hash = models.CharField(max_length=64, blank=True, default="")
-    plugin_slug = models.CharField(max_length=255, blank=True, default="")
-    plugin_release = models.CharField(max_length=64, blank=True, default="")
-    plugin_commit = models.CharField(max_length=64, blank=True, default="")
-    # The configuration revision the activation bound: plain ids, as on the other jobs. Empty until
-    # activation binds one (req-tap-cares-receiver-activation).
-    run_configuration_id = models.UUIDField(null=True, blank=True, db_index=True)
-    run_configuration_history_id = models.BigIntegerField(null=True, blank=True)
-    run_configuration_version = models.PositiveIntegerField(null=True, blank=True)
-    # The request's correlation id, shared with its started and finished log records.
+    # The route's app label (Receiver.api_label; Django's own bound on a label's column).
+    api_label = models.CharField(max_length=100, db_index=True)
+    # The request's id (`X-Request-ID`, as the request's log records carry it).
     correlation_id = models.CharField(max_length=64, db_index=True)
-    # Who sent it, as its authenticator reported (identities, never credentials).
-    principal_kind = models.CharField(max_length=16)
+    # Who sent it: the credential kind `tap_auth` resolved (`session`, `oauth_bearer`, `signed_request`)
+    # and the user it resolved to; identities, never credentials.
+    credential_kind = models.CharField(max_length=32)
     caller = models.CharField(max_length=255, blank=True, default="")
     caller_id = models.BigIntegerField(null=True, blank=True)
-    delegator = models.CharField(max_length=255, blank=True, default="")
+    # The OAuth client, for a bearer credential; empty otherwise.
     client = models.CharField(max_length=255, blank=True, default="")
-    external_principal = models.CharField(max_length=255, blank=True, default="")
-    # How `handle` ended, written at the close (req-tap-cares-receiver-record).
+    # How the route's handling ended, written at the close (req-tap-cares-receiver-record).
     handler_outcome = models.CharField(max_length=16, blank=True, default="")
     # The batches the request committed, by id, and the ones rejected, each with its reason.
     batches_committed = models.JSONField(default=list, blank=True)
@@ -1398,17 +1288,10 @@ class RunConfigurationConfigurability(models.TextChoices):
     NOT_CONFIGURABLE = "not_configurable", "Not configurable"
 
 
-class RunConfigurationDesiredState(models.TextChoices):
-    """A receiver configuration's operator-set desired state (req-tap-cares-receiver-activation)."""
-
-    ACTIVE = "active", "Active"
-    INACTIVE = "inactive", "Inactive"
-
-
 class RunConfiguration(BaseModel):
     """What a collector, an emitter or an action is to do on a run: one generic, history-tracked node.
 
-    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/59d4f490beb3 (derivation) — the one generic configuration
+    TAP-IMPLEMENTS: req-tap-cares-runconfig-model@40a3626605bd/846599562434 (derivation) — the one generic configuration
         node every collector and emitter runs through.
 
     User-creatable on the `Schedule` precedent: every write path (the CRUD API, the editor, boot,
@@ -1431,10 +1314,11 @@ class RunConfiguration(BaseModel):
     # Version 2: CONFIGURES may also target an action (req-tap-cares-runconfig-action). No stored value changes.
     # 3: `import_workers` (req-tap-cares-collector-parallel rule 11). No stored value changes; the
     # step is the identity (model_links).
-    # 4: CONFIGURES may also target a receiver, and a receiver's configuration carries its limits,
-    # desired state and activation binding (req-tap-cares-receiver-activation, -limits). A record
-    # stated below 4 sets none of them, and nothing is derived: the configuration stays inactive.
-    MODEL_VERSION: ClassVar[int] = 4
+    # 4: CONFIGURES may also target a receiver (req-tap-cares-receiver-amendments).
+    # 5: receivers became tap_api routes (ruling l1, tap#1766): the receiver limits, the desired state
+    # and the activation binding are gone. A receiver's configuration is its route's settings and
+    # nothing else (req-tap-api-route-switch-5).
+    MODEL_VERSION: ClassVar[int] = 5
     NATURAL_KEY: ClassVar[Keyless] = KEYLESS
     NATURAL_KEY_REASON: ClassVar[str] = (
         "authored, not observed: a configuration is declared, and the declaration carries its id"
@@ -1470,20 +1354,6 @@ class RunConfiguration(BaseModel):
         "armed_history_id": {"type": ["integer", "null"]},
         "armed_version": {"type": ["integer", "null"]},
         "armed_secret_ref": {"type": "string"},
-        # A receiver's limits (req-tap-cares-receiver-limits): validated at save against its protocol
-        # handler's limits schema, where the component is known. Null until an operator sets them.
-        "receiver_limits": {"type": ["object", "null"]},
-        # The activation fields: in the schema so activate_receiver's patch is well-formed; validate()
-        # refuses any change to them outside activation_write() (req-tap-cares-receiver-activation-2).
-        "desired_state": {"type": "string", "enum": [s.value for s in RunConfigurationDesiredState]},
-        "activated_receiver_version": {"type": ["integer", "null"]},
-        "activated_source_hash": {"type": "string"},
-        "activated_history_id": {"type": ["integer", "null"]},
-        "activated_version": {"type": ["integer", "null"]},
-        "activated_secret_ref": {"type": "string"},
-        "activated_dependencies": {"type": "object"},
-        "activated_dependencies_digest": {"type": "string"},
-        "activated_tools_digest": {"type": "string"},
     }
     CREATE_REQUIRED: ClassVar[list[str]] = ["name", "configurability"]
 
@@ -1500,8 +1370,6 @@ class RunConfiguration(BaseModel):
         "seeded_by": {"validation": "jsonschema", "schema": {"type": "string"}},
         "max_concurrent_runs": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
         "import_workers": {"validation": "jsonschema", "schema": {"type": ["integer", "null"], "minimum": 1}},
-        # The shape is the receiver's protocol handler's LIMITS_SCHEMA, checked in validate().
-        "receiver_limits": {"validation": "jsonschema", "schema": {"type": ["object", "null"]}},
     }
 
     name = models.CharField(max_length=255)
@@ -1537,39 +1405,6 @@ class RunConfiguration(BaseModel):
         "armed_secret_ref",
     )
 
-    # A receiver's limits (req-tap-cares-receiver-limits): operator settings, core-owned, beside the
-    # receiver's own `settings`. No value in code: null until set, and activation is refused while any
-    # limit its handler's schema names is unset. The gate serves the bound revision's, so an edit stages.
-    receiver_limits = models.JSONField(null=True, blank=True)
-
-    # Receiver activation (req-tap-cares-receiver-activation): written only by activate_receiver.
-    # The desired state, set by an operator; a receiver installs inactive and seeding never activates.
-    desired_state = models.CharField(
-        max_length=16, choices=RunConfigurationDesiredState.choices, default=RunConfigurationDesiredState.INACTIVE
-    )
-    # The binding: the code identity, the configuration revision (by the prior-row rule arming uses),
-    # the secret ref, the required settings' values with their digest, and the served-code digest.
-    activated_receiver_version = models.PositiveIntegerField(null=True, blank=True)
-    activated_source_hash = models.CharField(max_length=128, blank=True, default="")
-    activated_history_id = models.BigIntegerField(null=True, blank=True)
-    activated_version = models.PositiveIntegerField(null=True, blank=True)
-    activated_secret_ref = models.CharField(max_length=512, blank=True, default="")
-    activated_dependencies = models.JSONField(default=dict, blank=True)
-    activated_dependencies_digest = models.CharField(max_length=128, blank=True, default="")
-    activated_tools_digest = models.CharField(max_length=128, blank=True, default="")
-
-    ACTIVATION_FIELDS: ClassVar[tuple[str, ...]] = (
-        "desired_state",
-        "activated_receiver_version",
-        "activated_source_hash",
-        "activated_history_id",
-        "activated_version",
-        "activated_secret_ref",
-        "activated_dependencies",
-        "activated_dependencies_digest",
-        "activated_tools_digest",
-    )
-
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_run_configuration"
 
@@ -1594,7 +1429,6 @@ class RunConfiguration(BaseModel):
                     "schema_version",
                     *self._CONTENT_FIELDS,
                     *self.ARMING_FIELDS,
-                    *self.ACTIVATION_FIELDS,
                 )
                 .first()
             )
@@ -1605,7 +1439,7 @@ class RunConfiguration(BaseModel):
         stored = self._stored()
         return stored is None or stored["settings"] != self.settings
 
-    #: The fields an operator's edit, a seed or a run's migration writes: what a deactivation leaves alone.
+    #: The fields an operator's edit, a seed or a run's migration writes.
     _CONTENT_FIELDS: ClassVar[tuple[str, ...]] = (
         "name",
         "description",
@@ -1614,18 +1448,7 @@ class RunConfiguration(BaseModel):
         "seeded_by",
         "max_concurrent_runs",
         "import_workers",
-        "receiver_limits",
     )
-
-    def _deactivation_only(self, stored: dict[str, Any] | None) -> bool:
-        """Whether this write is `deactivate_receiver`'s: activation fields only, to `inactive`, in its scope."""
-        if stored is None or not _activation_write_allowed(self.entity_id):
-            return False
-        if self.desired_state != RunConfigurationDesiredState.INACTIVE:
-            return False
-        return stored["settings"] == self.settings and all(
-            stored[name] == getattr(self, name) for name in self._CONTENT_FIELDS
-        )
 
     def prepare_for_write(self) -> None:
         """Stamp `schema_id` / `schema_version` from the component's declaration (-validation-2).
@@ -1682,30 +1505,8 @@ class RunConfiguration(BaseModel):
                 )
                 if getattr(self, name) != before:
                     errors.setdefault(name, []).append(f"{name} is written only by arm_emitter")
-        # Activation fields are written only by activate_receiver (req-tap-cares-receiver-activation-1, -2):
-        # a seed, the configuration service and the editor that carry one are refused per field.
-        if not _activation_write_allowed(self.entity_id or getattr(self, "_pending_entity_id", None)):
-            for name in self.ACTIVATION_FIELDS:
-                before = (
-                    stored[name]
-                    if stored is not None
-                    else cast("models.Field[Any, Any]", RunConfiguration._meta.get_field(name)).get_default()
-                )
-                if getattr(self, name) != before:
-                    errors.setdefault(name, []).append(f"{name} is written only by activate_receiver")
-
-        if self._deactivation_only(stored):
-            # Turning a receiver off never depends on it being ready to serve (#1757 review): a write
-            # that changes nothing but the activation fields, to `inactive`, inside the writer's own
-            # scope, is not judged against the component's present schemas, limits or envelope.
-            if errors:
-                raise ValidationError(errors)
-            return
 
         component = component_of(self)
-        if self.receiver_limits is not None:
-            for path, message in _receiver_limits_problems(component, self.receiver_limits):
-                errors.setdefault(f"receiver_limits.{path}" if path else "receiver_limits", []).append(message)
         declaration = component.declaration if component else None
         if component is not None and declaration is None:
             errors.setdefault("__all__", []).append(component.problem)
@@ -1762,23 +1563,6 @@ class RunConfiguration(BaseModel):
 _UNSET: Any = object()
 
 
-def _receiver_limits_problems(component: Any, limits: Any) -> list[tuple[str, str]]:
-    """Why `limits` may not be saved as `receiver_limits` (req-tap-cares-receiver-limits).
-
-    Only a receiver's configuration carries limits. They are checked against the receiver's protocol
-    handler's limits schema with every limit optional: a configuration may be saved before an operator
-    has set them all, and activation refuses it while any is unset (req-tap-cares-receiver-limits-1).
-    A receiver not registered in this process is not judged here; activation judges it.
-    """
-    if component is None:
-        return []  # the component is not known yet; the batch-close check reports the missing edge
-    if component.entity_type != "receiver":
-        return [("", f"only a receiver's configuration carries receiver_limits; this one configures a {component.entity_type}")]
-    from tap_cares.receivers.activation import limits_problems
-
-    return limits_problems(component.registry_key, limits, require_all=False)
-
-
 def _secret_ref_problem(secret_ref: str, secret_kinds: Any) -> str:
     """Why `secret_ref` may not be saved on a configuration of a component declaring `secret_kinds`.
 
@@ -1828,53 +1612,3 @@ def arming_write(config_id: uuid.UUID) -> Iterator[None]:
         yield
     finally:
         _ARMING_WRITE.reset(token)
-
-
-def _health_write_allowed(receiver_id: Any) -> bool:
-    """True only inside `health_write(receiver_id)`, for that one receiver: core's health writer's scope."""
-    scoped = _HEALTH_WRITE.get()
-    return scoped is not None and receiver_id is not None and str(scoped) == str(receiver_id)
-
-
-_HEALTH_WRITE: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar("tap_cares_health_write", default=None)
-
-
-@contextlib.contextmanager
-def health_write(receiver_id: uuid.UUID) -> Iterator[None]:
-    """Open one receiver's health fields to the writes in this scope (req-tap-cares-receiver-activation).
-
-    Copied from `activation_write`. The one writer is `tap_cares.receivers.activation.write_health`,
-    which opens it as the shared receiver actor after authorizing `cares.record_receptions`.
-    """
-    token = _HEALTH_WRITE.set(receiver_id)
-    try:
-        yield
-    finally:
-        _HEALTH_WRITE.reset(token)
-
-
-def _activation_write_allowed(config_id: Any) -> bool:
-    """True only inside `activation_write(config_id)`, for that one configuration: activate_receiver's scope."""
-    scoped = _ACTIVATION_WRITE.get()
-    return scoped is not None and config_id is not None and str(scoped) == str(config_id)
-
-
-_ACTIVATION_WRITE: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
-    "tap_cares_activation_write", default=None
-)
-
-
-@contextlib.contextmanager
-def activation_write(config_id: uuid.UUID) -> Iterator[None]:
-    """Open one configuration's activation fields to the writes in this scope (req-tap-cares-receiver-activation-2).
-
-    Copied from `arming_write`. The one writer is `activate_receiver` / `deactivate_receiver` /
-    `reload_receiver`, which open this around their own audit batch after authorizing
-    `cares.activate_receivers`. The scope names the one configuration being switched, so it cannot be
-    borrowed to write another, and it opens no arming field (nor `arming_write` an activation field).
-    """
-    token = _ACTIVATION_WRITE.set(config_id)
-    try:
-        yield
-    finally:
-        _ACTIVATION_WRITE.reset(token)

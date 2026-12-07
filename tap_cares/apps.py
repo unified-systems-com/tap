@@ -93,8 +93,8 @@ class TapCaresConfig(AppConfig):
             },
         },
         {
-            # The receiver's lifecycle edge (req-tap-cares-receiver-record): internal-only and keyless,
-            # written as the shared receiver actor on the reception's own lifecycle batch.
+            # An opt-in reception job's lifecycle edge (req-tap-cares-receiver-record): internal-only and
+            # keyless, written as the shared receiver actor on the reception's own lifecycle batch.
             "slug": "HAS_RECEPTION_JOB",
             "internal_only": True,
             "sources": [{"type": "receiver"}],
@@ -239,23 +239,6 @@ class TapCaresConfig(AppConfig):
 
         register_batch_check("tap_cares.run_configuration", check_run_configurations)
         register_batch_check("tap_cares.schedules", check_schedule_writes)
-
-        # Core's one protocol handler, `https`, registered the way a plugin registers its own
-        # (req-tap-cares-receiver-protocol). Writes no grid node.
-        from tap_cares.receivers.https import PROTOCOL_NAME, HttpsHandler
-        from tap_cares.receivers.protocols import register_protocol_handler
-
-        register_protocol_handler(
-            PROTOCOL_NAME,
-            HttpsHandler,
-            scope="tap_cares",
-            description="HTTP receivers, mounted on TAP's existing web service (gunicorn, sync workers).",
-        )
-        # Every registered receiver's path is reserved, serving or not (req-tap-cares-receiver-node):
-        # derived from the receiver registry at the time it is asked, never listed by hand.
-        from tap_cares.receivers.registry import RegisteredReceiverPaths
-
-        self.reserved_url_prefixes = RegisteredReceiverPaths()
 
         # The one typed editor for every component's run configurations, drawn from its
         # CONFIG_SCHEMA (req-tap-cares-runconfig-web-2). tap_cares owns the type, so it registers

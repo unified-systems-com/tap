@@ -130,18 +130,14 @@ def _capability_of(run: Any) -> tuple[str, str, type[Any] | None]:
     `("", "", None)` only when no owner job resolves. An owner job of any other type is refused:
     nothing here guesses a kind.
     """
-    from tap_cares.models import Action, ActionJob, CollectionJob, Collector, EmissionJob, Emitter, ReceptionJob, Receiver
-    from tap_cares.receivers.registry import receiver_registry
+    from tap_cares.models import Action, ActionJob, CollectionJob, Collector, EmissionJob, Emitter, ReceptionJob
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_grid.models import Edge
 
     owner = _owner(run)
     if isinstance(owner, ReceptionJob):
-        source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_RECEPTION_JOB").first())
-        row = cast("Any", Receiver.all_objects.filter(entity_id=source.from_entity_id).first() if source else None)
-        key = row.receiver_registry if row else ""
-        registration = receiver_registry.get_optional(key) if key else None
-        return "receiver", key, registration.cls if registration is not None else None
+        # A reception is an API route's opt-in run: it has a label and no component class (ruling l1).
+        return "receiver", owner.api_label, None
     if isinstance(owner, EmissionJob):
         source = cast("Any", Edge.objects.filter(to_entity_id=owner.entity_id, edge_type="HAS_EMISSION_JOB").first())
         row = cast("Any", Emitter.all_objects.filter(entity_id=source.from_entity_id).first() if source else None)
@@ -169,13 +165,10 @@ def _overrides_on_abort(cls: type[Any] | None) -> bool:
     from tap_cares.actions.base import ActionBase
     from tap_cares.collectors.base import CollectorBase
     from tap_cares.emitters.base import EmitterBase
-    from tap_cares.receivers.base import ReceiverBase
 
+    # A reception has no class and no on_abort hook, so it is excluded from abort clean-up
+    # (req-tap-cares-receiver-record; tap#1662 review).
     if cls is None:
-        return False
-    if issubclass(cls, ReceiverBase):
-        # A receiver has no on_abort hook: a reception is excluded from abort clean-up
-        # (req-tap-cares-receiver-record; tap#1662 review).
         return False
     for base in (EmitterBase, CollectorBase):
         if issubclass(cls, base):
@@ -324,9 +317,9 @@ def _mop_up_one(model: type[Any], run: Any) -> bool:
         reason = _timeout_reason(run)
         return bool(reason) and abandon(model, run.entity_id, FAILURE_ABANDONED, f"no owner job resolves; {reason}")
     if isinstance(run, ReceptionJob):
-        # A reception has no task to judge, and its deadline_at (step 2) is Backlog with the request
-        # deadline (owner ruling 2026-12-05, Q70; req-tap-cares-receiver-limits-3). It closes when its
-        # handler returns; one left running because its web worker died is closed by the reaper's
+        # A reception has no task to judge, and no deadline_at (step 2): a request deadline is not
+        # specified (owner ruling 2026-12-05, Q70). It closes when its route's reception block exits;
+        # one left running because its web worker died is closed by the reaper's
         # existing flat-age fallback from `started_at`, the same one step 4 applies, and no number
         # of its own (owner ruling 2026-12-05, Q84a).
         reason = _timeout_reason(run)
@@ -425,7 +418,7 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
             # A reception the mop-up abandoned has no handler left to seal its lifecycle batch
             # (#1741 review, round 3): the sweep seals it, as it does an action's.
             try:
-                from tap_cares.receivers.context import seal_abandoned_reception_batches
+                from tap_cares.receivers.reception import seal_abandoned_reception_batches
 
                 seal_abandoned_reception_batches()
             except Exception as exc:
