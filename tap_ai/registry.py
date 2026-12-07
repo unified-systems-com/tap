@@ -29,13 +29,14 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/c70c274fce85 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/7f15ad988039 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterator
@@ -58,6 +59,8 @@ from tap_grid.caller_context import CallerContext, get_caller_context, set_calle
 
 if TYPE_CHECKING:
     from django.apps import AppConfig
+
+logger = logging.getLogger(__name__)
 
 
 class ToolClass(StrEnum):
@@ -515,7 +518,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/a1c4db19c098 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/c98e9ad1b0ef (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -559,7 +562,14 @@ def call(
         try:
             bounds.configured()
         except ImproperlyConfigured as exc:
-            raise ToolError(ErrorCode.BOUNDS_MISCONFIGURED, str(exc)) from None
+            # The reason quotes the rejected value, which could be anything an operator pasted, so it goes to the
+            # server log only; the caller, who may not yet be authorized, learns only that nothing ran.
+            logger.error("[b7c1] TAP_AI_BOUNDS is invalid; tool calls are refused: %s", exc)
+            raise ToolError(
+                ErrorCode.BOUNDS_MISCONFIGURED,
+                "the instance's agent tool bounds (TAP_AI_BOUNDS) are invalid, so nothing ran; an operator can "
+                "read the reason in the server log",
+            ) from None
         _check_ambient_ceiling(caller)
         bound = _bound(listed, caller)
         with database_reachable("authorizing the call"):

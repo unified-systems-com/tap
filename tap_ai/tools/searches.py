@@ -6,7 +6,7 @@ What this does not claim: a ``module`` runner is handed the read-only alias, but
 code writing through the default connection (tap#1454). The ``read`` class describes what a Search
 is for; it is not an enforced boundary for module runners.
 
-TAP-IMPLEMENTS: req-tap-ai-search@93dd373ab711/d28c75624933 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-search@22c35fa5d81a/d28c75624933 (surface) —
     the three Search tools' declarations and bodies; run calls execute_search whole, every mode.
 """
 

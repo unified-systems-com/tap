@@ -213,3 +213,11 @@ def test_a_non_object_bounds_block_stays_visible(monkeypatch: pytest.MonkeyPatch
     settings.TAP_AI_BOUNDS = resolved["bounds"]
     with pytest.raises(ImproperlyConfigured, match="ai.bounds"):
         bounds.configured()
+
+
+@pytest.mark.spec("req-boot-ai-section-3")
+def test_a_null_bounds_block_stays_visible(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1834 review: an explicit ai.bounds: null is a present non-object block, refused, not read as absent."""
+    for name in BOUND_KEYS:
+        monkeypatch.setenv(_env(name), "5")
+    assert bounds_from_section({"bounds": None})["bounds"] == {"ai.bounds": None}

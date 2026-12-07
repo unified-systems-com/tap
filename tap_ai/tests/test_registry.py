@@ -438,7 +438,7 @@ class TestBounds:
         with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
         assert info.value.code is ErrorCode.BOUNDS_MISCONFIGURED
-        assert "unknown bound" in info.value.message
+        assert "rows_per_result" not in json.dumps(info.value.as_dict())  # the reason stays in the server log
 
 
 # --- the call log --------------------------------------------------------------------------------
