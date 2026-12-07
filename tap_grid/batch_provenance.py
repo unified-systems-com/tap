@@ -89,8 +89,7 @@ def refuse_foreign_join(batch_id: str) -> None:
     if not opened:
         return
     from django.db import connection
-    from django.db.models import BooleanField
-    from django.db.models.expressions import RawSQL
+    from django.db.models.fields.json import KeyTransform
 
     from tap_grid.models import Batch
 
@@ -100,15 +99,13 @@ def refuse_foreign_join(batch_id: str) -> None:
     batch = (rows.select_for_update() if connection.in_atomic_block else rows).first()
     if batch is None:
         return
-    # Compared by the database, value to value as `jsonb`: both sides take the column's own
+    # Compared by the database, value to value as `jsonb` (a JSON key transform's exact lookup): both sides take the column's own
     # representation, so a number PostgreSQL normalises (the largest float reads back as an integer)
     # is the same on both and a request is never refused its own batch.
     mismatched = sorted(
         key
         for key, value in opened.items()
-        if not rows.filter(
-            RawSQL("metadata -> %s = %s::jsonb", (key, json.dumps(value)), output_field=BooleanField())
-        ).exists()
+        if not rows.annotate(_provenance=KeyTransform(key, "metadata")).filter(_provenance=value).exists()
     )
     if mismatched:
         raise ForeignBatchJoinError(
