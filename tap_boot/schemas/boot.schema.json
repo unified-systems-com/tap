@@ -665,7 +665,7 @@
           "receiver": {
             "type": "string",
             "minLength": 1,
-            "description": "The configurable receiver this configures, by registry key (scope:key). Exactly one of collector, emitter, action or receiver. The configuration installs inactive; an operator activates it with activate_receiver."
+            "description": "The switched API route this configures, by its app label (the route is served at /api/<label>/). Exactly one of collector, emitter, action or receiver. The route reads these settings live; it serves only while an operator switches it on with api_route."
           },
           "name": {
             "description": "The configuration's name.",

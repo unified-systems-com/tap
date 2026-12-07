@@ -1,0 +1,285 @@
+"""What tap_cares keeps of receivers now that they are tap_api routes (ruling l1, tap#1766).
+
+Spec: tap_cares/specs/spec-tap-cares-receiver.md. The switched mounts are stand-in apps resolved by
+tap_api's own resolver (``tap_api.mounts.resolve_mounts``), so these tests need no plugin: one route with
+settings, one with none, one with no settings hook at all, and a session-only one.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from ninja import Router
+
+from tap_api import mounts as mounts_module
+from tap_auth.ninja_auth import SESSION, Accepts
+
+WITH_SETTINGS = "routefix"
+NO_SETTINGS = "plainroutefix"
+NO_HOOK = "nohookfix"
+SESSION_ONLY = "sessionfix"
+
+
+class _RouteSettings:
+    """A route's settings declaration, collector-style (req-tap-api-route-switch-5)."""
+
+    CONFIG_SCHEMA = {
+        "$id": "https://tap.example/tap_cares/tests/routefix.schema.json",
+        "type": "object",
+        "properties": {"allowed_origins": {"type": "array", "items": {"type": "string"}}},
+        "required": ["allowed_origins"],
+        "additionalProperties": False,
+    }
+    CONFIG_SCHEMA_VERSION = 1
+
+
+def _router(auth: Any) -> Router:
+    router = Router()
+
+    @router.post("/thing", auth=auth)
+    def thing(request: Any) -> dict[str, str]:
+        return {}
+
+    return router
+
+
+def _app(label: str, *, auth: Any, settings: Any = "absent") -> Any:
+    router = _router(auth)
+    fields: dict[str, Any] = {
+        "label": label,
+        "name": f"fixtures.{label}",
+        "verbose_name": label.title(),
+        "get_api_router": lambda: router,
+        "api_route_preflight": lambda: [],
+    }
+    if settings != "absent":
+        fields["api_route_settings"] = lambda: settings
+    return SimpleNamespace(**fields)
+
+
+BEARER_ONLY = Accepts("oauth_bearer")
+
+
+def _mounts(*apps: Any) -> list[Any]:
+    return mounts_module.resolve_mounts(apps)
+
+
+@pytest.fixture
+def routes(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
+    """A route with settings, one declaring none, and a session-only one (which has no switch)."""
+    found = _mounts(
+        _app(WITH_SETTINGS, auth=BEARER_ONLY, settings=_RouteSettings),
+        _app(NO_SETTINGS, auth=BEARER_ONLY, settings=None),
+        _app(SESSION_ONLY, auth=SESSION),
+    )
+    monkeypatch.setattr(mounts_module, "installed_mounts", lambda: list(found))
+    yield found
+
+
+def _reconcile() -> dict[str, int]:
+    from tap_auth import sync
+    from tap_cares.receivers.nodes import reconcile_receiver_nodes
+
+    sync.sync_auth()
+    return reconcile_receiver_nodes()
+
+
+def _configure(label: str, settings: dict[str, Any]) -> Any:
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.services.run_configuration import create_run_configuration
+
+    with acting_as(get_builtin_actor(BOOTLOADER)):
+        return create_run_configuration(component=label, name=f"{label} settings", settings=settings)
+
+
+# --- the settings declaration -----------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-tap-cares-receiver-settings-1")
+def test_a_switched_mount_with_no_settings_hook_refuses(monkeypatch: pytest.MonkeyPatch, db: Any) -> None:
+    from tap_cares.receivers.nodes import RouteSettingsError, reconcile_receiver_nodes
+
+    found = _mounts(_app(NO_HOOK, auth=BEARER_ONLY))
+    monkeypatch.setattr(mounts_module, "installed_mounts", lambda: list(found))
+    with pytest.raises(RouteSettingsError, match="api_route_settings"):
+        reconcile_receiver_nodes()
+
+
+@pytest.mark.spec("req-tap-cares-receiver-settings-1")
+def test_the_declaration_is_none_or_checked(routes: list[Any]) -> None:
+    from tap_cares.receivers.nodes import RouteSettingsError, declaration_of, route_declaration
+
+    assert route_declaration(NO_SETTINGS) is None
+    declaration = route_declaration(WITH_SETTINGS)
+    assert declaration.configurable and declaration.schema_version == 1
+    with pytest.raises(LookupError):
+        route_declaration(SESSION_ONLY)  # session-only: no switch, no node, no settings
+
+    class _NoVersion:
+        CONFIG_SCHEMA = _RouteSettings.CONFIG_SCHEMA
+
+    with pytest.raises(RouteSettingsError, match="CONFIG_SCHEMA_VERSION"):
+        declaration_of(_app("badfix", auth=BEARER_ONLY, settings=_NoVersion))
+    with pytest.raises(RouteSettingsError, match="declaration class"):
+        declaration_of(_app("badfix", auth=BEARER_ONLY, settings={"not": "a class"}))
+
+
+# --- the node ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-receiver-node-6")
+def test_reconcile_writes_one_node_per_switched_mount(routes: list[Any]) -> None:
+    from tap_cares.models import Receiver
+
+    assert _reconcile()["created"] == 2
+    assert sorted(Receiver.objects.values_list("api_label", flat=True)) == [NO_SETTINGS, WITH_SETTINGS]
+    node = Receiver.objects.get(api_label=WITH_SETTINGS)
+    assert node.name == WITH_SETTINGS.title()
+    assert "/api/routefix/" in node.description
+    assert _reconcile() == {"created": 0, "updated": 0, "unchanged": 2, "unswitched": 0}
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-receiver-node-7")
+def test_a_label_no_longer_switched_keeps_its_node(
+    routes: list[Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tap_cares.models import Receiver
+
+    _reconcile()
+    monkeypatch.setattr(mounts_module, "installed_mounts", lambda: [])
+    with caplog.at_level(logging.WARNING, logger="tap_cares.receivers.nodes"):
+        summary = _reconcile()
+    assert summary == {"created": 0, "updated": 0, "unchanged": 0, "unswitched": 2}
+    assert Receiver.objects.count() == 2
+    assert sum("[6d2f]" in r.getMessage() for r in caplog.records) == 2
+
+
+# --- the route's settings (req-tap-api-route-switch-5) ----------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_reads_the_one_configuration_live(routes: list[Any]) -> None:
+    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
+    from tap_cares.receivers.nodes import route_settings
+    from tap_cares.services.run_configuration import update_run_configuration
+
+    _reconcile()
+    assert route_settings(WITH_SETTINGS) is None  # no configuration yet
+    config = _configure(WITH_SETTINGS, {"allowed_origins": ["https://a.example"]})
+    assert route_settings(WITH_SETTINGS) == {"allowed_origins": ["https://a.example"]}
+    with acting_as(get_builtin_actor(BOOTLOADER)):
+        update_run_configuration(config.entity_id, settings={"allowed_origins": []})
+    assert route_settings(WITH_SETTINGS) == {"allowed_origins": []}  # the next read, no restart
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_is_none_for_a_route_with_no_settings(routes: list[Any]) -> None:
+    from tap_cares.receivers.nodes import route_settings
+    from tap_cares.services.run_configuration import RunConfigurationRefused
+
+    _reconcile()
+    assert route_settings(NO_SETTINGS) is None
+    with pytest.raises(RunConfigurationRefused, match="declares no settings"):
+        _configure(NO_SETTINGS, {})
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_is_none_with_no_live_node(routes: list[Any]) -> None:
+    from tap_cares.receivers.nodes import route_settings
+
+    assert route_settings(WITH_SETTINGS) is None  # reconcile never ran
+    assert route_settings("nosuchfix") is None  # not a switched mount at all
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_is_none_when_the_stored_settings_fail_the_schema(routes: list[Any]) -> None:
+    from tap_cares.models import RunConfiguration
+    from tap_cares.receivers.nodes import route_settings
+
+    _reconcile()
+    config = _configure(WITH_SETTINGS, {"allowed_origins": ["https://a.example"]})
+    # Written under the declaration; the stored value then fails it (a row edited outside the write path,
+    # or a declaration that tightened), so the route reads nothing rather than something unchecked.
+    RunConfiguration.objects.filter(entity_id=config.entity_id).update(  # type: ignore[misc]  # django-stubs: BaseModel manager
+        settings={"allowed_origins": "everyone"}
+    )
+    assert route_settings(WITH_SETTINGS) is None
+    # Stamped with another schema version than the declaration's: not read until it is migrated.
+    RunConfiguration.objects.filter(entity_id=config.entity_id).update(  # type: ignore[misc]  # django-stubs: BaseModel manager
+        settings={"allowed_origins": []}, schema_version=2
+    )
+    assert route_settings(WITH_SETTINGS) is None
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_is_none_on_a_read_fault(
+    routes: list[Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tap_cares.receivers import nodes
+
+    _reconcile()
+    _configure(WITH_SETTINGS, {"allowed_origins": []})
+
+    class _Fault(RuntimeError):
+        pass
+
+    def _raise(label: str) -> Any:
+        raise _Fault("leak-canary-route-settings")
+
+    monkeypatch.setattr(nodes, "route_declaration", _raise)
+    with caplog.at_level(logging.ERROR, logger="tap_cares.receivers.nodes"):
+        assert nodes.route_settings(WITH_SETTINGS) is None
+    [record] = [r for r in caplog.records if "[6d2e]" in r.getMessage()]
+    assert "_Fault" in record.getMessage()
+    assert "leak-canary-route-settings" not in record.getMessage()
+
+
+# --- the version steps ------------------------------------------------------------------------------
+
+
+def _step(type_slug: str, version: int) -> Any:
+    from tap_cares import model_links
+    from tap_grid.version_links import Step
+
+    link = model_links.LINKS[type_slug].links[version]
+    assert isinstance(link, Step)
+    return link
+
+
+def test_a_stored_receiver_is_refused() -> None:
+    from tap_grid.version_links import RecordRefused
+
+    step = _step("receiver", 3)
+    assert step.key is None and step.key_refused
+    with pytest.raises(RecordRefused, match="names no route"):
+        step.upgrade({"name": "n", "receiver_registry": "validation_sample:sample_receiver"})
+
+
+def test_a_stored_reception_is_refused() -> None:
+    from tap_grid.version_links import RecordRefused
+
+    with pytest.raises(RecordRefused, match="credential kind"):
+        _step("reception_job", 2).upgrade({"receiver_registry": "a:b", "id": str(uuid.uuid4())})
+
+
+def test_a_stored_configuration_loses_only_the_activation_fields() -> None:
+    step = _step("run_configuration", 5)
+    old = {"name": "c", "settings": {}, "desired_state": "active", "receiver_limits": {}, "activated_version": 3}
+    assert step.upgrade(old) == {"name": "c", "settings": {}}

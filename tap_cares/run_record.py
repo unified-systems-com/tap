@@ -610,15 +610,14 @@ ACTION_KEY = "action"
 # Reserved ahead of their writers: each is specified as core's own statement on a batch and no code
 # on this branch writes it yet. `job` names the job that submitted a batch
 # (req-tap-cares-runconfig-traceability-7), which crash recovery of a parallel import reads
-# (req-tap-cares-collector-parallel, rule 3); `receiver` and `reception` are a reception's stamp
-# (req-tap-cares-receiver-record-4). Holding them here means a component's document or a caller's
+# (req-tap-cares-collector-parallel, rule 3); `reception` is an opt-in reception job's stamp
+# (req-tap-cares-receiver-record). Holding them here means a component's document or a caller's
 # batch metadata cannot set one in the meantime, and core's stamp supplies it when it is built.
 JOB_KEY = "job"
 # An emitter's identity key, named beside `collector` as the component's stamp
 # (req-tap-cares-runconfig-traceability: "`run_configuration`, `emitter` and `job` are reserved keys
 # like it"). An emitter imports no batch through a context today, so nothing writes it.
 EMITTER_KEY = "emitter"
-RECEIVER_KEY = "receiver"
 RECEPTION_KEY = "reception"
 # The audit record of an arming, on the batch `arm_reconcile` mints for it
 # (`tap_cares.services.ARM_RECONCILE_AUDIT_KEY`, the same word; req-tap-cares-collector-version's
@@ -637,7 +636,6 @@ RESERVED_BATCH_KEYS = (
     ACTION_KEY,
     JOB_KEY,
     EMITTER_KEY,
-    RECEIVER_KEY,
     RECEPTION_KEY,
     ARM_RECONCILE_KEY,
     SCHEDULE_WRITE_KEY,

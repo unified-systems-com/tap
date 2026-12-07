@@ -144,7 +144,7 @@
     },
     {
       "name": "cares.record_receptions",
-      "description": "Write a receiver's own reception records: its ReceptionJob lifecycle and its Receiver node's health (req-tap-cares-receiver-actor, req-tap-cares-receiver-record). Held by the shared tap_cares.receiver program actor beside grid.read, grid.write and grid.import_grift; the batch that writes those records checks it once at its top, as every batch checks its capability. Interim and deliberately global, like the collector's grant; narrowing it to one receiver's own rows is Backlog (owner direction 2026-12-05).",
+      "description": "Write the receiver bookkeeping: the Receiver node of each switched API route and the lifecycle of an opt-in ReceptionJob (req-tap-cares-receiver-actor, req-tap-cares-receiver-node, req-tap-cares-receiver-record). Held by the shared tap_cares.receiver program actor beside grid.read, grid.write and grid.import_grift; the batch that writes those records checks it once at its top, as every batch checks its capability. Interim and deliberately global, like the collector's grant; narrowing it to one receiver's own rows is Backlog (owner direction 2026-12-05).",
       "risk": "medium"
     },
     {
@@ -154,7 +154,7 @@
     },
     {
       "name": "cares.activate_receivers",
-      "description": "Activate, deactivate or reload one run configuration of a receiver (req-tap-cares-receiver-activation): the operator's approval that this receiver code, its served code, this configuration revision, its limits and its secret ref may answer requests from outside. Modelled on cares.arm_emitters. Audited on its own batch naming who switched what. Human-assignable; no program actor holds it.",
+      "description": "Switch an API route that accepts a credential other than the session on or off (manage.py api_route on|off; req-tap-api-route-switch): the operator's approval that /api/<label>/ may answer signed or bearer requests from outside. Switching on runs the route's preflight first. Receivers became tap_api routes (ruling l1), so the capability that activated receivers switches routes. Recorded in the switch row's history naming who flipped it. Human-assignable; no program actor holds it.",
       "risk": "high"
     },
     {

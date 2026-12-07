@@ -338,16 +338,17 @@ def _self_test_problems(cls: type) -> list[str]:
 
 
 def kinds_holding(registry_key: str, *, besides: str) -> list[str]:
-    """The component kinds, other than `besides`, that hold `registry_key` in their registry."""
-    from tap_cares.receivers.registry import receiver_registry
+    """The component kinds, other than `besides`, that hold `registry_key` in their registry.
 
+    A receiver is a switched API route named by its app label, never a `scope:key`, so no receiver can
+    hold a component's registry key (ruling l1, tap#1766).
+    """
     return [
         kind
         for kind, registry in (
             ("collector", collector_registry),
             ("emitter", emitter_registry),
             ("action", action_registry),
-            ("receiver", receiver_registry),
         )
         if kind != besides and registry.get_optional(registry_key) is not None
     ]

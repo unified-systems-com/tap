@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/46781f6a1813 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/0300f6bd07f6 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -2157,7 +2157,7 @@ def _check_grift_import(manifest: Any, result: ValidationResult) -> None:
     # receiver actor, which it binds itself.
     try:
         from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
-        from tap_cares.receivers.registry import reconcile_receiver_nodes
+        from tap_cares.receivers.nodes import reconcile_receiver_nodes
         from tap_cares.registry import reconcile_collector_nodes
     except ImportError:
         pass

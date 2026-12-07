@@ -552,11 +552,6 @@ MIDDLEWARE = [
     # request; a failure is answered and audited here (tap_auth, contract #2 on tap#1766). It does
     # nothing on any other path or on a mount that is off.
     "tap_auth.middleware.CredentialMiddleware",
-    # The CARES receiver gate (req-tap-cares-receiver-gate): after AuthenticationMiddleware (whose
-    # lazy session user it replaces, unevaluated, for a non-session receiver) and before
-    # CallerContextMiddleware. It does nothing on a path no receiver owns; it answers a serving
-    # receiver's request itself, so no inner middleware or view runs for it.
-    "tap_cares.receivers.gate.ReceiverGateMiddleware",
     # Bind a TAP CallerContext from request.user (after AuthenticationMiddleware
     # populates it) so the service boundary can authorize the request actor
     # (req-tap-auth-service-boundary). Must precede any view that reads the grid.

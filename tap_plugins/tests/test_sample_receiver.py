@@ -1,36 +1,33 @@
-"""The sample receiver in the validation_sample fixture plugin (req-tap-cares-receiver-sample).
+"""The sample receiver route in the validation_sample fixture plugin (req-tap-cares-receiver-sample).
 
-Spec: tap_cares/specs/spec-tap-cares-receiver.md, "The Sample Receiver". The sample is the second
-consumer of the receiver layer and the reference an author copies. These tests drive the registered
-sample (`validation_sample:sample_receiver`) the way a stack booted with the test profile does: boot's
-reconcile writes its `Receiver` node, the plugin's seed writes its one configuration, an operator
-activates it with `manage.py activate_receiver`, and a sender POSTs to its path.
+Spec: tap_cares/specs/spec-tap-cares-receiver.md, "The Sample Receiver". Receivers are tap_api routes
+(ruling l1, tap#1766): the sample is ``POST /api/validation_sample/sample-receiver``, accepting only a
+signed request. These tests drive it the way a stack booted with the test profile does: boot's reconcile
+writes its ``Receiver`` node, the route installs off, an operator switches it on with
+``manage.py api_route on validation_sample``, and a sender POSTs a body signed with the key in the
+``validation_sample:sample_receiver`` envelope, which ``tap_auth`` reads from the secrets root.
 
-What they do not do is boot a stack: the seed is applied by the function boot applies it with, on the
-test database, and the envelope is loaded into the secret registry as the startup loader would load
-its file. The live run on a booted stack is the session's proof, not this file's.
+What they do not do is boot a stack: the envelope is written to a temporary secrets root, and the URLconf
+is the installed one. The live run on a booted stack is the session's proof, not this file's.
 """
 
 from __future__ import annotations
 
-import io
+import hashlib
+import hmac
 import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from django.test import Client
 
-from tap.pytest_harness import isolated_registry
-
-KEY = "validation_sample:sample_receiver"
-PATH = "/sample-receiver"
+API_LABEL = "validation_sample"
+PATH = "/api/validation_sample/sample-receiver"
 RESULT_TYPE = "validation_sample__sample_reception"
-BUNDLE = "receiver_configuration"
-#: The envelope the plugin's seed names, and the kind the sample accepts.
-ENVELOPE_REF = "validation_sample:sample_receiver"
-ENVELOPE_KIND = "validation_sample_hmac_key"
+CHALLENGE = 'HMAC-SHA256 realm="validation_sample", header="X-Sample-Signature"'
 #: The HMAC key the test envelope holds. Not a credential: a fixed test value.
 SAMPLE_HMAC_KEY_FIXTURE = "sample-receiver-leak-canary"
 TEST_PROFILE = "core_ci"
@@ -51,75 +48,58 @@ def _installed() -> bool:
 needs_the_plugin = pytest.mark.skipif(not _installed(), reason="validation_sample fixture plugin is not installed")
 
 
-def _load_envelope(data: dict[str, Any] | None) -> None:
-    """Load (or, with None, unload) the sample's envelope in the secret registry, as the startup loader would."""
-    from tap_cares.secrets.models import Secret, SecretRef
-    from tap_cares.secrets.registry import secret_registry
-
-    current = secret_registry.all()
-    scope, _, key = ENVELOPE_REF.partition(":")
-    if data is None:
-        current.get(scope, {}).pop(key, None)
-    else:
-        current.setdefault(scope, {})[key] = Secret(
-            SecretRef(scope=scope, key=key), ENVELOPE_KIND, "test", data, {}, Path("/dev/null")
-        )
-    secret_registry._reset_for_testing(current)
+def _write_envelope(root: Path, data: dict[str, Any]) -> None:
+    doc = {
+        "scope": "validation_sample",
+        "key": "sample_receiver",
+        "kind": "validation_sample_hmac_key",
+        "description": "the sample receiver's test HMAC key",
+        "data": data,
+    }
+    folder = root / "validation_sample"
+    folder.mkdir(exist_ok=True)
+    (folder / "sample_receiver.secret.json").write_text(json.dumps(doc))
 
 
 @pytest.fixture
-def booted(db: Any) -> Iterator[Any]:
-    """What boot leaves for the sample: its `Receiver` node and its seeded configuration; the configuration.
-
-    Its envelope is loaded with the test key, and the secret registry restored after.
-    """
+def booted(db: Any, settings: Any, tmp_path: Path) -> Iterator[Path]:
+    """What boot leaves for the sample: its ``Receiver`` node and its envelope; the secrets root."""
     from tap_auth import sync
-    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
-    from tap_cares.models import RunConfiguration
-    from tap_cares.receivers.registry import reconcile_receiver_nodes
-    from tap_cares.secrets.registry import secret_registry
-    from tap_plugins.seeding import resolve_tap_plugin, seed_plugin
+    from tap_cares.receivers.nodes import reconcile_receiver_nodes
 
     sync.sync_auth()
-    saved = secret_registry.all()
-    # Boot's order: the components' nodes first, then the plugin's seed, which names the node by key.
     reconcile_receiver_nodes()
-    plugin = resolve_tap_plugin("validation_sample")
-    bootloader = get_builtin_actor(BOOTLOADER)
-    with acting_as(bootloader):
-        outcomes = seed_plugin(plugin, actor=bootloader, bundle_name=BUNDLE)
-    assert [o.ok for o in outcomes] == [True], [o.read_error or getattr(o.result, "errors", None) for o in outcomes]
-    [bundle] = [b for b in plugin.manifest.grift if b.name == BUNDLE]
-    document = json.loads((plugin.manifest.plugin_root / bundle.path).read_text(encoding="utf-8"))
-    [node] = document["batches"][0]["nodes"]
-    _load_envelope({"hmac_key": SAMPLE_HMAC_KEY_FIXTURE})
-    yield RunConfiguration.objects.get(entity_id=node["entity"]["entity_id"])
-    secret_registry._reset_for_testing(saved)
+    settings.TAP_SECRETS_ROOT = str(tmp_path)
+    _write_envelope(tmp_path, {"hmac_key": SAMPLE_HMAC_KEY_FIXTURE})
+    yield tmp_path
 
 
-def _activate(config: Any) -> str:
-    """Activate the sample as an operator holding `cares.activate_receivers`, through the command; what it printed."""
+@pytest.fixture
+def operator(django_user_model: Any) -> Any:
+    from django.contrib.auth.models import Group
+
+    user = django_user_model.objects.create_user(username="sample-operator", password="x")
+    user.groups.add(Group.objects.get(name="tap_admin"))
+    return user
+
+
+def _switch(on: bool, operator: Any) -> None:
     from django.core.management import call_command
 
-    from tap_cares.tests.receiver_kit import operator
+    call_command("api_route", "on" if on else "off", API_LABEL, "--as", operator.username)
 
-    printed = io.StringIO()
-    call_command("activate_receiver", str(config.entity_id), "--on", "--as", operator().username, stdout=printed)
-    return printed.getvalue()
+
+def _sign(body: bytes, key: str = SAMPLE_HMAC_KEY_FIXTURE) -> str:
+    return "sha256=" + hmac.new(key.encode(), body, hashlib.sha256).hexdigest()
 
 
 def _post(body: bytes, *, signature: str | None) -> Any:
-    from tap_cares.tests.receiver_kit import body_extra
-
     extra: dict[str, Any] = {"HTTP_X_SAMPLE_SIGNATURE": signature} if signature is not None else {}
-    extra.update(body_extra(body))
     return Client().generic("POST", PATH, data=body, content_type="application/json", **extra)
 
 
 def _signed(body: bytes, key: str = SAMPLE_HMAC_KEY_FIXTURE) -> Any:
-    from tap_plugin.validation_sample.receivers.sample import sign
-
-    return _post(body, signature=sign(key, body))
+    return _post(body, signature=_sign(body, key))
 
 
 def _written() -> tuple[int, int]:
@@ -131,132 +111,114 @@ def _written() -> tuple[int, int]:
     return ReceptionJob.objects.count(), SampleReception.objects.count()
 
 
-def _same(a: Any, b: Any) -> None:
-    assert (a.status_code, a.get("Location"), a.content) == (b.status_code, b.get("Location"), b.content)
-
-
 # ---------------------------------------------------------------------------
-# The class, its registration and its seed
+# The route and what it declares
 # ---------------------------------------------------------------------------
 
 
 @needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-sample")
-def test_the_sample_is_registered_with_its_own_authenticator_and_a_role_holding_grid_write() -> None:
-    from tap_plugin.validation_sample.receivers.sample import HmacBodyAuthenticator, SampleReceiver
+def test_the_sample_is_a_signed_only_switched_mount_with_no_settings(db: Any) -> None:
+    from tap_api.mounts import installed_mounts
+    from tap_cares.receivers.nodes import route_declaration
 
-    from tap_auth import roles
-    from tap_cares.receivers.base import NOT_CONFIGURABLE
-    from tap_cares.receivers.registry import receiver_registry
-
-    registration = receiver_registry.get(KEY)
-    assert registration.cls is SampleReceiver and registration.path == PATH
-    declared = vars(SampleReceiver)
-    assert declared["PROTOCOL"] == "https" and declared["PROTOCOL_CONFIG"]["methods"] == ["POST"]
-    # Its own Authenticator subclass, not a core one named by string: the own-authenticator path.
-    assert declared["AUTHENTICATOR"] is HmacBodyAuthenticator
-    assert "grid.write" in roles.ROLES[declared["ROLE"]].capabilities
-    assert declared["RUN_CONFIGURATION"] is NOT_CONFIGURABLE
-    assert list(declared["SECRET_KINDS"]) == [ENVELOPE_KIND]
-
-
-@needs_the_plugin
-@pytest.mark.spec("req-tap-cares-receiver-sample")
-@pytest.mark.spec("req-tap-cares-receiver-activation-1")
-def test_the_seed_ships_one_inactive_configuration_with_its_limit_and_envelope(booted: Any) -> None:
-    from tap_cares.models import Receiver
-    from tap_cares.run_configuration_consistency import component_of
-
-    config = booted
-    component = component_of(config)
-    assert component is not None
-    assert component.entity_id == Receiver.objects.get(receiver_registry=KEY).entity_id
-    assert (config.configurability, config.settings, config.seeded_by) == (
-        "not_configurable",
-        {},
-        "plugin:validation_sample",
+    [mount] = [m for m in installed_mounts() if m.label == API_LABEL]
+    assert mount.kinds == frozenset({"signed_request"})
+    assert mount.switched
+    scheme = mount.app_config.api_signed_request_scheme()
+    assert (scheme.header, scheme.prefix, scheme.challenge) == ("X-Sample-Signature", "sha256=", CHALLENGE)
+    assert (scheme.key_secret, scheme.key_kind, scheme.key_field) == (
+        "validation_sample:sample_receiver",
+        "validation_sample_hmac_key",
+        "hmac_key",
     )
-    assert config.secret_ref == ENVELOPE_REF
-    assert set(config.receiver_limits) == {"max_body_bytes"}
-    assert config.desired_state == "inactive"
+    assert (scheme.max_body_bytes, scheme.actor) == (1024, "tap_cares.receiver")
+    assert mount.app_config.api_route_preflight() == []
+    assert route_declaration(API_LABEL) is None
+
+
+@needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-node-6")
+def test_boot_reconcile_writes_the_sample_node(booted: Path) -> None:
+    from tap_cares.models import Receiver
+
+    node = Receiver.objects.get(api_label=API_LABEL)
+    assert node.name == "Validation Sample"
 
 
 # ---------------------------------------------------------------------------
-# End to end (req-tap-cares-receiver-sample-1)
+# Off, on, and what a signed request writes
 # ---------------------------------------------------------------------------
 
 
 @needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-sample-1")
-def test_a_signed_post_mints_one_node_an_unsigned_one_answers_401_and_before_activation_the_path_is_unmounted(
-    booted: Any,
-) -> None:
-    """The done-test of the receiver subsystem, on the seeded configuration and the real command."""
+@pytest.mark.spec("req-tap-cares-receiver-record-16")
+def test_a_signed_post_mints_one_node_through_a_reception_job_only_while_on(booted: Path, operator: Any) -> None:
     from tap_plugin.validation_sample.models import SampleReception
 
-    from tap_cares.models import ReceptionJob
-    from tap_cares.receivers.registry import receiver_registry
+    from tap_cares.models import Receiver, ReceptionJob
+    from tap_grid.models import Batch, Edge
 
-    body = json.dumps({"message": "hello from a signed sender"}).encode()
-
-    # Before activation: what an unmounted path gets, and nothing written.
-    before = _signed(body)
-    with isolated_registry(receiver_registry):  # the same request with no receiver registered at all
-        _same(_signed(body), before)
-    assert before.status_code != 201
+    body = json.dumps({"message": "hello from outside"}).encode()
+    assert _signed(body).status_code == 404  # installs off: absent, not refused
     assert _written() == (0, 0)
 
-    printed = _activate(booted)
-    assert f"{KEY} / {booted.entity_id}: ACTIVE" in printed
+    _switch(True, operator)
+    response = _signed(body)
+    assert response.status_code == 201, response.content
+    answer = response.json()
+    job = ReceptionJob.objects.get(entity_id=answer["reception_job"])
+    node = SampleReception.objects.get(entity_id=answer["node"])
+    assert node.message == "hello from outside"
+    assert str(node.run_id) == str(job.entity_id)
+    assert (job.status, job.conclusion, job.handler_outcome) == ("complete", "complete", "ok")
+    assert (job.api_label, job.credential_kind, job.caller) == (API_LABEL, "signed_request", "tap_cares.receiver")
+    assert job.correlation_id
+    assert len(job.batches_committed) == 1
+    receiver = Receiver.objects.get(api_label=API_LABEL)
+    assert Edge.objects.filter(
+        from_entity_id=receiver.entity_id, to_entity_id=job.entity_id, edge_type="HAS_RECEPTION_JOB"
+    ).exists()
+    [batch] = cast("list[Batch]", list(Batch.objects.filter(entity_id__in=job.batches_committed)))
+    assert batch.metadata["reception"] == {"job_id": str(job.entity_id), "api_label": API_LABEL}
 
-    # A signed POST: 2xx, one complete ReceptionJob, one node stamped with its id.
-    accepted = _signed(body)
-    assert accepted.status_code == 201, accepted.content
-    answer = json.loads(accepted.content)
-    jobs: list[Any] = list(ReceptionJob.objects.all())
-    [job] = jobs
-    assert (job.status, job.receiver_registry, job.handler_outcome) == ("complete", KEY, "ok")
-    assert (job.principal_kind, job.external_principal) == ("external", ENVELOPE_REF)
-    assert job.run_configuration_id == booted.entity_id
-    nodes: list[Any] = list(SampleReception.objects.all())
-    [node] = nodes
-    assert node.run_id == job.entity_id
-    assert node.message == "hello from a signed sender"
-    assert answer == {"reception_job": str(job.entity_id), "node": str(node.entity_id)}
-
-    # Unsigned, malformed and badly signed POSTs: 401 with the challenge, and nothing written. The
-    # last is a body changed after it was signed: the signature of the original does not cover it.
-    from tap_plugin.validation_sample.receivers.sample import sign
-
-    for response in (
-        _post(body, signature=None),
-        _post(body, signature="sha256=not-hex"),
-        _signed(body, key="a-key-the-receiver-does-not-hold"),
-        _post(json.dumps({"message": "tampered"}).encode(), signature=sign(SAMPLE_HMAC_KEY_FIXTURE, body)),
-    ):
-        assert response.status_code == 401
-        assert response["WWW-Authenticate"].startswith("HMAC-SHA256 ")
+    _switch(False, operator)
+    assert _signed(body).status_code == 404  # off again, with no restart
     assert _written() == (1, 1)
 
 
 @needs_the_plugin
-@pytest.mark.spec("req-tap-cares-receiver-sample")
-def test_the_signature_is_compared_in_constant_time(booted: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    import hmac
+@pytest.mark.spec("req-tap-cares-receiver-sample-1")
+def test_an_unsigned_or_wrongly_signed_post_is_refused_and_writes_nothing(
+    booted: Path, operator: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tap_auth.audit import MESSAGE_CODE
 
-    _activate(booted)
-    compared: list[tuple[bytes, bytes]] = []
-    real = hmac.compare_digest
+    _switch(True, operator)
+    body = json.dumps({"message": "hello"}).encode()
+    with caplog.at_level(logging.INFO, logger="tap_auth"):
+        unsigned = _post(body, signature=None)
+        wrong = _signed(body, key="not-the-key")
+        malformed = _post(body, signature="sha256=nothex")
+    assert unsigned.status_code == 401
+    assert unsigned["WWW-Authenticate"] == CHALLENGE
+    assert (wrong.status_code, wrong["WWW-Authenticate"]) == (401, CHALLENGE)
+    assert malformed.status_code == 401
+    assert _written() == (0, 0)
+    reasons = [
+        r.__dict__["message_data"]["reason"] for r in caplog.records if getattr(r, "message_code", None) == MESSAGE_CODE
+    ]
+    assert reasons == ["bad_signature", "malformed"]  # an absent signature presents nothing to audit
 
-    def spy(a: Any, b: Any) -> bool:
-        compared.append((a, b))
-        return real(a, b)
 
-    monkeypatch.setattr(hmac, "compare_digest", spy)
-    body = b'{"message": "timed"}'
-    assert _signed(body).status_code == 201
-    assert _signed(body, key="another-key").status_code == 401
-    assert len(compared) == 2
+@needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-sample-1")
+def test_a_body_over_the_bound_is_refused_413(booted: Path, operator: Any) -> None:
+    _switch(True, operator)
+    body = json.dumps({"message": "x" * 1100}).encode()
+    assert _signed(body).status_code == 413
+    assert _written() == (0, 0)
 
 
 @needs_the_plugin
@@ -264,30 +226,96 @@ def test_the_signature_is_compared_in_constant_time(booted: Any, monkeypatch: py
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        (b"not json", "not_json"),
-        (b'["message"]', "bad_shape"),
+        (b"{not json", "not_json"),
+        (b"\xff\xfe", "not_json"),
+        (b'["hello"]', "bad_shape"),
+        (b"{}", "bad_shape"),
         (b'{"message": ""}', "bad_shape"),
         (b'{"message": 7}', "bad_shape"),
-        (b'{"message": "hi", "extra": 1}', "bad_shape"),
+        (b'{"message": "a", "extra": 1}', "bad_shape"),
+        (b'{"message": "a", "message": "b"}', "duplicate_member"),
+        (b'{"message": "a\\u0000b"}', "bad_text"),
+        (b'{"message": "a\\ud800b"}', "bad_text"),
     ],
 )
-def test_a_signed_body_of_the_wrong_shape_is_refused_and_writes_nothing(booted: Any, body: bytes, reason: str) -> None:
-    _activate(booted)
+def test_a_signed_body_of_the_wrong_shape_is_refused_400_and_writes_nothing(
+    booted: Path, operator: Any, body: bytes, reason: str
+) -> None:
+    _switch(True, operator)
     response = _signed(body)
     assert response.status_code == 400
-    assert json.loads(response.content) == {"error": reason}
+    assert response.json() == {"error": reason}
     assert _written() == (0, 0)
 
 
 @needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-sample")
-def test_an_envelope_without_a_key_accepts_nothing(booted: Any) -> None:
-    """An empty key is one anyone can sign with: the authenticator refuses to judge, and the gate answers 500."""
-    _activate(booted)
-    _load_envelope({"hmac_key": ""})
-    response = _signed(b'{"message": "hi"}', key="")
-    assert response.status_code == 500
+def test_an_envelope_without_a_key_accepts_nothing(booted: Path, operator: Any) -> None:
+    _switch(True, operator)
+    _write_envelope(booted, {"hmac_key": ""})
+    body = json.dumps({"message": "hello"}).encode()
+    assert _signed(body, key="").status_code == 500  # an empty key is one anyone can sign with
     assert _written() == (0, 0)
+
+
+# ---------------------------------------------------------------------------
+# The reception helper on its own (req-tap-cares-receiver-record)
+# ---------------------------------------------------------------------------
+
+
+class _Request:
+    """The parts of a request the reception reads: its method, user and credential."""
+
+    def __init__(self, method: str, user: Any) -> None:
+        self.method = method
+        self.user = user
+        self.tap_credential = None
+
+
+def _receiver_actor() -> Any:
+    from tap_auth.actors import RECEIVER, get_builtin_actor
+
+    return get_builtin_actor(RECEIVER)
+
+
+@needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-17")
+def test_a_reception_that_writes_nothing_opens_no_job_and_a_safe_method_never_writes(booted: Path) -> None:
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_cares.receivers.reception import WriteOnSafeMethodError, reception
+
+    with reception(_Request("POST", _receiver_actor()), api_label=API_LABEL) as current:
+        assert current.job_id is None
+    with pytest.raises(WriteOnSafeMethodError):
+        with reception(_Request("GET", _receiver_actor()), api_label=API_LABEL) as current:
+            current.submit_grift(_document("019b0000-0000-7000-8000-000000000001", "hello"))
+    assert _written() == (0, 0)
+
+
+@needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-18")
+def test_a_route_that_raises_after_writing_fails_its_job(booted: Path) -> None:
+    import uuid
+
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_auth.actors import acting_as
+    from tap_cares.models import ReceptionJob
+    from tap_cares.receivers.reception import reception
+
+    class _Boom(RuntimeError):
+        pass
+
+    actor = _receiver_actor()
+    with acting_as(actor), pytest.raises(_Boom):
+        with reception(_Request("POST", actor), api_label=API_LABEL) as current:
+            current.submit_grift(_document(str(uuid.uuid7()), "hello"))
+            raise _Boom("leak-canary-reception")
+    job = ReceptionJob.objects.get()
+    assert (job.status, job.conclusion_reason, job.handler_outcome) == ("failed", "partial_effect", "error")
+    assert "leak-canary-reception" not in job.failure
+    assert _written() == (1, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -311,13 +339,13 @@ def test_no_shipped_production_profile_installs_or_names_the_sample() -> None:
     """Only a developer's own profile (`dev_local`) may carry the sample's plugin; every other kind is production.
 
     A record that does not say it is `dev_local` counts as production, so an unclassified one is held
-    to the rule too (fail closed). The sample is registered only by its plugin, so a profile that
-    does not install validation_sample cannot register it, and none may name it.
+    to the rule too (fail closed). The sample is served only by its plugin, so a profile that does not
+    install validation_sample cannot serve it, and none may name its route.
     """
     carrying = []
     for path, document in _shipped_records():
         installs = any(p.get("slug") == "validation_sample" for p in document.get("install", {}).get("plugins", []))
-        names = KEY in json.dumps(document) or PATH in json.dumps(document)
+        names = PATH in json.dumps(document) or "sample_receiver" in json.dumps(document)
         if installs or names:
             carrying.append((Path(path).name, document.get("profile_kind"), installs))
     production = [entry for entry in carrying if entry[1] != "dev_local"]

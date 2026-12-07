@@ -48,7 +48,7 @@ def check_schedule_writes(touched: TouchedEntities) -> list[ConsistencyFailure]:
             schedule_id,
             CODE,
             f"schedule {schedule_id} targets a receiver's run configuration; a receiver is answered when a request "
-            "arrives while it is active, never scheduled (req-tap-cares-receiver-shape-3)",
+            "arrives while its route is switched on, never scheduled (req-tap-cares-receiver-shape-3)",
         )
         for schedule_id in sorted(schedule_ids)
         if targets_a_receiver(schedule_id)
@@ -150,7 +150,11 @@ def configures_a_receiver(configuration_id: Any) -> bool:
 
 
 def targets_a_receiver(schedule_id: Any) -> bool:
-    """Whether schedule `schedule_id`'s live (or pending) SCHEDULED_TARGET ends at a receiver's configuration."""
+    """Whether schedule `schedule_id`'s live (or pending) SCHEDULED_TARGET ends at a receiver's configuration.
+
+    TAP-IMPLEMENTS: req-tap-cares-receiver-shape@9384489422f4/faa5884e1eaf (enforcement) — a receiver is not schedulable: the
+        schedule write check refuses a schedule whose target configuration configures a Receiver.
+    """
     from tap_grid.batch_consistency import pending_edges
     from tap_grid.models import Edge
 
