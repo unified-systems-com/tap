@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/831a7adc7d3c (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/7ee6f40bf2d2 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/831a7adc7d3c (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/7ee6f40bf2d2 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -242,6 +242,11 @@ def run_boot(
             _phase_auth(profile, say)
         _record_ai_bounds(profile, rec)
 
+        # Run scratch and orphaned staging that runs and refreshes before this boot left behind
+        # (req-tap-plugin-datadir-scratch, -staging). After auth, because reading which runs are still
+        # running needs the program actors; never fails the boot.
+        _sweep_run_storage(say)
+
         with rec.phase("grid_infra"):
             _phase_grid_infra(say)
 
@@ -350,6 +355,18 @@ def _phase_plugin_data(say: Echo) -> None:
         run_gate(say)
     except PluginDataGateError as exc:
         raise BootError(f"plugin data: {exc}", detail={"failed_step": "plugin_data"}) from exc
+
+
+def _sweep_run_storage(say: Echo) -> None:
+    """Remove run scratch whose run is over and staging whose holder is gone; report, never raise."""
+    from tap_cares.run_lifecycle import sweep_run_storage
+
+    swept = sweep_run_storage()
+    if swept["scratch"] or swept["staging"]:
+        say(
+            f"Plugin data: removed {len(swept['scratch'])} run scratch director(ies) and "
+            f"{len(swept['staging'])} orphaned staging director(ies)."
+        )
 
 
 def _phase_files(say: Echo) -> None:

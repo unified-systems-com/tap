@@ -1,6 +1,6 @@
 """Plugin manifest reader and validator for tap-plugin.toml.
 
-TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-validation@bd65bae7c67d/d23a6319a407 (enforcement)
+TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-validation@bd65bae7c67d/2c51cc0c40f3 (enforcement)
     — the strict raise-on-unknown parse discipline is module-wide here.
 
 Implements req-tap-plugin-manifest-v0-* from spec-tap-plugin-manifest-v0.md.
@@ -41,6 +41,7 @@ _ALLOWED_TOP_KEYS = {
     "fips",
     "data_directory",
     "file_store",
+    "scratch",
 }
 _DEPENDS_ON_KEYS = {"slug", "min_version", "optional", "note"}
 _BOOT_RECORD_KEYS = {"name", "description", "sha256"}
@@ -51,6 +52,7 @@ _DATA_DIRECTORY_REQUIRED = ("purpose", "durability", "max_bytes")
 DATA_DIRECTORY_DURABILITIES = ("cache", "state")
 _PURPOSE_MAX = 255
 _FILE_STORE_KEYS = {"required"}
+_SCRATCH_KEYS = {"peak_bytes"}
 _REQUIRED_TOP_KEYS = {"manifest_version", "plugin_version", "slug", "name"}
 
 _EDGE_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "tap_grid" / "schemas" / "edge-definition.schema.json"
@@ -213,13 +215,25 @@ class FileStoreDeclaration:
     required: bool
 
 
+@dataclass(frozen=True)
+class ScratchDeclaration:
+    """A plugin's optional ``[scratch]`` table (``req-tap-plugin-datadir-scratch-hint``).
+
+    ``peak_bytes`` is the most per-run scratch one run of the plugin's components is expected to hold
+    at once. It is a sizing hint for the operator's plugin data volume: core reports it and never
+    enforces it. A plugin that states nothing declares no table; run scratch needs no declaration.
+    """
+
+    peak_bytes: int
+
+
 @dataclass
 class PluginManifest:
     """Parsed and validated contents of a tap-plugin.toml file.
 
-    TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-top@f50fe4f45f37/74c0acf2f96c (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-top@f50fe4f45f37/770ab78d8a6f (derivation) — the
         v0 top-level manifest shape IS this model.
-    TAP-IMPLEMENTS: req-tap-plugin-arch-surfaces@f3fcb3d4b6b1/74c0acf2f96c (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-arch-surfaces@f3fcb3d4b6b1/770ab78d8a6f (derivation) — the
         declared surfaces (models, edges, editors, searches, grift) are exactly this
         model's collections; a capability not declared here is not published.
     """
@@ -242,12 +256,13 @@ class PluginManifest:
     plugin_root: Path
     data_directory: DataDirectoryDeclaration | None = None
     file_store: FileStoreDeclaration | None = None
+    scratch: ScratchDeclaration | None = None
 
 
 def load_manifest(plugin_root: Path) -> PluginManifest:
     """Load, parse, and validate tap-plugin.toml at *plugin_root*.
 
-    TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-file@d39fda94dcca/662fbf067a2e (derivation) — the
+    TAP-IMPLEMENTS: req-tap-plugin-manifest-v0-file@d39fda94dcca/7173a0a035d9 (derivation) — the
         fixed-name TOML manifest loads exactly here.
 
     Args:
@@ -283,6 +298,7 @@ def load_manifest(plugin_root: Path) -> PluginManifest:
     fips = _parse_fips(raw.get("fips"), manifest_path)
     data_directory = _parse_data_directory(raw.get("data_directory"), manifest_path)
     file_store = _parse_file_store(raw.get("file_store"), manifest_path)
+    scratch = _parse_scratch(raw.get("scratch"), manifest_path)
 
     manifest = PluginManifest(
         manifest_version=raw["manifest_version"],
@@ -303,6 +319,7 @@ def load_manifest(plugin_root: Path) -> PluginManifest:
         plugin_root=plugin_root,
         data_directory=data_directory,
         file_store=file_store,
+        scratch=scratch,
     )
 
     _validate_convention_dirs(manifest)
@@ -650,7 +667,7 @@ def _parse_fips(raw_value: Any, manifest_path: Path) -> FipsDeclaration | None:
 def _parse_data_directory(raw_value: Any, manifest_path: Path) -> DataDirectoryDeclaration | None:
     """Parse the optional ``[data_directory]`` table (``req-tap-plugin-datadir-manifest``).
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@18b757055f08/7556e2b1c10e (enforcement) — the
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@c929911382fe/7556e2b1c10e (enforcement) — the
         table's keys, types and values are refused here, at manifest load, or not at all.
 
     Strict like every other table: ``purpose``, ``durability`` and ``max_bytes`` are required,
@@ -714,6 +731,30 @@ def _parse_file_store(raw_value: Any, manifest_path: Path) -> FileStoreDeclarati
     if not isinstance(required, bool):
         raise PluginManifestError(f"file_store.required must be a boolean in {manifest_path}")
     return FileStoreDeclaration(required=required)
+
+
+def _parse_scratch(raw_value: Any, manifest_path: Path) -> ScratchDeclaration | None:
+    """Parse the optional ``[scratch]`` table (``req-tap-plugin-datadir-scratch-hint``).
+
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-hint@e2d8097788d5/f367574023e1 (enforcement) — the
+        table's one key and its type are refused here, at manifest load, or not at all.
+
+    ``peak_bytes`` is required inside the table and must be a positive TOML integer (a TOML boolean is
+    refused explicitly); any other key is refused by name.
+    """
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, dict):
+        raise PluginManifestError(f"'scratch' must be a table in {manifest_path}")
+    unknown = set(raw_value) - _SCRATCH_KEYS
+    if unknown:
+        raise PluginManifestError(f"scratch table has unknown keys {sorted(unknown)} in {manifest_path}")
+    if "peak_bytes" not in raw_value:
+        raise PluginManifestError(f"scratch.peak_bytes is required in {manifest_path}")
+    peak = raw_value["peak_bytes"]
+    if isinstance(peak, bool) or not isinstance(peak, int) or peak <= 0:
+        raise PluginManifestError(f"scratch.peak_bytes must be a positive integer in {manifest_path}")
+    return ScratchDeclaration(peak_bytes=peak)
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,16 @@ def data_dir_is_ephemeral(slug: str) -> bool:
     return _is_ephemeral(slug)
 
 
+def data_dir_stage(slug: str) -> Any:
+    """A staging directory inside plugin *slug*'s data directory, for a ``with`` block; core sweeps orphans.
+
+    See :func:`tap_plugins.datadir.data_dir_stage` (`req-tap-plugin-datadir-staging`).
+    """
+    from tap_plugins.datadir import data_dir_stage as _stage
+
+    return _stage(slug)
+
+
 def __getattr__(name: str) -> Any:
     if name == "PluginDataDirectoryError":
         from tap_plugins.datadir import PluginDataDirectoryError
@@ -35,4 +45,4 @@ def __getattr__(name: str) -> Any:
 
 
 # PluginDataDirectoryError is served lazily by __getattr__ and so is not listed here.
-__all__ = ["data_dir", "data_dir_is_ephemeral"]
+__all__ = ["data_dir", "data_dir_is_ephemeral", "data_dir_stage"]

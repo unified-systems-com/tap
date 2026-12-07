@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/0300f6bd07f6 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/a2f72969b183 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -313,6 +313,7 @@ def _run_structure_checks(
         _check_plugin_version_form(manifest, result)
         _check_crypto_providers(plugin_root, manifest, result)
         _check_data_directory(package_root, manifest, result)
+        _check_scratch(package_root, manifest, result)
     return manifest
 
 
@@ -483,7 +484,7 @@ def _check_ci_record_fips_verdict(
 def _check_data_directory(package_root: Path, manifest: Any, result: ValidationResult) -> None:
     """Report the declared data directory, and a plugin that asks for one without declaring it.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@18b757055f08/512f320a9bef (surface) — the declaration
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-manifest@c929911382fe/512f320a9bef (surface) — the declaration
         an operator and a reviewer see, and the best-effort static check for an undeclared caller.
 
     The second half is a static scan of the plugin's own Python for a call to the accessor
@@ -521,7 +522,79 @@ def _check_data_directory(package_root: Path, manifest: Any, result: ValidationR
     result.checks.append(check)
 
 
-_ACCESSOR_NAMES = frozenset({"data_dir", "data_dir_is_ephemeral"})
+def _check_scratch(package_root: Path, manifest: Any, result: ValidationResult) -> None:
+    """Report the ``[scratch]`` sizing hint, and note code that makes its own temporary files.
+
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-hint@e2d8097788d5/5ce5e403f0eb (surface) — the stated peak a
+        reviewer sees; never compared with anything.
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-adoption@c13fe6c65776/5ce5e403f0eb (surface) — a note, never a
+        refusal, for a plugin that still writes its own temporary files.
+
+    Run scratch needs no declaration. A plugin's own call to ``tempfile.mkdtemp``, ``mkstemp``,
+    ``TemporaryDirectory``, ``NamedTemporaryFile`` or ``gettempdir`` is left in the system temporary
+    directory when its process is killed; the note names ``ctx.scratch_dir()`` and ``ctx.scratch_env()``,
+    which core removes when the run ends. A static, best-effort scan of non-test code.
+    """
+    check = CheckResult(id="scratch", name="Run scratch")
+    declaration = getattr(manifest, "scratch", None)
+    peak = declaration.peak_bytes if declaration is not None else None
+    check.details = {"peak_bytes": peak}
+    if peak is None:
+        check.info("no [scratch] peak_bytes stated (optional sizing hint; run scratch needs no declaration)")
+    else:
+        check.info(f"[scratch] peak_bytes={peak}: a sizing hint for the plugin data volume, reported and never enforced")
+    for rel, name in _tempfile_callers(package_root):
+        check.info(
+            f"calls tempfile.{name}: files there are orphaned when the process is killed; per-run scratch is "
+            "ctx.scratch_dir() / ctx.scratch_env(), which core removes when the run ends",
+            path=rel,
+        )
+    result.checks.append(check)
+
+
+_TEMPFILE_NAMES = frozenset({"mkdtemp", "mkstemp", "TemporaryDirectory", "NamedTemporaryFile", "gettempdir"})
+
+
+def _tempfile_callers(package_root: Path) -> list[tuple[str, str]]:
+    """``(relative path, name)`` for each non-test file that calls one of the tempfile functions."""
+    import ast
+
+    found: list[tuple[str, str]] = []
+    for path in sorted(package_root.rglob("*.py")):
+        if "tests" in path.relative_to(package_root).parts:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except OSError, SyntaxError, UnicodeDecodeError:
+            continue
+        imported = {
+            alias.asname or alias.name: alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "tempfile"
+            for alias in node.names
+            if alias.name in _TEMPFILE_NAMES
+        }
+        names: set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in imported:
+                names.add(imported[func.id])
+            elif (
+                isinstance(func, ast.Attribute)
+                and func.attr in _TEMPFILE_NAMES
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "tempfile"
+            ):
+                names.add(func.attr)
+        found.extend((path.relative_to(package_root).as_posix(), name) for name in sorted(names))
+    return found
+
+
+# `data_dir_stage` is an accessor too: it calls `data_dir(slug)` and refuses an undeclared plugin at
+# run time (PR #1857 review, Codex).
+_ACCESSOR_NAMES = frozenset({"data_dir", "data_dir_is_ephemeral", "data_dir_stage"})
 
 
 def _accessor_callers(package_root: Path) -> list[str]:
