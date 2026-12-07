@@ -32,7 +32,11 @@ class ErrorCode(StrEnum):
     EXECUTION_FAILED = "execution_failed"
     """The service layer raised while executing; nothing is returned."""
     RESULT_TOO_LARGE = "result_too_large"
-    """The result exceeds a row or byte bound; never truncated (req-tap-ai-bounds-3)."""
+    """The result exceeds a bound (the byte backstop, or a Search's ``max_limit``); never truncated (req-tap-ai-bounds-3)."""
+    CURSOR_STALE = "cursor_stale"
+    """A paged tool's re-run result is not the one the cursor was cut from (the grid changed, or a runner's order
+    did), so the next page could repeat or skip items; nothing is returned, and the remedy is to call again without
+    a cursor (req-tap-ai-query-5, req-tap-ai-search-5; owner rulings 2026-12-07, Q21a, Q22a)."""
     OUTPUT_SCHEMA_VIOLATION = "output_schema_violation"
     """The tool produced output its own schema rejects: a server error, never a result (req-tap-ai-registry-2)."""
     INSUFFICIENT_SCOPE = "insufficient_scope"

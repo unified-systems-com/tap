@@ -1,8 +1,8 @@
 """Grid tools: ``grid.query`` (req-tap-ai-query) and ``grid.schema.describe`` (req-tap-ai-schema).
 
-TAP-IMPLEMENTS: req-tap-ai-query@29bdd151732e/f9e49505e12e (surface) —
-    grid.query's declaration and body: Gryphon on the read-only alias, whole rows, refusals passed through.
-TAP-IMPLEMENTS: req-tap-ai-schema@21bced127f62/f9e49505e12e (surface) —
+TAP-IMPLEMENTS: req-tap-ai-query@f658b65cd2b3/7e27459f7ada (surface) —
+    grid.query's declaration and body: Gryphon on the read-only alias, paged by cursor, refusals passed through.
+TAP-IMPLEMENTS: req-tap-ai-schema@21bced127f62/7e27459f7ada (surface) —
     grid.schema.describe's declaration and body, under grid.discover, over the type-catalog service.
 """
 
@@ -12,7 +12,8 @@ from typing import Any
 
 from tap_ai.errors import ErrorCode, ToolError
 from tap_ai.registry import Tool, ToolClass, ToolResult
-from tap_ai.tools.envelope import ENVELOPE_PROPERTIES, ENVELOPE_REQUIRED, from_service
+from tap_ai.tools import paging
+from tap_ai.tools.envelope import ENVELOPE_PROPERTIES, ENVELOPE_REQUIRED
 from tap_auth.capabilities import DISCOVER_CAPABILITY, READ_CAPABILITY
 
 _LAYER = {
@@ -24,12 +25,24 @@ _LAYER = {
     ),
 }
 
+QUERY_NAME = "grid.query"
+
 
 def _query(inputs: dict[str, Any]) -> ToolResult:
-    """Run Gryphon on the read-only connection; a refusal passes through with Gryphon's own message."""
+    """Run Gryphon on the read-only connection and return the result, or one page of it.
+
+    A refusal passes through with Gryphon's own message. The query runs whole on every call, a cursor's
+    included (owner ruling 2026-12-07, Q22a); the page is cut from the built result (``tap_ai.tools.paging``).
+    """
     from tap_grid.exceptions import SearchExecutionError
     from tap_grid.gryphon.executor import execute_gryphon_raw
 
+    # The cursor is checked before the query runs, so a forged or misapplied one costs no execution.
+    position = paging.position_for(
+        QUERY_NAME,
+        {"query": inputs["query"], "params": inputs.get("params") or {}, "layer": inputs.get("layer", "full")},
+        inputs.get("cursor"),
+    )
     try:
         envelope = execute_gryphon_raw(
             inputs["query"],
@@ -42,17 +55,20 @@ def _query(inputs: dict[str, Any]) -> ToolResult:
             str(exc),
             remedy="Call grid.query.help for the dialect, the refusals and their remedies.",
         ) from exc
-    output, rows = from_service(envelope)
-    return ToolResult(output=output, rows=rows)
+    return paging.page(position, envelope, declared_order=paging.gryphon_declares_order(inputs["query"]))
 
 
 QUERY = Tool(
-    name="grid.query",
+    name=QUERY_NAME,
     description=(
-        "Run a Gryphon query against the grid and return every result row. Gryphon looks like Cypher "
+        "Run a Gryphon query against the grid and return its result. Gryphon looks like Cypher "
         "but is not Cypher: call grid.query.help before writing one. Runs on a read-only database role "
-        "as the calling user. The result is always whole; a result over the 16 MiB size backstop is "
-        "refused with result_too_large, and the remedy is to narrow the query or add a LIMIT."
+        "as the calling user. A small result comes back whole. A larger one comes back a page at a time: "
+        "the response carries page (its offset and the whole result's totals) and next_cursor; call again "
+        "with the same inputs and that cursor for the next page, until a page has no next_cursor. Every "
+        "page runs the query again. A query without ORDER BY is paged in a canonical order (rows by value, "
+        "nodes and edges by entity_id). If the grid changes between pages the cursor is refused "
+        "cursor_stale: start again without one."
     ),
     input_schema={
         "type": "object",
@@ -65,13 +81,14 @@ QUERY = Tool(
                 "description": "Values for the query's $parameters, by name without the $.",
             },
             "layer": _LAYER,
+            "cursor": paging.CURSOR_INPUT,
         },
     },
     output_schema={
         "type": "object",
         "additionalProperties": False,
         "required": ENVELOPE_REQUIRED,
-        "properties": ENVELOPE_PROPERTIES,
+        "properties": {**ENVELOPE_PROPERTIES, **paging.PAGE_PROPERTIES},
     },
     capability=READ_CAPABILITY,
     tool_class=ToolClass.READ,
