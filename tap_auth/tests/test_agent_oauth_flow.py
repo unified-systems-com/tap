@@ -291,3 +291,27 @@ def test_a_human_without_ai_delegate_cannot_authorize_an_agent(oauth_client: Any
     _verifier, challenge = _pkce()
     response = _authorize(browser, oauth_client, challenge, [ORIGIN + MOUNT])
     assert response.status_code == 403
+
+
+def test_losing_ai_delegate_stops_refresh_and_code_exchange(browser: Client, oauth_client: Any, human: Any) -> None:
+    """PR #1796 review (Grok): removing ai.delegate stops the grant at the token endpoint too."""
+    from django.contrib.auth.models import Group
+
+    tokens = _tokens_for(browser, oauth_client, [ORIGIN + MOUNT])
+    verifier, challenge = _pkce()
+    code = _code(_authorize(browser, oauth_client, challenge, [ORIGIN + MOUNT]))
+    human.groups.remove(Group.objects.get(name="tap_agent_reader"))
+    refresh = _token_request(
+        {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": oauth_client.id}
+    )
+    assert refresh.status_code == 400 and refresh.json()["error"] == "invalid_grant"
+    exchange = _token_request(
+        {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": REDIRECT,
+            "client_id": oauth_client.id,
+            "code_verifier": verifier,
+        }
+    )
+    assert exchange.status_code == 400 and exchange.json()["error"] == "invalid_grant"

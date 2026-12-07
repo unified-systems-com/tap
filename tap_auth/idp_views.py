@@ -11,7 +11,8 @@ and refresh token and has no hook to issue another, and an MCP client requests t
 - anything else, the instance audience named directly included, is refused as ``invalid_target`` by this
   module at both endpoints (at the token endpoint because allauth's token view lets a resource
   ``ValidationError`` escape as a 500).
-- a signed-in human without ``ai.delegate`` cannot authorize an agent (req-tap-auth-oauth-delegated-actor-3).
+- a signed-in human without ``ai.delegate`` cannot authorize an agent, and a code or refresh token of such a
+  human is refused ``invalid_grant`` at the token endpoint (req-tap-auth-oauth-delegated-actor-3).
 
 A refresh that re-sends the mount (Claude Code does) becomes ``<origin>/api/`` and stays a subset of the
 grant, so it succeeds and the new tokens carry the same single audience.
@@ -89,9 +90,40 @@ def wrap_token(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]
                     status=400,
                 )
             request.POST = rewritten  # type: ignore[assignment]
+            if not _grant_holder_may_delegate(request.POST):
+                return JsonResponse(
+                    {
+                        "error": "invalid_grant",
+                        "error_description": "The account behind this grant no longer holds ai.delegate.",
+                    },
+                    status=400,
+                )
         return view(request, *args, **kwargs)
 
     return token
+
+
+def _grant_holder_may_delegate(params: QueryDict) -> bool:
+    """False when the code or refresh token being exchanged belongs to a human without ``ai.delegate``.
+
+    Removing ``ai.delegate`` stops a grant at its next refresh or code exchange, not only at its next call
+    (req-tap-auth-oauth-delegated-actor-3). A value allauth does not know is left for allauth to refuse.
+    """
+    from allauth.idp.oidc.models import Token
+
+    grant_type = params.get("grant_type")
+    if grant_type == "refresh_token":
+        value, kind = params.get("refresh_token"), Token.Type.REFRESH_TOKEN
+    elif grant_type == "authorization_code":
+        value, kind = params.get("code"), Token.Type.AUTHORIZATION_CODE
+    else:
+        return True
+    if not value:
+        return True
+    grant = Token.objects.by_value(value).filter(type=kind).select_related("user").first()
+    if grant is None or grant.user is None:
+        return True
+    return holds_delegation(grant.user)
 
 
 #: The allauth route names whose views are wrapped, and the wrapper for each.
