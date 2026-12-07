@@ -7,7 +7,7 @@ covers:
   - req-tap-auth-oauth-delegated-actor
   - req-ai-readonly-v0
 update-triggers:
-  - George accepts or changes a decision in "Decisions this needs"; this doc becomes the plan skeleton
+  - George changes a decision under "Decisions"; this doc is the plan skeleton
   - req-ai-readonly-v0 is relaxed, or tap_ai registers its first non-read tool class
   - The web UI gains a server push (SSE or WebSockets); the polling design in section 4 is revisited
   - Bearer credentials are proposed for any page route; this doc's first rule is re-argued, not bypassed
@@ -45,8 +45,8 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
   page: the page's route name, the entity or Search in view, the selected rows or nodes (all as ids), the
   names of the fields its active filters use, and when it was published. Never a page title, a filter
   value or a search term: those can carry record names and field values, so they're grid data. The agent
-  reads everything else through the ordinary grid tools, under its own scopes, so a token holding only
-  the presence capability learns ids and nothing more (PR #1849 review).
+  reads everything else through the ordinary grid tools, under its own scopes. The ids themselves are grid
+  knowledge, so the presence tool requires `grid.read` as well as `web.presence.read` (Q24f).
 - **Who publishes:** the page does, from the browser. Whenever its view state changes (navigation,
   selection, filter), it sends that state to a small session-authenticated endpoint, debounced. Publishing
   is site-wide (Q24e): it's one mechanism built into how pages and panels are made, not a per-page
@@ -103,11 +103,17 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
 - **Audit:** each call of each of the three tools is one `tap_ai.tool_call` record (adapter `mcp`), naming
   the delegated actor and the OAuth client. It holds sizes and identities only (`tap_ai/audit.py`,
   `CallRecord`). Under req-tap-ai-audit-2 the suggestion's text or target never goes in it, nor a hash of
-  the input. The link to the person's response uses the identity the record already has: the stored
-  suggestion keeps the `correlation_id` of the suggest call that created it. Accepting or dismissing it is
-  a web-side event, in that app's own audit, naming the person, the suggestion and that `correlation_id`.
-  So "the agent proposed X; the person accepted it" reads as two records joined on `correlation_id`, with
-  no new field in `tap_ai.tool_call`, and the person's resulting action is attributed to the person.
+  the input. The link to the person's response uses the identity the record already has. Each revision of
+  a suggestion node (each suggest call that creates or replaces it) records that call's `correlation_id`.
+  Accepting or dismissing is a web-side event, in that app's own audit, naming the person, the suggestion,
+  the revision the person was shown, and that revision's `correlation_id`. A response to a revision that
+  has since been replaced is refused, and the page shows the current one. So "the agent proposed B; the
+  person accepted B" joins exactly the call that proposed B, with no new field in `tap_ai.tool_call`, and
+  the person's resulting action is attributed to the person (PR #1854 review).
+- **Visibility in the grid:** suggestion nodes are visible only to their own human, and to that human's
+  agents only through the OAuth client that wrote them: ordinary grid search, reads and history must not
+  show them to another user or another client. The grid has no per-owner read rule today, so the
+  suggestion type needs one, designed with tap_grid before implementation (tracked on #1850).
 - **Read-only:** the suggest tool writes the grid. Today `tap_ai` accepts read-class tools only
   (`tap_ai/registry.py:197`, req-ai-readonly-v0), and "adding a write tool is a spec change, not a code
   change". George expects that restriction to be lifted before this is implemented (Q24a), so building
@@ -116,14 +122,14 @@ the same thing**. That needs two small, explicit surfaces, which this note desig
 ## 4. Phase-1 shape and what it builds on
 
 - **Transport:** polling both ways (page → endpoint, agent → tool). TAP has no SSE or WebSocket today,
-  and adding one is its own decision; polling at a few seconds is enough for a person-paced loop.
+  and adding one is its own decision; polling every 5 seconds (Q24c) is enough for a person-paced loop.
 - **Builds on what's there:** `tap_ai`'s registry and audit (tool declarations, capability sets,
   projections, bounds), the OAuth scope ceiling (`tap_auth.policy`), HTMX on the pages, and the session
   auth the pages already use.
 - **What it adds:** two capabilities, three tools (presence read, suggest, suggestion-status read), a
   short-lived per-person presence store, a suggestion node type in the grid, two small
-  session-authenticated endpoints (publish context, poll and accept suggestions), and a per-page opt-in
-  declaration with the sharing indicator.
+  session-authenticated endpoints (publish context, poll and accept suggestions), one site-wide publishing
+  mechanism (Q24e), and the person's per-session sharing switch with its indicator.
 
 ## 5. Non-goals
 
@@ -154,7 +160,9 @@ Asked as Q24a-f; George's answers, verbatim:
 1. **The suggest tool (a):** a write-class tool that writes suggestions to the grid, once
    req-ai-readonly-v0 is lifted.
 2. **Names (b):** `web.presence.read` and `web.suggest`.
-3. **Polling interval (c):** 5 seconds to start, measured against real use and revisited.
+3. **Polling interval (c):** 5 seconds to start, measured against real use and revisited. ("c yes" accepts
+   the recommendation put with Q24c: "5 seconds to start — a person-paced loop; measure real use and
+   revisit".)
 4. **Replace or queue (d):** replace, with earlier suggestions kept by the grid's history.
 5. **Which pages (e):** site-wide, through one mechanism; its details are settled at implementation.
 6. **Presence and `grid.read` (f):** presence requires `grid.read`.
@@ -166,9 +174,10 @@ Asked as Q24a-f; George's answers, verbatim:
   naming a user.
 - **A suggestion is a write** in `tap_ai`'s taxonomy, because it creates state another surface acts on.
   Registration refuses write-class tools while req-ai-readonly-v0 stands (`tap_ai/registry.py`,
-  req-tap-ai-read-only-1). mcp-build offers George two options: amend req-ai-readonly-v0 for a narrow new
-  class ("suggest": it writes only to the caller's own suggestion inbox, never the grid), or call it a
-  write and lift read-only for that tool alone. That is Decision 1.
+  req-tap-ai-read-only-1). Before Q24, mcp-build laid out two options: amend req-ai-readonly-v0 for a
+  narrow new class that writes only to the caller's own suggestion inbox, never the grid, or call it a
+  write and lift read-only for that tool alone. *Superseded by Decision 1 (Q24a): a grid write, once
+  req-ai-readonly-v0 is lifted.*
 - **Not an MCP resource or notification.** Resources are server data a client reads, and notifications
   run server→client, the wrong direction. Agent→server is a `tools/call`.
 - **mcp-tap today** answers one JSON reply per POST: no SSE, no `Mcp-Session-Id`, no resources, prompts
