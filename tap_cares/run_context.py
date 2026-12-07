@@ -179,9 +179,6 @@ class CollectionContext(RunContext):
         self.account_identity: str | None = None
         # The instance this run reached, once `confirm_instance` accepted it: (kind, instance_name, vendor id).
         self.instance: tuple[str, str, str] | None = None
-        # True when the vendor's id for the instance changed since this configuration's last run (IR4): the
-        # collector must not resolve anything by absence this run.
-        self.instance_drift: bool = False
         # Set when confirm_instance refused the run: every later GRIFT import is refused too, so a collector
         # that catches the exception still writes nothing (owner ruling IR5).
         self._instance_refusal: str | None = None
@@ -235,24 +232,18 @@ class CollectionContext(RunContext):
     def confirm_instance(self, vendor_id: str) -> None:
         """Say which install of the vendor this run reached, by the id the vendor reports for it (IR5).
 
-        Call it before submitting any GRIFT. The instance is the run envelope's ``instance_name`` (its
-        kind's ``x-tap-instance`` name field). The id is compared with what every configuration naming the
-        instance last recorded (`tap_cares.instance_identity.outcome`):
-
-        - another configuration recorded another id for the name (the name was reused): raises
-          `InstanceIdMismatchError`, and the run ends misconfigured before any batch;
-        - only this configuration's own id changed: identity drift (IR4). The run proceeds with a warning,
-          and `instance_drift` is True, so the collector must not resolve anything by absence;
-        - another instance name recorded this same id: a warning on the report.
+        Call it before submitting any GRIFT. The instance is the run envelope's ``instance_name`` (its kind's
+        ``x-tap-instance`` name field). Owner ruling ID6 (a): any id other than the one the instance's records
+        hold (its acknowledgement, and the latest run of every configuration naming it) raises
+        `InstanceIdMismatchError`; the run ends misconfigured before any batch, and every later GRIFT import
+        of this run is refused too. Another instance name recording the same id is a warning on the report.
         """
         from tap_cares.instance_identity import (
-            DRIFT,
             DUPLICATE_ID_CODE,
-            ID_CHANGED_CODE,
-            ID_MISMATCH_REASON,
             MISCONFIGURED,
             InstanceIdMismatchError,
             check_instance_id,
+            mismatch_message,
             outcome,
             run_envelope_instance,
         )
@@ -264,23 +255,9 @@ class CollectionContext(RunContext):
             raise ValueError("confirm_instance must be called before any GRIFT is submitted (owner ruling IR5)")
         kind, name = run_envelope_instance(self.config.secret_ref)
         check = check_instance_id(kind, name, vendor_id, self.config.run_configuration_entity_id)
-        verdict = outcome(check)
-        if verdict == MISCONFIGURED:
-            others = ", ".join(f"configuration {cid} recorded {vid!r}" for cid, vid in check.reused_by)
-            self._instance_refusal = (
-                f"misconfigured: {ID_MISMATCH_REASON}: {kind} instance {name!r} reports id {vendor_id!r}, but {others}; "
-                "one instance_name names one install (owner ruling IR5, req-tap-cares-secrets-instance)"
-            )
+        if outcome(check) == MISCONFIGURED:
+            self._instance_refusal = mismatch_message(kind, name, vendor_id, check)
             raise InstanceIdMismatchError(self._instance_refusal)
-        if verdict == DRIFT:
-            self.instance_drift = True
-            self.report.core(
-                "warn",
-                "c4e1",
-                ID_CHANGED_CODE,
-                f"{kind} instance {name!r} now reports id {vendor_id!r}; this configuration's last run recorded "
-                f"{check.own_previous!r}. Identity drift (IR4): nothing is resolved by absence this run.",
-            )
         if check.shared_with:
             self.report.core(
                 "warn",

@@ -255,13 +255,16 @@ def describe(conflict: Conflict) -> str:
 # ---------------------------------------------------------------------------
 
 MISCONFIGURED: Final[str] = "misconfigured"
-DRIFT: Final[str] = "drift"
 AGREES: Final[str] = "agrees"
-ID_CHANGED_CODE: Final[str] = "INSTANCE_ID_CHANGED"
+ACKNOWLEDGE_COMMAND: Final[str] = (
+    "manage.py acknowledge_instance_id <secret_kind> <instance_name> --id <new id> --as <username> --reason <why>"
+)
+#: The pseudo-configuration an acknowledgement's id is reported under in a mismatch.
+ACKNOWLEDGED: Final[str] = "acknowledgement"
 
 
 class InstanceIdMismatchError(RuntimeError):
-    """The vendor reports another id for this instance than a run of another configuration recorded."""
+    """The vendor reports another id for this instance than its records hold (owner ruling ID6)."""
 
     failure_kind = MISCONFIGURED
 
@@ -270,11 +273,12 @@ class InstanceIdMismatchError(RuntimeError):
 class InstanceIdCheck:
     """What the records say about a vendor id reported for ``(kind, name)`` by a run of one configuration."""
 
-    #: The id this configuration's own last complete run recorded, when it differs (identity drift, IR4).
+    #: The id this configuration's own latest complete run recorded, when it differs.
     own_previous: str | None
-    #: ``(configuration id, id)`` for each other configuration whose last complete run recorded another id.
+    #: ``(configuration id, id)`` for each other configuration whose latest record holds another id, and
+    #: ``("acknowledgement", id)`` when an acknowledged id differs.
     reused_by: tuple[tuple[str, str], ...]
-    #: Other instance names of the kind whose last complete runs recorded this same id.
+    #: Other instance names of the kind whose latest records hold this same id.
     shared_with: tuple[str, ...]
 
 
@@ -299,11 +303,11 @@ def run_envelope_instance(secret_ref: str) -> tuple[str, str]:
     return instance
 
 
-def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str]]:
-    """Configuration id → (instance name, id) of its latest complete run of ``kind``, across run types.
+def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str, Any]]:
+    """Configuration id → (instance name, id, finished_at) of its latest complete run of ``kind``.
 
-    The latest run is chosen before anything is compared, so a configuration whose instance or id has
-    since changed counts only as it is now.
+    Across run types. The latest run is chosen before anything is compared, so a configuration whose
+    instance or id has since changed counts only as it is now.
     """
     from tap_cares.models import CollectionJob, EmissionJob
     from tap_cares.runs import RunStatus
@@ -319,35 +323,66 @@ def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str]]:
                 instance_id__isnull=False,
             ).values_list("run_configuration_id", "instance_name", "instance_id", "finished_at")
         )
-    latest: dict[str, tuple[str, str]] = {}
-    for config_id, name, vendor_id, _finished in sorted(rows, key=lambda r: r[3], reverse=True):
-        latest.setdefault(str(config_id), (str(name), str(vendor_id)))
+    latest: dict[str, tuple[str, str, Any]] = {}
+    for config_id, name, vendor_id, finished in sorted(rows, key=lambda r: r[3], reverse=True):
+        latest.setdefault(str(config_id), (str(name), str(vendor_id), finished))
     return latest
 
 
+def acknowledged(kind: str, name: str) -> tuple[str, Any] | None:
+    """``(id, acknowledged_at)`` of the instance's acknowledgement, or None when it has none."""
+    from tap_cares.models import InstanceIdAcknowledgement
+
+    row = (
+        InstanceIdAcknowledgement.objects.filter(secret_kind=kind, instance_name=name)  # type: ignore[misc]
+        .values_list("acknowledged_id", "acknowledged_at")
+        .first()
+    )
+    return (str(row[0]), row[1]) if row is not None else None
+
+
 def check_instance_id(kind: str, name: str, vendor_id: str, configuration_id: Any) -> InstanceIdCheck:
-    """Compare ``vendor_id`` with what every configuration naming ``(kind, name)`` last recorded."""
+    """Compare ``vendor_id`` with the instance's acknowledgement and every configuration's latest record.
+
+    An acknowledgement (``manage.py acknowledge_instance_id``) is the baseline: records from before it no
+    longer count, and its id must match.
+    """
     mine = str(configuration_id)
     latest = _latest_per_configuration(kind)  # every configuration of the kind, its latest record each
-    recorded = {cid: rec for cid, rec in latest.items() if rec[0] == name}
+    ack = acknowledged(kind, name)
+    recorded = {cid: rec for cid, rec in latest.items() if rec[0] == name and (ack is None or rec[2] > ack[1])}
     own = recorded.get(mine)
+    reused = [(cid, vid) for cid, (_n, vid, _f) in recorded.items() if cid != mine and vid != vendor_id]
+    if ack is not None and ack[0] != vendor_id:
+        reused.append((ACKNOWLEDGED, ack[0]))
     sharing = {cid: rec for cid, rec in latest.items() if rec[1] == vendor_id}
     return InstanceIdCheck(
         own_previous=own[1] if own is not None and own[1] != vendor_id else None,
-        reused_by=tuple(sorted((cid, vid) for cid, (_n, vid) in recorded.items() if cid != mine and vid != vendor_id)),
-        shared_with=tuple(sorted({n for _cid, (n, _v) in sharing.items() if n != name})),
+        reused_by=tuple(sorted(reused)),
+        shared_with=tuple(sorted({n for _cid, (n, _v, _f) in sharing.items() if n != name})),
     )
 
 
 def outcome(check: InstanceIdCheck) -> str:
-    """The one place a recorded-id difference becomes a run outcome (pending owner ruling ID6).
+    """The one place a recorded-id difference becomes a run outcome (owner ruling ID6, option a).
 
-    Another configuration's last run recorded another id for this name: the name was reused for another
-    install, so the run is ``misconfigured``. Only this configuration's own id changed: identity drift
-    (IR4), so the run proceeds with a warning and must not resolve anything by absence.
+    A vendor install-id change under one instance name is always refused, within a configuration and
+    across them: ``misconfigured``. A legitimate change is acknowledged with ``ACKNOWLEDGE_COMMAND``.
     """
-    if check.reused_by:
+    if check.reused_by or check.own_previous is not None:
         return MISCONFIGURED
-    if check.own_previous is not None:
-        return DRIFT
     return AGREES
+
+
+def mismatch_message(kind: str, name: str, vendor_id: str, check: InstanceIdCheck) -> str:
+    """The refusal's summary: the reason, what differs, and how to acknowledge a legitimate change."""
+    held = [f"this configuration's last run recorded {check.own_previous!r}"] if check.own_previous else []
+    held += [
+        f"the acknowledged id is {vid!r}" if cid == ACKNOWLEDGED else f"configuration {cid} recorded {vid!r}"
+        for cid, vid in check.reused_by
+    ]
+    return (
+        f"misconfigured: {ID_MISMATCH_REASON}: {kind} instance {name!r} reports id {vendor_id!r}, but "
+        f"{'; '.join(held)}. One instance_name names one install (owner rulings IR5, ID6). If the install "
+        f"changed legitimately, acknowledge the new id: {ACKNOWLEDGE_COMMAND}"
+    )

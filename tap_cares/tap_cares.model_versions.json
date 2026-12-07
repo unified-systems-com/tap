@@ -8838,6 +8838,179 @@
         "version": 1
       }
     ],
+    "instance_id_acknowledgement": [
+      {
+        "definition": {
+          "constraints": [
+            {
+              "args": [],
+              "class": "django.db.models.UniqueConstraint",
+              "kwargs": {
+                "fields": [
+                  "secret_kind",
+                  "instance_name"
+                ],
+                "name": "instance_id_ack_one_per_instance"
+              }
+            }
+          ],
+          "edge_rules": {
+            "inbound": null,
+            "outbound": null
+          },
+          "event_time": {
+            "shape": "none"
+          },
+          "fields": {
+            "acknowledged_at": {
+              "null": false,
+              "type": "DateTimeField"
+            },
+            "acknowledged_by": {
+              "null": false,
+              "type": "BigIntegerField"
+            },
+            "acknowledged_id": {
+              "null": false,
+              "type": "TextField"
+            },
+            "description": {
+              "null": false,
+              "type": "TextField"
+            },
+            "id": {
+              "null": false,
+              "primary_key": true,
+              "type": "BigAutoField"
+            },
+            "instance_name": {
+              "null": false,
+              "type": "TextField"
+            },
+            "name": {
+              "max_length": 255,
+              "null": false,
+              "type": "CharField"
+            },
+            "reason": {
+              "null": false,
+              "type": "TextField"
+            },
+            "secret_kind": {
+              "null": false,
+              "type": "TextField"
+            }
+          },
+          "key": [
+            "secret_kind",
+            "instance_name"
+          ],
+          "service_schema": {
+            "create_required": [
+              "acknowledged_at",
+              "acknowledged_by",
+              "acknowledged_id",
+              "instance_name",
+              "name",
+              "reason",
+              "secret_kind"
+            ],
+            "fields": {
+              "acknowledged_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "acknowledged_by": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "acknowledged_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "instance_name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "reason": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "secret_kind": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "validation": {
+              "acknowledged_at": {
+                "schema": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "acknowledged_by": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "validation": "jsonschema"
+              },
+              "acknowledged_id": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "description": {
+                "schema": {
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "instance_name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "name": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "reason": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              },
+              "secret_kind": {
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "validation": "jsonschema"
+              }
+            }
+          }
+        },
+        "fingerprint": "e79c08b555c5eccc05e140b06b853c28e793d658f91be811d5858d339447b1f0",
+        "version": 1
+      }
+    ],
     "receiver": [
       {
         "definition": {

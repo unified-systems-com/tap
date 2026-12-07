@@ -216,7 +216,8 @@ def test_an_id_another_configuration_recorded_differently_is_misconfigured() -> 
 
 @pytest.mark.spec("req-tap-cares-secrets-instance-5")
 @pytest.mark.django_db
-def test_only_this_configurations_own_change_is_drift_and_a_first_run_neither() -> None:
+def test_even_this_configurations_own_change_is_refused_and_a_first_run_agrees() -> None:
+    """Owner ruling ID6 (a): an install-id change under one name is always refused."""
     mine = uuid.uuid4()
     assert ii.outcome(ii.check_instance_id(KIND, "prod", "sub-1", mine)) == ii.AGREES  # first run
     _complete_run(mine, "prod", "sub-1", minutes_ago=10)
@@ -224,7 +225,9 @@ def test_only_this_configurations_own_change_is_drift_and_a_first_run_neither() 
     assert ii.outcome(ii.check_instance_id(KIND, "prod", "sub-1", mine)) == ii.AGREES
     check = ii.check_instance_id(KIND, "prod", "sub-9", mine)
     assert (check.own_previous, check.reused_by) == ("sub-1", ())
-    assert ii.outcome(check) == ii.DRIFT
+    assert ii.outcome(check) == ii.MISCONFIGURED
+    message = ii.mismatch_message(KIND, "prod", "sub-9", check)
+    assert ii.ID_MISMATCH_REASON in message and "acknowledge_instance_id" in message
 
 
 @pytest.mark.spec("req-tap-cares-secrets-instance-6")
@@ -238,34 +241,15 @@ def test_one_id_under_two_names_is_reported() -> None:
 
 @pytest.mark.spec("req-tap-cares-secrets-instance-4")
 @pytest.mark.django_db
-def test_confirm_instance_refuses_a_reused_name_and_warns_on_drift(envelopes: Any) -> None:
-    from tap_cares.collectors.config import CollectorConfig
-    from tap_cares.run_context import CollectionContext
-
+def test_confirm_instance_accepts_a_first_id_and_refuses_another(envelopes: Any) -> None:
     envelopes("a", **_fields())
-    mine, other = uuid.uuid4(), uuid.uuid4()
-    config = CollectorConfig(
-        collector_entity_id=uuid.uuid4(),
-        collection_job_entity_id=uuid.uuid4(),
-        run_configuration_entity_id=mine,
-        run_configuration_history_id=1,
-        run_configuration_version=1,
-        settings={},
-        secret_ref=f"{SCOPE}:a",
-    )
-    ctx = CollectionContext(config, collector_class=object, registry_key=f"{SCOPE}:c", run=None)
+    mine = uuid.uuid4()
+    ctx = _context("a", mine)
     ctx.confirm_instance("sub-1")
-    assert ctx.instance == (KIND, "prod", "sub-1") and ctx.instance_drift is False
-
+    assert ctx.instance == (KIND, "prod", "sub-1")
     _complete_run(mine, "prod", "sub-1", minutes_ago=5)
-    drifted = CollectionContext(config, collector_class=object, registry_key=f"{SCOPE}:c", run=None)
-    drifted.confirm_instance("sub-2")
-    assert drifted.instance_drift is True
-    assert ii.ID_CHANGED_CODE in str(drifted.report._diagnostics)
-
-    _complete_run(other, "prod", "sub-7", minutes_ago=1)
     with pytest.raises(ii.InstanceIdMismatchError, match=ii.ID_MISMATCH_REASON):
-        CollectionContext(config, collector_class=object, registry_key=f"{SCOPE}:c", run=None).confirm_instance("sub-1")
+        _context("a", mine).confirm_instance("sub-2")
 
 
 @pytest.mark.spec("req-tap-cares-secrets-instance-7")
@@ -350,14 +334,56 @@ def test_a_collector_that_catches_the_refusal_still_writes_nothing(envelopes: An
         late.confirm_instance("sub-1")
 
 
-@pytest.mark.spec("req-tap-cares-secrets-instance-5")
-@pytest.mark.django_db
-def test_drift_holds_reconciliation(envelopes: Any) -> None:
-    from tap_cares.tasks import _reconcile
+# --- acknowledging a new id (owner ruling ID6) --------------------------------------------------
 
-    envelopes("a", **_fields())
-    ctx = _context("a", uuid.uuid4())
-    ctx.surfaces_declared = True
-    ctx.instance_drift = True
-    _reconcile("not-a-real-batch", ctx)  # returns before touching any batch
-    assert "RECONCILE_HELD_FOR_DRIFT" in str(ctx.report._diagnostics)
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-8")
+@pytest.mark.django_db
+def test_a_shared_instance_recovers_through_an_acknowledgement(envelopes: Any) -> None:
+    """Grok's case on #1862: two configurations recorded sub-1, the install is replaced, every run is refused
+    until an operator acknowledges sub-2; then sub-2 runs everywhere and sub-1 is refused."""
+    from tap_auth.actors import acting_as
+    from tap_cares.services.instance_identity import acknowledge_instance_id
+    from tap_cares.tests.test_run_configuration_model import _operator
+
+    first, second = uuid.uuid4(), uuid.uuid4()
+    _complete_run(first, "prod", "sub-1", minutes_ago=10)
+    _complete_run(second, "prod", "sub-1", minutes_ago=9)
+    for config in (first, second):
+        assert ii.outcome(ii.check_instance_id(KIND, "prod", "sub-2", config)) == ii.MISCONFIGURED
+    with acting_as(_operator("cares.configure", "grid.read", "grid.write")):
+        node = acknowledge_instance_id(
+            secret_kind=KIND, instance_name="prod", vendor_id="sub-2", reason="reinstalled 2026-12-07"
+        )
+    assert (node.acknowledged_id, node.reason) == ("sub-2", "reinstalled 2026-12-07")
+    for config in (first, second):
+        assert ii.outcome(ii.check_instance_id(KIND, "prod", "sub-2", config)) == ii.AGREES
+    stale = ii.check_instance_id(KIND, "prod", "sub-1", first)
+    assert stale.reused_by == ((ii.ACKNOWLEDGED, "sub-2"),) and ii.outcome(stale) == ii.MISCONFIGURED
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-8")
+@pytest.mark.django_db
+def test_acknowledging_needs_the_capability_and_keeps_history() -> None:
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    from tap_cares.models import InstanceIdAcknowledgement
+    from tap_cares.tests.test_run_configuration_model import _operator
+
+    reader = _operator("grid.read")  # can read, cannot configure
+    with pytest.raises(CommandError, match="refused"):
+        call_command("acknowledge_instance_id", KIND, "prod", vendor_id="sub-2", operator=reader.username, reason="r")
+    assert not InstanceIdAcknowledgement.objects.exists()
+    operator = _operator("cares.configure", "grid.read", "grid.write")
+    call_command(
+        "acknowledge_instance_id", KIND, "prod", vendor_id="sub-2", operator=operator.username, reason="reinstall"
+    )
+    call_command("acknowledge_instance_id", KIND, "prod", vendor_id="sub-3", operator=operator.username, reason="again")
+    node = InstanceIdAcknowledgement.objects.get(secret_kind=KIND, instance_name="prod")
+    assert node.acknowledged_id == "sub-3" and node.acknowledged_by == operator.pk
+    assert [h.acknowledged_id for h in node.history.order_by("history_id")] == ["sub-2", "sub-3"]
+    with pytest.raises(CommandError, match="marks no x-tap-instance name"):
+        call_command(
+            "acknowledge_instance_id", "unmarked_kind", "prod", vendor_id="x", operator=operator.username, reason="r"
+        )

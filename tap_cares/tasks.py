@@ -581,17 +581,6 @@ def _reconcile(scoped_batch_id: str | None, ctx: CollectionContext) -> None:
     """
     if not scoped_batch_id or not ctx.surfaces_declared:
         return
-    if ctx.instance_drift:
-        # Identity drift (owner rulings IR4, IR5): the vendor's id for the instance changed, so this run's
-        # evidence licenses no retirement by absence. Everything it read is already written.
-        ctx.report.core(
-            "warn",
-            "c4e5",
-            "RECONCILE_HELD_FOR_DRIFT",
-            "Reconciliation was not run: the instance's vendor id changed this run (identity drift, IR4), so "
-            "nothing is retired by absence.",
-        )
-        return
     from tap_grid.candidates import candidates_of
     from tap_grid.models import Batch
     from tap_grid.services import reconcile

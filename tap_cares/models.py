@@ -942,6 +942,77 @@ class Receiver(BaseModel):
         return self.name
 
 
+
+class InstanceIdAcknowledgement(BaseModel):
+    """An operator's acknowledgement of a vendor install's new id under an existing instance name (IR5, ID6).
+
+    Owner ruling ID6 (a): a vendor install-id change under one ``instance_name`` is always refused
+    (``instance_id_mismatch``). When the change is legitimate (a reinstall that keeps the name), an operator
+    holding ``cares.configure`` records the new id here with ``manage.py acknowledge_instance_id``. Runs then
+    compare against it, and against nothing recorded before it. One node per (secret kind, instance name),
+    updated by each acknowledgement, so its history keeps every one: who, when, which id and why.
+
+    Spec: tap_cares/specs/spec-tap-cares-secrets.md (req-tap-cares-secrets-instance)
+    """
+
+    ENTITY_TYPE: ClassVar[str] = "instance_id_acknowledgement"
+    ENTITY_NAME: ClassVar[str] = "Instance id acknowledgement"
+    ENTITY_DESCRIPTION: ClassVar[str] = (
+        "An operator's acknowledgement that a vendor instance's install id changed legitimately: the id runs of "
+        "that instance now compare against, who acknowledged it and why."
+    )
+    MODEL_VERSION: ClassVar[int] = 1
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("secret_kind", "instance_name")
+    # acknowledged_at is when the operator acted in TAP, not an event in the world (req-grid-entity-event-time).
+    EVENT_TIME: ClassVar[NoEventTime] = NO_EVENT_TIME
+    DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "instance_id_acknowledgement"}
+
+    FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "secret_kind": {"type": "string", "minLength": 1},
+        "instance_name": {"type": "string", "minLength": 1},
+        "acknowledged_id": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "acknowledged_by": {"type": "integer", "minimum": 1},
+        "acknowledged_at": {"type": "string", "format": "date-time"},
+    }
+    CREATE_REQUIRED: ClassVar[list[str]] = [
+        "name",
+        "secret_kind",
+        "instance_name",
+        "acknowledged_id",
+        "reason",
+        "acknowledged_by",
+        "acknowledged_at",
+    ]
+    FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
+        name: {"validation": "jsonschema", "schema": schema} for name, schema in FIELD_CRUD_SCHEMA.items()
+    }
+
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    # Unbounded: an operator's instance name and a vendor's id are not ours to bound.
+    secret_kind = models.TextField()
+    instance_name = models.TextField()
+    acknowledged_id = models.TextField()
+    reason = models.TextField()
+    # The user who acknowledged it: their id, as `requested_by` records a run's requester.
+    acknowledged_by = models.BigIntegerField()
+    acknowledged_at = models.DateTimeField()
+
+    class Meta(BaseModel.Meta):
+        db_table = "tap_cares_instance_id_acknowledgement"
+        constraints = [
+            models.UniqueConstraint(fields=["secret_kind", "instance_name"], name="instance_id_ack_one_per_instance")
+        ]
+
+    def get_name(self) -> str:
+        return self.name or ""
+
+    def __str__(self) -> str:
+        return self.name
+
 class HandlerOutcome(models.TextChoices):
     """How a receiver's `handle` ended (req-tap-cares-receiver-record). Empty while it runs."""
 
