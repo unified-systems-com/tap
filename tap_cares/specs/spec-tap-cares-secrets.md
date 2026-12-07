@@ -42,6 +42,7 @@ The grid may eventually know about secret references, health, usage, policy, and
 | req-tap-cares-secrets-history-audit | [History Audit Before Publication](#history-audit-before-publication) | Implemented | A repository may not change visibility to public until a full-history credential scan is clean — the tree being clean says nothing about the commits |
 | req-tap-cares-secrets-size-guard | [Secret Size Guard](#secret-size-guard) | Verified | 1 MiB default ceiling per secret file, raised per-file via `metadata.max_bytes` — guards the dumb/malicious-oversize case while allowing a deliberately large secret |
 | req-tap-cares-secrets-cross-scope-concern | [Cross-Scope Access Concern](#cross-scope-access-concern) | Implemented | Detective `CONCERN` tripwire — a plugin resolving the install-system `tap_plugins.source` scope emits a security `CONCERN`; the interim detective half of the deferred least-privilege enforcement |
+| req-tap-cares-secrets-instance | [Instance Identity Across Envelopes](#instance-identity-across-envelopes) | Implemented | `x-tap-instance` marks name, address and per-instance fields; envelopes of one instance agree; `confirm_instance` checks the vendor's id across configurations (owner ruling IR5) |
 | req-tap-cares-secrets-future-secret-model | [Future Secret BaseModel](#future-secret-basemodel) | Backlog | Future on-grid Secret metadata and file generation |
 | req-tap-cares-secrets-future-encryption | [Future Encryption At Rest](#future-encryption-at-rest) | Backlog | Encrypted file format explicitly deferred |
 | req-tap-cares-secrets-future-access-control | [Future Secret Access Control](#future-secret-access-control) | Backlog | `scope`'s least-privilege story is a naming convention today; investigate enforcing it so a caller can only resolve secrets it owns |
@@ -891,6 +892,39 @@ Trace: `narrative` — documents a deliberately deferred control; nothing derive
 | req-tap-cares-secrets-cross-scope-concern-3 | No False-Positive Fire | Implemented | A non-plugin caller (framework/core/pre-boot installer) resolving the install scope does not fire; nor does a plugin resolving its own scope. | Steady-state clean. |
 | req-tap-cares-secrets-cross-scope-concern-4 | Secret-Free Signal | Implemented | The concern names the plugin slug, scope, and key — never secret material. | |
 | req-tap-cares-secrets-cross-scope-concern-5 | Preventive Counterpart Named | Implemented | The requirement links its deferred preventive control (`req-tap-cares-secrets-future-access-control`) per the `CONCERN` discipline. | Detection now, prevention later. |
+
+## Instance Identity Across Envelopes
+----
+RID: `req-tap-cares-secrets-instance`
+
+Status: `Implemented`
+
+Owner ruling IR1–IR7 (2026-12-07; `handoffs/2026-12-07-instance-identity/RULING.md`): an operator names each vendor instance once, as `instance_name` in the secret envelope, and that name is the instance's identity. Several envelopes may name one instance, for example one per account, told apart by their descriptions (IR5 as revised). Core makes sure they describe the same instance, and that a name is not reused for another install.
+
+#### Implementation
+
+- **Declaration.** A component's secret-kind data schema (its `SECRET_KINDS` entry, which already carries `"x-tap-secret": false`) marks top-level properties with `"x-tap-instance"`: `"name"` (the instance's name), `"address"` (where it is reached: host, base_url, gateway; never identity, IR2) or `"invariant"` (a per-instance setting that must not vary, IR3). A kind that marks any field marks exactly one `"name"`. A mark is allowed only on a property the schema marks `"x-tap-secret": false`: these values are compared across envelopes, and a comparison of secrets would tell which envelopes hold the same one. A mark below the top level, an unknown role, or not exactly one name refuses the component's declaration. Components declaring the same kind must mark it identically, or the later declaration is refused. A kind that marks nothing is not checked. Per-instance settings that live in run configurations today (George, ID2; tap#1860) are not envelope fields, so "invariant" marks are few at first.
+- **Agreement.** At run start, after the envelope resolves and validates, the run's envelope and every other loaded envelope of its kind with the same `instance_name` must hold equal `"address"` and `"invariant"` values. Values are compared exactly, as JSON: core does not normalise (a plugin that wants `https://h` and `https://h/` to match stores one form). A disagreement ends the run misconfigured before any batch and before any outbound call. Its summary leads with `instance_conflict`, names both envelopes by `scope:key`, the instance and the fields that "differ as written", and never a value. The check runs for every component kind that resolves an envelope at run start. A readiness probe, `secrets.instance_agreement`, reports every disagreeing pair (envelopes, kind and fields in its context). It isn't critical, since only the runs using those envelopes are refused.
+- **The vendor's id: `confirm_instance(vendor_id)`.** On the collector and emitter contexts, beside `confirm_account`, and called before the first batch or send. The instance is the run envelope's kind and `instance_name`. The id is compared with the id recorded by the last complete run of every configuration naming that instance. The one rule that turns a difference into an outcome is `tap_cares.instance_identity.outcome`:
+  - another configuration's last run recorded another id for the name (the name was reused for another install): the run ends misconfigured before any batch, with its summary leading `instance_id_mismatch`;
+  - only this configuration's own id changed: identity drift (IR4). The run proceeds, with an `INSTANCE_ID_CHANGED` warning on its report, and the context's `instance_drift` is True, so the component must not resolve anything by absence that run;
+  - a first run (nothing recorded) is neither.
+  
+  Another instance name of the kind whose last run recorded the same id is an `INSTANCE_ID_SHARED` warning on the report: two names may be one install. The confirmed instance is recorded on the job (`instance_kind`, `instance_name`, `instance_id`, indexed on kind and name) and on the run's batch stamps.
+- **The boundary with drift.** The agreement check and an id reused across configurations are misconfiguration, refused before anything is written. An address that changed since the same configuration's last run, and the same configuration's own id changing, are IR4 drift: plugin-observed facts that warn and block resolution by absence, never refusals. `confirm_account` is unchanged: an account is compared within its own configuration, since one instance may hold several accounts.
+- **Scope.** `confirm_instance` is on collectors and emitters; actions are out of scope until one needs it. `instance_name` and the address are not secrets (IR7), so they may appear in reports.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-secrets-instance-1 | Marks Are Checked At Declaration | Implemented | A kind marking an unknown role, no name or two names, a mark on a field not marked `"x-tap-secret": false`, or a mark below the top level refuses the component's declaration; a kind marking nothing declares fine; two components marking one kind differently refuse the later declaration. | |
+| req-tap-cares-secrets-instance-2 | Envelopes Of One Instance Agree | Implemented | A run whose envelope shares its kind and `instance_name` with another loaded envelope that differs in an `"address"` or `"invariant"` field ends misconfigured at start, before any component code runs, with a summary naming `instance_conflict`, both envelopes and the fields, and no value; envelopes of one instance that agree, or that differ only in unmarked fields, run. | |
+| req-tap-cares-secrets-instance-3 | The Probe Reports Conflicts | Implemented | The `secrets.instance_agreement` probe is healthy with no conflict, and degraded naming each disagreeing pair's envelopes and fields when there is one. | |
+| req-tap-cares-secrets-instance-4 | A Reused Name Is Refused | Implemented | `confirm_instance` with an id that another configuration's last complete run recorded differently for the same kind and name ends the run misconfigured (`instance_id_mismatch`) before any batch or send. | Outcome per `outcome()`; owner ruling ID5. |
+| req-tap-cares-secrets-instance-5 | Own Id Change Is Drift | Implemented | When only the same configuration's last run recorded a different id, the run proceeds with an `INSTANCE_ID_CHANGED` warning on its report and `instance_drift` True; a first run is neither. | IR4. |
+| req-tap-cares-secrets-instance-6 | One Id Under Two Names Is Warned | Implemented | When another instance name of the kind last recorded the same id, the run's report carries an `INSTANCE_ID_SHARED` warning naming it. | |
+| req-tap-cares-secrets-instance-7 | The Instance Is Recorded | Implemented | A run that confirmed its instance and completed records `instance_kind`, `instance_name` and `instance_id` on its job, and an emitter records them at confirmation. | |
 
 ## Future Secret BaseModel
 ----

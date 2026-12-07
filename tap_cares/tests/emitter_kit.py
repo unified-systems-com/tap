@@ -12,6 +12,7 @@ by writing the script, not a new class:
     {"send": "upload", "answer": "delivered", "counts": {"created": 4, "gap_fill_only": 2}}
     {"send": "upload", "idempotency_key": "k-1", "answer": "delivered"}
     {"account": "acct-1"}                       # ctx.confirm_account; "swallow": True catches a mismatch
+    {"instance": "id-1"}                        # ctx.confirm_instance (owner ruling IR5); "swallow" as above
     {"conclude": "delivered"}
     {"versions": {"payload_format": "v2", "destination_api": "2026-01"}}
     {"raise": "RuntimeError", "message": "boom"}
@@ -150,6 +151,12 @@ class ScriptedBase(EmitterBase):
             elif "account" in step:
                 try:
                     ctx.confirm_account(step["account"])
+                except Exception:
+                    if not step.get("swallow"):
+                        raise
+            elif "instance" in step:
+                try:
+                    ctx.confirm_instance(step["instance"])
                 except Exception:
                     if not step.get("swallow"):
                         raise

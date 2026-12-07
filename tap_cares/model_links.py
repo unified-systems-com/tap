@@ -170,6 +170,9 @@ LINKS: dict[str, TypeLinks] = {
             # (owner ruling 2026-12-06, Q13c). A record stated below 7 names none, and nothing is
             # derived for it: the field defaults to {}, a run no credentialed request started.
             7: Step(_unchanged),
+            # 8: `instance_kind`, `instance_name`, `instance_id` (owner ruling IR5). A record stated below 8
+            # confirmed no instance, and nothing is derived for it: the fields stay null.
+            8: Step(_unchanged),
         },
         oldest=3,
     ),
@@ -179,6 +182,8 @@ LINKS: dict[str, TypeLinks] = {
         {
             2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"}),
             3: Step(_unchanged),
+            # 4: the confirmed instance (owner ruling IR5), as collection_job 8.
+            4: Step(_unchanged),
         },
         oldest=1,
     ),

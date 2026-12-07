@@ -1,0 +1,320 @@
+"""Instance identity across secret envelopes (owner ruling IR5, 2026-12-07; req-tap-cares-secrets-instance).
+
+An operator names each vendor instance once, as ``instance_name`` in the secret envelope (IR1). Several
+envelopes may name the same instance (one per account, told apart by their descriptions), so core makes
+sure they describe the same instance:
+
+- **Declaration.** A component's secret-kind data schema marks fields with ``"x-tap-instance"``:
+  ``"name"`` (the instance's name), ``"address"`` (where it is reached: host, base_url, gateway; never
+  identity, IR2) or ``"invariant"`` (a per-instance setting that must not vary, IR3). A kind marking any
+  field marks exactly one ``"name"``; only top-level properties may be marked, and only properties the
+  schema marks ``"x-tap-secret": false``, because these values are compared across envelopes and a
+  comparison of secrets would tell which envelopes share one. Components declaring the same kind must
+  mark it identically. A kind that marks nothing is not checked.
+- **Agreement.** At run start, the run's envelope and every other loaded envelope of its kind with the
+  same name must hold equal ``"address"`` and ``"invariant"`` values, compared exactly as JSON (no
+  normalisation: a plugin that wants ``https://h`` and ``https://h/`` to match stores one form). A
+  disagreement ends the run misconfigured before any batch, naming both envelopes and the fields.
+- **Instance id.** ``confirm_instance(vendor_id)`` (on the collector and emitter contexts) compares the
+  id the vendor reports for the instance with the last one recorded by any run of the instance, across
+  every configuration naming it; a different id ends the run misconfigured, and another name reporting
+  the same id is a warning on the run's report.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any, Final
+
+ANNOTATION: Final[str] = "x-tap-instance"
+NAME: Final[str] = "name"
+ADDRESS: Final[str] = "address"
+INVARIANT: Final[str] = "invariant"
+ROLES: Final[frozenset[str]] = frozenset({NAME, ADDRESS, INVARIANT})
+
+#: The reason a refusal names, leading its summary, so a run's report says which IR5 rule it broke.
+CONFLICT_REASON: Final[str] = "instance_conflict"
+ID_MISMATCH_REASON: Final[str] = "instance_id_mismatch"
+DUPLICATE_ID_CODE: Final[str] = "INSTANCE_ID_SHARED"
+
+
+class InstanceDeclarationError(ValueError):
+    """A kind's ``x-tap-instance`` marks break a rule, or contradict another component's for the same kind."""
+
+
+@dataclass(frozen=True)
+class InstanceFields:
+    """Which envelope fields of one kind name, address and pin its instance."""
+
+    name: str
+    address: tuple[str, ...]
+    invariant: tuple[str, ...]
+
+    @property
+    def compared(self) -> tuple[str, ...]:
+        """The fields envelopes of one instance must agree on."""
+        return self.address + self.invariant
+
+
+@dataclass(frozen=True)
+class Conflict:
+    """Two loaded envelopes that name one instance but disagree on fields that must agree."""
+
+    kind: str
+    instance_name: str
+    first: str
+    second: str
+    fields: tuple[str, ...]
+
+
+_lock = threading.Lock()
+_declared: dict[str, InstanceFields | None] = {}
+
+
+def _nested_marks(schema: Mapping[str, Any]) -> Iterator[str]:
+    """Paths of ``x-tap-instance`` marks below the top level, which are not allowed."""
+    for name, sub in (schema.get("properties") or {}).items():
+        if isinstance(sub, Mapping):
+            for inner_name, inner in (sub.get("properties") or {}).items():
+                if isinstance(inner, Mapping) and ANNOTATION in inner:
+                    yield f"{name}.{inner_name}"
+                if isinstance(inner, Mapping):
+                    yield from (f"{name}.{inner_name}.{p}" for p in _nested_marks(inner))
+
+
+def instance_fields_of(schema: Mapping[str, Any] | None) -> InstanceFields | None:
+    """The fields ``schema`` marks, or None when it marks none.
+
+    Raises:
+        InstanceDeclarationError: an unknown role, not exactly one name, a mark on a field the schema does
+            not mark ``"x-tap-secret": false``, or a mark below the top level.
+    """
+    if not schema:
+        return None
+    properties = schema.get("properties") or {}
+    marks: dict[str, str] = {}
+    problems: list[str] = []
+    for field, sub in properties.items():
+        if not isinstance(sub, Mapping) or ANNOTATION not in sub:
+            continue
+        role = sub[ANNOTATION]
+        if role not in ROLES:
+            problems.append(f"{field}: {ANNOTATION} is {role!r}, not one of {sorted(ROLES)}")
+            continue
+        if sub.get("x-tap-secret") is not False:
+            problems.append(
+                f'{field}: {ANNOTATION} marks only a field the schema marks "x-tap-secret": false; these values '
+                "are compared across envelopes"
+            )
+            continue
+        marks[field] = role
+    problems.extend(f"{path}: {ANNOTATION} is allowed on top-level properties only" for path in _nested_marks(schema))
+    if not marks and not problems:
+        return None
+    names = sorted(f for f, r in marks.items() if r == NAME)
+    if len(names) != 1:
+        problems.append(f"exactly one field is marked {ANNOTATION}: {NAME!r}; found {names or 'none'}")
+    if problems:
+        raise InstanceDeclarationError("; ".join(problems))
+    return InstanceFields(
+        name=names[0],
+        address=tuple(sorted(f for f, r in marks.items() if r == ADDRESS)),
+        invariant=tuple(sorted(f for f, r in marks.items() if r == INVARIANT)),
+    )
+
+
+def declare_kind_instance(kind: str, schema: Mapping[str, Any] | None) -> None:
+    """Record ``kind``'s instance fields from a component's data schema for it.
+
+    ``None`` (no schema) says nothing and changes nothing. A kind declared again must be marked exactly as
+    before, whichever component declares it.
+
+    Raises:
+        InstanceDeclarationError: the marks break a rule, or differ from the kind's earlier declaration.
+    """
+    if schema is None:
+        return
+    fields = instance_fields_of(schema)
+    with _lock:
+        if kind in _declared and _declared[kind] != fields:
+            raise InstanceDeclarationError(
+                f"secret kind {kind!r} is declared with different {ANNOTATION} marks by another component "
+                f"({_declared[kind]} vs {fields}); every component declaring a kind marks it identically"
+            )
+        _declared[kind] = fields
+
+
+def fields_for(kind: str) -> InstanceFields | None:
+    """``kind``'s instance fields, or None when no declaration marks any."""
+    with _lock:
+        return _declared.get(kind)
+
+
+def reset_for_tests(snapshot: dict[str, InstanceFields | None] | None = None) -> dict[str, InstanceFields | None]:
+    """Replace the declarations (tests only); returns what was there."""
+    with _lock:
+        saved = dict(_declared)
+        _declared.clear()
+        _declared.update(snapshot or {})
+        return saved
+
+
+def instance_of(secret: Any) -> tuple[str, str] | None:
+    """``(kind, instance_name)`` of a loaded envelope, or None when its kind marks no name or it states none."""
+    fields = fields_for(secret.kind)
+    if fields is None:
+        return None
+    name = dict(secret.data or {}).get(fields.name)
+    return (secret.kind, str(name)) if isinstance(name, str) and name else None
+
+
+def _loaded_envelopes() -> Iterator[Any]:
+    from tap_cares.secrets.registry import secret_registry
+
+    for by_key in secret_registry.all().values():
+        yield from by_key.values()
+
+
+def conflicts_with(secret: Any) -> list[Conflict]:
+    """Loaded envelopes naming ``secret``'s instance that disagree with it on an address or invariant field."""
+    instance = instance_of(secret)
+    if instance is None:
+        return []
+    kind, name = instance
+    fields = fields_for(kind)
+    assert fields is not None  # instance_of found a name, so the kind is marked
+    mine = dict(secret.data or {})
+    found: list[Conflict] = []
+    for other in _loaded_envelopes():
+        if other.ref == secret.ref or instance_of(other) != instance:
+            continue
+        theirs = dict(other.data or {})
+        differing = tuple(f for f in fields.compared if mine.get(f) != theirs.get(f))
+        if differing:
+            found.append(Conflict(kind, name, secret.ref.qualified, other.ref.qualified, differing))
+    return found
+
+
+def all_conflicts() -> list[Conflict]:
+    """Every disagreeing pair among loaded envelopes, each pair once (the readiness probe's view)."""
+    seen: set[tuple[str, str]] = set()
+    found: list[Conflict] = []
+    for secret in _loaded_envelopes():
+        for conflict in conflicts_with(secret):
+            pair = tuple(sorted((conflict.first, conflict.second)))
+            if pair in seen:
+                continue
+            seen.add(pair)  # type: ignore[arg-type]
+            found.append(conflict)
+    return found
+
+
+def describe(conflict: Conflict) -> str:
+    """One conflict, naming the envelopes and fields and never a value."""
+    return (
+        f"{CONFLICT_REASON}: envelopes {conflict.first} and {conflict.second} both name {conflict.kind} instance "
+        f"{conflict.instance_name!r} but differ as written in {', '.join(conflict.fields)}; envelopes of one "
+        "instance must agree on its address and per-instance settings (owner ruling IR5, "
+        "req-tap-cares-secrets-instance)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The vendor's id for an instance (confirm_instance)
+# ---------------------------------------------------------------------------
+
+MISCONFIGURED: Final[str] = "misconfigured"
+DRIFT: Final[str] = "drift"
+AGREES: Final[str] = "agrees"
+ID_CHANGED_CODE: Final[str] = "INSTANCE_ID_CHANGED"
+
+
+class InstanceIdMismatchError(RuntimeError):
+    """The vendor reports another id for this instance than a run of another configuration recorded."""
+
+    failure_kind = MISCONFIGURED
+
+
+@dataclass(frozen=True)
+class InstanceIdCheck:
+    """What the records say about a vendor id reported for ``(kind, name)`` by a run of one configuration."""
+
+    #: The id this configuration's own last complete run recorded, when it differs (identity drift, IR4).
+    own_previous: str | None
+    #: ``(configuration id, id)`` for each other configuration whose last complete run recorded another id.
+    reused_by: tuple[tuple[str, str], ...]
+    #: Other instance names of the kind whose last complete runs recorded this same id.
+    shared_with: tuple[str, ...]
+
+
+def run_envelope_instance(secret_ref: str) -> tuple[str, str]:
+    """``(kind, instance_name)`` of a run's envelope.
+
+    Raises:
+        ValueError: the run names no envelope, or its kind marks no instance name, or it states none.
+    """
+    from tap_cares.secrets.models import SecretRef
+    from tap_cares.secrets.registry import resolve_secret
+
+    if not secret_ref:
+        raise ValueError("confirm_instance needs a run whose configuration names an envelope")
+    scope, key = secret_ref.split(":", 1)
+    instance = instance_of(resolve_secret(SecretRef(scope=scope, key=key)))
+    if instance is None:
+        raise ValueError(
+            f"confirm_instance: envelope {secret_ref}'s kind marks no {ANNOTATION}: {NAME!r} field, or the envelope "
+            "states no instance name (owner ruling IR5)"
+        )
+    return instance
+
+
+def _latest_per_configuration(kind: str, **match: Any) -> dict[str, tuple[str, str]]:
+    """Configuration id → (instance name, id) of its latest complete run matching ``match``, across run types."""
+    from tap_cares.models import CollectionJob, EmissionJob
+    from tap_cares.runs import RunStatus
+
+    rows: list[tuple[Any, Any, Any, Any]] = []
+    for model in (CollectionJob, EmissionJob):
+        rows.extend(
+            model.objects.filter(  # type: ignore[misc]  # django-stubs sees the BaseModel manager
+                # A run that did its work: complete, and concluded complete or partial, never failed.
+                status=RunStatus.COMPLETE.value,
+                conclusion__in=("complete", "partial"),
+                instance_kind=kind,
+                instance_id__isnull=False,
+                **match,
+            ).values_list("run_configuration_id", "instance_name", "instance_id", "finished_at")
+        )
+    latest: dict[str, tuple[str, str]] = {}
+    for config_id, name, vendor_id, _finished in sorted(rows, key=lambda r: r[3], reverse=True):
+        latest.setdefault(str(config_id), (str(name), str(vendor_id)))
+    return latest
+
+
+def check_instance_id(kind: str, name: str, vendor_id: str, configuration_id: Any) -> InstanceIdCheck:
+    """Compare ``vendor_id`` with what every configuration naming ``(kind, name)`` last recorded."""
+    mine = str(configuration_id)
+    recorded = _latest_per_configuration(kind, instance_name=name)
+    own = recorded.get(mine)
+    sharing = _latest_per_configuration(kind, instance_id=vendor_id)
+    return InstanceIdCheck(
+        own_previous=own[1] if own is not None and own[1] != vendor_id else None,
+        reused_by=tuple(sorted((cid, vid) for cid, (_n, vid) in recorded.items() if cid != mine and vid != vendor_id)),
+        shared_with=tuple(sorted({n for _cid, (n, _v) in sharing.items() if n != name})),
+    )
+
+
+def outcome(check: InstanceIdCheck) -> str:
+    """The one place a recorded-id difference becomes a run outcome (owner ruling ID5 decides it).
+
+    Another configuration's last run recorded another id for this name: the name was reused for another
+    install, so the run is ``misconfigured``. Only this configuration's own id changed: identity drift
+    (IR4), so the run proceeds with a warning and must not resolve anything by absence.
+    """
+    if check.reused_by:
+        return MISCONFIGURED
+    if check.own_previous is not None:
+        return DRIFT
+    return AGREES

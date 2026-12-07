@@ -177,6 +177,11 @@ class CollectionContext(RunContext):
         self.surfaces_declared: bool = False
         # The account the run's credential reached, once `confirm_account` accepted it.
         self.account_identity: str | None = None
+        # The instance this run reached, once `confirm_instance` accepted it: (kind, instance_name, vendor id).
+        self.instance: tuple[str, str, str] | None = None
+        # True when the vendor's id for the instance changed since this configuration's last run (IR4): the
+        # collector must not resolve anything by absence this run.
+        self.instance_drift: bool = False
 
     def _scratch_run_id(self) -> Any:
         return self._run.run_id if self._run is not None else None
@@ -223,6 +228,62 @@ class CollectionContext(RunContext):
                 "(req-tap-cares-runconfig-credential-5)"
             )
         self.account_identity = identity
+
+    def confirm_instance(self, vendor_id: str) -> None:
+        """Say which install of the vendor this run reached, by the id the vendor reports for it (IR5).
+
+        Call it before submitting any GRIFT. The instance is the run envelope's ``instance_name`` (its
+        kind's ``x-tap-instance`` name field). The id is compared with what every configuration naming the
+        instance last recorded (`tap_cares.instance_identity.outcome`):
+
+        - another configuration recorded another id for the name (the name was reused): raises
+          `InstanceIdMismatchError`, and the run ends misconfigured before any batch;
+        - only this configuration's own id changed: identity drift (IR4). The run proceeds with a warning,
+          and `instance_drift` is True, so the collector must not resolve anything by absence;
+        - another instance name recorded this same id: a warning on the report.
+        """
+        from tap_cares.instance_identity import (
+            DRIFT,
+            DUPLICATE_ID_CODE,
+            ID_CHANGED_CODE,
+            ID_MISMATCH_REASON,
+            MISCONFIGURED,
+            InstanceIdMismatchError,
+            check_instance_id,
+            outcome,
+            run_envelope_instance,
+        )
+
+        vendor_id = str(vendor_id)
+        if not vendor_id:
+            raise ValueError("confirm_instance needs the id the vendor reported for its install")
+        kind, name = run_envelope_instance(self.config.secret_ref)
+        check = check_instance_id(kind, name, vendor_id, self.config.run_configuration_entity_id)
+        verdict = outcome(check)
+        if verdict == MISCONFIGURED:
+            others = ", ".join(f"configuration {cid} recorded {vid!r}" for cid, vid in check.reused_by)
+            raise InstanceIdMismatchError(
+                f"misconfigured: {ID_MISMATCH_REASON}: {kind} instance {name!r} reports id {vendor_id!r}, but {others}; "
+                "one instance_name names one install (owner ruling IR5, req-tap-cares-secrets-instance)"
+            )
+        if verdict == DRIFT:
+            self.instance_drift = True
+            self.report.core(
+                "warn",
+                "c4e1",
+                ID_CHANGED_CODE,
+                f"{kind} instance {name!r} now reports id {vendor_id!r}; this configuration's last run recorded "
+                f"{check.own_previous!r}. Identity drift (IR4): nothing is resolved by absence this run.",
+            )
+        if check.shared_with:
+            self.report.core(
+                "warn",
+                "c4e2",
+                DUPLICATE_ID_CODE,
+                f"{kind} instance {name!r} reports id {vendor_id!r}, which runs of {', '.join(map(repr, check.shared_with))} "
+                "also recorded: two names may be one install (owner ruling IR5)",
+            )
+        self.instance = (kind, name, vendor_id)
 
     # -- GRIFT (req-tap-cares-collector-grift-import) -------------------------
 
@@ -286,6 +347,9 @@ class CollectionContext(RunContext):
         stamp = batch_stamp(self.config, self._collector_class, self._registry_key)
         if self.account_identity is not None:
             stamp["run_configuration"]["account_identity"] = self.account_identity
+        if self.instance is not None:
+            kind, name, vendor_id = self.instance
+            stamp["run_configuration"]["instance"] = {"kind": kind, "name": name, "id": vendor_id}
         document = stamp_document(document, stamp)
 
         # The batch this import opens is recorded as this collector's (req-grift-yield rule 1). The

@@ -209,7 +209,7 @@ class TapCaresConfig(AppConfig):
         from tap_grid.caller_context import reserve_batch_metadata_keys
 
         reserve_batch_metadata_keys(BATCH_KEYS_OWNER, RESERVED_BATCH_KEYS)
-        from tap_cares.health import probe_secrets
+        from tap_cares.health import probe_instance_agreement, probe_secrets
 
         # Register the secrets health probe from tap_cares's own boundary so the
         # dependency runs tap_cares -> tap_health (not core importing up into
@@ -222,6 +222,10 @@ class TapCaresConfig(AppConfig):
         # reports `unhealthy` for a required-for-boot failure and `degraded`
         # otherwise (req-tap-health-probes-6).
         register_health_probe("secrets", probe_secrets, sets=(READINESS,), group="tap_cares", critical=True)
+        # Envelopes naming one instance must agree (owner ruling IR5); only their own runs are refused.
+        register_health_probe(
+            "secrets.instance_agreement", probe_instance_agreement, sets=(READINESS,), group="tap_cares", critical=False
+        )
 
         # Register tap_cares-owned edge types. Plugins use the manifest path
         # (tap-plugin.toml + edges/*.edge.json); first-party apps declare an

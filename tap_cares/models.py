@@ -386,7 +386,9 @@ class CollectionJob(BaseModel, RunMixin):
     # rule 20). No stored value changes; the step is the identity (model_links).
     # Version 7: `request_provenance`, the credential provenance of the request that started the run
     # (owner ruling 2026-12-06, Q13c).
-    MODEL_VERSION: ClassVar[int] = 7
+    # Version 8: `instance_kind`, `instance_name`, `instance_id`, the instance confirmed by
+    # `confirm_instance` (owner ruling IR5).
+    MODEL_VERSION: ClassVar[int] = 8
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
@@ -399,6 +401,9 @@ class CollectionJob(BaseModel, RunMixin):
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
+        "instance_kind": {"type": ["string", "null"]},
+        "instance_name": {"type": ["string", "null"]},
+        "instance_id": {"type": ["string", "null"]},
         "name": {"type": "string"},
         "description": {"type": "string"},
         # Run-mode discriminator (req-tap-cares-collector-self-test-16). Set
@@ -462,6 +467,12 @@ class CollectionJob(BaseModel, RunMixin):
     # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
     # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
     request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
+    # The vendor instance this run reached and the id the vendor reported for it, recorded by
+    # `confirm_instance` (owner ruling IR5, req-tap-cares-secrets-instance): kind and instance_name name it,
+    # instance_id is the vendor's id for it. Null when the run confirmed none. Unbounded: vendor values.
+    instance_kind = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_name = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_id = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     run_mode = models.CharField(
@@ -512,6 +523,8 @@ class CollectionJob(BaseModel, RunMixin):
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_collection_job"
+        # The instance lookup confirm_instance makes across configurations (IR5).
+        indexes = [models.Index(fields=["instance_kind", "instance_name"], name="collection_job_instance")]
         constraints = [
             # One run per manual Run request: a key is unique within its configuration (-concurrency-8).
             models.UniqueConstraint(
@@ -582,7 +595,9 @@ class EmissionJob(BaseModel, RunMixin):
     # `report` on RunMixin, and a normal return closes `complete` with the delivery in the conclusion.
     # Version 3: `request_provenance`, the credential provenance of the request that started the run
     # (owner ruling 2026-12-06, Q13c).
-    MODEL_VERSION: ClassVar[int] = 3
+    # Version 4: `instance_kind`, `instance_name`, `instance_id`, the instance confirmed by
+    # `confirm_instance` (owner ruling IR5).
+    MODEL_VERSION: ClassVar[int] = 4
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Emission Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -607,6 +622,9 @@ class EmissionJob(BaseModel, RunMixin):
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
         "request_provenance": {"type": "object"},
+        "instance_kind": {"type": ["string", "null"]},
+        "instance_name": {"type": ["string", "null"]},
+        "instance_id": {"type": ["string", "null"]},
         "name": {"type": "string"},
         "description": {"type": "string"},
         "outcome": {"type": "string", "enum": [o.value for o in EmissionOutcome]},
@@ -650,6 +668,12 @@ class EmissionJob(BaseModel, RunMixin):
     # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
     # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
     request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
+    # The vendor instance this run reached and the id the vendor reported for it, recorded by
+    # `confirm_instance` (owner ruling IR5, req-tap-cares-secrets-instance): kind and instance_name name it,
+    # instance_id is the vendor's id for it. Null when the run confirmed none. Unbounded: vendor values.
+    instance_kind = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_name = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
+    instance_id = models.TextField(null=True, blank=True)  # noqa: DJ001 - null is "not confirmed"
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     outcome = models.CharField(
@@ -691,6 +715,8 @@ class EmissionJob(BaseModel, RunMixin):
 
     class Meta(BaseModel.Meta):
         db_table = "tap_cares_emission_job"
+        # The instance lookup confirm_instance makes across configurations (IR5).
+        indexes = [models.Index(fields=["instance_kind", "instance_name"], name="emission_job_instance")]
         constraints = [
             models.UniqueConstraint(
                 fields=["run_configuration_id", "idempotency_key"],

@@ -915,6 +915,12 @@ def _check_envelope(secret_ref: str, secret_kinds: Any, config_id: uuid.UUID) ->
             f"run configuration {config_id}'s envelope {secret_ref}: {mask(str(exc))} "
             "(req-tap-cares-runconfig-credential-2)"
         ) from None
+    # Envelopes naming one instance must agree on its address and per-instance settings (owner ruling IR5).
+    from tap_cares.instance_identity import conflicts_with, describe
+
+    conflicts = conflicts_with(secret)
+    if conflicts:
+        raise RunConfigurationRefusedAtStart(f"misconfigured: {describe(conflicts[0])}")
 
 
 # ---------------------------------------------------------------------------
