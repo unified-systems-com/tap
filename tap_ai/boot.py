@@ -84,7 +84,7 @@ def _coerce_env(raw: Any) -> Any:
 def bounds_from_section(section: dict[str, Any] | None) -> dict[str, Any]:
     """Resolve ``ai.bounds`` through the env > profile ladder, key by key; absent means unset.
 
-    TAP-IMPLEMENTS: req-boot-ai-section@a0a445139e28/7c703794f3ec (derivation) — the one place the
+    TAP-IMPLEMENTS: req-boot-ai-section@a0a445139e28/bf1934df6af7 (derivation) — the one place the
         profile's ``ai.bounds`` block and the ``TAP_BOOT_AI__BOUNDS__*`` variables become effective
         tool bounds with provenance; settings and the boot record both call it.
 
@@ -94,9 +94,12 @@ def bounds_from_section(section: dict[str, Any] | None) -> dict[str, Any]:
     (source ``profile``), so ``tap_ai.bounds.configured()`` refuses it rather than this reader
     dropping it.
     """
-    block = (section or {}).get(BOUNDS_BLOCK)
-    if not isinstance(block, dict):
-        block = {}
+    raw_block = (section or {}).get(BOUNDS_BLOCK)
+    if raw_block is not None and not isinstance(raw_block, dict):
+        # A present block that is not an object is kept visible under its own name, so configured() refuses it
+        # loudly ("unknown bound 'ai.bounds'") and an environment override cannot hide it (req-boot-ai-section).
+        return {"bounds": {f"{SECTION}.{BOUNDS_BLOCK}": raw_block}, "source": {f"{SECTION}.{BOUNDS_BLOCK}": "profile"}}
+    block = raw_block or {}
     flat = {f"{_KEY_PREFIX}{name}": value for name, value in block.items()}
     bounds: dict[str, Any] = {}
     source: dict[str, str] = {}

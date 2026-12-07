@@ -29,7 +29,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/018411930b16 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/c70c274fce85 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -45,6 +45,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 import jsonschema
+from django.core.exceptions import ImproperlyConfigured
 from django.db import InterfaceError, OperationalError
 
 from tap_ai import audit, bounds
@@ -514,7 +515,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/c8a2b2a97a53 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/a1c4db19c098 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -553,8 +554,12 @@ def call(
         if user is None:
             raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
         # A stale or invalid TAP_AI_BOUNDS (a retired name, a non-positive value) fails every call loudly,
-        # CLI included, even though only the route enforces the four remaining bounds (req-tap-ai-bounds).
-        bounds.configured()
+        # CLI included, even though only the route enforces the four remaining bounds (req-tap-ai-bounds). It is
+        # a typed refusal, so the CLI's one-JSON-document contract holds (req-tap-ai-cli-3).
+        try:
+            bounds.configured()
+        except ImproperlyConfigured as exc:
+            raise ToolError(ErrorCode.BOUNDS_MISCONFIGURED, str(exc)) from None
         _check_ambient_ceiling(caller)
         bound = _bound(listed, caller)
         with database_reachable("authorizing the call"):

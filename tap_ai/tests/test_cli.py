@@ -425,3 +425,12 @@ def test_tool_functions_make_no_raw_reads() -> None:
             "RawSQL",
         ):
             assert needle not in text, f"{path.name} contains {needle!r}"
+
+
+@pytest.mark.spec("req-tap-ai-cli-3")
+def test_a_stale_bounds_setting_is_one_json_error(admin_id: str, settings: Any) -> None:
+    """#1834 review: an invalid TAP_AI_BOUNDS refuses the call as one JSON error document, exit non-zero."""
+    settings.TAP_AI_BOUNDS = {"rows_per_result": 10}
+    code, doc = _run("--user-id", admin_id, "call", "grid.schema.describe")
+    assert code != 0
+    assert doc["error"]["code"] == "bounds_misconfigured"

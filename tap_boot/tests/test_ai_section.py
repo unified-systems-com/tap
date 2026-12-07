@@ -201,3 +201,15 @@ def test_an_integral_float_from_the_profile_is_accepted(settings: Any) -> None:
     settings.TAP_AI_BOUNDS = {**_DEV_BOUNDS, "concurrent_calls": 4.5}
     with pytest.raises(ImproperlyConfigured):
         bounds.configured()
+
+
+@pytest.mark.spec("req-boot-ai-section-3")
+def test_a_non_object_bounds_block_stays_visible(monkeypatch: pytest.MonkeyPatch, settings: Any) -> None:
+    """#1834 review: a present ai.bounds that is not an object is refused, and env overrides cannot hide it."""
+    for name in BOUND_KEYS:
+        monkeypatch.setenv(_env(name), "5")
+    resolved = bounds_from_section({"bounds": [1, 2]})
+    assert resolved["bounds"] == {"ai.bounds": [1, 2]}
+    settings.TAP_AI_BOUNDS = resolved["bounds"]
+    with pytest.raises(ImproperlyConfigured, match="ai.bounds"):
+        bounds.configured()

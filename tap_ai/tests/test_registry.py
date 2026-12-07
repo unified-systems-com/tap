@@ -433,12 +433,12 @@ class TestBounds:
 
     def test_a_call_refuses_a_stale_setting(self, detached: None, admin: CallerContext, settings: Any) -> None:
         """#1834 review: the call path validates TAP_AI_BOUNDS, so a stale name fails the call (CLI included)."""
-        from django.core.exceptions import ImproperlyConfigured
-
         _register(_echo_tool())
         settings.TAP_AI_BOUNDS = {"rows_per_result": 10}
-        with pytest.raises(ImproperlyConfigured, match="unknown bound"):
+        with pytest.raises(ToolError) as info:
             registry.call("test.echo", {"text": "x"}, caller=admin, adapter="cli", listed=None)
+        assert info.value.code is ErrorCode.BOUNDS_MISCONFIGURED
+        assert "unknown bound" in info.value.message
 
 
 # --- the call log --------------------------------------------------------------------------------
