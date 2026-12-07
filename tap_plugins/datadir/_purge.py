@@ -108,7 +108,7 @@ def purge(the_plan: PurgePlan, *, confirm: bool, confirm_state: bool) -> dict[st
     A failure after deletion has begun (a nested mount, a filesystem error) raises
     :class:`PurgeIncomplete` with what was removed, and is logged like a completed purge.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-lifecycle@c1a3a27d0731/2af6a3391aad (enforcement) — the only
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-lifecycle@b32854700ff9/2af6a3391aad (enforcement) — the only
         code that deletes a plugin data directory, behind the confirmation flags and the in-use lock.
     """
     if not confirm:

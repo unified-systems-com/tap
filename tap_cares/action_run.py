@@ -255,6 +255,9 @@ class ActionContext(RunContext):
         #: The file store's gateway bound to this run (req-tap-cares-action-context).
         self.files = ActionFiles(self)
 
+    def _scratch_run_id(self) -> Any:
+        return self.job_entity_id
+
     @contextmanager
     def _as_the_run(self) -> Iterator[None]:
         """Bind the caller context this run was started under for the block, then restore what was ambient.

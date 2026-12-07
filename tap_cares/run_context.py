@@ -46,6 +46,42 @@ class RunContext:
         self.report = RunReport(
             owner_slug=owner_slug, on_declare=on_declare, on_progress=on_progress, redact_values=redact_values
         )
+        # The plugin whose run this is: the scratch directory lives under it (req-tap-plugin-datadir-scratch).
+        self._scratch_slug = owner_slug
+
+    # -- per-run scratch (req-tap-plugin-datadir-scratch; owner ruling PS1, 2026-12-07) ---------
+
+    def _scratch_run_id(self) -> Any:
+        """The id of the run this context belongs to, or ``None`` for a context with no run behind it."""
+        return None
+
+    def scratch_dir(self) -> Any:
+        """This run's private scratch directory, created on first call; core removes it when the run ends.
+
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/53fd0f549031 (surface) — every kind of
+            component gets the one call, with no declaration in its manifest.
+
+        Raises ``ScratchUnavailable`` for a context with no run behind it (there is no fallback to the
+        system temporary directory) or when an enabled plugin data volume fails its test.
+        """
+        from tap_plugins.datadir import ScratchUnavailable, run_scratch_dir
+
+        run_id = self._scratch_run_id()
+        if run_id is None or not self._scratch_slug:
+            raise ScratchUnavailable(
+                f"a {type(self).__name__} with no run behind it has no scratch directory; scratch belongs to a run"
+            )
+        return run_scratch_dir(self._scratch_slug, run_id)
+
+    def scratch_env(self) -> dict[str, str]:
+        """The environment for a child process or library: HOME, TMPDIR and the XDG homes inside this run's scratch.
+
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-env@9bbd8e249ff8/843ccaacfcf4 (surface) — a tool's home and
+            caches die with the run instead of piling up in the container's writable layer.
+        """
+        from tap_plugins.datadir import scratch_env
+
+        return scratch_env(self.scratch_dir())
 
     # -- a phase of independent documents (req-tap-cares-collector-parallel) ---
 
@@ -128,6 +164,9 @@ class CollectionContext(RunContext):
         self.surfaces_declared: bool = False
         # The account the run's credential reached, once `confirm_account` accepted it.
         self.account_identity: str | None = None
+
+    def _scratch_run_id(self) -> Any:
+        return self._run.run_id if self._run is not None else None
 
     # -- completeness (req-grid-reconcile-evidence) ---------------------------
 

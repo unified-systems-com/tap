@@ -33,6 +33,17 @@ def probe_plugin_data() -> ProbeResult:
         context: dict[str, Any] = {"declared": sorted(declared), "volume_enabled": verdict is not None}
         if verdict is not None and verdict.usable and root is not None:
             context.update(_facts.classify_root(root, set(declared)))
+        # Where run scratch lands (req-tap-plugin-datadir-scratch): a fact, never a verdict, because a
+        # run that needs scratch on an unusable volume is refused at the call and the volume verdict
+        # below already reports that volume.
+        from tap_plugins.datadir._scratch import RUNS_DIRNAME
+
+        if verdict is None:
+            context["scratch"] = {"location": "ephemeral", "root": str(_placement.EPHEMERAL_ROOT / RUNS_DIRNAME)}
+        elif verdict.usable and root is not None:
+            context["scratch"] = {"location": "volume", "root": str(root / RUNS_DIRNAME)}
+        else:
+            context["scratch"] = {"location": None, "root": None}
         if not declared:
             return ProbeResult.healthy(context={**context, "note": "no installed plugin declares a data directory"})
         if verdict is not None and not verdict.usable:
