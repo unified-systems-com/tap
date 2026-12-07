@@ -12,7 +12,5 @@ class TapApiConfig(AppConfig):
     # slugs. Collected by tap_web.reserved.get_reserved_url_prefixes().
     reserved_url_prefixes: list[str] = ["/api"]
 
-    def ready(self) -> None:
-        from tap_api.api import discover_plugin_routers
-
-        discover_plugin_routers()
+    # No ready(): routers are collected when the URLconf is built (tap_api.urls), never at app load
+    # (req-tap-api-router-hook).

@@ -579,6 +579,12 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
+# The bound on what a view reads through request.body and non-file form data (req-tap-api-body-bound):
+# 2,621,440 bytes, Django's own default, stated so it is a declaration and not a silent default. nginx's
+# client_max_body_size (docker/nginx/entrypoint.sh) bounds the total body at the same value. A tighter
+# per-route bound needs measured traffic and the owner's approval.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2621440
+
 # The upload gate goes FIRST, ahead of Django's own two handlers: CSRF parses a multipart body before
 # the login wall runs, and the gate refuses a file part before either handler stores a byte of it,
 # unless the route declares `tap.uploads.accepts_uploads` and the session is a signed-in user

@@ -47,7 +47,7 @@ class TestLoginWall:
         own session_auth 401, never a 302 to a login page (which would corrupt a
         JSON client). The route is one that exists, so the 401 is the API's own answer
         and not a 404 standing in for it."""
-        response = Client().get("/api/v1/entity-types/")
+        response = Client().get("/api/tap_grid/entity-types/")
         assert response.status_code != 302
         assert response.status_code == 401
 

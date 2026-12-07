@@ -90,6 +90,14 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
   description to discover routes, so the token is accepted (Q6a). Until now both were public: the
   login wall exempts `/api/` and Ninja's docs take no credential, so they exposed every route,
   including token, signed and switched-off ones. The tightening lands in the build PR (Q9b).
+- **How the description resolves a token:** the two paths belong to no registered mount, so
+  `tap_auth`'s credential middleware does nothing on them. `tap_api`'s docs decorator (Ninja's
+  `docs_decorator`) calls `tap_auth.agent_tokens.validate_access_token` itself, with the instance
+  audience `<origin>/api/`. A token that fails answers 401 `Bearer error="invalid_token"` (400 if
+  malformed) with one failed-auth record naming the mount `/api/`. Any other explicit credential (a
+  non-bearer `Authorization` header, a signed-request header, `access_token` outside the header) is
+  refused 401 through `refuse_explicit_credential`. Neither ever falls back to the session cookie.
+  An anonymous request answers 401 `WWW-Authenticate: Bearer`, with no error code (RFC 6750 §3.1).
 
 #### Acceptance Criteria
 
@@ -256,6 +264,15 @@ The API only grows (ruling n).
   (RFC 9745) from the day it is deprecated, `Sunset` (RFC 8594) once a removal date is fixed, and a
   `Link` with `rel="deprecation"` to what replaces it. Its OpenAPI entry is marked `deprecated`. A
   route declares this through one `tap_api` decorator, so the headers and the schema cannot disagree.
+- **Headers only on what the view produced:** the notice is added to each response the deprecated
+  operation's view returns. A refusal raised before the view runs (a 401, or an off mount's 404)
+  carries none, so an off mount never reveals a deprecated operation.
+- **One-time security exception (owner ruling 2026-12-06, tap-api Q9b):** making `/api/docs` and
+  `/api/openapi.json` require a session or an instance token refuses a previously accepted anonymous
+  caller, which is breaking under the list above. The owner ruled it as a security fix, made once, in
+  the build PR, with no deprecation period: a deprecation window would keep every route's description
+  public for that window. It is called out in that PR's body. Any later tightening of an auth
+  requirement follows the rules above.
 - **Unavoidable break:** the owner adds `/api/<app_label>/v2/...` beside the old paths, deprecates the
   old ones, and removes them only after their `Sunset`. There is never a global `/api/v2/`.
 - **Checked by review, for now:** no automated compatibility guard is built in v0. A committed snapshot
@@ -267,7 +284,7 @@ The API only grows (ruling n).
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-api-compat-1 | Deprecation Headers | Proposed | An operation marked deprecated answers `Deprecation` on every response and is `deprecated: true` in `/api/openapi.json`; with a sunset date it also answers `Sunset`. | |
+| req-tap-api-compat-1 | Deprecation Headers | Proposed | An operation marked deprecated answers `Deprecation` on every response its view produces and is `deprecated: true` in `/api/openapi.json`; with a sunset date it also answers `Sunset`. On an off mount its 404 carries none of them. | Build PR: deferred item 5 of #1783 |
 | req-tap-api-compat-2 | Per-Owner Version | Proposed | A router may contain a `v2/` sub-router; nothing in `tap_api` adds a version segment above the label. | |
 
 ### Declared Credentials
@@ -291,9 +308,11 @@ comment, with both parties agreeing, and to this spec in the same round.
   `tap_auth.ninja_auth.CredentialRefused`. It answers the exception's status with its
   `WWW-Authenticate` challenge, gives a body with no detail, and sets no cookie.
 - **Only `tap_auth` classes:** the effective auth of every operation is checked after Ninja's
-  router and operation inheritance has been resolved. It must be non-empty, and every callback in
-  it must be exactly `tap_auth.ninja_auth.Accepts` (`type(cb) is Accepts`, so no subclass can
-  replace its checks). An empty declaration (`auth=[]`), which Ninja treats as "no auth", is
+  router and operation inheritance has been resolved. It must be exactly one callback, and that
+  callback must be exactly `tap_auth.ninja_auth.Accepts` (`type(cb) is Accepts`, so no subclass can
+  replace its checks). One `Accepts(*kinds)` names every kind the operation takes: Ninja tries
+  several callbacks in turn, and a session callback can refuse an explicit credential before a
+  bearer callback is reached, so several callbacks are refused too. An empty declaration (`auth=[]`), which Ninja treats as "no auth", is
   refused like `auth=None`. So is any other callable, even one that carries a `credential_kind`
   attribute (`req-tap-api-router-hook`). Otherwise an ad hoc Ninja auth could accept a
   credential the early credential middleware never saw.
@@ -325,6 +344,27 @@ comment, with both parties agreeing, and to this spec in the same round.
   audit, whether the mount is on or off, because that operation never accepts the credential. A
   credential is never ignored and never falls back to a cookie. The credential and bearer criteria
   below describe a serving mount unless they say otherwise.
+- **The interface, as merged** (contract #2 with amendments M4, M7, SR1–SR7 and AUD1–AUD6, copied
+  here so canon is not only issue comments; the code is `tap_auth` P1, tap#1785):
+  - `tap_auth.ninja_auth.Accepts(*kinds)`: kinds from `session`, `oauth_bearer`,
+    `signed_request`, at least one, none repeated; `Accepts.credential_kinds` is the frozenset.
+    `SESSION = Accepts("session")`.
+  - `tap_auth.ninja_auth.CredentialRefused(status, challenge)`: raised by `Accepts`; answered by
+    `tap_api`'s handler with the status, `WWW-Authenticate: challenge`, an empty body, no cookie.
+  - `tap_auth.ninja_auth.has_explicit_credential(request)` and
+    `refuse_explicit_credential(request, *, mount) -> CredentialRefused` (audits
+    `kind_not_accepted`): used by the `/api/v1/` dispatch and the description.
+  - `tap_auth.route_credentials.register_mount_credentials(mount, *, kinds, is_serving,
+    signed_request)`: `mount` is `/api/<label>/`; `kinds` must include a non-session kind;
+    `is_serving` is a zero-argument callable; `signed_request` is a `SignedRequestScheme` exactly
+    when `signed_request` is among the kinds, else `None`; a duplicate mount, or a signing key
+    shared with another mount, raises. A mount accepting `oauth_bearer` also lands in
+    `tap_auth.bearer_routes`.
+  - `tap_auth.signed_request.SignedRequestScheme(header, prefix, challenge, key_secret, key_kind,
+    key_field, max_body_bytes, actor)`: what `AppConfig.api_signed_request_scheme()` returns.
+  - `request.tap_credential`: a `ResolvedCredential(kind, mount, user, client_id, scopes,
+    credential_handle)`, set only after an explicit credential succeeds.
+  - `tap_auth.agent_tokens.instance_audience()` = `<TAP_PASSKEY_ORIGIN>/api/` (AUD1).
 - **Enforcing:** the early credential middleware resolves an explicit credential for a mount that
   accepts its kind. The operation's `tap_auth` class then checks that the resolved kind is one *this
   operation* accepts. An explicit credential on an operation that does not accept its kind answers
@@ -337,7 +377,7 @@ comment, with both parties agreeing, and to this spec in the same round.
 | req-tap-api-credentials-1 | Default Session | Proposed | An operation with no declaration accepts a session and refuses an `Authorization: Bearer` request with 401. | |
 | req-tap-api-credentials-2 | Foreign Auth Refused | Proposed | A router with an operation whose auth callable is not an `Accepts` instance stops boot naming the app and the operation. That includes a foreign callable that declares its own `credential_kind`. | AI review round 3 |
 | req-tap-api-credentials-3 | Registered At Mount | Proposed | A router with one bearer operation registers exactly `/api/<label>/` with `tap_auth`; a session-only router registers nothing. | |
-| req-tap-api-credentials-5 | No Empty Auth | Proposed | A router with an operation whose effective auth is an empty list, or contains a subclass of `Accepts`, stops boot naming the app and the operation. | AI review round 6, fail-open |
+| req-tap-api-credentials-5 | No Empty Auth | Proposed | A router with an operation whose effective auth is an empty list, contains a subclass of `Accepts`, or holds more than one callback, stops boot naming the app and the operation. | AI review round 6, fail-open; one callback: deferred item 2 of #1783 |
 | req-tap-api-credentials-4 | No Public Operations | Proposed | A router with an operation declaring `auth=None` stops boot naming the app and the operation; `GET /api/` still answers without a credential. | Owner ruling 2026-12-06, Q3. |
 
 ### Route Switch
@@ -353,13 +393,18 @@ keeps this flag and drops the rest of the receiver activation machinery).
   mount's non-session access. A request on the session path (no explicit credential) to an
   operation that accepts session is not gated, whether the operation is session-only or mixed: that
   caller already passed the login wall and CSRF. What the switch holds at the door is everything
-  else: any explicit credential, and any request with no credential to an operation that does not
-  accept session.
+  else that the operation could accept: an explicit credential to an operation that accepts a
+  non-session kind, and any request with no credential to an operation that does not accept session.
+  An explicit credential to a session-only operation is not held at the door, because that operation
+  never accepts it: it answers 401 `invalid_token` with an audit whether the mount is on or off
+  (Precedence in `req-tap-api-credentials`). That reveals nothing about the switch.
 - **Installs off:** a mount with no recorded state is off. Turning it on is an operator act, recorded
   with who and when.
 - **Off answers 404:** a gated operation of an off mount answers Ninja's plain `404 Not Found`, before
-  any credential is looked at. That covers an explicit credential, and also a request with no
-  credential at all to an operation that does not accept session (token-only or signature-only). In
+  any credential is looked at. That covers an explicit credential to an operation that accepts a
+  non-session kind, and also a request with no credential at all to an operation that does not accept
+  session (token-only or signature-only). The 404 carries no deprecation headers
+  (`req-tap-api-compat`). In
   neither case does an off mount reveal that the operation exists. No failed-auth audit is written, `tap_auth`'s middleware resolves
   nothing, and its RFC 9728 metadata for the mount answers 404 too (through the same `is_serving`).
 - **Operator settings, one home for every route** (owner ruling 2026-12-06, tap-api Q7; "origins ok"):

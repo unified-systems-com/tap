@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-_EXECUTE_URL = "/api/v1/gryphon/execute"
+_EXECUTE_URL = "/api/tap_grid/gryphon/execute"
 # Neutral grid_fixtures label (present in every profile that runs the core suite) — the
 # read-gate proofs care about auth outcomes, not the data, so any valid label serves and
 # no domain plugin is required. Empty result still returns the canonical nodes/edges envelope.

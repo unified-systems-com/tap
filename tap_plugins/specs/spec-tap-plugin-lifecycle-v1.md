@@ -98,7 +98,7 @@ Three classes of state depart differently, and the contract must address them se
    they are rebuilt from whatever loads at startup, so a departed plugin simply stops registering.
    No action needed, and worth stating explicitly so the asymmetry with persisted state is visible.
 2. **Type-catalog rows** (`EntityType`) — persist with no reclamation path. They surface through
-   `GET /api/v1/entity-types/` as types the instance cannot serve. A second-order trap:
+   `GET /api/tap_grid/entity-types/` as types the instance cannot serve. A second-order trap:
    `EntityType.kind` can only be stamped by the declaring plugin's own loader
    (`req-grid-entity-type-kind`), so any row left unclassified at departure can *never* be classified
    afterwards — the information leaves with the plugin. That is a general lesson for this spec:
