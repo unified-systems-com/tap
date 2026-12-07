@@ -37,7 +37,8 @@ cd "$(git rev-parse --show-toplevel)"
 # The code hash is a digest of the AST, and the AST differs between Python minors: a check
 # or a stamp made on the host's 3.13 disagrees with CI's 3.14 (tap#1409, PR# 1816 - tap). So
 # this tool runs on exactly CI's minor, never on whatever `scripts/py` would accept: first a
-# `python3.14` or `python3` that IS that minor, else uv's managed one, else it refuses.
+# `python3.14` or `python3` that IS that minor, else `uv run --python` (which may download
+# that minor, as scripts/py's own fallback does), else it refuses.
 # The minor is restated here, so the wrapper can choose an interpreter before any Python
 # runs (it would need one to parse pyproject.toml); a test holds the two equal
 # (req-tap-traceability-minting-4).
