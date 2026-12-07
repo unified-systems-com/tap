@@ -30,7 +30,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/e16fce21ac92 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/53f498527612 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -92,9 +92,6 @@ class Tool:
         input_schema: JSON Schema for the input object; every property described.
         output_schema: JSON Schema for the output object; every property described.
         capability: The capability that admits the tool: the one its own service entry checks first.
-        also_requires: Every other capability a service call or batch the tool makes requires, so that
-            :attr:`capabilities`, the whole declared set, covers every check the call reaches
-            (req-tap-ai-tool-capabilities). Empty when the admitting capability is the only one.
         tool_class: ``read`` in phase 1.
         fn: The tool body. Takes the validated input, returns a :class:`ToolResult`. It calls the
             owning app's service functions and holds no data logic of its own.
@@ -102,6 +99,9 @@ class Tool:
             input is not a query (``None``: the query remedy, narrow it or add a LIMIT).
         app: The label of the app that registered the tool. A declaration leaves it ``None``;
             :func:`register` sets it from the registering app, so every registered tool has one.
+        also_requires: Every other capability a service call or batch the tool makes requires, so that
+            :attr:`capabilities`, the whole declared set, covers every check the call reaches
+            (req-tap-ai-tool-capabilities). Empty when the admitting capability is the only one.
     """
 
     name: str
@@ -111,9 +111,10 @@ class Tool:
     capability: str
     tool_class: ToolClass
     fn: Callable[[dict[str, Any]], ToolResult]
-    also_requires: tuple[str, ...] = ()
     over_bound_remedy: str | None = None
     app: str | None = None
+    # Last, so a declaration that passes the earlier optional fields by position keeps working (#1847 review).
+    also_requires: tuple[str, ...] = ()
 
     @property
     def capabilities(self) -> tuple[str, ...]:
@@ -204,7 +205,7 @@ def mark_ready() -> None:
 def _apply(tool: Tool, app_label: str) -> Tool:
     """Add a tool to the registry, refusing a malformed or forbidden declaration.
 
-    TAP-IMPLEMENTS: req-tap-ai-read-only@57c0c13ce54b/a01234c7c181 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-read-only@57c0c13ce54b/9e2f566dae2b (enforcement) —
         every tool enters through here, so a write-class tool is refused at start-up in this one place.
 
     Raises:
@@ -224,6 +225,8 @@ def _apply(tool: Tool, app_label: str) -> Tool:
         )
     if isinstance(tool.also_requires, str) or not isinstance(tool.also_requires, tuple):
         raise ToolDeclarationError(f"tool {tool.name!r}: also_requires must be a tuple of capability names")
+    if not all(isinstance(member, str) for member in tool.also_requires):
+        raise ToolDeclarationError(f"tool {tool.name!r}: every also_requires member must be a capability name (a string)")
     if len(set(tool.also_requires)) != len(tool.also_requires) or tool.capability in tool.also_requires:
         raise ToolDeclarationError(f"tool {tool.name!r}: a capability is declared more than once")
     for capability in tool.capabilities:

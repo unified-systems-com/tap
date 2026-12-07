@@ -33,7 +33,12 @@ from tap_auth import capabilities as caps
 from tap_auth import policy
 from tap_auth.idp_adapter import tool_scopes
 from tap_auth.models import Capability
-from tap_cares.tests.run_inspect_kit import closed_job, mint, minted_types  # noqa: F401 - minted_types: a fixture
+from tap_cares.tests.run_inspect_kit import (  # noqa: F401 - minted_types and run_configuration_id: fixtures
+    closed_job,
+    mint,
+    minted_types,
+    run_configuration_id,
+)
 from tap_grid import read_guard
 from tap_grid.caller_context import CallerContext, get_caller_context
 from tap_grid.models import Search
@@ -129,6 +134,21 @@ def test_scope_vocabulary_offers_every_declared_capability() -> None:
         assert set(tool.capabilities) <= set(offered), tool.name
 
 
+def test_a_secondary_only_capability_is_offered_as_a_scope() -> None:
+    """#1847 review: a capability that only appears in some tool's also_requires is still a grantable scope."""
+    from django.apps import apps
+
+    secondary = "config.manage"  # declared by no registered tool, primary or secondary
+    assert secondary not in tool_scopes()
+    base = replace(registry.get_tool(TOOL), name="test.capset.secondary", app=None)
+    saved = registry._reset_for_tests()
+    try:
+        registry.register(replace(base, also_requires=(secondary,)), app=apps.get_app_config("tap_ai"))
+        assert secondary in tool_scopes()
+    finally:
+        registry._restore_for_tests(saved)
+
+
 def test_registration_checks_every_member() -> None:
     from django.apps import apps
 
@@ -145,6 +165,8 @@ def test_registration_checks_every_member() -> None:
             )
         with pytest.raises(ToolDeclarationError, match="tuple"):
             registry.register(replace(base, also_requires="grid.read"), app=apps.get_app_config("tap_ai"))  # type: ignore[arg-type]
+        with pytest.raises(ToolDeclarationError, match="a string"):
+            registry.register(replace(base, also_requires=(["grid.read"],)), app=apps.get_app_config("tap_ai"))  # type: ignore[arg-type]
     finally:
         registry._restore_for_tests(saved)
 
@@ -258,6 +280,7 @@ _RUNS: dict[str, list[tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]]] =
     "cares.run.inspect": [
         ("by run", lambda ctx: {"run_id": str(ctx["job"])}),
         ("by job", lambda ctx: {"job_id": str(ctx["job"])}),
+        ("by run configuration", lambda ctx: {"run_configuration_id": str(ctx["configuration"]), "count": 1}),
     ],
     "plugins.list": [("list", lambda ctx: {})],
     "health.report": [("all probes", lambda ctx: {"selection": "all"})],
@@ -271,10 +294,16 @@ def test_no_capability_outside_the_declared_set(
     searches: dict[str, Search],  # noqa: F811 - the imported fixture
     minted_types: Any,  # noqa: F811 - the imported fixture
     authorized: _Spy,
+    run_configuration_id: uuid.UUID,  # noqa: F811 - the imported fixture
 ) -> None:
-    job = closed_job(1)
+    job = closed_job(1, configuration=run_configuration_id)
     mint(job.entity_id, "capset-minted")
-    context = {"searches": searches, "job": job.entity_id, "subject": _subject()}
+    context = {
+        "searches": searches,
+        "job": job.entity_id,
+        "configuration": run_configuration_id,
+        "subject": _subject(),
+    }
     assert sorted(_RUNS) == sorted(t.name for t in registry.all_tools()), "every registered tool needs a run here"
     reached: dict[str, set[str]] = {}
     for tool in registry.all_tools():
@@ -287,3 +316,12 @@ def test_no_capability_outside_the_declared_set(
     # Not vacuous: the history tool's body reaches its second capability, the one the declared set adds.
     assert reached[TOOL] == {caps.READ_HISTORY_CAPABILITY, caps.READ_CAPABILITY}
     print({name: sorted(found) for name, found in sorted(reached.items())})  # the evidence, under -s
+
+
+def test_positional_optional_fields_keep_their_meaning() -> None:
+    """#1847 review: also_requires is the last field, so a plugin passing over_bound_remedy by position still works."""
+    t = registry.get_tool(TOOL)
+    positional = registry.Tool(
+        t.name, t.description, t.input_schema, t.output_schema, t.capability, t.tool_class, t.fn, "narrow it"
+    )
+    assert positional.over_bound_remedy == "narrow it" and positional.also_requires == ()
