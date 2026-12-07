@@ -404,9 +404,26 @@ def test_an_unknown_well_known_path_is_a_json_404_not_a_sign_in_redirect(path: s
 
 
 @pytest.mark.spec("req-tap-auth-oauth-server-7")
-def test_with_the_server_off_well_known_still_answers_404(settings: Any) -> None:
-    """An install that does not run the server mounts no idp route, and its /.well-known/ still never redirects."""
+@pytest.mark.parametrize("path", ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"])
+def test_with_the_server_off_well_known_still_answers_404(settings: Any, path: str) -> None:
+    """Production's own assembly with the server off: no idp route, and /.well-known/ answers 404, never a
+    redirect to sign in, over HTTP (PR #1838 review)."""
+    import types
+
+    from django.urls import clear_url_caches, include
+    from django.urls import path as url_path
+
     from tap_auth import root_urls
 
     settings.TAP_AGENT_OAUTH = {}
-    assert [p.name for p in root_urls._patterns()] == ["well_known_unknown"]
+    off = types.ModuleType("tap_auth_tests_off_urls")
+    off.urlpatterns = [*root_urls._patterns(), url_path("", include("tap_web.urls"))]  # type: ignore[attr-defined]
+    assert [p.name for p in off.urlpatterns[:-1]] == ["well_known_unknown"]
+    settings.ROOT_URLCONF = off
+    clear_url_caches()
+    try:
+        response = Client().get(path)
+        assert response.status_code == 404, (response.status_code, response.get("Location"))
+        assert response["Content-Type"] == "application/json"
+    finally:
+        clear_url_caches()
