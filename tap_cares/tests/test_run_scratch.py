@@ -263,8 +263,11 @@ def test_a_run_that_ends_while_its_scratch_is_made_leaves_none(
         finally:
             monkeypatch.setattr(RunContext, "_scratch_run_status", staticmethod(real))
         seen["dir"] = ephemeral / kit.SCOPE / str(ctx.job_entity_id)  # computed, never created here
+        # Checked here, inside the still-running run, so the run's own close cannot be what removed it
+        # (#1861 review, Codex 3): the refusing call itself must have.
+        seen["gone_at_refusal"] = not seen["dir"].exists()
 
     _run(world, body, django_capture_on_commit_callbacks)
     assert "ended while its scratch was being made" in seen["refused"]
     assert reads["n"] == 2
-    assert not seen["dir"].exists(), "what the call made is removed, not left for the sweep"
+    assert seen["gone_at_refusal"], "what the call made is removed by the call, not left for the close or the sweep"

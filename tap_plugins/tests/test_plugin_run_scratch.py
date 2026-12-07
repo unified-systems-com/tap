@@ -190,6 +190,54 @@ def test_automatic_removal_never_crosses_a_mount(pd: Any, monkeypatch: pytest.Mo
     assert os.path.isdir(mounted)
 
 
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-10")
+def test_automatic_removal_never_empties_a_tree_that_is_itself_a_mount(pd: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1861 review: when the tree to remove is itself a mount point, nothing in it is touched."""
+    from tap_plugins.datadir import _scratch
+
+    pd.enable()
+    home = pd.declare("acme")
+    tree = home / STAGING_DIRNAME / uuid.uuid4().hex
+    tree.mkdir(parents=True)
+    (tree / "theirs").write_bytes(b"keep")
+    real_fstat = os.fstat
+    calls = {"n": 0}
+
+    def _fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        calls["n"] += 1
+        if calls["n"] == 2:  # the parent's, read after the tree's: a different device, as above a mount
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, *tuple(st)[3:]))
+        return st
+
+    monkeypatch.setattr(os, "fstat", _fstat)
+    assert _scratch._remove_tree(tree) is False
+    assert (tree / "theirs").read_bytes() == b"keep"
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-9")
+def test_scratch_env_never_recreates_a_run_directory_removed_while_it_works(
+    pd: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861 review: the run's scratch removed between scratch_env's mkdirs is refused, never recreated."""
+    from tap_plugins.datadir import _scratch
+
+    run_dir = run_scratch_dir("acme", uuid.uuid4())
+    real_mkdir = os.mkdir
+    calls = {"n": 0}
+
+    def _mkdir(path: Any, mode: int = 0o777, *, dir_fd: Any = None) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the run ends and its scratch is removed between two of the mkdirs
+            _scratch._remove_tree(run_dir)
+        real_mkdir(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", _mkdir)
+    with pytest.raises(_scratch.ScratchUnavailable, match="its run has ended"):
+        _scratch.scratch_env(run_dir)
+    assert not run_dir.exists(), "the removed run directory is not recreated"
+
+
 @pytest.mark.spec("req-tap-plugin-datadir-staging-2")
 @pytest.mark.spec("req-tap-plugin-datadir-staging-3")
 def test_the_sweep_takes_only_stages_whose_holder_is_gone(pd: Any) -> None:

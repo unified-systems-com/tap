@@ -120,18 +120,38 @@ def run_scratch_dir(slug: str, run_id: object) -> Path:
 def scratch_env(path: Path) -> dict[str, str]:
     """The standard child-process environment for a run: HOME, TMPDIR and the XDG homes, all inside it.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-env@9bbd8e249ff8/3b32a99d5a74 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-env@9bbd8e249ff8/7fb4aef1501b (derivation) — the one
         definition of where a run's child processes and libraries keep their home and caches.
     """
+    # Never recreates the run's directory itself. Every child is made relative to a descriptor held on the
+    # run directory, so if the run ends and its scratch is removed at any moment (after `scratch_dir()`
+    # returned, or between two of these mkdirs), creating inside the removed directory fails and this
+    # refuses, instead of making a tree no close will remove (tap#1859; #1861 review, Codex 1).
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        run_fd = os.open(path, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        raise ScratchUnavailable(f"{path} is gone: its run has ended") from None
     env: dict[str, str] = {}
-    for name, relative in SCRATCH_ENV_DIRS.items():
-        target = path / relative
-        # Never recreates the run's directory itself: if its run ended and its scratch was removed after
-        # `scratch_dir()` returned, this refuses instead of making a tree no close will remove (tap#1859).
-        if not path.is_dir():
-            raise ScratchUnavailable(f"{path} is gone: its run has ended")
-        target.mkdir(parents=True, exist_ok=True, mode=0o700)
-        env[name] = str(target)
+    try:
+        for name, relative in SCRATCH_ENV_DIRS.items():
+            fd = os.dup(run_fd)
+            try:
+                for part in Path(relative).parts:
+                    try:
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                    except FileNotFoundError:
+                        raise ScratchUnavailable(f"{path} is gone: its run has ended") from None
+                    child = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+            finally:
+                os.close(fd)
+            env[name] = str(path / relative)
+    finally:
+        os.close(run_fd)
     return env
 
 
@@ -168,6 +188,10 @@ def _remove_tree(path: Path) -> bool:
         fd = os.open(path.name, flags, dir_fd=parent_fd)
         try:
             device = os.fstat(fd).st_dev
+            if device != os.fstat(parent_fd).st_dev:
+                # The tree itself is a mount point: its contents are another filesystem's, never core's to
+                # empty (#1861 review, Codex 2).
+                raise PluginDataDirectoryError(f"{path} is a mount point on another device; not removed")
             _remove_contents(fd, device, {"bytes": 0, "entries": 0}, path)
         except PluginDataDirectoryError:
             logger.warning("[5c26] core storage: %s holds a mount on another device; left as it is", path)
@@ -255,7 +279,7 @@ def sweep_scratch(live_run_ids: Callable[[], Iterable[object]]) -> list[str]:
 def data_dir_stage(slug: str) -> Iterator[Path]:
     """A fresh staging directory inside plugin *slug*'s data directory, held for the ``with`` block.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@a18a4787547f/6c22a8a04b62 (surface) — where a plugin
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@2bc01b3da372/6c22a8a04b62 (surface) — where a plugin
         builds a new copy before publishing it with ``os.replace``.
 
     The plugin moves what it built out of the stage (``os.replace`` onto its live path) inside the
@@ -304,7 +328,7 @@ def data_dir_stage(slug: str) -> Iterator[Path]:
 def sweep_staging(slugs: Iterable[str]) -> list[str]:
     """Remove every orphaned stage in these plugins' data directories; the stages removed. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@a18a4787547f/33ee02ecfc63 (enforcement) — a stage is
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@2bc01b3da372/33ee02ecfc63 (enforcement) — a stage is
         removed only when its own lock can be taken, that is, when its holder is gone.
     """
     from tap_plugins.datadir._api import data_dir
