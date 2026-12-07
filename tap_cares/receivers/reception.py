@@ -73,7 +73,7 @@ class _ReceptionHandle(RunHandle):
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/e78d9f222015 (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/7e5979529d5d (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -119,7 +119,10 @@ class Reception:
         from tap_grid.caller_context import CallerContext, get_caller_context
 
         if on_rejection not in ("abort", "return"):
-            raise ValueError(f"on_rejection is 'abort' or 'return', not {on_rejection!r}")
+            # Recorded like any other refused submission, so a route that catches its own bad argument after
+            # an earlier write still closes its job failed (tap#1762 item 12).
+            self._submit_error = ValueError(f"on_rejection is 'abort' or 'return', not {on_rejection!r}")
+            raise self._submit_error
         if self._closed:
             raise RuntimeError("this reception's block has exited; a write after it would open a job nothing closes")
         if self.method in SAFE_METHODS:
