@@ -209,8 +209,10 @@ def route_settings(api_label: str) -> dict[str, Any] | None:
 
     - the app's ``api_route_settings()`` returns ``None`` (the route has no settings);
     - there is no live node, or not exactly one live configuration of it;
-    - the stored settings fail the declaration's schema at its current version (a configuration stamped
-      with another schema version is not read until a run or an operator migrates it);
+    - the stored settings fail the declaration's schema at its current version. Settings stamped with an
+      older schema version are carried forward by the declaration's own steps first (``migrate_settings``,
+      as a collector's run does at its start), so a version bump never strands a valid configuration; a
+      newer stamp, a missing step or a step that fails gives ``None`` (#1807 review);
     - anything raises while reading: only the exception's class is logged, and a read fault is off,
       as ``tap_api.switch.is_serving``'s is.
 
@@ -227,7 +229,7 @@ def route_settings(api_label: str) -> dict[str, Any] | None:
 
 def _route_settings(api_label: str) -> dict[str, Any] | None:
     from tap_cares.models import Receiver, RunConfiguration
-    from tap_cares.run_configuration import validation_errors
+    from tap_cares.run_configuration import SettingsInvalidError, migrate_settings, validation_errors
     from tap_grid.models import Edge
 
     declaration = route_declaration(api_label)
@@ -249,8 +251,14 @@ def _route_settings(api_label: str) -> dict[str, Any] | None:
     if len(configs) != 1:
         return None
     config = configs[0]
+    settings = config.settings
     if declaration.configurable and config.schema_version != declaration.schema_version:
+        try:
+            # Validates against the current schema too, so the check below re-confirms it.
+            # An unstamped row (None) is no version: migrate_settings refuses 0, so it reads as None.
+            settings = migrate_settings(declaration, dict(settings), config.schema_version or 0)
+        except SettingsInvalidError:
+            return None
+    if validation_errors(declaration, settings):
         return None
-    if validation_errors(declaration, config.settings):
-        return None
-    return copy.deepcopy(dict(config.settings))
+    return copy.deepcopy(dict(settings))

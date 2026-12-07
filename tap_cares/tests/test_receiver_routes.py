@@ -28,7 +28,7 @@ SESSION_ONLY = "sessionfix"
 class _RouteSettings:
     """A route's settings declaration, collector-style (req-tap-api-route-switch-5)."""
 
-    CONFIG_SCHEMA = {
+    CONFIG_SCHEMA: dict[str, Any] = {
         "$id": "https://tap.example/tap_cares/tests/routefix.schema.json",
         "type": "object",
         "properties": {"allowed_origins": {"type": "array", "items": {"type": "string"}}},
@@ -219,11 +219,69 @@ def test_route_settings_is_none_when_the_stored_settings_fail_the_schema(routes:
         settings={"allowed_origins": "everyone"}
     )
     assert route_settings(WITH_SETTINGS) is None
-    # Stamped with another schema version than the declaration's: not read until it is migrated.
+    # Stamped with a NEWER schema version than the declaration's: nothing migrates backwards, so not read.
     RunConfiguration.objects.filter(entity_id=config.entity_id).update(  # type: ignore[misc]  # django-stubs: BaseModel manager
         settings={"allowed_origins": []}, schema_version=2
     )
     assert route_settings(WITH_SETTINGS) is None
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-api-route-switch-5")
+@pytest.mark.spec("req-tap-cares-receiver-settings-2")
+def test_route_settings_carries_older_settings_forward_by_the_declarations_steps(
+    routes: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1807 review: a CONFIG_SCHEMA_VERSION bump must not strand a configuration saved under the old one."""
+    from tap_cares.receivers import nodes
+
+    _reconcile()
+    _configure(WITH_SETTINGS, {"allowed_origins": ["https://a.example"]})  # stamped version 1
+
+    def _step(settings: dict[str, Any], *, fail: bool = False) -> dict[str, Any]:
+        if fail:
+            raise ValueError("this step cannot carry it")
+        return {**settings, "max_tools": 5}
+
+    def _declared(step: Any) -> Any:
+        class _V2:
+            CONFIG_SCHEMA = {
+                **_RouteSettings.CONFIG_SCHEMA,
+                "properties": {
+                    **_RouteSettings.CONFIG_SCHEMA["properties"],
+                    "max_tools": {"type": "integer"},
+                },
+                "required": ["allowed_origins", "max_tools"],
+            }
+            CONFIG_SCHEMA_VERSION = 2
+            CONFIG_MIGRATIONS = {2: step}
+
+        return nodes.declaration_of(_app(WITH_SETTINGS, auth=BEARER_ONLY, settings=_V2))
+
+    monkeypatch.setattr(nodes, "route_declaration", lambda label: _declared(_step))
+    assert nodes.route_settings(WITH_SETTINGS) == {"allowed_origins": ["https://a.example"], "max_tools": 5}
+    # A step that fails carries nothing: the route reads nothing rather than the old shape.
+    monkeypatch.setattr(nodes, "route_declaration", lambda label: _declared(lambda s: _step(s, fail=True)))
+    assert nodes.route_settings(WITH_SETTINGS) is None
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-tap-cares-receiver-shape-3")
+def test_a_routes_configuration_is_refused_as_a_schedule_target(routes: list[Any]) -> None:
+    """A receiver is not schedulable: its route's configuration can never be a schedule's target (#1807 review)."""
+    from tap.pytest_harness import make_admin_user
+    from tap_auth.actors import acting_as
+    from tap_cares.services import create_schedule
+    from tap_grid.models import Edge
+
+    _reconcile()
+    config = _configure(WITH_SETTINGS, {"allowed_origins": []})
+    with acting_as(make_admin_user("route-scheduler")), pytest.raises(Exception, match="req-tap-cares-receiver-shape-3"):
+        create_schedule(name="never", cron_expression="*/5 * * * *", run_configuration=config)
+    targeting = Edge.objects.filter(
+        to_entity_id=config.entity_id, edge_type="SCHEDULED_TARGET", entity__deleted_at__isnull=True
+    )
+    assert not targeting.exists()
 
 
 @pytest.mark.django_db

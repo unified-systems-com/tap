@@ -354,6 +354,55 @@ def test_a_submission_the_route_catches_still_fails_its_job(booted: Path, monkey
 
 
 @needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-18")
+def test_a_denial_the_route_catches_after_a_write_still_fails_its_job(
+    booted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1807 review round 2: a later submission denied at the authorization check, caught by the route,
+    must not leave the job complete when an earlier submission landed."""
+    import contextlib
+    import uuid
+
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_auth import enforcement
+    from tap_auth.actors import acting_as
+    from tap_cares.models import ReceptionJob
+    from tap_cares.receivers.reception import reception
+
+    class _Denied(PermissionError):
+        pass
+
+    real = enforcement.authorized
+    calls = {"import": 0}
+
+    def _deny_the_second_import(caller: Any, capability: str, **kwargs: Any) -> Any:
+        if kwargs.get("operation") == "tap_cares.reception.import":
+            calls["import"] += 1
+            if calls["import"] == 2:
+
+                @contextlib.contextmanager
+                def _refuse() -> Any:
+                    raise _Denied("grid.import_grift")
+                    yield  # pragma: no cover
+
+                return _refuse()
+        return real(caller, capability, **kwargs)
+
+    monkeypatch.setattr(enforcement, "authorized", _deny_the_second_import)
+    actor = _receiver_actor()
+    with acting_as(actor), reception(_Request("POST", actor), api_label=API_LABEL) as current:
+        current.submit_grift(_document(str(uuid.uuid7()), "first"))
+        try:
+            current.submit_grift(_document(str(uuid.uuid7()), "second"))
+        except _Denied:
+            pass  # the route answers 403 itself and returns normally
+    job = ReceptionJob.objects.get()
+    assert (job.status, job.conclusion_reason, job.handler_outcome) == ("failed", "partial_effect", "error")
+    assert _written() == (1, 1)
+
+
+@needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-record-17")
 def test_a_reception_kept_past_its_block_opens_no_job(booted: Path) -> None:
     """#1807 review: a reception retained after its block exits refuses to write, so no job opens unclosed."""

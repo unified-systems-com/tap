@@ -187,8 +187,10 @@ RID: `req-tap-cares-receiver-record`
 Status: `Implemented`
 
 A route records nothing of its own by default: failed authentication is `tap_auth`'s audit record
-(`tap_auth.auth_failed`), and every batch a credentialed request commits carries that credential's
-provenance (`tap_auth.credential`). A route whose write mints run-keyed nodes (a type whose natural key is
+(`tap_auth.auth_failed`), and every batch a credentialed request commits is to carry that credential's
+provenance (`tap_auth.credential`), which is `tap_auth`'s follow-up to contract #2 and **not built yet**;
+until it lands, a write's batch carries its actor only, plus the job's id when a reception opened one. A
+route whose write mints run-keyed nodes (a type whose natural key is
 `run_id`) needs a run to key them by, and opens one with `tap_cares.receivers.reception.reception(request,
 api_label=...)`:
 

@@ -906,8 +906,9 @@ class ReceptionJob(BaseModel, RunMixin):
     """The run of one API request that opted into a reception job (req-tap-cares-receiver-record).
 
     Opt-in (ruling l1): a route whose write mints run-keyed nodes opens one through
-    ``tap_cares.receivers.reception.reception``; a route that writes persistent nodes needs none, since
-    every API write's batch already carries its credential (``tap_auth.credential``). The job is opened
+    ``tap_cares.receivers.reception.reception``; a route that writes persistent nodes needs none: its
+    batches name their actor, and are to carry their credential (``tap_auth.credential``, tap_auth's
+    follow-up, not built yet). The job is opened
     lazily by the request's first ``submit_grift``, through ``open_run``, as its own owner
     (req-tap-cares-run-node-7), and closed when the route's block exits. Its lifecycle is written by the
     shared ``tap_cares.receiver`` actor on a lifecycle batch of its own; the request's grid writes are the

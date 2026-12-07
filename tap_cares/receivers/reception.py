@@ -13,8 +13,8 @@ the request's credential to), and is authorized once at its top for ``grid.impor
 closed when the block exits: ``complete`` when every batch landed and the block returned, ``failed``
 otherwise. A block that writes nothing opens no job.
 
-Every API write's batch already carries its credential's provenance (``tap_auth.credential``); the job
-adds only its own id, under ``metadata.reception``.
+An API write's batch is to carry its credential's provenance (``tap_auth.credential``), tap_auth's
+follow-up to contract #2, not built yet; the job adds only its own id, under ``metadata.reception``.
 
 Spec: tap_cares/specs/spec-tap-cares-receiver.md
 """
@@ -73,7 +73,7 @@ class _ReceptionHandle(RunHandle):
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@481debefdaff/fd014a06731f (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/3097cfbd23a0 (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -135,17 +135,19 @@ class Reception:
         caller = get_caller_context() or CallerContext(
             user=self.request.user, scope_ceiling=_scope_ceiling(self.request)
         )
-        with authorized(caller, IMPORT_GRIFT_CAPABILITY, operation="tap_cares.reception.import"):
-            handle = self._open_job()
-            try:
+        # Everything from the authorization check on is recorded if it raises, before it propagates, so the
+        # job closes failed even when the route catches it: a later submission denied at the check after an
+        # earlier one landed included (#1807 review, rounds 1 and 2). The job still opens only after the check.
+        try:
+            with authorized(caller, IMPORT_GRIFT_CAPABILITY, operation="tap_cares.reception.import"):
+                handle = self._open_job()
                 stamped = stamp_document(
                     document, {RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}}
                 )
                 result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
-            except BaseException as exc:
-                # Recorded before it propagates, so the job closes failed even if the route catches it.
-                self._submit_error = exc
-                raise
+        except BaseException as exc:
+            self._submit_error = exc
+            raise
         landed = [str(b.batch_entity_id) for b in result.imported_batches if b.landed]
         skipped = {str(b.batch_entity_id) for b in result.skipped_batches}
         self.batches_committed.extend(landed)

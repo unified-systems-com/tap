@@ -25,4 +25,4 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | `req-tap-cares-receiver-record` | Implemented | Verified | `Reception` | `req-tap-cares-receiver-record-16`, `req-tap-cares-receiver-record-17`, `req-tap-cares-receiver-record-18` |
 | `req-tap-cares-receiver-sample` | Implemented | Verified | `sample_receiver` | `req-tap-cares-receiver-sample-1`, `req-tap-cares-receiver-sample-2` |
 | `req-tap-cares-receiver-settings` | Implemented | Verified | `declaration_of`, `route_settings` | `req-tap-cares-receiver-settings-1`, `req-tap-cares-receiver-settings-2` |
-| `req-tap-cares-receiver-shape` | Implemented | Implemented | `targets_a_receiver` | — |
+| `req-tap-cares-receiver-shape` | Implemented | Verified | `targets_a_receiver` | `req-tap-cares-receiver-shape-3` |

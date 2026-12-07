@@ -85,6 +85,7 @@ class TestBatchIdentity:
             "collector",
             "job",
             "emitter",
+            "receiver",
             "reception",
             "arm_reconcile",
             "schedule_write",
