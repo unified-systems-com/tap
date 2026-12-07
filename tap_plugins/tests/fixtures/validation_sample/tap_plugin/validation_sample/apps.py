@@ -3,7 +3,12 @@
 Mirrors the grid_fixtures pattern: subclass TapPluginConfig (which reads label /
 verbose_name from tap-plugin.toml) and register the plugin's one collector, one emitter and
 one action in ready(). ``name`` is auto-derived from the module path (tap_plugin.validation_sample).
+
+It also hands tap_api one router, the sample receiver (req-tap-cares-receiver-sample), and declares
+what that switched mount needs: its signed-request scheme, its preflight and its settings.
 """
+
+from typing import Any
 
 from tap_plugins.base import TapPluginConfig
 
@@ -55,19 +60,35 @@ class ValidationSampleConfig(TapPluginConfig):
                 "and keeps its configuration's standing greeting current. Reads and writes the grid only."
             ),
         )
-        # The sample receiver (req-tap-cares-receiver-sample): registered here, materialized by boot's
-        # reconcile, inactive until an operator activates it. Only the test profile installs this plugin.
-        from tap_plugin.validation_sample.receivers.sample import SampleReceiver
 
-        from tap_cares.receivers.registry import register_receiver
+    # -- the sample receiver, a tap_api route (req-tap-cares-receiver-sample; ruling l1, tap#1766) --
 
-        register_receiver(
-            "sample_receiver",
-            SampleReceiver,
-            scope="validation_sample",
-            name="Validation sample receiver",
-            description=(
-                "The sample receiver: a POST signed with an HMAC of its body mints one node holding its message. "
-                "Test profile only."
-            ),
+    def get_api_router(self) -> Any:
+        """The sample receiver's router, mounted at /api/validation_sample/. Imported only when asked."""
+        from tap_plugin.validation_sample.api import router
+
+        return router
+
+    def api_signed_request_scheme(self) -> Any:
+        """How the sample's signed requests are carried, keyed, bounded and attributed (contract #2, SR1-SR7)."""
+        from tap_auth.signed_request import SignedRequestScheme
+
+        return SignedRequestScheme(
+            header="X-Sample-Signature",
+            prefix="sha256=",
+            challenge='HMAC-SHA256 realm="validation_sample", header="X-Sample-Signature"',
+            key_secret="validation_sample:sample_receiver",
+            key_kind="validation_sample_hmac_key",
+            key_field="hmac_key",
+            # The test-only sample's body bound (owner ruling 2026-12-06, Q88a).
+            max_body_bytes=1024,
+            actor="tap_cares.receiver",
         )
+
+    def api_route_preflight(self) -> list[str]:
+        """Nothing to check before the route is switched on: it has no settings (req-tap-api-route-switch)."""
+        return []
+
+    def api_route_settings(self) -> None:
+        """The sample route has no operator settings, so no run configuration (req-tap-api-route-switch-5)."""
+        return None
