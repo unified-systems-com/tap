@@ -262,7 +262,7 @@ def _required(tool: Tool) -> tuple[str, ...]:
     top check did not cover. ``tap_auth.idp_adapter.tool_scopes()`` offers the union of every read tool's set as
     the scope vocabulary, so a secondary capability can be granted as a token scope (tap-auth, #1796 review).
 
-    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@7e75b110ff1f/f17d78d62fef (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-tool-capabilities@197fad25def1/f17d78d62fef (enforcement) —
         the whole declared set gates listing, the step-up and the top-of-call check.
     """
     return tool.capabilities
