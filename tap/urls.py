@@ -36,5 +36,8 @@ urlpatterns = [
     # request's serving snapshot, so a receiver's path is routed only while it serves. No receiver
     # path is written here; each is derived from the receiver registry.
     receiver_route(),
+    # tap_auth's root routes: the agent authorization server, only while the boot profile enables it
+    # (spec-tap-auth-agent-oauth-v0). Before the tap_web catch-all.
+    path("", include("tap_auth.root_urls")),
     path("", include("tap_web.urls")),
 ]

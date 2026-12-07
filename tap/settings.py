@@ -36,7 +36,7 @@ from tap.installation_secret import resolve_secret_key
 # tap_auth owns the declaration of allauth's INSTALLED_APPS entries (the
 # django-oscar pattern); settings spreads it below. Import-safe: a bare list
 # constant, no Django access at module top.
-from tap_auth.installed import ALLAUTH_APPS
+from tap_auth.installed import AGENT_OAUTH_APP, ALLAUTH_APPS
 
 # =============================================================================
 # Paths
@@ -910,6 +910,7 @@ ACCOUNT_USER_DISPLAY = "tap_auth.adapter.user_display"
 _TAP_BOOT_PROFILE = os.environ.get("TAP_BOOT_PROFILE", "").strip()
 
 from tap_auth.boot import (  # noqa: E402
+    agent_oauth_for_settings,
     initial_admins_for_settings,
     initial_grants_for_settings,
     local_password_enabled_from_profile,
@@ -1008,6 +1009,22 @@ TAP_LOCAL_PASSWORD_ENABLED = (
     if _env_local is not None
     else local_password_enabled_from_profile(_TAP_BOOT_PROFILE)
 )
+
+# TAP as an OAuth authorization server for agents (spec-tap-auth-agent-oauth-v0;
+# owner rulings 2026-12-06, Q2 and Q3a). On only when the boot profile's auth.agent_oauth
+# enables it; then allauth.idp.oidc is installed and its lifetimes are the profile's stated
+# values, never a default here. Refresh tokens rotate on every use; dynamic client
+# registration and CIMD stay off (Q5b: CIMD is step 3).
+TAP_AGENT_OAUTH = agent_oauth_for_settings(_TAP_BOOT_PROFILE)
+if TAP_AGENT_OAUTH:
+    INSTALLED_APPS.append(AGENT_OAUTH_APP)
+    IDP_OIDC_ADAPTER = "tap_auth.idp_adapter.TapOIDCAdapter"
+    IDP_OIDC_ACCESS_TOKEN_EXPIRES_IN = TAP_AGENT_OAUTH["access_token_lifetime_seconds"]
+    IDP_OIDC_REFRESH_TOKEN_EXPIRES_IN = TAP_AGENT_OAUTH["refresh_token_lifetime_seconds"]
+    IDP_OIDC_ROTATE_REFRESH_TOKEN = True
+    IDP_OIDC_DCR_ENABLED = False
+    IDP_OIDC_CIMD_ENABLED = False
+    IDP_OIDC_INTROSPECTION_ENABLED = False
 
 # Local account behavior (dev + recovery). Email optional/unverified locally;
 # external IdP login is the customer path (req-tap-auth-local).

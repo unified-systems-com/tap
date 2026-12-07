@@ -719,7 +719,7 @@ def run_collection(
             # one of them lands in it, including the worker's (req-tap-cares-collector-run-collection-10).
             lifecycle_batch = _open_lifecycle_batch(collector_label, now, ctx, reconcile=_reconcile_config(collector))
             lifecycle_batch_entity_id = str(lifecycle_batch.entity_id)
-            ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id)
+            ctx = CallerContext(user=ctx.user, batch_id=lifecycle_batch_entity_id, scope_ceiling=ctx.scope_ceiling)
 
             # A self-test takes no slot and is never refused (-concurrency-13, aws-box Q77a).
             refusal = (

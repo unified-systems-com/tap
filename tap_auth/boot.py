@@ -89,6 +89,30 @@ def initial_admins_for_settings(profile_id: str) -> list[str]:
     return admins if isinstance(admins, list) else []
 
 
+def agent_oauth_for_settings(profile_id: str) -> dict[str, Any]:
+    """The profile's ``auth.agent_oauth`` block when it ENABLES the agent authorization server, else ``{}``.
+
+    req-tap-auth-oauth-server: an install that does not declare the block, or declares it with
+    ``enabled: false``, has no authorization server. Tolerant like the other settings-time readers:
+    a block that says enabled but lacks a stated lifetime or signing key is returned as ``{}`` here
+    (so the server stays off) and refused loudly by ``manage.py boot``'s schema validation, which
+    requires both lifetimes and the key whenever ``enabled`` is true; nothing is defaulted
+    (req-tap-auth-oauth-lifetimes-1; owner ruling 2026-12-06, Q3a).
+    """
+    block = read_auth_section(profile_id).get("agent_oauth")
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return {}
+    for key in ("access_token_lifetime_seconds", "refresh_token_lifetime_seconds"):
+        value = block.get(key)
+        if type(value) is not int or value < 1:
+            logger.warning("[7c41] auth.agent_oauth is enabled but %s is not stated; the server stays off", key)
+            return {}
+    if not isinstance(block.get("signing_key_secret"), str) or not block["signing_key_secret"]:
+        logger.warning("[7c42] auth.agent_oauth is enabled but signing_key_secret is not stated; the server stays off")
+        return {}
+    return block
+
+
 # The role a bare ``initial_admins`` email is sugar for (kept as a literal here so
 # this settings-time reader needs no import of the role registry, which pulls in
 # Django/capabilities and is not safe mid-settings-import — mirrors the providers
@@ -189,6 +213,28 @@ def validate_auth_section(section: dict[str, Any]) -> None:
         raise AuthBootError(str(exc)) from exc
 
 
+def _validate_agent_oauth_signing_key(section: dict[str, Any], *, echo: Echo) -> None:
+    """When the agent authorization server is enabled, its signing key must load now, not at the first token.
+
+    A missing, unreadable, non-RSA or undersized key aborts boot, dev and deploy alike, naming the secret and
+    the problem, never key material (PR #1796 review; owner ruling Q11a: named loudly until it is minted).
+    """
+    block = section.get("agent_oauth")
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return
+    from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
+
+    key = str(block.get("signing_key_secret") or "")
+    try:
+        load_signing_key_pem(key)
+    except SigningKeyError as exc:
+        raise AuthBootError(
+            f"agent authorization server: {exc}. Dev: mint it with manage.py mint_dev_oidc_signing_key; "
+            "a deployment provisions it (provision-secrets)."
+        ) from None
+    echo(f"  [auth] agent authorization server: signing key auth:{key} loads")
+
+
 def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo) -> None:
     """Validate and apply the auth boot section (req-tap-auth-boot).
 
@@ -202,6 +248,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     validate_auth_section(section)
     _validate_initial_grants(section)
     _validate_group_roles(section)
+    _validate_agent_oauth_signing_key(section, echo=echo)
 
     providers = section.get("providers") or []
     for raw in providers:

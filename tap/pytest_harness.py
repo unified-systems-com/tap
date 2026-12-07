@@ -90,7 +90,13 @@ def batch_ctx(source: str = "test") -> Iterator[str]:
     batch = create_batch(source=source)
     batch_id = str(batch.entity.id)
     prev = get_caller_context()
-    set_caller_context(CallerContext(user=prev.user if prev is not None else None, batch_id=batch_id))
+    set_caller_context(
+        CallerContext(
+            user=prev.user if prev is not None else None,
+            batch_id=batch_id,
+            scope_ceiling=prev.scope_ceiling if prev is not None else None,
+        )
+    )
     try:
         yield batch_id
     finally:

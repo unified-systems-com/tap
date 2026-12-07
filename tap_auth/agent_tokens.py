@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from django.apps import apps
 from django.conf import settings
@@ -133,6 +133,14 @@ def _fail(reason: str, metadata_resource: str, *, handle: str = "", challenge: s
     )
 
 
+def holds_delegation(user: Any) -> bool:
+    """Whether ``user`` is an active actor holding ``ai.delegate``, the gate on every delegated call (SC5)."""
+    from tap_auth.policy import DELEGATE_CAPABILITY, can
+    from tap_grid.caller_context import CallerContext
+
+    return can(CallerContext(user=user, scope_ceiling=None), DELEGATE_CAPABILITY)
+
+
 def server_enabled() -> bool:
     """Whether this install runs the agent authorization server.
 
@@ -188,6 +196,10 @@ def validate_access_token(
     user = token.user
     if user is None or not user.is_active or token.client is None:
         return _fail("unknown_principal", m, handle=handle)
+    if not holds_delegation(user):
+        # The human no longer holds ai.delegate (or never did): every token they granted stops at the next
+        # call, whether or not the operation itself makes a capability check (req-tap-auth-oauth-delegated-actor-3).
+        return _fail("revoked", m, handle=handle)
     if not token.check_user_auth_hash():
         # The user's credentials changed since the grant (allauth 65.23.1 fails these tokens too).
         return _fail("revoked", m, handle=handle)
