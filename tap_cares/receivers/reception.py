@@ -73,7 +73,7 @@ class _ReceptionHandle(RunHandle):
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@481debefdaff/1ef53ac56190 (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@481debefdaff/fd014a06731f (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -127,8 +127,14 @@ class Reception:
                 f"a {self.method} request never writes (a safe method is CSRF-exempt); the reception refused it"
             )
         # The request's own caller context, as tap_auth's CallerContextMiddleware bound it (with the
-        # credential's batch provenance); never replaced here, so the import is the caller's.
-        caller = get_caller_context() or CallerContext(user=self.request.user)
+        # credential's batch provenance); never replaced here, so the import is the caller's. With none
+        # bound, one is built the middleware's way, carrying a bearer token's scope ceiling so it never
+        # widens the token (req-tap-auth-oauth-scopes, SC1-SC6).
+        from tap_auth.middleware import _scope_ceiling
+
+        caller = get_caller_context() or CallerContext(
+            user=self.request.user, scope_ceiling=_scope_ceiling(self.request)
+        )
         with authorized(caller, IMPORT_GRIFT_CAPABILITY, operation="tap_cares.reception.import"):
             handle = self._open_job()
             try:
