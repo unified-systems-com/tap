@@ -7,6 +7,25 @@
     "note": "Development and CI: TAP_GRID_ID and SECRET_KEY come from the environment, and no initializer runs (tap#1731)."
   },
   "description": "Core dev/test tier \u2014 the minimal baseline (core.boot.json) plus grid_fixtures, and nothing else. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; installing just it is enough to run the core tier without dragging in any domain plugin. Sibling of the gryphon profile, which adds gryphon_playground on top of the same core+grid_fixtures floor for the Gryphon suites. Reaches out to nothing; Population seeds only the cold-boot canary's run configuration. NOT for running plugin tests \u2014 each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails.",
+  "secrets": [
+    {
+      "scope": "auth",
+      "key": "agent-oauth-dev",
+      "kind": "oidc_signing_key",
+      "note": "The dev agent authorization server's RSA signing key, shared by every dev stack on this host (owner ruling 2026-12-06, Q11a). Mint it once, never commit it: scripts/dc exec -T web uv run --no-sync python manage.py mint_dev_oidc_signing_key --key agent-oauth-dev > ~/tap-secrets/auth/agent-oauth-dev.secret.json",
+      "source": "disk"
+    }
+  ],
+  "auth": {
+    "description": "Dev stacks run the agent authorization server so the MCP end-to-end proof can run on any of them (owner ruling 2026-12-06, Q11a). No login provider is declared: local password login and the dev passkey bootstrap stay as they are.",
+    "agent_oauth": {
+      "description": "On in dev, with TAP's documented lifetimes (owner ruling 2026-12-06, Q3b): one hour for access tokens, thirty days for refresh tokens. The signing key is the shared dev key declared in secrets.",
+      "enabled": true,
+      "access_token_lifetime_seconds": 3600,
+      "refresh_token_lifetime_seconds": 2592000,
+      "signing_key_secret": "agent-oauth-dev"
+    }
+  },
   "install": {
     "plugins": [
       {

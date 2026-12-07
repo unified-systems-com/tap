@@ -38,10 +38,19 @@ class TapAuthConfig(AppConfig):
         # view. See tap_auth/health.py and spec-tap-cares-secrets.md
         # (Conditional Validation Lives In Health Probes).
         import tap_auth.signals  # noqa: F401  (registers the IdpGroupGrant provenance handlers)
-        from tap_auth.health import probe_auth_providers
+        from tap_auth.health import probe_agent_oauth_signing_key, probe_auth_providers
         from tap_health.registry import register_health_probe
         from tap_health.selection import READINESS
 
         register_health_probe(
             "auth.providers", probe_auth_providers, sets=(READINESS,), group="tap_auth", critical=False
+        )
+        # The agent authorization server's signing key, when the server is on (owner ruling Q11a). Not
+        # critical: a missing dev key degrades only the agent endpoints, and the probe names the fix.
+        register_health_probe(
+            "auth.agent_oauth.signing_key",
+            probe_agent_oauth_signing_key,
+            sets=(READINESS,),
+            group="tap_auth",
+            critical=False,
         )

@@ -90,3 +90,31 @@ def probe_auth_providers() -> ProbeResult:
 
 
 __all__ = ["probe_auth_providers"]
+
+
+def probe_agent_oauth_signing_key() -> ProbeResult:
+    """Whether the agent authorization server, when enabled, can load its signing key (owner ruling Q11a).
+
+    The server is off unless the boot profile enables it, and then it needs the install secret its
+    ``auth.agent_oauth.signing_key_secret`` names. A missing or unusable key would otherwise surface only
+    as a 500 on the first token or discovery request, so the probe names it, with the fix. The message
+    names the secret and the problem, never key material.
+    """
+    from tap_auth.agent_tokens import server_enabled
+
+    if not server_enabled():
+        return ProbeResult.healthy(detail="agent authorization server is off")
+    from tap_auth.idp_adapter import SigningKeyError, _configured_private_keys
+
+    try:
+        _configured_private_keys()
+    except SigningKeyError as exc:
+        # The message names the secret and the problem; it goes to the log, never into the result (tap#546).
+        logger.warning("[a91d] agent authorization server signing key unusable: %s", exc)
+        return ProbeResult.unhealthy(
+            "auth.agent_oauth.signing_key",
+            detail=f"{exception_detail(exc)}: the signing key secret is missing or unusable (see the log). "
+            "Dev: run manage.py mint_dev_oidc_signing_key and redirect it into the secrets root; "
+            "a deployment provisions the secret (provision-secrets).",
+        )
+    return ProbeResult.healthy(detail="agent authorization server signing key loads")
