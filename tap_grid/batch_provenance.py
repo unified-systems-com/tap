@@ -61,7 +61,9 @@ def batch_provenance(owner: str, key: str, value: Mapping[str, Any]) -> Iterator
         checked = checked_batch_metadata({key: dict(value)})  # the same JSON and jsonb checks as batch_metadata
     if checked is None:  # a non-empty mapping always checks to a dict; never a silent pass under -O
         raise TypeError(f"batch provenance value for {key!r} did not check to a mapping")
-    token = _open.set({**opened, **checked})
+    # Held as the batch's JSON column will store it (a tuple becomes a list), so a batch this request
+    # creates always compares equal to what is open when the request joins it again.
+    token = _open.set({**opened, **json.loads(json.dumps(checked))})
     try:
         yield
     finally:
@@ -81,9 +83,14 @@ def refuse_foreign_join(batch_id: str) -> None:
     opened = current()
     if not opened:
         return
+    from django.db import connection
+
     from tap_grid.models import Batch
 
-    batch = Batch.objects.filter(entity_id=batch_id).first()
+    rows = Batch.objects.filter(entity_id=batch_id)
+    # Locked inside a transaction, as the label check beside it is: the row this write lands in is the
+    # one judged, whoever created it.
+    batch = (rows.select_for_update() if connection.in_atomic_block else rows).first()
     if batch is None:
         return
     stored = dict(getattr(batch, "metadata", None) or {})
@@ -98,29 +105,24 @@ def refuse_foreign_join(batch_id: str) -> None:
 
 @contextlib.contextmanager
 def reopened(stored: Mapping[str, Any] | None) -> Iterator[None]:
-    """Re-open provenance recorded earlier (a run's job record) for work that runs later, in a worker.
+    """Run under exactly the provenance recorded earlier (a run's job record), whatever is open now.
 
-    Each key is re-opened for the owner that reserves it now. A key no owner reserves any more is skipped:
-    nothing could have opened it, and the batch it lands on stays unstamped for that key. A key already
-    open with the same value is left as it is: the work runs inside the request that recorded it (a
-    synchronous task backend).
-
-    Raises:
-        ValueError: a key is already open in this context with a different value.
+    A worker's provenance is its job's, never its caller's: what is open is set aside for the block and
+    restored after it, so a task a synchronous backend runs inline inside some other request (an abort
+    clean-up a mop-up dispatched, say) is attributed to its own run and not to that request. An empty
+    record runs with nothing open. Each key is re-opened for the owner that reserves it now; a key no owner
+    reserves any more is skipped, and the batch it lands on stays unstamped for that key.
     """
     from tap_grid.caller_context import reserved_batch_metadata_keys
 
     owners = reserved_batch_metadata_keys()
-    opened = current()
-    with contextlib.ExitStack() as stack:
-        for key, value in sorted((stored or {}).items()):
-            owner = owners.get(key)
-            if owner is None or not isinstance(value, Mapping):
-                continue
-            if key in opened:
-                # Compared as stored: a value opened with a tuple reads back as a list.
-                if json.loads(json.dumps(opened[key])) != json.loads(json.dumps(dict(value))):
-                    raise ValueError(f"batch provenance key {key!r} is already open with a different value")
-                continue
-            stack.enter_context(batch_provenance(owner, key, value))
-        yield
+    token = _open.set(None)
+    try:
+        with contextlib.ExitStack() as stack:
+            for key, value in sorted((stored or {}).items()):
+                owner = owners.get(key)
+                if owner is not None and isinstance(value, Mapping):
+                    stack.enter_context(batch_provenance(owner, key, value))
+            yield
+    finally:
+        _open.reset(token)

@@ -114,7 +114,7 @@ def probe_agent_oauth_signing_key() -> ProbeResult:
         return ProbeResult.unhealthy(
             "auth.agent_oauth.signing_key",
             detail=f"{exception_detail(exc)}: the signing key secret is missing or unusable (see the log). "
-            "Dev: run manage.py mint_dev_oidc_signing_key and redirect it into the secrets root; "
+            "Dev: mint it with manage.py mint_dev_oidc_signing_key and install it as the core_dev_agent profile's note says; "
             "a deployment provisions the secret (provision-secrets).",
         )
     return ProbeResult.healthy(detail="agent authorization server signing key loads")

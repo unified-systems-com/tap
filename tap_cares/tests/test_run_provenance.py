@@ -151,3 +151,45 @@ def test_a_read_under_the_call_ceiling_runs_as_the_callers_actor() -> None:
     context, count = seen
     assert context is not None and context.user == actor
     assert count >= 0
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-grid-service-batch-request-provenance-4")
+def test_an_admitted_collection_run_records_the_request_provenance(
+    isolate_collector_registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run `open_run` opens records it, not only a run refused at its limit (PR #1815 review)."""
+    from tap_cares.models import CollectionJob
+    from tap_cares.services import run_collection
+    from tap_cares.tests.fakes import HappyCollector
+    from tap_cares.tests.test_collection_lifecycle_batch import _register_and_fetch
+
+    class _Queue:
+        @staticmethod
+        def using(**kw: Any) -> Any:
+            return _Queue
+
+        @staticmethod
+        def enqueue(*args: Any, **kw: Any) -> Any:
+            return type("Queued", (), {"id": ""})()
+
+    monkeypatch.setattr("tap_cares.services.run_collector", _Queue)
+    collector = _register_and_fetch("provenance", HappyCollector)
+    with bp.batch_provenance("test_owner", KEY, VALUE):
+        job = run_collection(collector)
+    stored = CollectionJob.objects.get(entity_id=job.entity_id)
+    assert stored.status == "running" and stored.request_provenance == {KEY: VALUE}
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-grid-service-batch-request-provenance-4")
+def test_an_admitted_emission_run_records_the_request_provenance() -> None:
+    from tap_cares.models import EmissionJob
+    from tap_cares.tests import emitter_kit
+
+    with emitter_kit.emitter_world() as world:
+        config = world.configure("serial")
+        with bp.batch_provenance("test_owner", KEY, VALUE):
+            job = world.run(config, dry_run=True)
+    stored = EmissionJob.objects.get(entity_id=job.entity_id)
+    assert stored.failure_kind != "overlap_refused" and stored.request_provenance == {KEY: VALUE}

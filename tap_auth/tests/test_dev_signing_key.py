@@ -1,4 +1,4 @@
-"""The dev signing key: the mint command, the health probe, and core_dev's declaration (owner ruling Q11a)."""
+"""The dev signing key: the mint command, the health probe, and core_dev_agent's declaration (owner rulings Q11a, Q18a)."""
 
 from __future__ import annotations
 
@@ -63,10 +63,10 @@ def test_the_probe_names_a_missing_key_and_its_fix(settings: Any, tmp_path: Path
     assert result.detail is not None and "mint_dev_oidc_signing_key" in result.detail
 
 
-def test_core_dev_turns_the_server_on_with_the_shared_dev_key() -> None:
+def test_core_dev_agent_turns_the_server_on_with_the_shared_dev_key() -> None:
     from tap_auth.boot import validate_auth_section
 
-    profile = json.loads((REPO / "boot" / "core_dev.boot.json").read_text())
+    profile = json.loads((REPO / "boot" / "core_dev_agent.boot.json").read_text())
     block = profile["auth"]["agent_oauth"]
     assert block["enabled"] is True and block["signing_key_secret"] == "agent-oauth-dev"
     assert (block["access_token_lifetime_seconds"], block["refresh_token_lifetime_seconds"]) == (3600, 2592000)
@@ -75,9 +75,25 @@ def test_core_dev_turns_the_server_on_with_the_shared_dev_key() -> None:
     validate_auth_section(profile["auth"])
 
 
-def test_the_signing_key_entry_is_not_stale_in_core_dev() -> None:
+def test_the_signing_key_entry_is_not_stale_in_core_dev_agent() -> None:
     """req-boot-required-secrets-4: an enabled agent server's signing key counts as a reference."""
     from tap_boot.profile import load_profile
 
-    profile = load_profile("core_dev")
+    profile = load_profile("core_dev_agent")
     assert any(entry.ref == "auth:agent-oauth-dev" for entry in profile.required_secrets)
+
+
+def test_core_dev_stays_secrets_free_and_the_server_off() -> None:
+    """Q18a: CI's fuzz lanes, spawn, gate-lean, the entrypoint fallback and Codespaces boot core_dev with no secrets."""
+    profile = json.loads((REPO / "boot" / "core_dev.boot.json").read_text())
+    assert not profile.get("secrets")
+    assert not (profile.get("auth") or {}).get("agent_oauth", {}).get("enabled")
+
+
+def test_core_dev_agent_is_core_dev_plus_the_server() -> None:
+    """The two profiles differ only in the agent server, its key and their descriptions: installs and population agree."""
+    base = json.loads((REPO / "boot" / "core_dev.boot.json").read_text())
+    agent = json.loads((REPO / "boot" / "core_dev_agent.boot.json").read_text())
+    same = ("version", "profile_kind", "identity", "install", "population")
+    assert {k: agent.get(k) for k in same} == {k: base.get(k) for k in same}
+    assert set(agent) - set(base) <= {"secrets", "auth"}

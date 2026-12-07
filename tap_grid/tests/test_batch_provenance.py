@@ -84,18 +84,37 @@ def test_reopened_restores_recorded_provenance_and_skips_unreserved_keys() -> No
 
 
 @pytest.mark.spec("req-grid-service-batch-request-provenance-5")
-def test_reopened_inside_the_same_open_value_is_a_no_op_and_a_different_one_is_refused() -> None:
-    """A synchronous task runs inside the request that recorded the value; a mismatch is a defect."""
+def test_reopened_runs_under_exactly_the_recorded_provenance() -> None:
+    """A worker's provenance is its job's: what the surrounding request has open is set aside, then restored."""
     with bp.batch_provenance("test_owner", KEY, {"client_id": "c1"}):
-        with bp.reopened({KEY: {"client_id": "c1"}}):
-            assert bp.current() == {KEY: {"client_id": "c1"}}
-        with pytest.raises(ValueError, match="different value"), bp.reopened({KEY: {"client_id": "c2"}}):
-            pass
+        with bp.reopened({KEY: {"client_id": "c2"}}):
+            assert bp.current() == {KEY: {"client_id": "c2"}}
+        with bp.reopened({}):
+            assert bp.current() == {}, "an unstamped job's clean-up run inline is not the request's"
+        assert bp.current() == {KEY: {"client_id": "c1"}}
 
 
-@pytest.mark.spec("req-grid-service-batch-request-provenance-5")
-def test_reopened_compares_values_as_stored() -> None:
-    """A value opened with a tuple reads back from its job as a list: the same value, not a mismatch."""
+@pytest.mark.spec("req-grid-service-batch-request-provenance-3")
+def test_a_request_joins_its_own_batch_through_write_batch_even_with_a_tuple_value() -> None:
+    """The open value is held as stored, so the batch the request minted compares equal when it joins again."""
+    from tap_grid.caller_context import CallerContext, get_caller_context
+    from tap_grid.service_types import WriteOperation
+    from tap_grid.services import write_batch
+
+    prior = get_caller_context()
+    assert prior is not None
+
+    def op(name: str) -> WriteOperation:
+        return WriteOperation(verb="create_node", type_slug="grid_fixtures__constrained_source", payload={"name": name})
+
+    elsewhere = create_batch(source="test", name="elsewhere", description="d")
     with bp.batch_provenance("test_owner", KEY, {"scopes": ("grid.read",)}):
-        with bp.reopened({KEY: {"scopes": ["grid.read"]}}):
-            assert KEY in bp.current()
+        first = write_batch(
+            [op("A")], caller_context=CallerContext(user=prior.user, batch_name="mine", batch_description="minted")
+        )
+        assert first.success, first.errors
+        own_id = str(first.batch_id)
+        again = write_batch([op("B")], caller_context=CallerContext(user=prior.user, batch_id=own_id))
+        assert again.success, again.errors
+        with pytest.raises(bp.ForeignBatchJoinError, match="Q13b"):
+            write_batch([op("C")], caller_context=CallerContext(user=prior.user, batch_id=str(elsewhere.entity_id)))

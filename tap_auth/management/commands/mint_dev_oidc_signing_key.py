@@ -5,10 +5,16 @@ profile. A deployment's signing key is provisioned like any other install secret
 never minted by TAP.
 
 It prints the ``*.secret.json`` envelope on stdout and writes nothing itself, because the secrets
-directory is read-only inside the stack. Redirect it on the host into the shared dev secrets root, once:
+directory is read-only inside the stack. Install it on the host into the shared dev secrets root, once,
+through a private temporary file so a failed run never truncates a working key and the key is never
+readable by other local users:
 
-    scripts/dc exec -T web uv run --no-sync python manage.py mint_dev_oidc_signing_key \
-        --key agent-oauth-dev > ~/tap-secrets/auth/agent-oauth-dev.secret.json
+    (umask 077 && tmp=$(mktemp) && \
+     scripts/dc exec -T web uv run --no-sync python manage.py mint_dev_oidc_signing_key \
+         --key agent-oauth-dev > "$tmp" && \
+     mv -n "$tmp" ~/tap-secrets/auth/agent-oauth-dev.secret.json; rm -f "$tmp")
+
+``mv -n`` never replaces an existing key: rotating it is a deliberate removal first.
 
 The key is RSA 3072: above the 2048-bit floor TAP enforces, at NIST's 128-bit security strength.
 """
