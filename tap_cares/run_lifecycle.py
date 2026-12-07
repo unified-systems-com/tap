@@ -365,6 +365,19 @@ def _mop_up_one(model: type[Any], run: Any) -> bool:
 def mop_up(only: type[Any] | None = None) -> list[str]:
     """Close every `running` run of `only` (or of every run type) the evidence says is over.
 
+    Core's own housekeeping, run with no batch provenance open (req-grid-service-batch-request-provenance):
+    a start that sweeps before admission may be serving a credentialed request, and its writes into the
+    stale runs' existing batches are neither that request's nor refused as a foreign join.
+    """
+    from tap_grid.batch_provenance import reopened
+
+    with reopened({}):
+        return _mop_up(only)
+
+
+def _mop_up(only: type[Any] | None = None) -> list[str]:
+    """`mop_up`'s sweep, with nothing open.
+
     Never raises: one bad row is logged and skipped (req-tap-cares-run-mopup-6). Then dispatches
     pending clean-ups for the same types, and after the sweep of `ActionJob` seals the action
     lifecycle batches a closed job left open. A sweep of a plugin's run type that saw a run whose

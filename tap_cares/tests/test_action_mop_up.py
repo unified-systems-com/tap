@@ -245,6 +245,27 @@ class TestAbandon:
         admitted = world.run(config)
         assert (fresh(job).status, admitted.status, admitted.refusal_reason) == ("abandoned", "running", "")
 
+    @pytest.mark.spec("req-grid-service-batch-request-provenance-2")
+    def test_a_credentialed_starts_sweep_is_not_attributed_to_the_request(
+        self, world: kit.ActionWorld, queue: Queue, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The sweep before admission is core's housekeeping, not the request's: the batch its abandon write
+        mints carries no provenance, though a credentialed request started the sweep (PR# 1815 review)."""
+        from tap_grid import batch_provenance as bp
+        from tap_grid.caller_context import _reserved_batch_metadata_keys
+
+        monkeypatch.setitem(_reserved_batch_metadata_keys, "test_owner.request", "test_owner")
+        config = world.configure("serial")
+        job = world.run(config)  # no request: its lifecycle batch carries no provenance
+        _dies_after_claiming(queue, monkeypatch).crash()
+        with bp.batch_provenance("test_owner", "test_owner.request", {"request_id": "r1"}):
+            admitted = world.run(config)
+        assert (fresh(job).status, admitted.status, admitted.refusal_reason) == ("abandoned", "running", "")
+        assert admitted.request_provenance == {"test_owner.request": {"request_id": "r1"}}
+        abandon = _last_write(fresh(job))
+        assert abandon.name == "Run mop-up"
+        assert "test_owner.request" not in (abandon.metadata or {}), "the mop-up is not the request's"
+
 
 # ---------------------------------------------------------------------------
 # The lifecycle batch a closed job left open (Issue# 1701 - tap, points 3 and 4)
