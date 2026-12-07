@@ -1571,7 +1571,9 @@ channel is declared ([`req-tap-aws-access`](#declared-access-channels)). Nothing
 a private subnet with no public address.
 
 **Front-door exposure is declared (George, aws-box Q138b and Q140, 2026-12-07).** The declaration's
-`ingress` is required and has no default, so a box is never exposed by omission. It is one of three things:
+`ingress` is required and has no default, so a box is never exposed by omission. It governs the
+module-created ALB of the `terraform-alb` terminator, the only terminator the first pass accepts; a later
+TLS mode that has users reach the box directly brings its own ingress rule. It is one of three things:
 
 | `ingress` | The front door |
 | --- | --- |
@@ -1579,13 +1581,16 @@ a private subnet with no public address.
 | A non-empty list of IPv4 CIDRs | An internet-facing ALB in public subnets that admits only those ranges on 443 |
 | `"any"` | An internet-facing ALB open to every address |
 
-Open-to-all is always the word `"any"`, never a `/0` in a list, so it is deliberate and searchable. A list
-entry must be canonical (no host bits set). A list can still add up to most of the address space (for example
-`0.0.0.0/1` plus `128.0.0.0/1`); no lower bound on prefix length is imposed (George, Q142). On a public ALB
+A single open-to-all range is always the word `"any"`, never a `/0` in a list, so writing it is deliberate
+and searchable. That is a syntactic marker, not a coverage bound: a list can still cover every address (for
+example `0.0.0.0/1` plus `128.0.0.0/1`), and no lower bound on prefix length is imposed (George, Q142), so a
+review of exposure reads the list, not only a search for `"any"`. A list entry must be canonical (no host bits
+set). On a public ALB
 the declared ranges are the only ones admitted: the in-VPC client ranges no longer apply, because a public
 ALB's name resolves to public addresses even inside the VPC, so in-VPC traffic arrives from the NAT's public
-address. Either way the box itself stays in a private subnet with no public address, and nothing listens on
-22. Switching an existing box between internal and public replaces its ALB (AWS cannot change a scheme in
+address. Either way the box itself stays in a private subnet with no public address, and `ingress` never opens 22:
+TCP 22 is reachable only from the `ssh` channel's declared sources when that channel is declared
+([`req-tap-aws-access-1`](#declared-access-channels)). Switching an existing box between internal and public replaces its ALB (AWS cannot change a scheme in
 place): a short outage and a new ALB DNS name for the public record.
 
 **Egress.** Outbound is TCP 443 only, to any destination: git, the image registries, the identity
@@ -1612,7 +1617,7 @@ from ([`req-tap-aws-boot-record`](#booting-a-customer-record)).
 | req-tap-aws-network-1 | One Port In | Proposed | A port scan from outside the box's security group finds nothing open, and from the ALB's security group finds only 443; 22 opens only with the `ssh` channel declared, from its declared sources. | |
 | req-tap-aws-network-4 | Outbound 443 Only | Proposed | The box's security group allows outbound TCP 443 only, and a connection from the box to another port (for example outbound 22 or 25) fails, while HTTPS to the image registry and the identity provider succeeds. | |
 | req-tap-aws-network-5 | Exposure Declared | Proposed | A declaration without `ingress`, with an empty list, with a `/0` in any spelling inside a list, with a non-canonical CIDR, or with any value other than `"internal"`, `"any"` or a CIDR list is refused, naming the field. | Q138b |
-| req-tap-aws-network-6 | Only The Declared Ranges | Proposed | On a box whose `ingress` is a CIDR list, the ALB is internet-facing and its security group admits 443 from exactly those ranges and nothing else; a request from an address outside them gets no answer. | Proved on x1 2026-12-07: 99.123.5.224 answered, the NAT's 3.32.92.86 refused |
+| req-tap-aws-network-6 | Only The Declared Ranges | Proposed | On a box whose `ingress` is a CIDR list, the ALB is internet-facing and its security group admits 443 from exactly those ranges and nothing else; a request from an address outside them gets no answer. | Observed on x1 2026-12-07: the ALB security group's rules read back as exactly one ingress (TCP 443 from 99.123.5.224/32) and one egress (443 to the box's group); 99.123.5.224 answered and the NAT's 3.32.92.86 got no answer |
 | req-tap-aws-network-7 | Public Needs Public Subnets | Proposed | A plan that makes the ALB internet-facing on a subnet with no default route to an internet gateway is refused before anything is created. | |
 | req-tap-aws-network-8 | Exposure Switch Does Not Deadlock | Proposed | Switching an existing box between internal and public completes in one apply: the ALB's security group is created before the old one is destroyed. | x1's first switch stalled on the box rule that referenced the old group (2026-12-07) |
 | req-tap-aws-network-2 | Egress Disclosed | Backlog | Deferred 2026-12-03 with per-plugin declared egress; see Issue# 1528 - tap. | |
