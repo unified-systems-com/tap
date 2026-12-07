@@ -64,10 +64,10 @@ def _run(tmp_path: Path, stubs: dict[str, str]) -> tuple[subprocess.CompletedPro
     (bin_dir / "git").symlink_to(git)
     for name, version in stubs.items():
         _stub(bin_dir, name, version, marker)
-    subprocess.run([git, "init", "-q", str(repo)], check=True)  # nosec B603
+    subprocess.run([git, "init", "-q", str(repo)], check=True)  # nosec B603  # nosemgrep
     bash = shutil.which("bash")
     assert bash
-    result = subprocess.run(  # nosec B603 - fixed argv, our own wrapper
+    result = subprocess.run(  # nosec B603  # nosemgrep - fixed argv: our own wrapper, stub PATH
         [bash, str(repo / "scripts" / "implements-tag"), "--check"],
         cwd=repo,
         env={"PATH": str(bin_dir), "HOME": str(tmp_path)},
