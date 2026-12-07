@@ -8,11 +8,10 @@ and refresh token and has no hook to issue another, and an MCP client requests t
 - every requested ``resource`` must be a bearer mount that is serving right now;
 - the request then reaches allauth with exactly one ``resource=<origin>/api/``, also when it named none,
   which binds every token at issue;
-- anything else is refused as ``invalid_target``. At authorize the values are left in place and the
-  adapter's :meth:`~tap_auth.idp_adapter.TapOIDCAdapter.validate_resource_uris`, which accepts only the
-  instance audience, refuses them through allauth's own error page. At the token endpoint this module
-  answers RFC 8707's ``invalid_target`` itself, because allauth's token view lets a resource
-  ``ValidationError`` escape as a 500.
+- anything else, the instance audience named directly included, is refused as ``invalid_target`` by this
+  module at both endpoints (at the token endpoint because allauth's token view lets a resource
+  ``ValidationError`` escape as a 500).
+- a signed-in human without ``ai.delegate`` cannot authorize an agent (req-tap-auth-oauth-delegated-actor-3).
 
 A refresh that re-sends the mount (Claude Code does) becomes ``<origin>/api/`` and stays a subset of the
 grant, so it succeeds and the new tokens carry the same single audience.
@@ -24,9 +23,16 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
-from django.http import HttpRequest, HttpResponse, JsonResponse, QueryDict
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseForbidden,
+    JsonResponse,
+    QueryDict,
+)
 
-from tap_auth.agent_tokens import instance_audience
+from tap_auth.agent_tokens import holds_delegation, instance_audience
 from tap_auth.bearer_routes import serving_bearer_paths
 from tap_auth.origin import canonical_origin
 
@@ -53,8 +59,15 @@ def wrap_authorization(view: Callable[..., HttpResponse]) -> Callable[..., HttpR
     def authorization(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if request.method == "GET":
             rewritten = normalized_resources(request.GET)
-            if rewritten is not None:
-                request.GET = rewritten  # type: ignore[assignment]
+            if rewritten is None:
+                # Refused here, as the token endpoint refuses it: the instance audience itself, a mount that
+                # is not serving, or another origin is never a resource a client may name.
+                return HttpResponseBadRequest("invalid_target: the requested resource is not served here.")
+            request.GET = rewritten  # type: ignore[assignment]
+        user = getattr(request, "user", None)
+        if getattr(user, "is_authenticated", False) and not holds_delegation(user):
+            # Consent needs ai.delegate (req-tap-auth-oauth-delegated-actor-3); a token would be refused anyway.
+            return HttpResponseForbidden("You cannot authorize an agent: your account does not hold ai.delegate.")
         return view(request, *args, **kwargs)
 
     return authorization

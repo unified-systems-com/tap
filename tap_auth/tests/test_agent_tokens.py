@@ -32,7 +32,11 @@ def server_on(settings: Any) -> None:
 
 @pytest.fixture
 def user(django_user_model: Any) -> Any:
-    return django_user_model.objects.create_user(username="agent-owner", password="pw-one")
+    from django.contrib.auth.models import Group
+
+    owner = django_user_model.objects.create_user(username="agent-owner", password="pw-one")
+    owner.groups.add(Group.objects.get(name="tap_agent_reader"))  # holds ai.delegate
+    return owner
 
 
 def _token(user: Any, *, resources: list[str] | None = None) -> Any:
@@ -117,3 +121,13 @@ def test_a_token_with_no_expiry_is_refused(user: Any) -> None:
     token.expires_at = None
     token.save()
     assert _resolve().reason == "expired"
+
+
+def test_a_human_without_ai_delegate_has_every_token_refused(user: Any) -> None:
+    """PR #1796 review: the gate holds even for an operation that makes no capability check."""
+    from django.contrib.auth.models import Group
+
+    _token(user)
+    assert _resolve().ok
+    user.groups.remove(Group.objects.get(name="tap_agent_reader"))
+    assert _resolve().reason == "revoked"

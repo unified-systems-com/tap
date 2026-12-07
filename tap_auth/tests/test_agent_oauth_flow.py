@@ -80,7 +80,11 @@ def server(settings: Any, tmp_path: Path, signing_pem: str) -> Iterator[dict[str
 
 @pytest.fixture
 def human(django_user_model: Any) -> Any:
-    return django_user_model.objects.create_user(username="operator", password="x")
+    from django.contrib.auth.models import Group
+
+    user = django_user_model.objects.create_user(username="operator", password="x")
+    user.groups.add(Group.objects.get(name="tap_agent_reader"))  # holds ai.delegate
+    return user
 
 
 @pytest.fixture
@@ -270,3 +274,20 @@ def test_the_discovery_challenge_points_at_a_document_that_exists() -> None:
     challenge = Client().get(MOUNT + "bearer")["WWW-Authenticate"]
     url = challenge.split('resource_metadata="', 1)[1].split('"', 1)[0]
     assert Client().get(url.removeprefix(ORIGIN)).status_code == 200
+
+
+def test_authorize_refuses_the_instance_audience_named_directly(browser: Client, oauth_client: Any) -> None:
+    """PR #1796 review: authorize refuses what the token endpoint refuses."""
+    _verifier, challenge = _pkce()
+    response = _authorize(browser, oauth_client, challenge, [AUDIENCE])
+    assert response.status_code == 400 and b"invalid_target" in response.content
+
+
+def test_a_human_without_ai_delegate_cannot_authorize_an_agent(oauth_client: Any, django_user_model: Any) -> None:
+    """req-tap-auth-oauth-delegated-actor-3: consent needs ai.delegate."""
+    plain = django_user_model.objects.create_user(username="no-delegate", password="x")
+    browser = Client()
+    browser.force_login(plain)
+    _verifier, challenge = _pkce()
+    response = _authorize(browser, oauth_client, challenge, [ORIGIN + MOUNT])
+    assert response.status_code == 403

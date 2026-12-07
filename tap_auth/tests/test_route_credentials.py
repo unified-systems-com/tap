@@ -95,7 +95,11 @@ def human(django_user_model: Any) -> Any:
 
 @pytest.fixture
 def agent_user(django_user_model: Any) -> Any:
-    return django_user_model.objects.create_user(username="agent-owner", password="y")
+    from django.contrib.auth.models import Group
+
+    owner = django_user_model.objects.create_user(username="agent-owner", password="y")
+    owner.groups.add(Group.objects.get(name="tap_agent_reader"))  # holds ai.delegate
+    return owner
 
 
 @pytest.fixture
