@@ -18,7 +18,7 @@
           "rev": "v0.4.2",
           "commit": "41b1fc7b488732e52c812aa04d258caa51e444b3"
         },
-        "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed beyond the canary's run configuration, no cross-plugin deps. The only thing above the core baseline in this tier."
+        "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed beyond the canary's run configuration, no cross-plugin deps. The baseline vocabulary a plugin workspace is given (req-dev-workspace-spawn-9); the other two fixtures here are for the core suites."
       },
       {
         "slug": "gryphon_playground",
