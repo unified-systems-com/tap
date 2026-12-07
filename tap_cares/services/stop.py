@@ -181,7 +181,7 @@ def stop_run(run_id: str, *, reason: str, force: bool = False, caller_context: C
     The process is signalled through a handle bound to it, and runs are closed only once the signal
     was accepted; the result names only the runs this call closed.
 
-    TAP-IMPLEMENTS: req-tap-cares-cancel-stop@7db03cc3f142/dcc1ae921fd0 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-cancel-stop@32a8232eb550/dcc1ae921fd0 (derivation) —
         the lookup, the refusals, the bound signal, then the close.
     """
     from steady_queue.models import ClaimedExecution

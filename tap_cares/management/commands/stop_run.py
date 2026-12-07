@@ -55,7 +55,7 @@ class Command(BaseCommand):
         target = (
             f"stopped {stopped.run_id}:"
             if stopped.run_closed
-            else f"{stopped.run_id} closed itself before the stop recorded it;"
+            else f"{stopped.run_id} was closed by another path (its own close or the mop-up) before the stop recorded it;"
         )
         also = f"; also stopped {', '.join(stopped.also_stopped)}" if stopped.also_stopped else ""
         tasks = f"; also ended {', '.join(stopped.other_tasks)}" if stopped.other_tasks else ""

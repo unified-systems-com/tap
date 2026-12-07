@@ -27,7 +27,7 @@ The spec adds a fifth run status, `cancelled`, so that a cancelled or terminated
 
 | RID | Name | Status | Notes |
 | --- | --- | :---: | --- |
-| req-tap-cares-cancel-vocabulary | [Two Verbs](#two-verbs) | Proposed | Cancel is the cooperative request and terminate the forced end; stop names only the blunt tier; halt, abort and kill are not used as names |
+| req-tap-cares-cancel-vocabulary | [The Verbs](#the-verbs) | Proposed | Cancel is the cooperative request and terminate the forced end; stop names only the blunt tier; halt, abort and kill are not used as names |
 | req-tap-cares-cancel-status | [The `cancelled` Status](#the-cancelled-status) | Proposed | A fifth terminal run status; `closed_by` says how the run was closed; conclusion `failed` with reason `cancelled` |
 | req-tap-cares-cancel-request | [The Cancel Request](#the-cancel-request) | Proposed | `cancel_run` writes the request on the run under its row lock: when, who, why; idempotent; refused on a terminal run |
 | req-tap-cares-cancel-queued | [Cancelling Before The Start](#cancelling-before-the-start) | Proposed | A run whose task has not started is closed `cancelled` at once; the start claim refuses a run with a request on it |
@@ -47,7 +47,7 @@ The spec adds a fifth run status, `cancelled`, so that a cancelled or terminated
 | req-tap-cares-cancel-amendments | [Amendments To Other Specs](#amendments-to-other-specs) | Proposed | The run convention gains a fifth state and the request fields; the cooperative stop signal leaves its backlog |
 | req-tap-cares-cancel-backlog | [Deferred Cancellation Work](#deferred-cancellation-work) | Backlog | Sizing of one-run-per-process workers, timed escalation, cancelling a database query from outside, cancelling from a schedule or a chain |
 
-## Two Verbs
+## The Verbs
 ----
 RID: `req-tap-cares-cancel-vocabulary`
 
@@ -67,7 +67,7 @@ The failure kind `cancelled`, which core gives today to a run ended by an interp
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-cancel-vocabulary-1 | Two Names Only | Proposed | The service functions, management commands, capabilities and status values for cancel and terminate use `cancel` and `terminate` and no other verb; the stop tier's use `stop` and no other. | |
+| req-tap-cares-cancel-vocabulary-1 | One Name Per Act | Proposed | The service functions, management commands, capabilities and status values for cancel and terminate use `cancel` and `terminate` and no other verb; the stop tier's use `stop` and no other. | |
 | req-tap-cares-cancel-vocabulary-2 | Interrupt Renamed | Proposed | A run whose code raised a `BaseException` that is neither an `Exception` nor `RunCancelled` closes `failed` with `failure_kind = interrupted`; no run records `failure_kind = cancelled`. | |
 
 ## The `cancelled` Status
@@ -437,7 +437,7 @@ Stop ends a run now, by ending the steady-queue worker process that holds its ta
 6. Writes a log line naming the operator, the process, every run and the reason, then sends `SIGKILL` through the handle. A signal that finds the process gone is refused and writes nothing.
 7. Only then closes each run the process held through the mop-up's conditional close (`run_lifecycle.abandon`), `abandoned` with `failure_kind = stopped` and a failure text naming the operator and the reason. A run that closed itself in the meantime is left as it closed, and the result names only the runs this call closed. Other queue tasks the process held are named as ended; steady-queue records their claims failed.
 
-**What follows.** steady-queue's supervisor sees its worker exit, fails the claimed executions it held (it does not release them, so no task runs twice; read in steady-queue 0.3.0, `Supervisor.handle_claimed_jobs_by`) and starts a replacement. The database rolls back each run's open transaction. The abort clean-up outbox follows the mop-up's rule for each closed run. Only the checked worker process is signalled; the scheduler's worker and the web server are other processes. Two windows remain and are stated, not closed: a run the worker claims between step 5 and the signal ends with it and is closed by the mop-up from steady-queue's failed claim, without the operator's name; and if the command itself dies between the signal and step 7, the mop-up closes the runs the same way, while the log line from step 6 keeps who and why.
+**What follows.** steady-queue's supervisor sees its worker exit, fails the claimed executions it held (it does not release them, so no task runs twice; read in steady-queue 0.3.0, `Supervisor.handle_claimed_jobs_by`) and starts a replacement. The database rolls back each run's open transaction. The abort clean-up outbox follows the mop-up's rule for each closed run. Only the checked worker process is signalled; the scheduler's worker and the web server are other processes. Windows remain and are stated, not closed, because nothing in steady-queue lets a caller freeze a worker's claims: a run the worker claims between step 5 and the signal ends with it and is closed by the mop-up from steady-queue's failed claim, without the operator's name; the target may itself finish in that interval, and the worker is still killed; a mop-up pass that runs between the signal and step 7 may close a run first, from the failed claim and without the operator's name; and if the command itself dies between the signal and step 7, the mop-up closes the runs the same way. In each case the log line from step 6 keeps who and why. The identity checks rest on steady-queue failing a worker's claims before it replaces that worker under the same supervisor (read in 0.3.0); claims left by a supervisor that itself crashed stay until steady-queue's maintenance prunes the dead process, and a stop in that interval is refused by the parent check unless the new supervisor took the old one's process number.
 
 **What stop does not do.** It promises nothing about work a run started elsewhere, it does not revert committed batches, and it signals within its own process namespace, so it runs only inside the container that runs the queue (`scripts/dc exec web …`). It takes the recorded host name as proof that the worker shares its process namespace, which holds while each queue container has its own host name, as Docker and Kubernetes give by default; a deployment that gives two containers one host name must not run it. A run whose code has already closed is never reopened.
 
@@ -447,7 +447,7 @@ Stop ends a run now, by ending the steady-queue worker process that holds its ta
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-cancel-stop-1 | A Command With A Reason | Implemented | `manage.py stop_run <job> --reason <text> --as <username>` stops the run and prints the process it ended; a stop with no reason is refused and signals nothing. | |
 | req-tap-cares-cancel-stop-2 | Refused When There Is Nothing To Kill Here | Implemented | A run that is not `running`, a run whose task has no claim, a run claimed by a process recording another host or none, and a run whose task is no longer claimed by that worker at the last check are each refused, with nothing written and the process not signalled. | |
-| req-tap-cares-cancel-stop-3 | Collateral Named, Then Forced | Implemented | When the claiming process holds any other claim (a running job, or another queue task named by its class), at the first read or at the second just before the signal, the stop is refused naming each, nothing is written and the process is not signalled; the command's refusal names them too. | |
+| req-tap-cares-cancel-stop-3 | Collateral Named, Then Forced | Implemented | Without `force`, when the claiming process holds any other claim (a running job, or another queue task named by its class), at the first read or at the second just before the signal, the stop is refused naming each, nothing is written and the process is not signalled; the command's refusal names them too. With `force` those claims end with the target (`-4`). | |
 | req-tap-cares-cancel-stop-4 | Killed, Then Closed | Implemented | With `force` (or no other runs), the process is killed and then every run it held is closed `abandoned` with `failure_kind = stopped`; a test observes the real process exit by `SIGKILL`; a signal that finds the process gone writes nothing. | |
 | req-tap-cares-cancel-stop-5 | Who And Why On The Run | Implemented | A stopped run's failure text names the operator and the reason, and a run stopped as collateral names the run that was the target; the result reports as stopped only the runs this call closed. | |
 | req-tap-cares-cancel-stop-6 | Gated Apart | Implemented | An actor without `cares.stop_runs` is refused before anything is read or signalled. No program actor holds it. | |
