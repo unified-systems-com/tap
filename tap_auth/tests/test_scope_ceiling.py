@@ -167,3 +167,37 @@ def test_the_agent_reader_role_is_exactly_as_specified() -> None:
 
     assert set(role_capabilities("tap_agent_reader")) == {"grid.read", "grid.discover", "plugins.read", "ai.delegate"}
     assert set(role_capabilities("tap_viewer")) == {"grid.read", "grid.read_history", "files.read"}
+
+
+@pytest.fixture
+def bearer_context(admin: Any) -> Iterator[CallerContext]:
+    """An active bearer request's context: the admin, capped at grid.read."""
+    from tap_grid.caller_context import get_caller_context, set_caller_context
+
+    ctx = CallerContext(user=admin, scope_ceiling=frozenset({"grid.read"}))
+    prior = get_caller_context()
+    set_caller_context(ctx)
+    try:
+        yield ctx
+    finally:
+        set_caller_context(prior)
+
+
+def test_a_context_rebuilt_for_the_same_user_inherits_the_ceiling(
+    bearer_context: CallerContext, admin: Any, django_user_model: Any
+) -> None:
+    """action-packed's review of #1796: a context rebuilt from a user in a variable must not drop the ceiling."""
+    assert CallerContext(user=admin).scope_ceiling == frozenset({"grid.read"})
+    # The shape tap_grid.services.write_batch rebuilds: CallerContext(user=user, batch_id=...).
+    assert CallerContext(user=admin, batch_id="b").scope_ceiling == frozenset({"grid.read"})
+    other = django_user_model.objects.create_user(username="ceiling-other", password="x")
+    assert CallerContext(user=other).scope_ceiling is None  # a different actor starts unscoped
+    assert CallerContext(user=admin, scope_ceiling=None).scope_ceiling is None  # explicit wins
+
+
+def test_the_grift_import_gate_applies_the_ceiling(bearer_context: CallerContext) -> None:
+    """tap_grid/grift/importer grift_import rebuilds CallerContext(user=actor): grid.import_grift is cut."""
+    from tap_grid.grift.importer import grift_import
+
+    with pytest.raises(ScopeDenied):
+        grift_import({"grift": "v0"})

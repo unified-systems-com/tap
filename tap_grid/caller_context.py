@@ -26,7 +26,7 @@ import contextlib
 import contextvars
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, cast
 
 if TYPE_CHECKING:
     # Typed against Django's AbstractUser base, not the concrete tap_auth.User —
@@ -35,6 +35,15 @@ if TYPE_CHECKING:
     from django.contrib.auth.models import AbstractUser
 
     from tap_grid.models import BaseModel
+
+class _Inherit:
+    """Sentinel: ``scope_ceiling`` was not passed, so it follows the active context for the same user."""
+
+    def __repr__(self) -> str:
+        return "<inherit>"
+
+
+_INHERIT: Final = _Inherit()
 
 _caller_context: contextvars.ContextVar[CallerContext | None] = contextvars.ContextVar(
     "caller_context",
@@ -72,6 +81,9 @@ class CallerContext:
             holds it AND it is in the ceiling (req-tap-auth-oauth-scopes; owner rulings 2026-12-06,
             Q7a, and Q7b amending Q72a for exactly this one field). A context derived from another
             caller's identity carries its ceiling forward; dropping it would widen what a token reaches.
+            Not passing it means *inherit*: a context built for the same user as the active context takes
+            that context's ceiling, and one for any other user takes ``None``. Pass ``None`` explicitly only
+            for a caller that is truly unscoped.
     """
 
     user: AbstractUser | None = None
@@ -79,7 +91,26 @@ class CallerContext:
     batch_name: str | None = None
     batch_description: str | None = None
     batch_metadata: Mapping[str, Any] | None = None
-    scope_ceiling: frozenset[str] | None = None
+    scope_ceiling: frozenset[str] | None = cast("frozenset[str] | None", _INHERIT)
+
+    def __post_init__(self) -> None:
+        # A context built for the same person as the active one keeps the active one's ceiling unless a
+        # ceiling is passed explicitly. Code that rebuilds a context from the caller's user (write_batch,
+        # the GRIFT gate, ...) therefore cannot widen a token by forgetting to copy it; a context for a
+        # different actor (a program actor) starts with none (owner rulings Q7, Q8a; SC1).
+        if cast(object, self.scope_ceiling) is _INHERIT:
+            object.__setattr__(self, "scope_ceiling", _ambient_ceiling_for(self.user))
+
+
+def _ambient_ceiling_for(user: Any) -> frozenset[str] | None:
+    """The active context's ceiling when ``user`` is the active context's user, else ``None``."""
+    ambient = _caller_context.get()
+    if ambient is None or user is None or ambient.user is None:
+        return None
+    same = ambient.user is user or (
+        getattr(ambient.user, "pk", None) is not None and getattr(ambient.user, "pk", None) == getattr(user, "pk", None)
+    )
+    return ambient.scope_ceiling if same else None
 
 
 def get_caller_context() -> CallerContext | None:
