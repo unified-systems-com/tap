@@ -45,7 +45,9 @@ class Stopped:
     pid: int
     hostname: str
     run_id: str
+    run_closed: bool = True
     also_stopped: tuple[str, ...] = field(default_factory=tuple)
+    other_tasks: tuple[str, ...] = field(default_factory=tuple)
 
 
 def _owner_job_types() -> tuple[type[Any], ...]:
@@ -93,13 +95,24 @@ def _parent_pid(pid: int) -> int:
     return int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
 
 
+def _command_line(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as cmdline:
+            return cmdline.read().replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
 def _open_worker(process: Any) -> int:
     """A handle bound to the steady-queue worker `process` names, or a refusal; the caller closes it.
 
     The handle (a pidfd) is opened first and the identity checked after: the kernel binds the handle
     to the process that held the number when it was opened, so a later signal through it reaches that
-    process or fails, and can never reach one that took the number afterwards. The check is that the
-    process is the child of the supervisor steady-queue recorded for this worker.
+    process or fails, and can never reach one that took the number afterwards. The checks are that
+    the process runs `steady_queue` and is the child of the supervisor steady-queue recorded for this
+    worker. The caller then re-reads the worker's claim on the run's task (`stop_run`), which is what
+    proves the opened process is the recorded worker: steady-queue's supervisor fails a dead worker's
+    claims before it starts a replacement, so a number reused by the replacement has no such claim.
     """
     pid = int(process.pid or 0)
     if pid <= 1 or pid == os.getpid():
@@ -122,24 +135,39 @@ def _open_worker(process: Any) -> int:
             f"process {pid} is not a child of steady-queue supervisor {supervisor.pid}: the number may have been "
             "reused; nothing was signalled"
         )
+    if "steady_queue" not in _command_line(pid):
+        os.close(handle)
+        raise StopRefused(f"process {pid} is not a steady-queue worker; nothing was signalled")
     return handle
 
 
-def _sharing(process: Any, task_id: int | None, run: Any) -> list[Any]:
-    """Every other running job the worker process holds a claim for, read now."""
+@dataclass(frozen=True)
+class _Sharing:
+    """What else the worker holds: running CARES jobs, and any other queue task by id and class."""
+
+    runs: tuple[Any, ...]
+    tasks: tuple[str, ...]
+
+    def named(self) -> str:
+        return ", ".join([f"{type(o).__name__} {o.entity_id}" for o in self.runs] + list(self.tasks))
+
+    def __bool__(self) -> bool:
+        return bool(self.runs or self.tasks)
+
+
+def _sharing(process: Any, task_id: int | None, run: Any) -> _Sharing:
+    """Every other claim the worker process holds, read now: CARES runs by job, the rest by task."""
     from steady_queue.models import ClaimedExecution
 
-    job_ids = [
-        str(job_id)
-        for job_id in ClaimedExecution.objects.filter(process_id=process.pk)
-        .exclude(job_id=task_id)
-        .values_list("job_id", flat=True)
+    claims = list(ClaimedExecution.objects.filter(process_id=process.pk).exclude(job_id=task_id).select_related("job"))
+    runs = [other for other in _runs_by_task([str(c.job_id) for c in claims]) if other.entity_id != run.entity_id]
+    covered = {str(o.task_result_id) for o in runs}
+    tasks = [
+        f"queue task {c.job_id} ({getattr(c.job, 'class_name', '') or 'unknown task'})"
+        for c in claims
+        if str(c.job_id) not in covered
     ]
-    return [other for other in _runs_by_task(job_ids) if other.entity_id != run.entity_id]
-
-
-def _named(runs: list[Any]) -> str:
-    return ", ".join(f"{type(o).__name__} {o.entity_id}" for o in runs)
+    return _Sharing(runs=tuple(runs), tasks=tuple(tasks))
 
 
 @requires_capability(STOP_CAPABILITY, operation="tap_cares.run.stop")
@@ -147,13 +175,13 @@ def stop_run(run_id: str, *, reason: str, force: bool = False, caller_context: C
     """Kill the worker process holding the run, then close the run and every run it held.
 
     Refused, with nothing written or signalled, when the run is not running, its task has no claim
-    (not started yet, or already finished), the claiming process is on another host or names none,
-    is gone, is not the recorded supervisor's child, or other runs share the process and ``force`` is
-    false. ``reason`` is required. The process is signalled through a handle bound to it, and the runs
-    are closed only once the signal was accepted, so a run is never recorded stopped by a kill that
-    did not happen.
+    (not started yet, or already finished), the claiming process records another host or none, is
+    gone, is not the recorded supervisor's steady-queue child, the run's task is no longer claimed by
+    it at the last check, or it holds any other claim and ``force`` is false. ``reason`` is required.
+    The process is signalled through a handle bound to it, and runs are closed only once the signal
+    was accepted; the result names only the runs this call closed.
 
-    TAP-IMPLEMENTS: req-tap-cares-cancel-stop@9ae90165af64/06d6fcb61902 (derivation) —
+    TAP-IMPLEMENTS: req-tap-cares-cancel-stop@7db03cc3f142/dcc1ae921fd0 (derivation) —
         the lookup, the refusals, the bound signal, then the close.
     """
     from steady_queue.models import ClaimedExecution
@@ -185,36 +213,49 @@ def stop_run(run_id: str, *, reason: str, force: bool = False, caller_context: C
             f"run {run.entity_id} is held by worker process {process.pid} on {process.hostname or 'no recorded host'}, "
             f"not this host ({here}); run the stop where that worker runs"
         )
-    others = _sharing(process, task_id, run)
-    if others and not force:
+    first = _sharing(process, task_id, run)
+    if first and not force:
         raise StopRefused(
-            f"worker process {process.pid} also holds {_named(others)}; stopping {run.entity_id} ends them too. "
+            f"worker process {process.pid} also holds {first.named()}; stopping {run.entity_id} ends them too. "
             "Nothing was signalled; repeat with force to stop them all"
         )
 
     handle = _open_worker(process)
     try:
-        # Read again at the last moment: a run the worker claimed since the first read is named, and
-        # without force it stops the stop before anything is written or signalled.
+        # Read again at the last moment. The run must still be running and its task still claimed by
+        # this worker: that also proves the opened process is the recorded one (`_open_worker`). A
+        # claim taken since the first read is named, and without force it stops the stop.
+        still_held = ClaimedExecution.objects.filter(job_id=task_id, process_id=process.pk).exists()
+        run.refresh_from_db()
+        if not still_held or run.status != "running":
+            raise StopRefused(
+                f"run {run.entity_id} is no longer held by worker process {process.pid} (it is {run.status}); "
+                "nothing was signalled"
+            )
         current = _sharing(process, task_id, run)
-        arrived = [o for o in current if o.entity_id not in {k.entity_id for k in others}]
+        known = {o.entity_id for o in first.runs} | set(first.tasks)
+        arrived = [o for o in current.runs if o.entity_id not in known] + [t for t in current.tasks if t not in known]
         if arrived and not force:
             raise StopRefused(
-                f"worker process {process.pid} took {_named(arrived)} while the stop was checked; nothing was "
-                "signalled; repeat with force to stop them all"
+                f"worker process {process.pid} took more work while the stop was checked "
+                f"({', '.join(a if isinstance(a, str) else f'{type(a).__name__} {a.entity_id}' for a in arrived)}); "
+                "nothing was signalled; repeat with force to stop them all"
             )
         logger.warning(
-            "[5f3b] stop_run: %s killing worker process %s on %s for run %s (with %s): %s",
+            "[5f3b] stop_run: %s is signalling worker process %s on %s for run %s (with %s): %s",
             requester,
             process.pid,
             here,
             run.entity_id,
-            _named(current) or "no other run",
+            current.named() or "nothing else",
             reason.strip(),
         )
         try:
             signal.pidfd_send_signal(handle, signal.SIGKILL)
         except ProcessLookupError as exc:
+            logger.warning(
+                "[5f3c] stop_run: worker process %s exited before the signal; nothing was written", process.pid
+            )
             raise StopRefused(
                 f"worker process {process.pid} exited before the signal; nothing was written, and the mop-up closes "
                 "its runs"
@@ -223,18 +264,23 @@ def stop_run(run_id: str, *, reason: str, force: bool = False, caller_context: C
         os.close(handle)
 
     why = f"stopped by {requester}: {reason.strip()} (stop_run ended worker process {process.pid} on {here})"
-    abandon(type(run), run.entity_id, FAILURE_STOPPED, why)
-    for other in current:
-        abandon(
+    closed_target = abandon(type(run), run.entity_id, FAILURE_STOPPED, why)
+    closed_others = [
+        str(other.entity_id)
+        for other in current.runs
+        if abandon(
             type(other),
             other.entity_id,
             FAILURE_STOPPED,
             f"stopped with run {run.entity_id} by {requester}: it shared worker process {process.pid}; "
             f"{reason.strip()}",
         )
+    ]
     return Stopped(
         pid=process.pid,
         hostname=here,
         run_id=str(run.entity_id),
-        also_stopped=tuple(str(o.entity_id) for o in current),
+        run_closed=closed_target,
+        also_stopped=tuple(closed_others),
+        other_tasks=current.tasks,
     )

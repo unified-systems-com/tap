@@ -52,5 +52,11 @@ class Command(BaseCommand):
             raise CommandError(f"refused: {exc}") from exc
         except StopRefused as exc:
             raise CommandError(str(exc)) from exc
+        target = (
+            f"stopped {stopped.run_id}:"
+            if stopped.run_closed
+            else f"{stopped.run_id} closed itself before the stop recorded it;"
+        )
         also = f"; also stopped {', '.join(stopped.also_stopped)}" if stopped.also_stopped else ""
-        self.stdout.write(f"stopped {stopped.run_id}: killed worker process {stopped.pid} on {stopped.hostname}{also}")
+        tasks = f"; also ended {', '.join(stopped.other_tasks)}" if stopped.other_tasks else ""
+        self.stdout.write(f"{target} killed worker process {stopped.pid} on {stopped.hostname}{also}{tasks}")
