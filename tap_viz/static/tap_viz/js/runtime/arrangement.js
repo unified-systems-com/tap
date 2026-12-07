@@ -9,7 +9,7 @@
  * See spec-viz-arrangement.md.
  */
 
-const GRYPHON_URL = "/api/v1/gryphon/execute";
+const GRYPHON_URL = "/api/tap_grid/gryphon/execute";
 
 // ---------------------------------------------------------------------------
 // Public API

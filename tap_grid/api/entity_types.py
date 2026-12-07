@@ -3,9 +3,9 @@
 from django.http import HttpRequest
 from ninja import Router
 
-from tap_api.schemas import EntityTypeOut
 from tap_auth import policy
 from tap_auth.capabilities import READ_CAPABILITY
+from tap_grid.api.schemas import EntityTypeOut
 from tap_grid.caller_context import require_caller_context
 from tap_grid.models import EntityType
 

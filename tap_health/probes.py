@@ -187,7 +187,7 @@ def probe_http_api() -> ProbeResult:
     `openapi.json`: a 401 proves routing *and* the auth layer, and costs no
     schema generation on every poll.
     """
-    return _probe_serving("/api/v1/entity-types/", _API_SERVING_STATUSES, "http.api")
+    return _probe_serving("/api/tap_grid/entity-types/", _API_SERVING_STATUSES, "http.api")
 
 
 __all__ = [

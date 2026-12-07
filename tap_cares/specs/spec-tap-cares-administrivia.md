@@ -639,7 +639,7 @@ The reason is architectural, not cosmetic: external requests that trigger operat
 Future API shape should be specified before implementation. A possible route family:
 
 ```text
-POST /api/v1/cares/collectors/{collector_entity_id}/runs
+POST /api/tap_cares/collectors/{collector_entity_id}/runs
 ```
 
 The future API endpoint must call the same CARES execution service as the v0 HTMX handler. It must not duplicate collection semantics or bypass service-layer node and edge creation.
