@@ -29,7 +29,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/32510bb701f2 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/55139ce3d6a3 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -153,7 +153,7 @@ def register(tool: Tool, *, app: AppConfig) -> Tool:
     :func:`mark_ready` applies it through the same checks, so a refused declaration still fails
     start-up (Q44b).
 
-    TAP-IMPLEMENTS: req-tap-ai-plugin-tools@923724017a66/5a1be3788cd8 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-plugin-tools@c250be59f57d/5a1be3788cd8 (enforcement) —
         every app's registration enters here: the registering app is required and recorded; early ones queue.
 
     Returns:
@@ -510,7 +510,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@4de6b38a912e/fb66b071be56 (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/d05233564e9e (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
