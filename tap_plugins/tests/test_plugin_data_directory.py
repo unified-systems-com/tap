@@ -284,12 +284,16 @@ def test_validate_plugin_reports_the_declaration_and_an_undeclared_caller(tmp_pa
 
     (tmp_path / "work.py").write_text("import tap_plugins\n\nROOT = tap_plugins.data_dir('acme')\n", encoding="utf-8")
     (tmp_path / "other.py").write_text("from tap_plugins import data_dir as where\nwhere('acme')\n", encoding="utf-8")
+    # The staging helper is an accessor too (PR #1857 review): it refuses an undeclared plugin at run time.
+    (tmp_path / "stage.py").write_text(
+        "from tap_plugins.datadir import data_dir_stage\n\nwith data_dir_stage('acme') as s:\n    pass\n", encoding="utf-8"
+    )
     undeclared = _load(tmp_path, "")
     result = ValidationResult(ok=True, level="structure", plugin_path=str(tmp_path), strict=False)
     _check_data_directory(tmp_path, undeclared, result)
     check = result.checks[-1]
     assert check.status == "fail"
-    assert sorted(str(m.path) for m in check.messages) == ["other.py", "work.py"]
+    assert sorted(str(m.path) for m in check.messages) == ["other.py", "stage.py", "work.py"]
 
 
 # --------------------------------------------------------------------------- provisioning
@@ -989,6 +993,17 @@ def test_an_unmounted_volume_is_unhealthy_with_the_reason(pd: Any, monkeypatch: 
     monkeypatch.setattr(volume_mount, "root_device", lambda: os.stat(pd.volume).st_dev)
     result = probe_plugin_data()
     assert result.status == "unhealthy" and "not a mounted volume" in (result.detail or "")
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-health-2")
+def test_an_unusable_volume_is_unhealthy_even_with_no_declaration(pd: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR #1857 review: run scratch lives on the volume, so a scratch-only install with a dead volume is unhealthy."""
+    pd.enable()
+    monkeypatch.setattr(volume_mount, "root_device", lambda: os.stat(pd.volume).st_dev)
+    result = probe_plugin_data()
+    assert result.status == "unhealthy", result
+    assert "not a mounted volume" in (result.detail or "")
+    assert result.context["scratch"]["location"] is None
 
 
 @pytest.mark.spec("req-tap-plugin-datadir-health-3")

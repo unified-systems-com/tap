@@ -1,6 +1,6 @@
 """Plugin validation service.
 
-TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/fb4c32132e07 (derivation) — the
+TAP-IMPLEMENTS: req-tap-plugin-validate-home@8a48597288e2/a2f72969b183 (derivation) — the
     validation capability's own package subtree, as the requirement locates it.
 
 Implements req-tap-plugin-validate-* from spec-tap-plugin-validation.md.
@@ -592,7 +592,9 @@ def _tempfile_callers(package_root: Path) -> list[tuple[str, str]]:
     return found
 
 
-_ACCESSOR_NAMES = frozenset({"data_dir", "data_dir_is_ephemeral"})
+# `data_dir_stage` is an accessor too: it calls `data_dir(slug)` and refuses an undeclared plugin at
+# run time (PR #1857 review, Codex).
+_ACCESSOR_NAMES = frozenset({"data_dir", "data_dir_is_ephemeral", "data_dir_stage"})
 
 
 def _accessor_callers(package_root: Path) -> list[str]:
