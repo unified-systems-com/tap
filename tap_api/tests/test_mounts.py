@@ -85,6 +85,20 @@ def human(django_user_model: Any) -> Any:
 
 
 @pytest.fixture
+def delegator(django_user_model: Any) -> Any:
+    """A human who may let an agent act for them: ``tap_agent_reader`` holds ``ai.delegate`` (and grid.read).
+
+    Every bearer token's human must hold ``ai.delegate`` or the token is refused as ``revoked``
+    (tap_auth P2, req-tap-auth-oauth-delegated-actor-3).
+    """
+    from django.contrib.auth.models import Group
+
+    user = django_user_model.objects.create_user(username="delegator", password="x")
+    user.groups.add(Group.objects.get(name="tap_agent_reader"))
+    return user
+
+
+@pytest.fixture
 def actor(django_user_model: Any) -> Any:
     existing = django_user_model.objects.filter(tap_builtin_key="tap_cares.receiver").first()
     return existing or django_user_model.objects.create_user(
@@ -194,13 +208,15 @@ def test_the_production_description_refuses_anonymous(client: Client) -> None:
 
 @pytest.mark.spec("req-tap-api-route-shape-4")
 @pytest.mark.parametrize("url", ["/api/docs", "/api/openapi.json"])
-def test_the_description_is_not_public(url: str, fixture_urls: None, client: Client, human: Any) -> None:
+def test_the_description_is_not_public(
+    url: str, fixture_urls: None, client: Client, human: Any, delegator: Any
+) -> None:
     # The fixture URLconf serves the description from the same factory (new_api) as production. The
     # real URLconf is never imported with the OAuth server on: tap/urls.py reads that setting at import.
     anonymous = client.get(url)
     assert anonymous.status_code == 401
     assert anonymous["WWW-Authenticate"] == "Bearer"
-    _token(human)
+    _token(delegator)
     assert Client().get(url, **BEARER).status_code == 200
     client.force_login(human)
     assert client.get(url).status_code == 200
@@ -351,8 +367,8 @@ def test_installs_off(
 
 
 @pytest.mark.spec("req-tap-api-route-switch-2")
-def test_the_switch_is_read_live(fixture_urls: None, client: Client, human: Any) -> None:
-    _token(human)
+def test_the_switch_is_read_live(fixture_urls: None, client: Client, delegator: Any) -> None:
+    _token(delegator)
     _on("agentfix")
     assert client.get("/api/agentfix/bearer", **BEARER).json()["kind"] == "oauth_bearer"
     _on("agentfix", False)
@@ -455,9 +471,9 @@ def test_a_signed_request_reaches_a_serving_signed_mount(fixture_urls: None, act
 
 
 @pytest.mark.spec("req-tap-api-bearer-audience-1")
-def test_one_instance_audience(fixture_urls: None, human: Any) -> None:
+def test_one_instance_audience(fixture_urls: None, delegator: Any) -> None:
     _on("agentfix")
-    _token(human)
+    _token(delegator)
     assert Client().get("/api/agentfix/bearer", **BEARER).status_code == 200
     assert Client().get("/api/agentfix/mixed", **BEARER).status_code == 200
 
@@ -472,7 +488,14 @@ def test_another_audience_is_refused(fixture_urls: None, human: Any) -> None:
 
 
 @pytest.mark.spec("req-tap-api-bearer-audience-2")
-def test_a_token_is_bounded_by_its_humans_capabilities(fixture_urls: None, human: Any, operator: Any) -> None:
+def test_a_token_is_bounded_by_its_humans_capabilities(
+    fixture_urls: None, human: Any, operator: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The operation's own capability check is what this proves, so the delegation gate (tap_auth's,
+    # tested there) is held open: no shipped role holds ai.delegate without grid.read.
+    from tap_auth import agent_tokens
+
+    monkeypatch.setattr(agent_tokens, "holds_delegation", lambda user: True)
     _on("agentfix")
     _token(human)  # no groups: no grid.read
     assert Client().get("/api/agentfix/read", **BEARER).status_code == 403
@@ -482,6 +505,19 @@ def test_a_token_is_bounded_by_its_humans_capabilities(fixture_urls: None, human
     Token.objects.all().delete()
     _token(operator)  # tap_admin: grid.read
     assert Client().get("/api/agentfix/read", **BEARER).status_code == 200
+
+
+@pytest.mark.spec("req-tap-api-bearer-audience-2")
+def test_a_token_whose_human_cannot_delegate_is_refused(
+    fixture_urls: None, human: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """tap_auth's delegation gate composes with tap_api's mounts: no view runs, one audit record."""
+    _on("agentfix")
+    _token(human)  # no groups: no ai.delegate
+    for url in ("/api/agentfix/bearer", "/api/openapi.json"):
+        assert Client().get(url, **BEARER).status_code == 401
+    assert fixture_api.CALLS == []
+    assert [a["reason"] for a in _audits(caplog)] == ["revoked", "revoked"]
 
 
 # --- compatibility ----------------------------------------------------------------------------------

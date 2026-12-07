@@ -21,6 +21,18 @@
         "human"
       ]
     },
+    "tap_agent_reader": {
+      "description": "What a person needs to let an AI agent read the grid on their behalf (spec-tap-auth-agent-oauth-v0, req-tap-auth-oauth-agent-role): grid.read, grid.discover (the schema catalog an agent needs, the first non-admin holder), plugins.read and ai.delegate, which every OAuth bearer caller must hold (owner rulings 2026-12-06, Q8a; contract amendment SC5). tap_viewer is unchanged. Human-only.",
+      "capabilities": [
+        "grid.read",
+        "grid.discover",
+        "plugins.read",
+        "ai.delegate"
+      ],
+      "assignable_to": [
+        "human"
+      ]
+    },
     "tap_bootloader": {
       "description": "The bootloader program actor's least-privilege boot bundle: everything boot needs and no more. Deliberately EXCLUDES destructive grid demolition (grid.purge, grid.delete) so a boot bug cannot nuke the grid, and ai.delegate (boot does not delegate). Program-only — never grantable to a person via login config. Holds cares.configure to apply a profile's own configurations section (req-tap-cares-runconfig-boot, owner ruling 2026-11-28 cares-config Q20a): those entries are the profile author's, reviewed with the profile, and a not-configurable configuration or an arming field stays refused in the write path. See spec-tap-boot-v0 req-boot-phases.",
       "capabilities": [

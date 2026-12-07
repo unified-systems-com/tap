@@ -12,6 +12,8 @@ from django.http import HttpRequest, HttpResponse
 from django.urls import path
 from ninja import NinjaAPI, Router
 
+from tap_auth.errors import AuthzError, ScopeDenied
+from tap_auth.middleware import insufficient_scope_challenge
 from tap_auth.ninja_auth import SESSION, Accepts, CredentialRefused
 
 api = NinjaAPI(urls_namespace="tap_auth_credential_test", docs_url=None, openapi_url=None)
@@ -21,6 +23,15 @@ api = NinjaAPI(urls_namespace="tap_auth_credential_test", docs_url=None, openapi
 def _refused(request: HttpRequest, exc: CredentialRefused) -> HttpResponse:
     response = HttpResponse(b"", status=exc.status, content_type="text/plain")
     response["WWW-Authenticate"] = exc.challenge
+    return response
+
+
+@api.exception_handler(AuthzError)
+def _denied(request: HttpRequest, exc: AuthzError) -> HttpResponse:
+    # tap_api's half: an insufficient scope names the capability in its challenge (Q7a).
+    response = HttpResponse(b"", status=403, content_type="text/plain")
+    if isinstance(exc, ScopeDenied):
+        response["WWW-Authenticate"] = insufficient_scope_challenge(exc.capability)
     return response
 
 
@@ -54,6 +65,15 @@ def agent_session_post(request: HttpRequest) -> dict[str, Any]:
 
 @agent.get("/mixed", auth=Accepts("session", "oauth_bearer"))
 def agent_mixed(request: HttpRequest) -> dict[str, Any]:
+    return _who(request)
+
+
+@agent.get("/needs/{capability}", auth=Accepts("session", "oauth_bearer"))
+def agent_needs(request: HttpRequest, capability: str) -> dict[str, Any]:
+    from tap_auth.policy import authorize
+    from tap_grid.caller_context import require_caller_context
+
+    authorize(require_caller_context(), capability, operation="test.needs")
     return _who(request)
 
 

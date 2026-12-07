@@ -126,14 +126,23 @@ del _entry
 TAP_PASSKEY_RP_ID = "localhost"
 TAP_PASSKEY_ORIGIN = "http://localhost:8090"
 
-# The agent authorization server's tables (spec-tap-auth-agent-oauth-v0). The test runner INSTALLS
-# allauth.idp.oidc always, so its Token and Client tables exist in the test database (the DB is built
-# from the models of the installed apps) and the bearer resolver can be tested, but the server stays
-# OFF: TAP_AGENT_OAUTH is the empty block, so tap_auth.agent_tokens.server_enabled() is false and no
-# token resolves. A test that needs a token to resolve sets TAP_AGENT_OAUTH itself. No deployment
-# setting is implied: the server, its adapter and its lifetimes come with the boot profile (P2).
+# The agent authorization server (spec-tap-auth-agent-oauth-v0). The test runner INSTALLS
+# allauth.idp.oidc always, so its tables exist in the test database (the DB is built from the models
+# of the installed apps), but leaves the server OFF: TAP_AGENT_OAUTH stays the empty block, so
+# tap_auth.agent_tokens.server_enabled() is false and tap_auth.root_urls mounts nothing. A test that
+# needs the server on overrides TAP_AGENT_OAUTH (and, for routes, rebuilds the URLConf).
+# The IDP_OIDC_* values here are test values, never a deployment
+# default: a deployment states its lifetimes in its boot profile (owner ruling 2026-12-06, Q3a).
 from tap.settings import INSTALLED_APPS as _INSTALLED_APPS  # noqa: E402
+from tap_auth.installed import AGENT_OAUTH_APP  # noqa: E402
 
-if "allauth.idp.oidc" not in _INSTALLED_APPS:
-    INSTALLED_APPS = [*_INSTALLED_APPS, "allauth.idp.oidc"]
-TAP_AGENT_OAUTH: dict[str, object] = {}
+if AGENT_OAUTH_APP not in _INSTALLED_APPS:
+    INSTALLED_APPS = [*_INSTALLED_APPS, AGENT_OAUTH_APP]
+IDP_OIDC_ADAPTER = "tap_auth.idp_adapter.TapOIDCAdapter"
+IDP_OIDC_ACCESS_TOKEN_EXPIRES_IN = 3600
+IDP_OIDC_REFRESH_TOKEN_EXPIRES_IN = 2592000
+IDP_OIDC_ROTATE_REFRESH_TOKEN = True
+IDP_OIDC_DCR_ENABLED = False
+IDP_OIDC_CIMD_ENABLED = False
+IDP_OIDC_INTROSPECTION_ENABLED = False
+TAP_AGENT_OAUTH = {}

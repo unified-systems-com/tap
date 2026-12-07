@@ -845,6 +845,7 @@ def _migrate_at_start(
     ambient = get_caller_context() or CallerContext()
     ctx = CallerContext(
         user=ambient.user,
+        scope_ceiling=ambient.scope_ceiling,
         batch_name=f"run configuration migration: {config.entity_id}",
         batch_description=(
             f"A run migrated run configuration {config.entity_id} from schema version {from_version} to "

@@ -14,7 +14,7 @@
     },
     {
       "name": "grid.discover",
-      "description": "Introspect the grid's type/schema catalog (list and describe node/edge types and service capabilities) — reads the registry, not graph data. Strictly less sensitive than grid.read. Granted to tap_admin via '*'; deliberately NOT yet on grid.read-holding roles (tap_viewer et al.) because v0 has no non-admin discovery consumer — relax on demand when a schema/AI surface needs it.",
+      "description": "Introspect the grid's type/schema catalog (list and describe node/edge types and service capabilities) — reads the registry, not graph data. Strictly less sensitive than grid.read. Granted to tap_admin via '*' and, as its first non-admin holder, to tap_agent_reader, because AI agents are the discovery consumer (req-tap-auth-oauth-agent-role); still not on tap_viewer.",
       "risk": "low"
     },
     {

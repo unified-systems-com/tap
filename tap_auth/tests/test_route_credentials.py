@@ -95,7 +95,11 @@ def human(django_user_model: Any) -> Any:
 
 @pytest.fixture
 def agent_user(django_user_model: Any) -> Any:
-    return django_user_model.objects.create_user(username="agent-owner", password="y")
+    from django.contrib.auth.models import Group
+
+    owner = django_user_model.objects.create_user(username="agent-owner", password="y")
+    owner.groups.add(Group.objects.get(name="tap_agent_reader"))  # holds ai.delegate
+    return owner
 
 
 @pytest.fixture
@@ -612,16 +616,12 @@ def test_a_resolver_fault_is_audited(
     assert audit["reason"] == "resolver_error" and audit["status"] == 500 and audit["mount"] == AGENT
 
 
-def test_the_idp_app_is_refused_while_the_server_is_on_and_nothing_rules_its_routes(settings: Any) -> None:
-    """Grok review round 2: installed-and-off is accounted; installed-and-on fails closed in P1."""
-    from django.core.exceptions import ImproperlyConfigured
-
+def test_the_idp_app_is_accounted_because_its_routes_mount_only_through_the_surface(settings: Any) -> None:
+    """P2 mounts allauth.idp.oidc's routes through IDP_SURFACE (tap_idp_urlpatterns), on or off."""
     from tap_auth.allauth_surface import assert_allauth_apps_accounted
 
-    settings.TAP_AGENT_OAUTH = {}
-    assert_allauth_apps_accounted()
-    settings.TAP_AGENT_OAUTH = {"enabled": True}
-    with pytest.raises(ImproperlyConfigured, match="allauth.idp.oidc"):
+    for block in ({}, {"enabled": True}):
+        settings.TAP_AGENT_OAUTH = block
         assert_allauth_apps_accounted()
 
 
@@ -682,3 +682,13 @@ def test_a_form_token_on_a_session_and_signed_mount_never_falls_back_to_the_cook
     assert response.status_code == 401
     [audit] = _audits(caplog)
     assert audit["kind"] == "oauth_bearer" and audit["reason"] == "kind_not_accepted"
+
+
+def test_a_request_django_refuses_to_parse_is_400_not_500(settings: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """PR #1785 review of 464e798a, Codex 3: TooManyFieldsSent is the client's error, answered 400 and audited."""
+    settings.DATA_UPLOAD_MAX_NUMBER_FIELDS = 2
+    form: dict[str, Any] = {"data": "a=1&b=2&c=3&d=4", "content_type": "application/x-www-form-urlencoded"}
+    response = Client().post(AGENT + "bearer", **form, **_bearer())
+    assert response.status_code == 400
+    [audit] = _audits(caplog)
+    assert audit["reason"] == "malformed" and audit["status"] == 400

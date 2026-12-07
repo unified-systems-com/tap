@@ -39,3 +39,11 @@ ALLAUTH_APPS: list[str] = [
     "allauth.socialaccount.providers.openid_connect",
     "allauth.socialaccount.providers.github",
 ]
+
+#: allauth's OAuth / OpenID Connect authorization server (spec-tap-auth-agent-oauth-v0,
+#: req-tap-auth-oauth-server). Unlike the provider apps above it IS conditional: settings
+#: append it only when the boot profile's ``auth.agent_oauth`` enables the server, so an
+#: install that does not declare it mounts no idp route at all (req-tap-auth-oauth-server-1).
+#: It cannot come from a plugin: INSTALLED_APPS is fixed at settings import and a plugin
+#: joins it only as its own AppConfig (owner ruling 2026-12-06, Q2).
+AGENT_OAUTH_APP = "allauth.idp.oidc"

@@ -88,6 +88,7 @@ from importlib import import_module
 from typing import Any, Final
 
 from django.apps import apps
+from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
@@ -228,8 +229,7 @@ SOCIALACCOUNT_SURFACE: Final[dict[str, Disposition]] = {
 
 #: ``allauth.idp.oidc.urls`` — TAP as an OAuth authorization server for agents
 #: (spec-tap-auth-agent-oauth-v0; owner ruling 2026-12-06, Q2). Mounted at the origin root, and only
-#: when the boot profile's ``auth.agent_oauth`` enables the server (the mount lands with the server, P2;
-#: the app is installed in the test runner now, so its routes are ruled now). The grant TAP serves is the
+#: when the boot profile's ``auth.agent_oauth`` enables the server. The grant TAP serves is the
 #: authorization code with S256 PKCE, plus refresh; everything a client needs for that is served, and
 #: every other endpoint allauth ships is closed by name.
 IDP_SURFACE: Final[dict[str, Disposition]] = {
@@ -286,6 +286,9 @@ def _closed_view(name: str, reason: str) -> Any:
     at request time so a route can never answer with another route's ruling.
     """
 
+    # Exempt from the login wall: the 403 is this view's own answer to every caller, also outside
+    # /auth/ (the idp routes at /identity/), where an anonymous caller would otherwise be sent to log in.
+    @login_not_required
     def closed(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         # The ruling goes to the LOG, not to the page. The reasons in the table are a
         # threat model — "this bypasses evaluate_access", "an insider can squat an
@@ -460,14 +463,9 @@ def assert_allauth_apps_accounted() -> None:
     the wholesale include, have silently added an authentication surface; here it is a
     boot-time error naming the app, so the decision is made by a person.
     """
-    accounted = {"allauth", "allauth.account", "allauth.socialaccount"}
-    # allauth.idp.oidc is accounted only while the agent authorization server is OFF: installed for its
-    # tables (the test runner does this), nothing of it mounted. Until tap_auth mounts its routes through
-    # IDP_SURFACE, an install that turns the server on is refused here, fail closed.
-    from tap_auth.agent_tokens import server_enabled
-
-    if not server_enabled():
-        accounted.add(IDP_APP)
+    # allauth.idp.oidc is accounted: tap_auth.root_urls mounts its routes only through IDP_SURFACE
+    # (tap_idp_urlpatterns), and only while the boot profile enables the server.
+    accounted = {"allauth", "allauth.account", "allauth.socialaccount", IDP_APP}
     unaccounted = sorted(
         config.name
         for config in apps.get_app_configs()
@@ -526,3 +524,33 @@ def tap_allauth_urlpatterns() -> list[Any]:
     )
     return patterns
 
+
+def tap_idp_urlpatterns() -> list[Any]:
+    """The authorization-server routes TAP mounts at the origin root, each ruled in :data:`IDP_SURFACE`.
+
+    They sit at the root, not under ``/auth/``, because the issuer is the canonical origin and discovery
+    lives at ``<issuer>/.well-known/openid-configuration``. They stay outside ``/api`` (ruling f). The
+    namespaces ``idp`` and ``oidc`` are the ones allauth reverses (``idp:oidc:token``).
+
+    Only ``tap/urls.py`` calls this, and only while the server is enabled
+    (:func:`tap_auth.agent_tokens.server_enabled`), so an install that does not declare the server mounts
+    no idp route at all (req-tap-auth-oauth-server-1).
+    """
+    assert_allauth_apps_accounted()
+    oidc_urls = import_module("allauth.idp.oidc.urls")
+    ruled = apply_surface(list(oidc_urls.urlpatterns), IDP_SURFACE, source="allauth.idp.oidc.urls")
+    ruled = [_wrap_idp_route(pattern) for pattern in ruled]
+    return [path("", include(([path("", include((ruled, "oidc")))], "idp")))]
+
+
+def _wrap_idp_route(pattern: Any) -> Any:
+    """``pattern`` with each view :data:`tap_auth.idp_views.WRAPPED_ROUTES` names wrapped, at any depth (AUD6)."""
+    from tap_auth.idp_views import WRAPPED_ROUTES
+
+    if isinstance(pattern, URLResolver):
+        children = [_wrap_idp_route(child) for child in pattern.url_patterns]
+        return URLResolver(pattern.pattern, children, pattern.default_kwargs, pattern.app_name, pattern.namespace)
+    wrapper = WRAPPED_ROUTES.get(getattr(pattern, "name", "") or "")
+    if wrapper is None or not isinstance(pattern, URLPattern):
+        return pattern
+    return URLPattern(pattern.pattern, wrapper(pattern.callback), pattern.default_args, pattern.name)
