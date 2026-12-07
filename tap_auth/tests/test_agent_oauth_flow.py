@@ -350,3 +350,80 @@ def test_a_refused_delegation_is_indistinguishable_from_a_bad_grant(
         {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": oauth_client.id}
     )
     assert (denied.status_code, denied.json()) == (bogus.status_code, bogus.json())
+
+
+# --- an MCP client's discovery, in its own order (X2 local proof, 2026-12-07) ----------------------------
+
+
+@pytest.mark.spec("req-tap-auth-oauth-server-6")
+def test_an_mcp_client_discovers_the_server_in_sdk_order_and_gets_an_instance_token(
+    browser: Client, oauth_client: Any
+) -> None:
+    """401 challenge → RFC 9728 document → RFC 8414 metadata (tried before OIDC discovery) → authorize and
+    token, each naming the mount as RFC 8707 ``resource`` → a token whose audience is the instance's."""
+    challenge = Client().get(MOUNT + "bearer")
+    assert challenge.status_code == 401
+    prm_url = challenge["WWW-Authenticate"].split('resource_metadata="', 1)[1].split('"', 1)[0]
+    prm = Client().get(prm_url.removeprefix(ORIGIN))
+    assert prm.status_code == 200 and prm["Content-Type"] == "application/json"
+    resource = prm.json()["resource"]
+    issuer = prm.json()["authorization_servers"][0]
+    assert (resource, issuer) == (ORIGIN + MOUNT, ORIGIN)
+
+    metadata = Client().get("/.well-known/oauth-authorization-server")
+    assert metadata.status_code == 200, metadata.content[:300]
+    assert metadata["Content-Type"] == "application/json"
+    doc = metadata.json()
+    # RFC 8414 §3.3: the issuer is the URL the metadata was fetched under, and the required members are there.
+    assert doc["issuer"] == issuer
+    for required in ("authorization_endpoint", "token_endpoint", "response_types_supported"):
+        assert doc[required], required
+    assert doc["code_challenge_methods_supported"] == ["S256"]
+    assert doc == Client().get("/.well-known/openid-configuration").json(), "one document, two discovery URLs"
+
+    tokens = _tokens_for(browser, oauth_client, [resource])  # resource on authorize AND token
+    assert _stored_resources(tokens["access_token"]) == [AUDIENCE]
+    assert _stored_resources(tokens["refresh_token"]) == [AUDIENCE]
+    assert Client().get(MOUNT + "bearer", HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}").status_code == 200
+
+
+@pytest.mark.spec("req-tap-auth-oauth-server-7")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/.well-known/oauth-authorization-server/api/agentapp/",
+        "/.well-known/something-else",
+        "/.well-known/",
+    ],
+)
+def test_an_unknown_well_known_path_is_a_json_404_not_a_sign_in_redirect(path: str) -> None:
+    response = Client().get(path)
+    assert response.status_code == 404, (response.status_code, response.get("Location"))
+    assert response["Content-Type"] == "application/json"
+    assert Client().post(path).status_code == 405, "only GET and HEAD read a well-known document"
+
+
+@pytest.mark.spec("req-tap-auth-oauth-server-7")
+@pytest.mark.parametrize("path", ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"])
+def test_with_the_server_off_well_known_still_answers_404(settings: Any, path: str) -> None:
+    """Production's own assembly with the server off: no idp route, and /.well-known/ answers 404, never a
+    redirect to sign in, over HTTP (PR #1838 review)."""
+    import types
+
+    from django.urls import clear_url_caches, include
+    from django.urls import path as url_path
+
+    from tap_auth import root_urls
+
+    settings.TAP_AGENT_OAUTH = {}
+    off = types.ModuleType("tap_auth_tests_off_urls")
+    off.urlpatterns = [*root_urls._patterns(), url_path("", include("tap_web.urls"))]  # type: ignore[attr-defined]
+    assert [p.name for p in off.urlpatterns[:-1]] == ["well_known_unknown"]
+    settings.ROOT_URLCONF = off
+    clear_url_caches()
+    try:
+        response = Client().get(path)
+        assert response.status_code == 404, (response.status_code, response.get("Location"))
+        assert response["Content-Type"] == "application/json"
+    finally:
+        clear_url_caches()
