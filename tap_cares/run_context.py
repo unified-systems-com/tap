@@ -62,7 +62,7 @@ class RunContext:
     def scratch_dir(self) -> Any:
         """This run's private scratch directory, created on first call; core removes it when the run ends.
 
-        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/6d0b83c6c942 (surface) — every kind of
+        TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/241497ed9373 (surface) — every kind of
             component gets the one call, with no declaration in its manifest.
 
         Raises ``ScratchUnavailable`` for a context with no run behind it (there is no fallback to the
@@ -80,11 +80,25 @@ class RunContext:
         # the exception its close raised, say) must not recreate what the close removed (PR #1857 review,
         # Codex 3). Read from the run's own row, as RunHandle's count helpers read it.
         from tap_cares.runs import RunStatus
+        from tap_plugins.datadir import remove_run_scratch
 
-        status = model.objects.filter(entity_id=run_id).values_list("status", flat=True).first()
+        status = self._scratch_run_status(model, run_id)
         if status != RunStatus.RUNNING.value:
             raise ScratchUnavailable(f"run {run_id} is {status or 'missing'}, not running; its scratch is gone")
-        return run_scratch_dir(self._scratch_slug, run_id)
+        path = run_scratch_dir(self._scratch_slug, run_id)
+        # Checked again once the directory exists: a close or an abandon that committed between the first
+        # read and the mkdir has already removed the run's scratch, so what was just made is removed here
+        # rather than left for the sweep (tap#1859, from the #1857 review).
+        status = self._scratch_run_status(model, run_id)
+        if status != RunStatus.RUNNING.value:
+            remove_run_scratch(run_id)
+            raise ScratchUnavailable(f"run {run_id} ended while its scratch was being made; it is removed again")
+        return path
+
+    @staticmethod
+    def _scratch_run_status(model: Any, run_id: Any) -> Any:
+        """The run's status as its own row records it now, or ``None`` when there is no such row."""
+        return model.objects.filter(entity_id=run_id).values_list("status", flat=True).first()
 
     def scratch_env(self) -> dict[str, str]:
         """The environment for a child process or library: HOME, TMPDIR and the XDG homes inside this run's scratch.

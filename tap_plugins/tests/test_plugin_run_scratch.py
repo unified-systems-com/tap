@@ -135,6 +135,109 @@ def test_a_stage_is_cleaned_at_exit_and_what_it_published_stays(pd: Any) -> None
     assert list((home / STAGING_DIRNAME).iterdir()) == []
 
 
+@pytest.mark.spec("req-tap-plugin-datadir-staging-4")
+def test_a_cleanup_failure_never_replaces_the_blocks_outcome(
+    pd: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """tap#1859: a block that published returns normally when its leftover cannot be removed, and a block that
+    raised re-raises its own exception, not the cleanup's; the stage and its lock stay for the sweep."""
+    import logging
+
+    from tap_plugins.datadir import _scratch
+
+    pd.enable()
+    home = pd.declare("acme")
+
+    def _fails(path: Path) -> bool:
+        raise PermissionError("leftover not writable")
+
+    monkeypatch.setattr(_scratch, "_remove_tree", _fails)
+    with caplog.at_level(logging.WARNING, logger="tap_plugins.datadir._scratch"):
+        with data_dir_stage("acme") as stage:
+            (stage / "built").write_bytes(b"new")
+            os.replace(stage / "built", home / "current")
+        assert (home / "current").read_bytes() == b"new", "the publication stands"
+        with pytest.raises(RuntimeError, match="the refresh fails"), data_dir_stage("acme"):
+            raise RuntimeError("the refresh fails")
+    records = [r.getMessage() for r in caplog.records if "[5c27]" in r.getMessage()]
+    assert len(records) == 2 and all("PermissionError" in r and "leftover not writable" not in r for r in records)
+    assert len(list((home / STAGING_DIRNAME).glob("*.lock"))) == 2, "each stage keeps its lock for the sweep"
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-10")
+def test_automatic_removal_never_crosses_a_mount(pd: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """tap#1859: a directory on another device beneath a tree core removes (a mount) is never entered."""
+    from tap_plugins.datadir import _scratch
+
+    pd.enable()
+    home = pd.declare("acme")
+    tree = home / STAGING_DIRNAME / uuid.uuid4().hex
+    (tree / "mounted").mkdir(parents=True)
+    (tree / "mounted" / "theirs").write_bytes(b"keep")
+    (tree / "ours").write_bytes(b"x")
+    mounted = str(tree / "mounted")
+    real_stat = os.stat
+
+    def _stat(path: Any, *args: Any, dir_fd: Any = None, **kwargs: Any) -> Any:
+        st = real_stat(path, *args, dir_fd=dir_fd, **kwargs)
+        if path == "mounted":  # the walk stats entries by name relative to their directory's descriptor
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, *tuple(st)[3:]))
+        return st
+
+    monkeypatch.setattr(os, "stat", _stat)  # the purge walker's own os.stat
+    assert _scratch._remove_tree(tree) is False
+    assert (tree / "mounted" / "theirs").read_bytes() == b"keep", "nothing on the other device is touched"
+    assert os.path.isdir(mounted)
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-10")
+def test_automatic_removal_never_empties_a_tree_that_is_itself_a_mount(pd: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1861 review: when the tree to remove is itself a mount point, nothing in it is touched."""
+    from tap_plugins.datadir import _scratch
+
+    pd.enable()
+    home = pd.declare("acme")
+    tree = home / STAGING_DIRNAME / uuid.uuid4().hex
+    tree.mkdir(parents=True)
+    (tree / "theirs").write_bytes(b"keep")
+    real_fstat = os.fstat
+    calls = {"n": 0}
+
+    def _fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        calls["n"] += 1
+        if calls["n"] == 2:  # the parent's, read after the tree's: a different device, as above a mount
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, *tuple(st)[3:]))
+        return st
+
+    monkeypatch.setattr(os, "fstat", _fstat)
+    assert _scratch._remove_tree(tree) is False
+    assert (tree / "theirs").read_bytes() == b"keep"
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-9")
+def test_scratch_env_never_recreates_a_run_directory_removed_while_it_works(
+    pd: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861 review: the run's scratch removed between scratch_env's mkdirs is refused, never recreated."""
+    from tap_plugins.datadir import _scratch
+
+    run_dir = run_scratch_dir("acme", uuid.uuid4())
+    real_mkdir = os.mkdir
+    calls = {"n": 0}
+
+    def _mkdir(path: Any, mode: int = 0o777, *, dir_fd: Any = None) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the run ends and its scratch is removed between two of the mkdirs
+            _scratch._remove_tree(run_dir)
+        real_mkdir(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", _mkdir)
+    with pytest.raises(_scratch.ScratchUnavailable, match="its run has ended"):
+        _scratch.scratch_env(run_dir)
+    assert not run_dir.exists(), "the removed run directory is not recreated"
+
+
 @pytest.mark.spec("req-tap-plugin-datadir-staging-2")
 @pytest.mark.spec("req-tap-plugin-datadir-staging-3")
 def test_the_sweep_takes_only_stages_whose_holder_is_gone(pd: Any) -> None:

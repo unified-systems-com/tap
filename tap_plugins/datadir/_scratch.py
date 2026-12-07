@@ -26,7 +26,6 @@ import fcntl
 import logging
 import os
 import re
-import shutil
 import stat
 import uuid
 from collections.abc import Callable, Iterable, Iterator
@@ -63,7 +62,7 @@ class ScratchUnavailable(PluginDataDirectoryError):
 def scratch_root() -> tuple[Path, bool]:
     """``(scratch root, ephemeral)``: on the volume when one is enabled and usable, else ephemeral.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/7a7850cdc09b (derivation) — where run
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/7a7850cdc09b (derivation) — where run
         scratch lives is decided here and nowhere else.
 
     An enabled volume that fails its test refuses (:class:`ScratchUnavailable`): scratch never falls
@@ -121,14 +120,38 @@ def run_scratch_dir(slug: str, run_id: object) -> Path:
 def scratch_env(path: Path) -> dict[str, str]:
     """The standard child-process environment for a run: HOME, TMPDIR and the XDG homes, all inside it.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-env@9bbd8e249ff8/9cd987e9fa81 (derivation) — the one
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch-env@9bbd8e249ff8/7fb4aef1501b (derivation) — the one
         definition of where a run's child processes and libraries keep their home and caches.
     """
+    # Never recreates the run's directory itself. Every child is made relative to a descriptor held on the
+    # run directory, so if the run ends and its scratch is removed at any moment (after `scratch_dir()`
+    # returned, or between two of these mkdirs), creating inside the removed directory fails and this
+    # refuses, instead of making a tree no close will remove (tap#1859; #1861 review, Codex 1).
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        run_fd = os.open(path, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        raise ScratchUnavailable(f"{path} is gone: its run has ended") from None
     env: dict[str, str] = {}
-    for name, relative in SCRATCH_ENV_DIRS.items():
-        target = path / relative
-        target.mkdir(parents=True, exist_ok=True, mode=0o700)
-        env[name] = str(target)
+    try:
+        for name, relative in SCRATCH_ENV_DIRS.items():
+            fd = os.dup(run_fd)
+            try:
+                for part in Path(relative).parts:
+                    try:
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                    except FileNotFoundError:
+                        raise ScratchUnavailable(f"{path} is gone: its run has ended") from None
+                    child = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+            finally:
+                os.close(fd)
+            env[name] = str(path / relative)
+    finally:
+        os.close(run_fd)
     return env
 
 
@@ -143,7 +166,15 @@ def _roots() -> list[Path]:
 
 
 def _remove_tree(path: Path) -> bool:
-    """Remove ``path`` and everything in it without following links; whether it is gone."""
+    """Remove ``path`` and everything in it without following links or crossing a mount; whether it is gone.
+
+    The walk is the purge's (``_purge._remove_contents``): through directory descriptors opened with
+    ``O_NOFOLLOW``, and a directory on another device than ``path`` itself (a mount beneath the tree)
+    is never entered. Then nothing more is removed, and the tree is left with a log record naming it
+    (tap#1859, from the #1857 review).
+    """
+    from tap_plugins.datadir._purge import _remove_contents
+
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -151,8 +182,26 @@ def _remove_tree(path: Path) -> bool:
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         os.unlink(path)
         return True
-    shutil.rmtree(path)  # descriptor-based on Linux: a link inside is removed, never followed
-    return not path.exists()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    parent_fd = os.open(path.parent, flags)
+    try:
+        fd = os.open(path.name, flags, dir_fd=parent_fd)
+        try:
+            device = os.fstat(fd).st_dev
+            if device != os.fstat(parent_fd).st_dev:
+                # The tree itself is a mount point: its contents are another filesystem's, never core's to
+                # empty (#1861 review, Codex 2).
+                raise PluginDataDirectoryError(f"{path} is a mount point on another device; not removed")
+            _remove_contents(fd, device, {"bytes": 0, "entries": 0}, path)
+        except PluginDataDirectoryError:
+            logger.warning("[5c26] core storage: %s holds a mount on another device; left as it is", path)
+            return False
+        finally:
+            os.close(fd)
+        os.rmdir(path.name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+    return not os.path.lexists(path)
 
 
 def remove_run_scratch(run_id: object) -> int:
@@ -230,12 +279,21 @@ def sweep_scratch(live_run_ids: Callable[[], Iterable[object]]) -> list[str]:
 def data_dir_stage(slug: str) -> Iterator[Path]:
     """A fresh staging directory inside plugin *slug*'s data directory, held for the ``with`` block.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@233d7e67c04a/684457c41d1f (surface) — where a plugin
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@6a8e59b0bf13/6c22a8a04b62 (surface) — where a plugin
         builds a new copy before publishing it with ``os.replace``.
 
     The plugin moves what it built out of the stage (``os.replace`` onto its live path) inside the
     block. Whatever is left is removed when the block exits, normally or by an exception; a stage whose
     process is killed is removed by the next sweep, once its lock is free.
+
+    A failure to remove the leftover never replaces the block's own outcome. A block that succeeded
+    returns normally (the failure is logged by its class only, and the stage and its lock are left for
+    the sweep to retry). A block that raised re-raises its own exception (tap#1859).
+
+    **Do not fork without exec while holding a stage.** The lock is a ``flock`` on an open file
+    description, and a forked child that does not exec inherits it, so a stage whose creator died stays
+    locked, and is kept by the sweep, until that child exits too. That fails safe: nothing live is
+    removed, and the space is reclaimed later. ``O_CLOEXEC`` covers a child that execs.
     """
     from tap_plugins.datadir._api import data_dir
 
@@ -251,8 +309,18 @@ def data_dir_stage(slug: str) -> Iterator[Path]:
         try:
             yield stage
         finally:
-            _remove_tree(stage)
-            os.unlink(lock)
+            # Never raises: an exception here would replace the block's own (a success, or its error).
+            try:
+                cleaned = _remove_tree(stage)
+            except OSError as exc:
+                cleaned = False
+                logger.warning("[5c27] staging: could not remove %s after its block: %s", stage, type(exc).__name__)
+            if cleaned:
+                try:
+                    os.unlink(lock)
+                except OSError as exc:
+                    logger.warning("[5c28] staging: could not remove the lock %s: %s", lock, type(exc).__name__)
+            # Otherwise the lock file stays beside what is left, so the sweep retries once it is free.
     finally:
         os.close(fd)
 
@@ -260,7 +328,7 @@ def data_dir_stage(slug: str) -> Iterator[Path]:
 def sweep_staging(slugs: Iterable[str]) -> list[str]:
     """Remove every orphaned stage in these plugins' data directories; the stages removed. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@233d7e67c04a/33ee02ecfc63 (enforcement) — a stage is
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@6a8e59b0bf13/33ee02ecfc63 (enforcement) — a stage is
         removed only when its own lock can be taken, that is, when its holder is gone.
     """
     from tap_plugins.datadir._api import data_dir
