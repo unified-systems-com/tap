@@ -29,7 +29,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/55139ce3d6a3 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/f88b100bfac1 (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -414,14 +414,25 @@ def _check_ambient_ceiling(caller: CallerContext) -> None:
     ``scope_ceiling`` (``None`` or another set) can differ; that would change what the token reaches, so a call
     whose bound context carries a ceiling must carry the same one (tap#1766 SC1).
 
+    The caller must also be the request's own human: a ceiling is the token's grant to that human, so the same
+    scopes evaluated against another user's grants would be a different authorization.
+
     Raises:
-        RuntimeError: The ambient ceiling and the caller's differ; recorded as ``internal_error``.
+        RuntimeError: The ambient ceiling and the caller's differ, or the caller is not the bound request's
+            user; recorded as ``internal_error``.
     """
     ambient = get_caller_context()
-    if ambient is not None and ambient.scope_ceiling is not None and caller.scope_ceiling != ambient.scope_ceiling:
+    if ambient is None or ambient.scope_ceiling is None:
+        return
+    if caller.scope_ceiling != ambient.scope_ceiling:
         raise RuntimeError(
             "the caller passed to tap_ai.registry.call does not carry the request's scope ceiling; "
             "derive it with dataclasses.replace instead of rebuilding it (tap#1766 SC1)"
+        )
+    if getattr(caller.user, "pk", None) != getattr(ambient.user, "pk", None):
+        raise RuntimeError(
+            "the caller passed to tap_ai.registry.call is not the bound request's user; a token's ceiling "
+            "applies only to the human it was granted for (tap#1766 SC1)"
         )
 
 

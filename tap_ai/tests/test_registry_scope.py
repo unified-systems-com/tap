@@ -233,6 +233,27 @@ class TestCeilingIsNotDropped:
         assert ran.names == [READ]
 
 
+class TestCallerIsTheRequestsHuman:
+    """tap#1766 SC1: the ceiling binds to the token's human; another user with the same scopes is refused."""
+
+    def test_a_different_user_with_the_same_ceiling_is_refused(
+        self, tools: None, reader: CallerContext, viewer: CallerContext, ran: _Ran
+    ) -> None:
+        bound = _bearer(reader, "grid.read")
+        previous = get_caller_context()
+        set_caller_context(bound)
+        try:
+            other = CallerContext(user=viewer.user, scope_ceiling=bound.scope_ceiling)
+            with pytest.raises(RuntimeError, match="not the bound request's user"):
+                _call(READ, other)
+            with pytest.raises(RuntimeError, match="not the bound request's user"):
+                registry.list_tools(other, listed=LISTED)
+            assert _call(READ, bound) == {"ok": True}
+        finally:
+            set_caller_context(previous)
+        assert ran.names == [READ]
+
+
 class TestBearerNeedsTheInstallList:
     """req-tap-ai-mcp-5: a bearer caller is never unbounded by a missing install list."""
 
