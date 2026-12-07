@@ -162,6 +162,7 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
             "collector",
             "job",
             "emitter",
+            "receiver",
             "reception",
             "arm_reconcile",
             "schedule_write",
@@ -178,7 +179,7 @@ def test_an_action_that_stamps_a_file_batch_itself_is_refused_before_anything_is
     kit.BODIES["conf"] = body
     job = world.run(world.configure("conf"))
     assert job.status == "complete", job.failure
-    assert len(refused) == 8 and all("reserved for tap_cares" in text for text in refused)
+    assert len(refused) == 9 and all("reserved for tap_cares" in text for text in refused)
     assert len(stored) == 1 and not TapFile.objects.filter(path="/reports/forged.txt").exists()
     direct = _batch_of("/reports/direct.txt").metadata
     assert direct["author_key"] == "mine" and "action" not in direct and "run_configuration" not in direct

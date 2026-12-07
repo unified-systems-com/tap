@@ -263,7 +263,7 @@ through the opt-in reception job and answers `201` naming the job and the node.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-receiver-sample-1 | End To End | Implemented | With the sample switched on, a signed POST answers `201`, leaves one `ReceptionJob` `complete` and one node stamped with its id; an unsigned or wrongly signed POST answers `401` with the challenge and writes nothing; an oversized body answers `413`; while the route is off, the same POST answers `404`. | `tap_plugins/tests/test_sample_receiver.py`, on the real URLconf and the real `api_route` command. Live on a booted `core_ci` stack, 2026-12-07. |
-| req-tap-cares-receiver-sample-2 | Not In A Production Profile | In Development | No shipped production boot profile registers or enables the sample receiver. | A profile not marked `dev_local` counts as production. `tap_plugins/tests/test_sample_receiver.py`. |
+| req-tap-cares-receiver-sample-2 | Not In A Production Profile | Implemented | No shipped production boot profile registers or enables the sample receiver. | A profile not marked `dev_local` counts as production. `tap_plugins/tests/test_sample_receiver.py`. |
 
 ## Amendments To Other Specs
 ----
@@ -291,7 +291,7 @@ preflight. The activation fields (`desired_state`, `activated_*`) and `receiver_
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-cares-receiver-amendments-1 | Amended Together | Implemented | The pull request that lands this spec carries each amendment in the table, and each amended spec states that a receiver has a run configuration and, for a request that writes, a run under its rules. | Owner ruling 2026-12-04, Q29a. |
+| req-tap-cares-receiver-amendments-1 | Amended Together | Retired | The pull request that lands this spec carries each amendment in the table, and each amended spec states that a receiver has a run configuration and, for a request that writes, a run under its rules. | Owner ruling 2026-12-04, Q29a. Retired 2026-12-07 by ruling l1 (tap#1766, #1807 review): a route has a configuration only when it declares settings ([Route Settings](#route-settings)), and a run only when it opts in ([The Opt-In Reception Job](#the-opt-in-reception-job)). |
 | req-tap-cares-receiver-amendments-2 | Schedulers Untouched | Implemented | No amendment adds a receiver to a list of schedule targets; the scheduler spec's target lists are unchanged by this spec. | |
 
 ## Retired Requirements

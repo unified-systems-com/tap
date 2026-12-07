@@ -73,7 +73,7 @@ class _ReceptionHandle(RunHandle):
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@481debefdaff/d62c45ff7a42 (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@481debefdaff/1ef53ac56190 (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -88,6 +88,10 @@ class Reception:
         self.batches_rejected: list[dict[str, str]] = []
         self.unidentified_batches = 0
         self._job: _ReceptionHandle | None = None
+        # Set when the block exits: a retained reception never opens a job no block will close (#1807 review).
+        self._closed = False
+        # A submission that raised, kept so a route that catches it still closes its job failed (#1807 review).
+        self._submit_error: BaseException | None = None
 
     @property
     def job_id(self) -> uuid.UUID | None:
@@ -116,6 +120,8 @@ class Reception:
 
         if on_rejection not in ("abort", "return"):
             raise ValueError(f"on_rejection is 'abort' or 'return', not {on_rejection!r}")
+        if self._closed:
+            raise RuntimeError("this reception's block has exited; a write after it would open a job nothing closes")
         if self.method in SAFE_METHODS:
             raise WriteOnSafeMethodError(
                 f"a {self.method} request never writes (a safe method is CSRF-exempt); the reception refused it"
@@ -125,10 +131,15 @@ class Reception:
         caller = get_caller_context() or CallerContext(user=self.request.user)
         with authorized(caller, IMPORT_GRIFT_CAPABILITY, operation="tap_cares.reception.import"):
             handle = self._open_job()
-            stamped = stamp_document(
-                document, {RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}}
-            )
-            result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
+            try:
+                stamped = stamp_document(
+                    document, {RECEPTION_KEY: {"job_id": str(handle.run_id), "api_label": self.api_label}}
+                )
+                result = handle.submit_grift(stamped, dangling_edge_mode=dangling_edge_mode, on_rejection="return")
+            except BaseException as exc:
+                # Recorded before it propagates, so the job closes failed even if the route catches it.
+                self._submit_error = exc
+                raise
         landed = [str(b.batch_entity_id) for b in result.imported_batches if b.landed]
         skipped = {str(b.batch_entity_id) for b in result.skipped_batches}
         self.batches_committed.extend(landed)
@@ -224,11 +235,15 @@ class Reception:
         return self._job
 
     def close(self, raised: BaseException | None) -> None:
-        """Close the job, if one opened. Never raises: a failed close is logged by its exception's class only."""
+        """Close the job, if one opened. Never raises: a failed close is logged by its exception's class only.
+
+        A submission that raised counts as the block raising, even when the route caught it.
+        """
+        self._closed = True
         if self._job is None:
             return
         try:
-            self._close(raised)
+            self._close(raised if raised is not None else self._submit_error)
         except Exception as exc:
             logger.error(
                 "[6d30] reception %s: closing ReceptionJob %s failed: %s",

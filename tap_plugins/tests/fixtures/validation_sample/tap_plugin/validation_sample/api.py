@@ -87,7 +87,7 @@ def message_of(body: bytes) -> str:
 def sample_receiver(request: HttpRequest) -> tuple[int, dict[str, str]]:
     """Record the signed message as one node.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-sample@72bc63606633/0d6f21ea109d (derivation) — the sample
+    TAP-IMPLEMENTS: req-tap-cares-receiver-sample@0996920c7e0a/0d6f21ea109d (derivation) — the sample
         receiver itself: a signed-only tap_api route, a validated JSON body, one run-minted node per
         accepted request through an opt-in reception job.
     """

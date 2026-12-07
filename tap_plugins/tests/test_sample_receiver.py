@@ -318,6 +318,62 @@ def test_a_route_that_raises_after_writing_fails_its_job(booted: Path) -> None:
     assert _written() == (1, 1)
 
 
+@needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-18")
+def test_a_submission_the_route_catches_still_fails_its_job(booted: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1807 review: a refused submission the route swallows must not leave the job complete."""
+    import uuid
+
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_auth.actors import acting_as
+    from tap_cares import run_record
+    from tap_cares.models import ReceptionJob
+    from tap_cares.receivers.reception import reception
+
+    real = run_record.stamp_document
+    calls = {"n": 0}
+
+    def _refuse_the_second(document: Any, stamp: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ValueError("a reserved metadata key")
+        return real(document, stamp)
+
+    monkeypatch.setattr(run_record, "stamp_document", _refuse_the_second)
+    actor = _receiver_actor()
+    with acting_as(actor), reception(_Request("POST", actor), api_label=API_LABEL) as current:
+        current.submit_grift(_document(str(uuid.uuid7()), "first"))
+        try:
+            current.submit_grift(_document(str(uuid.uuid7()), "second"))
+        except ValueError:
+            pass  # the route answers its own error and returns normally
+    job = ReceptionJob.objects.get()
+    assert (job.status, job.conclusion_reason, job.handler_outcome) == ("failed", "partial_effect", "error")
+    assert _written() == (1, 1)
+
+
+@needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-17")
+def test_a_reception_kept_past_its_block_opens_no_job(booted: Path) -> None:
+    """#1807 review: a reception retained after its block exits refuses to write, so no job opens unclosed."""
+    import uuid
+
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_auth.actors import acting_as
+    from tap_cares.receivers.reception import reception
+
+    actor = _receiver_actor()
+    with acting_as(actor):
+        with reception(_Request("POST", actor), api_label=API_LABEL) as current:
+            kept = current
+        with pytest.raises(RuntimeError, match="block has exited"):
+            kept.submit_grift(_document(str(uuid.uuid7()), "late"))
+    assert kept.job_id is None
+    assert _written() == (0, 0)
+
+
 # ---------------------------------------------------------------------------
 # Not in a production profile (req-tap-cares-receiver-sample-2)
 # ---------------------------------------------------------------------------

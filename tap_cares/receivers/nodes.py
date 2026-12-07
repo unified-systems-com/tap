@@ -216,7 +216,7 @@ def route_settings(api_label: str) -> dict[str, Any] | None:
 
     It never raises and applies no default: a route treats ``None`` as unconfigured.
 
-    TAP-IMPLEMENTS: req-tap-api-route-switch-5@000000000000/e3adda482d32 (derivation) — a route's settings, read live from its one configuration.
+    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@959b475ba06e/e3adda482d32 (derivation) — a route's settings, read live from its one configuration.
     """
     try:
         return _route_settings(api_label)
