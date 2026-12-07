@@ -163,14 +163,24 @@ def test_a_reserved_label_refuses_boot(label: str) -> None:
         resolve_mounts([fixture_api.app(label, Router())])
 
 
+@pytest.mark.spec("req-tap-api-reserved-labels-1")
+def test_a_reserved_label_refuses_boot_without_a_router() -> None:
+    from types import SimpleNamespace
+
+    with pytest.raises(ImproperlyConfigured, match="reserves"):
+        resolve_mounts([SimpleNamespace(label="v1", name="fixtures.v1", verbose_name="V1")])
+    with pytest.raises(ImproperlyConfigured, match="reserves"):
+        resolve_mounts([fixture_api.app("docs", None)])
+
+
 @pytest.mark.spec("req-tap-api-reserved-labels-2")
 def test_one_reserved_list_feeds_the_urlconf() -> None:
     from tap_api.api import api
 
     assert RESERVED_LABELS == {"docs", "openapi.json", "v1"}
     assert api.docs_url == "/docs" and api.openapi_url == "/openapi.json"
-    source = (REPO / "tap_api/urls.py").read_text()
-    assert "V1_SEGMENT" in source and '"v1' not in source
+    source = (REPO / "tap_api/transition.py").read_text()
+    assert "V1_SEGMENT" in source and '"/v1' not in source
 
 
 # --- the description (Q9) ---------------------------------------------------------------------------
@@ -488,6 +498,59 @@ def test_a_deprecated_operation_says_so(fixture_urls: None, client: Client, huma
     schema = fixture_api.api.get_openapi_schema()
     assert schema["paths"]["/api/agentfix/old"]["get"]["deprecated"] is True
     assert "deprecated" not in schema["paths"]["/api/agentfix/mixed"]["get"]
+
+
+def test_deprecated_refuses_an_async_view() -> None:
+    from tap_api.deprecation import deprecated
+
+    async def later(request: Any) -> dict[str, str]:
+        return {}
+
+    with pytest.raises(TypeError, match="synchronous"):
+        deprecated(since=fixture_api.SINCE, link="/x", sunset=None)(later)
+
+
+@pytest.fixture
+def fixture_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The v1 transition dispatches only to mounted labels; here, the fixture's."""
+    import tap_api.api as api_module
+
+    monkeypatch.setattr(api_module, "mounted_labels", lambda: frozenset(m.label for m in fixture_api.MOUNTS))
+
+
+@pytest.mark.spec("req-tap-api-route-switch-6")
+@pytest.mark.spec("req-tap-api-v1-transition-2")
+def test_the_transition_keeps_an_off_mount_absent(
+    fixture_urls: None, fixture_labels: None, client: Client, human: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    for response in (
+        Client().get("/api/v1/plugins/agentfix/bearer"),
+        Client().post("/api/v1/plugins/signedfix/hook", b"{}", content_type="application/json"),
+    ):
+        assert response.status_code == 404
+        assert "WWW-Authenticate" not in response
+    assert fixture_api.CALLS == []
+    assert _audits(caplog) == []
+    client.force_login(human)
+    assert client.get("/api/v1/plugins/agentfix/session").json()["kind"] == "session"
+
+
+def test_a_cold_worker_builds_the_urlconf_before_its_first_request() -> None:
+    """App load connects a one-shot hook; the first ``request_started`` (before any middleware) builds the
+    URLconf, which registers every switched mount with tap_auth, and the hook then disconnects."""
+    from django.apps import apps
+    from django.core.signals import request_started
+
+    def hooked() -> bool:
+        return any(key[0] == "tap_api.build_urlconf_once" for key, *_ in request_started.receivers)
+
+    apps.get_app_config("tap_api").ready()
+    assert hooked()
+    request_started.send(sender=None)
+    assert not hooked()
+    from tap_api.api import mounted_labels
+
+    assert "tap_grid" in mounted_labels()
 
 
 def test_an_off_mount_404_carries_no_deprecation(fixture_urls: None, human: Any) -> None:

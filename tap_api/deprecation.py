@@ -16,6 +16,7 @@ of #1783): its headers would reveal a switched-off operation.
 from __future__ import annotations
 
 import functools
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -67,6 +68,10 @@ def deprecated(
     notice = Deprecation(since=since, link=link, sunset=sunset)
 
     def decorate(view: Callable[..., Any]) -> Callable[..., Any]:
+        if inspect.iscoroutinefunction(view):
+            # The header wrapper runs a synchronous operation; an async view would go unawaited.
+            raise TypeError(f"@deprecated supports synchronous views only; {view.__name__} is async")
+
         @functools.wraps(view)
         def wrapper(request: Any, *args: Any, **kwargs: Any) -> Any:
             request._tap_api_view_ran = True

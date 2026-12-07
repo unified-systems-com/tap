@@ -142,18 +142,14 @@ def resolve_mounts(app_configs: Iterable[Any]) -> list[Mount]:
     Raises ``ImproperlyConfigured`` (with a refuse-boot ``AppFlaw``) for a reserved label, a bad auth
     declaration, a signed-request hook that does not match the router's kinds, or a switched mount whose
     app has no ``api_route_preflight()``.
-    TAP-IMPLEMENTS: req-tap-api-router-hook@bd2d638b94ea/6a56d59ea992 (derivation) — the one place that decides which apps mount and with what, for the URLconf and for reconcile
-    TAP-IMPLEMENTS: req-tap-api-reserved-labels@f254cef45d16/6a56d59ea992 (enforcement) — refuses boot for an app that takes a reserved label
+    TAP-IMPLEMENTS: req-tap-api-router-hook@95774f975b1c/9090801c4c77 (derivation) — the one place that decides which apps mount and with what, for the URLconf and for reconcile
+    TAP-IMPLEMENTS: req-tap-api-reserved-labels@f254cef45d16/9090801c4c77 (enforcement) — refuses boot for an app that takes a reserved label
     """
     mounts: list[Mount] = []
     for app_config in app_configs:
-        hook = getattr(app_config, "get_api_router", None)
-        if not callable(hook):
-            continue
-        router = hook()
-        if router is None:
-            continue
         label = app_config.label
+        # Checked before the hook: holding a reserved label refuses boot whether or not the app hands over
+        # a router, so adding one later can never be what changes whether the instance boots.
         if label in RESERVED_LABELS:
             raise _refuse(
                 "api_reserved_label",
@@ -161,6 +157,12 @@ def resolve_mounts(app_configs: Iterable[Any]) -> list[Mount]:
                 app=app_config.name,
                 label=label,
             )
+        hook = getattr(app_config, "get_api_router", None)
+        if not callable(hook):
+            continue
+        router = hook()
+        if router is None:
+            continue
         kinds = operation_kinds(label, router)
         has_scheme_hook = callable(getattr(app_config, SIGNED_SCHEME_HOOK, None))
         if ("signed_request" in kinds) != has_scheme_hook:

@@ -144,7 +144,10 @@ mount rule).
   that defining the hook never imports Ninja or the app's views at app-load time.
 - **When:** `tap_api` collects routers when its URLconf is built, after the app registry is ready,
   never at import and never in `ready()` of another app. Collection order is the installed-app order,
-  which only decides the order of the OpenAPI document.
+  which only decides the order of the OpenAPI document. Django builds the URLconf lazily, on the first request it
+  resolves, which is after the credential middleware has looked that request's mount up. So
+  `tap_api`'s `ready()` connects a one-shot `request_started` hook that builds the URLconf before any
+  middleware runs. Without it, a fresh worker's first token to a switched-on mount would be refused.
 - **Mount:** each router at `/api/<label>/` with `tags=[<verbose_name or label>]` and the default
   credential declaration of `req-tap-api-credentials` (session only).
 - **Refused at mount** (boot stops with an `AppFlaw`, refuse-boot): a reserved label
@@ -203,8 +206,9 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
 
 - **How:** mounted, not redirected (ruling n: a `POST` through a redirect is not trusted to keep its
   body). Ninja attaches a router to one API only, and mounting the operations twice would list
-  every route twice in the OpenAPI document. So one `tap_api` view under `/api/v1/` maps the old
-  path to its new path, sets `request.path_info` to the new path, and calls the new path's view
+  every route twice in the OpenAPI document. So two hidden operations of the API itself
+  (`include_in_schema=False`, methods `GET`, `POST`, `PUT`, `PATCH`, `DELETE`) under `/api/v1/` map
+  the old path to its new path, sets `request.path_info` to the new path, and calls the new path's view
   in-process. This happens only after the session-only refusal below has passed: a request with an
   explicit credential never reaches the rewrite. For the session requests that remain, the method,
   body, CSRF check and `tap_auth` `Accepts` checks then run exactly as they would on the new path. The view adds no OpenAPI entry.
@@ -216,15 +220,16 @@ JavaScript has not moved yet keeps working until the housekeeping bump moves it.
   to a release, not a date, and a guessed date would be false.
 - **Removed:** the unversioned catch-all redirect (`/api/<anything>` to `/api/v1/<anything>`), in the
   same change. It would otherwise capture every `/api/<app_label>/` path.
-- **Logged:** each transition request logs its old path and the authenticated user at `INFO`, so the operator
-  can see what still calls the old surface before it goes.
+- **Logged:** each transition request logs the mount it reached (`tap_grid`, a plugin label or
+  `/api/`, all from fixed or installed lists, never the request path, CWE-117) and the authenticated
+  user at `INFO`, so the operator can see what still calls the old surface before it goes.
 - **Credentials:** the transition paths are session-only, and the dispatch view enforces that itself,
   before it rewrites anything. When `tap_auth.ninja_auth.has_explicit_credential(request)` is true (any
   `Authorization` header, an `access_token` query parameter, or the signed-request header of any
   registered mount), the view raises `refuse_explicit_credential(request, mount="/api/v1/")`. That
   answers 401 `invalid_token` with one failed-auth audit record, and the destination view never runs.
-  The dispatch view is a plain Django view, outside Ninja, so it catches the `CredentialRefused`
-  itself. It turns it into the response the same way `tap_api`'s Ninja handler does (the status, the
+  The dispatch view takes `auth=None` and makes this decision itself, so it builds the refusal
+  directly, the same way `tap_api`'s `CredentialRefused` handler does (the status, the
   `WWW-Authenticate` challenge, an empty body, no cookie), and adds the transition's `Deprecation`
   and `Link` headers. This holds even when the destination operation accepts
   that credential kind. The transition paths register nothing with `tap_auth`. Bearer on `/api` is new

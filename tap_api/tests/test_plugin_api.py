@@ -33,6 +33,35 @@ class TestRoot:
         assert client.get("/api/tap_grid/entity-types/").status_code == 401
 
 
+@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+@pytest.mark.spec("req-tap-api-v1-transition-1")
+def test_a_stored_search_post_runs_once_through_v1(logged_in_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tap_grid.api import searches
+    from tap_grid.models import Search
+    from tap_grid.search import execute_search as real
+
+    search = Search.objects.create(
+        name="All Sources",
+        search_type="orm",
+        root="node",
+        definition={"filters": {"entity_type": "grid_fixtures__constrained_source"}},
+    )
+    calls: list[object] = []
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(searches, "execute_search", counted)
+    response = logged_in_client.post(
+        f"/api/v1/searches/{search.entity_id}/execute", data={}, content_type="application/json", follow=False
+    )
+    assert response.status_code == 200
+    assert "nodes" in response.json()
+    assert response["Deprecation"] == DEPRECATION
+    assert len(calls) == 1
+
+
 class TestTransition:
     @pytest.mark.spec("req-tap-api-v1-transition-1")
     @pytest.mark.spec("req-tap-api-v1-transition-3")
@@ -45,6 +74,8 @@ class TestTransition:
         assert old["Link"] == '</api/docs>; rel="deprecation"'
         assert "Sunset" not in old
         assert logged_in_client.get("/api/v1/").json() == {"version": "1", "latest": True}
+        paths = logged_in_client.get("/api/openapi.json").json()["paths"]
+        assert not [p for p in paths if p.startswith("/api/v1")]
 
     @pytest.mark.spec("req-tap-api-v1-transition-1")
     def test_a_post_keeps_its_body(self, logged_in_client: Client) -> None:

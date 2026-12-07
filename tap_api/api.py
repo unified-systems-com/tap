@@ -127,8 +127,10 @@ def build_api() -> NinjaAPI:
         if _built:
             return api
         from tap_api.mounts import installed_mounts
+        from tap_api.transition import install
 
         mounts = installed_mounts()
+        install(api)
         mount_routers(api, mounts)
         register_mounts(mounts)
         _mounted = frozenset(m.label for m in mounts)
