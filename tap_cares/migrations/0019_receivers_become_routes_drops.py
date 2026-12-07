@@ -7,7 +7,7 @@ natural key.
 
 from django.db import migrations, models
 
-from tap.migration_transforms import Drop
+from tap.migration_transforms import Drop, Transform
 
 _RUN_CONFIGURATION_DROPS = (
     "activated_dependencies",
@@ -57,21 +57,39 @@ class Migration(migrations.Migration):
         ("tap_cares", "0018_receivers_become_routes_versions"),
     ]
 
+    # Each drop is declared on the live table and on its history table, so the upgrade harness checks
+    # it rather than failing it (req-boot-upgrade-parity-8, Q121a; the 0004_run_report pattern).
     tap_transforms = (
-        Drop(
-            table="tap_cares_run_configuration",
-            columns=_RUN_CONFIGURATION_DROPS,
-            reason="receiver limits, desired state and the activation binding are gone with receiver activation (l1)",
+        *(
+            Drop(
+                table=table,
+                columns=_RUN_CONFIGURATION_DROPS,
+                reason="receiver limits, desired state and the activation binding are gone with receiver activation (l1)",
+            )
+            for table in ("tap_cares_run_configuration", "tap_cares_historicalrunconfiguration")
         ),
-        Drop(
-            table="tap_cares_receiver",
-            columns=_RECEIVER_DROPS,
-            reason="a receiver's protocol, authenticator, code identity and observed health are gone (l1)",
+        *(
+            Drop(
+                table=table,
+                columns=_RECEIVER_DROPS,
+                reason="a receiver's protocol, authenticator, code identity and observed health are gone (l1)",
+            )
+            for table in ("tap_cares_receiver", "tap_cares_historicalreceiver")
         ),
-        Drop(
-            table="tap_cares_reception_job",
-            columns=_RECEPTION_JOB_DROPS,
-            reason="a reception names its route and credential, not receiver code or a bound configuration (l1)",
+        *(
+            Drop(
+                table=table,
+                columns=_RECEPTION_JOB_DROPS,
+                reason="a reception names its route and credential, not receiver code or a bound configuration (l1)",
+            )
+            for table in ("tap_cares_reception_job", "tap_cares_historicalreceptionjob")
+        ),
+        # The receiver's natural key moves from `receiver_registry` to `api_label`, so post_migrate
+        # re-records its recipe: a new fingerprint and a new sync time on that one row.
+        Transform(
+            table="tap_natural_key_recipe",
+            columns=("fingerprint", "synced_at"),
+            reason="receiver's natural key becomes api_label (l1), so its recorded recipe is re-fingerprinted",
         ),
     )
 
