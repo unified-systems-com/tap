@@ -15,8 +15,6 @@ from django.contrib.staticfiles.storage import staticfiles_storage
 from django.urls import include, path
 from django.views.generic.base import RedirectView
 
-from tap_cares.receivers.urls import receiver_route
-
 urlpatterns = [
     path("favicon.ico", RedirectView.as_view(url=staticfiles_storage.url("tap_web/favicon.ico"), permanent=True)),
     # Health has no network surface: the unauthenticated /healthz endpoint was
@@ -32,10 +30,6 @@ urlpatterns = [
     path("files/", include("tap_files.urls")),
     # viz must come before the tap_web catch-all (path("") matches everything)
     path("viz/", include("tap_viz.urls")),
-    # Serving CARES receivers (req-tap-cares-receiver-node): one entry whose resolver reads the
-    # request's serving snapshot, so a receiver's path is routed only while it serves. No receiver
-    # path is written here; each is derived from the receiver registry.
-    receiver_route(),
     # tap_auth's root routes: the agent authorization server, only while the boot profile enables it
     # (spec-tap-auth-agent-oauth-v0). Before the tap_web catch-all.
     path("", include("tap_auth.root_urls")),
