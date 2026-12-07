@@ -152,9 +152,23 @@ done
 _SPEC_TOUCHED=""
 if _base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
     # --no-renames: a renamed test file reads as added under its new path, so a rename cannot slip past.
-    for _f in $(git diff --no-renames --name-only --diff-filter=AM "$_base" HEAD 2>/dev/null | grep -E '^tap[a-z_]*/tests/(.+/)?test_[^/]+[.]py$' || true); do
-        grep -qxF "$_f" "$ROOT/tap/spec_reader_tests.txt" 2>/dev/null || _SPEC_TOUCHED="$_SPEC_TOUCHED $_f"
-    done
+    # core.quotePath=false: a non-ASCII name arrives as itself, not "quoted" past the pattern below.
+    # A failed listing is said, never read as "no files"; a name with whitespace is refused, because
+    # the audit passes names as words; globbing is off while they are split.
+    if ! _changed="$(git -c core.quotePath=false diff --no-renames --name-only --diff-filter=AM "$_base" HEAD)"; then
+        note_unchecked "git diff failed — the spec-read audit could not list the touched test files"
+    else
+        _cands="$(printf '%s\n' "$_changed" | grep -E '^tap[a-z_]*/tests/(.+/)?test_[^/]+[.]py$' || true)"
+        if printf '%s\n' "$_cands" | grep -q '[[:space:]]'; then
+            note_fail "spec_read_audit: a touched test file's name contains whitespace, which the audit cannot pass safely; rename it:$(printf '%s\n' "$_cands" | grep '[[:space:]]' | sed 's/^/ /' | tr '\n' ';')"
+        else
+            set -f
+            for _f in $_cands; do
+                grep -qxF "$_f" "$ROOT/tap/spec_reader_tests.txt" 2>/dev/null || _SPEC_TOUCHED="$_SPEC_TOUCHED $_f"
+            done
+            set +f
+        fi
+    fi
 else
     note_unchecked "no merge-base with origin/main — the spec-read audit did not run (git fetch origin)"
 fi
@@ -208,11 +222,13 @@ else
     fi
     # The spec-read audit over the touched, unlisted test files. The tests run only so the audit
     # can see what they read: their pass or fail is not this hook's business (prepush-4), so only
-    # the audit's own --check decides. A recording that never happened (a collection error) is
-    # still a refusal, because --check says so.
+    # the audit's own --check decides. Pytest's pass or test failure (exit 0 or 1) is not the verdict,
+    # but any other exit (a collection or usage error) is a refusal: the touched files did not run,
+    # so their spec reads were never observed, and --check alone would report "all listed".
     if [ -n "$_SPEC_TOUCHED" ]; then
-        # shellcheck disable=SC2086 # the list is repository paths, split on purpose
-        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'd="$(mktemp -d)"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; uv run --no-sync python -m tap.spec_read_audit --check "$d"; rc=$?; rm -rf "$d"; exit $rc' _ $_SPEC_TOUCHED 2>&1)"; then
+        # shellcheck disable=SC2086 # the list is repository paths without whitespace, split on purpose
+        set -f
+        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'd="$(mktemp -d)"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; prc=$?; if [ "$prc" -gt 1 ]; then echo "pytest could not run every touched test file (exit $prc: a collection or usage error), so their spec reads were not observed; run: uv run --no-sync pytest $*"; rm -rf "$d"; exit 3; fi; uv run --no-sync python -m tap.spec_read_audit --check "$d"; rc=$?; rm -rf "$d"; exit $rc' _ $_SPEC_TOUCHED 2>&1)"; then
             _MISSING="$(printf '%s\n' "$_AUDIT" | grep -E '^  tap' | tr -s ' \n' ' ')"
             if [ -n "$_MISSING" ]; then
                 note_fail "spec_read_audit: these test files read the specs but are not in tap/spec_reader_tests.txt; add each line there, keeping the list sorted:$_MISSING"
@@ -220,6 +236,7 @@ else
                 note_fail "spec_read_audit refused (touched, unlisted:$_SPEC_TOUCHED): $(printf '%s' "$_AUDIT" | tr '\n' ' ')"
             fi
         fi
+        set +f
     fi
 fi
 

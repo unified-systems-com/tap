@@ -364,3 +364,66 @@ def test_each_audit_records_into_its_own_directory() -> None:
     """Review of PR# 1852 - tap: two pushes at once must not delete or reuse each other's evidence."""
     block = _container_block()
     assert 'd="$(mktemp -d)"' in block and "/tmp/tap-prepush-spec-readers" not in block
+
+
+def _touched_repo(tmp_path: Path, names: list[str]) -> Path:
+    """A real repo whose branch adds ``names`` (core test files) on top of origin/main."""
+    git = shutil.which("git")
+    assert git
+    repo = tmp_path / "repo"
+
+    def run(*args: str) -> None:
+        subprocess.run(  # nosec B603  # nosemgrep - fixed argv on a temp repo
+            [git, "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+            check=True,
+            capture_output=True,
+        )
+
+    (repo / "tap" / "tests").mkdir(parents=True)
+    run("init", "-q", "-b", "main")
+    (repo / "tap" / "spec_reader_tests.txt").write_text("# header\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "base")
+    run("update-ref", "refs/remotes/origin/main", "HEAD")
+    for name in names:
+        (repo / name).write_text("x = 1\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "change")
+    return repo
+
+
+def _select(repo: Path, prelude: str = "") -> str:
+    script = (
+        f"cd {shlex.quote(str(repo))}\nROOT={shlex.quote(str(repo))}\n"
+        'note_unchecked() { echo "UNCHECKED: $1"; }\nnote_fail() { echo "FAIL: $1"; }\n'
+        + prelude
+        + _host_spec_block()
+        + 'echo "TOUCHED:$_SPEC_TOUCHED"\n'
+    )
+    return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout  # nosec B603 B607  # nosemgrep
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_a_non_ascii_test_name_is_audited_and_a_spaced_one_refused(tmp_path: Path) -> None:
+    """Review of PR# 1852 - tap: no touched test file may fall out of the audit silently, whether git
+    would have quoted its name past the pattern or the shell would split it into two arguments."""
+    out = _select(_touched_repo(tmp_path / "a", ["tap/tests/test_caf\u00e9.py"]))
+    assert out.split("TOUCHED:", 1)[1].split() == ["tap/tests/test_caf\u00e9.py"], out
+    out = _select(_touched_repo(tmp_path / "b", ["tap/tests/test_spec reader.py"]))
+    assert "FAIL: spec_read_audit: a touched test file's name contains whitespace" in out, out
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_a_failed_listing_is_said_not_read_as_no_files(tmp_path: Path) -> None:
+    repo = _touched_repo(tmp_path, ["tap/tests/test_new.py"])
+    out = _select(repo, 'git() { case "$1" in -c) return 128 ;; esac; command git "$@"; }\n')
+    assert "UNCHECKED: git diff failed" in out, out
+    assert out.split("TOUCHED:", 1)[1].split() == [], out
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_a_touched_file_pytest_cannot_run_is_a_refusal() -> None:
+    """Review of PR# 1852 - tap, checked against the real audit in the stack: a file with a collection
+    error records nothing, and --check alone then reports "all listed". Only exit 0 or 1 counts."""
+    block = _container_block()
+    assert 'prc=$?; if [ "$prc" -gt 1 ]' in block and "exit 3" in block
