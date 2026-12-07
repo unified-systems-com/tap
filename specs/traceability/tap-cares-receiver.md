@@ -4,9 +4,17 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 5 |
-| unaccounted | 2 |
+| mapped | 6 |
+| excluded | 1 |
 | 0-ACID (payable) | 0 |
+
+## Exclusions
+
+Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
+
+| RID | Category | 0-ACID | Reason |
+| --- | --- | :---: | --- |
+| `req-tap-cares-receiver-amendments` | process |  | amendments carried in the pull requests that land this spec; the amended specs and the receiver branch at each listed site are the record |
 
 ## Evidence
 
@@ -17,3 +25,4 @@
 | `req-tap-cares-receiver-record` | Implemented | Verified | `Reception` | `req-tap-cares-receiver-record-16`, `req-tap-cares-receiver-record-17`, `req-tap-cares-receiver-record-18` |
 | `req-tap-cares-receiver-sample` | Implemented | Verified | `sample_receiver` | `req-tap-cares-receiver-sample-1`, `req-tap-cares-receiver-sample-2` |
 | `req-tap-cares-receiver-settings` | Implemented | Verified | `declaration_of` | `req-tap-cares-receiver-settings-1`, `req-tap-cares-receiver-settings-2` |
+| `req-tap-cares-receiver-shape` | Implemented | Implemented | `targets_a_receiver` | — |
