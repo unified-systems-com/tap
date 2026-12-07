@@ -232,7 +232,9 @@ def _required(tool: Tool) -> tuple[str, ...]:
     """The capabilities a call of ``tool`` requires.
 
     Today that is the tool's one declared capability. ``req-tap-ai-tool-capabilities`` widens it to the tool's
-    whole declared set; every check below already runs over this tuple, so that change lands here only.
+    whole declared set; every check below already runs over this tuple, so on the registry side that change lands
+    here only. The same change must widen ``tap_auth.idp_adapter.tool_scopes()`` to the union of every read
+    tool's set, or a secondary capability can never be granted as a token scope (tap-auth, #1796 review).
     """
     return (tool.capability,)
 
