@@ -9,12 +9,14 @@ req-tap-api-v1-transition), ``/api/`` (its root), ``/api/docs``, ``/api/openapi.
 
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 from django.urls import path, re_path
+from django.views.decorators.http import require_http_methods
 
 from tap_api.api import build_api
 
 api = build_api()
 
 
+@require_http_methods(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"])
 def not_found(request: HttpRequest, rest: str = "") -> HttpResponse:
     """Anything else under ``/api/`` is a plain 404, never a fall-through to ``tap_web``'s page catch-all."""
     return HttpResponseNotFound(b"", content_type="text/plain")

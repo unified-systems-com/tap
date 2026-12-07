@@ -1,6 +1,10 @@
 """TAP API application configuration."""
 
+import logging
+
 from django.apps import AppConfig
+
+logger = logging.getLogger(__name__)
 
 
 class TapApiConfig(AppConfig):
@@ -31,5 +35,6 @@ def build_urlconf_once(**kwargs: object) -> None:
     from django.core.signals import request_started
     from django.urls import get_resolver
 
-    get_resolver().url_patterns  # noqa: B018 — the import is the point
+    patterns = get_resolver().url_patterns  # reading them imports the URLconf, which builds the API
     request_started.disconnect(dispatch_uid="tap_api.build_urlconf_once")
+    logger.info("[a1f3] URLconf built before the first request: %d top-level patterns", len(patterns))
