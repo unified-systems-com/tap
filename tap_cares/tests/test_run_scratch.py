@@ -10,7 +10,7 @@ import stat
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -177,3 +177,94 @@ def test_the_scratch_environment_lives_inside_the_run(
     assert set(env) == {"HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"}
     for value in env.values():
         assert Path(value).is_relative_to(root)
+
+
+# --- a real collector run (tap#1859 must-fix: every test above runs on the action kit) ---------------
+
+COLLECTOR_SCOPE = "scratch_collector_kit"
+
+
+class _ScratchCollector:
+    """Records what scratch a real collection run is handed, and what a mid-run sweep leaves of it."""
+
+    seen: ClassVar[dict[str, Any]] = {}
+
+    def run(self, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        path = ctx.scratch_dir()
+        env = ctx.scratch_env()
+        swept = run_lifecycle.sweep_run_storage()
+        type(self).seen.update(
+            path=path,
+            mode=stat.S_IMODE(path.stat().st_mode),
+            env=env,
+            env_dirs=all(Path(v).is_dir() and Path(v).is_relative_to(path) for v in env.values()),
+            swept=swept,
+            after_sweep=path.is_dir(),
+        )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-8")
+def test_a_real_collection_run_gets_scratch_keyed_by_its_job_and_loses_it_at_its_close(
+    ephemeral: Path, isolate_collector_registry: None
+) -> None:
+    """tap#1859 must-fix: a collector's scratch comes from its CollectionJob (``tasks.py`` attach_run), the
+    directory a mid-run sweep spares, and its close removes."""
+    from tap_cares.collectors import CollectorBase
+    from tap_cares.models import CollectionJob, Collector
+    from tap_cares.registry import reconcile_collector_nodes, register_collector
+    from tap_cares.services import run_collection
+    from tap_cares.tests.fakes import NotConfigurable, seed_test_configurations
+
+    cls = type("ScratchCollector", (NotConfigurable, _ScratchCollector, CollectorBase), {})
+    _ScratchCollector.seen.clear()
+    register_collector(
+        key="scratch", cls=cls, scope=COLLECTOR_SCOPE, name="Scratch fixture", description="Uses run scratch."
+    )
+    reconcile_collector_nodes()
+    seed_test_configurations()
+    collector = Collector.objects.get(collector_registry=f"{COLLECTOR_SCOPE}:scratch")
+
+    job = run_collection(collector)
+    job = CollectionJob.objects.get(entity_id=job.entity_id)
+    assert job.status == "complete", job.failure
+    seen = _ScratchCollector.seen
+    assert seen["path"] == (ephemeral / COLLECTOR_SCOPE / str(job.entity_id)).resolve()
+    assert seen["mode"] == 0o700
+    assert seen["env_dirs"], "every scratch_env variable is a directory inside the run's scratch"
+    assert seen["after_sweep"] and str(seen["path"]) not in seen["swept"]["scratch"], (
+        "a running run's scratch is spared"
+    )
+    assert not seen["path"].exists(), "the collection run's close removes its scratch"
+
+
+@pytest.mark.spec("req-tap-plugin-datadir-scratch-9")
+def test_a_run_that_ends_while_its_scratch_is_made_leaves_none(
+    world: Any, ephemeral: Path, django_capture_on_commit_callbacks: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tap#1859: the status is read again once the directory exists; a run that ended in between (a close or
+    an abandon that committed after the first read) gets its new directory removed, not left for the sweep."""
+    seen: dict[str, Any] = {}
+    reads = {"n": 0}
+    real = RunContext._scratch_run_status
+
+    def flip(model: Any, run_id: Any) -> Any:
+        reads["n"] += 1
+        return "complete" if reads["n"] == 2 else real(model, run_id)
+
+    def body(action: Any, ctx: Any) -> None:
+        ctx.report.declare_no_scopes()
+        monkeypatch.setattr(RunContext, "_scratch_run_status", staticmethod(flip))
+        try:
+            ctx.scratch_dir()
+        except ScratchUnavailable as exc:
+            seen["refused"] = str(exc)
+        finally:
+            monkeypatch.setattr(RunContext, "_scratch_run_status", staticmethod(real))
+        seen["dir"] = ephemeral / kit.SCOPE / str(ctx.job_entity_id)  # computed, never created here
+
+    _run(world, body, django_capture_on_commit_callbacks)
+    assert "ended while its scratch was being made" in seen["refused"]
+    assert reads["n"] == 2
+    assert not seen["dir"].exists(), "what the call made is removed, not left for the sweep"

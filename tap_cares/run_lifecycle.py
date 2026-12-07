@@ -293,7 +293,7 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
 def _remove_scratch_on_commit(run_id: Any) -> None:
     """Remove the run's scratch once its terminal status is committed (req-tap-plugin-datadir-scratch).
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/eebb57da6507 (enforcement) — a run's
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/eebb57da6507 (enforcement) — a run's
         scratch goes with the run, at its own close and at the mop-up's abandon alike.
 
     After the commit, so a rolled-back close never leaves a running run without its scratch. Never
@@ -333,7 +333,7 @@ def live_run_ids() -> set[str]:
 def sweep_run_storage() -> dict[str, list[str]]:
     """The scratch and staging sweep: run at boot and by the scheduler's mop-up each tick. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/934994da8717 (enforcement) — the backstop
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3d68a2b3093d/934994da8717 (enforcement) — the backstop
         for a run whose process died: its scratch goes once its run is no longer running.
     """
     from tap_plugins.datadir import sweep_scratch, sweep_staging

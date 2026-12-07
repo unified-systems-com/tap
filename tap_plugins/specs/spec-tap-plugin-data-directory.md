@@ -718,6 +718,9 @@ runs belong to core, not to the plugin, and need no declaration.
 | req-tap-plugin-datadir-scratch-4 | Removed At Abandon | Implemented | A run whose process died mid-way leaves its directory; when the mop-up abandons the run, the directory is gone. | |
 | req-tap-plugin-datadir-scratch-5 | Live Runs Spared | Implemented | With two runs of one plugin running, closing one removes only its own directory; the sweep removes a directory whose run is terminal or does not exist and leaves a running run's directory untouched. | |
 | req-tap-plugin-datadir-scratch-6 | Ephemeral Without A Volume | Implemented | With the setting unset, scratch is under the ephemeral root's `.tap-runs` and the report says `ephemeral`; with an enabled volume that fails its test, `scratch_dir()` raises. | |
+| req-tap-plugin-datadir-scratch-8 | A Real Collection Run | Implemented | A collector run started through `run_collection` gets its scratch at `.tap-runs/<scope>/<collection job id>/`, mode `0700`, with every `scratch_env()` directory inside it. A sweep during the run spares it, and the run's close removes it. | tap#1859: every earlier scratch test ran on the action kit. `tap_cares/tests/test_run_scratch.py`. |
+| req-tap-plugin-datadir-scratch-9 | Ended While Being Made | Implemented | `scratch_dir()` reads the run's status again after the directory exists. If the run ended in between, it removes what it made and raises `ScratchUnavailable`. `scratch_env()` never recreates a run directory that is gone. | tap#1859. |
+| req-tap-plugin-datadir-scratch-10 | Never Across A Mount | Implemented | Core's automatic removal (a run's close, an abandon, a stage's exit and the sweeps) never enters a directory on another device beneath the tree. The tree is left, with a log record naming it. | tap#1859: the purge walker's device check, reused. |
 | req-tap-plugin-datadir-scratch-7 | Reported, Not A Stray | Implemented | The plugin report's `scratch` object validates against the report schema and counts the run directories present; `.tap-runs` is never listed as an orphan or a stray. | |
 
 ### The Scratch Environment
@@ -763,6 +766,16 @@ creator in that moment. A creator killed in that moment leaves only a zero-byte 
 outside `.tap-staging/` is touched. This and `.tap-runs/` are the only exceptions to "nothing a plugin
 keeps is deleted automatically" (`req-tap-plugin-datadir-lifecycle`).
 
+**The block's outcome is its own.** Removing what is left when a block exits never replaces the
+block's outcome. A block that published returns normally even if its leftover cannot be removed: the
+failure is logged by its class only, and the stage keeps its lock file so the sweep retries. A block
+that raised re-raises its own exception (tap#1859).
+
+**Do not fork without exec while holding a stage.** The lock is a `flock` on an open file description.
+A forked child that does not exec inherits it, so a stage whose creator died stays locked, and kept,
+until that child exits too. That fails safe: nothing live is removed, and the space is reclaimed once
+the child is gone. `O_CLOEXEC` releases it in a child that execs.
+
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
@@ -770,6 +783,7 @@ keeps is deleted automatically" (`req-tap-plugin-datadir-lifecycle`).
 | req-tap-plugin-datadir-staging-1 | Cleaned At Exit | Implemented | After a `data_dir_stage` block exits, normally or by an exception, its stage and its lock file are gone and what the block published with `os.replace` is in place. | |
 | req-tap-plugin-datadir-staging-2 | Swept Only When Its Holder Is Gone | Implemented | The sweep leaves a stage whose lock is held and removes one whose lock is free, with its lock file. | |
 | req-tap-plugin-datadir-staging-3 | Nothing Else Touched | Implemented | The sweep changes nothing in a plugin directory outside `.tap-staging/`, dot-named entries included. | |
+| req-tap-plugin-datadir-staging-4 | The Block's Outcome Stands | Implemented | With the leftover's removal failing, a block that published returns normally and its publication stands. A block that raised re-raises its own exception. Each failure is logged by its class only, and the stage keeps its lock. | tap#1859. |
 
 ### Scratch Sizing Hint
 ----
