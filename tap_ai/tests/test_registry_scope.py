@@ -225,10 +225,29 @@ class TestCeilingIsNotDropped:
             # One that explicitly drops it is refused, never widened.
             with pytest.raises(RuntimeError, match="scope ceiling"):
                 _call(READ, CallerContext(user=reader.user, scope_ceiling=None))
+            with pytest.raises(RuntimeError, match="scope ceiling"):
+                registry.list_tools(CallerContext(user=reader.user, scope_ceiling=None), listed=LISTED)
             assert _call(READ, bound) == {"ok": True}
         finally:
             set_caller_context(previous)
         assert ran.names == [READ]
+
+
+class TestBearerNeedsTheInstallList:
+    """req-tap-ai-mcp-5: a bearer caller is never unbounded by a missing install list."""
+
+    def test_no_list_is_a_fault_not_every_tool(
+        self, tools: None, reader: CallerContext, ran: _Ran, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caller = _bearer(reader, "grid.read", "grid.discover")
+        with pytest.raises(RuntimeError, match="install's tool list"):
+            registry.list_tools(caller, listed=None)
+        caplog.set_level(logging.INFO, logger=audit.__name__)
+        with pytest.raises(RuntimeError, match="install's tool list"):
+            _call(READ, caller, listed=None)
+        records = [r.message_data for r in caplog.records if getattr(r, "message_code", None) == audit.MESSAGE_CODE]  # type: ignore[attr-defined]
+        assert [r["error_code"] for r in records] == ["internal_error"]
+        assert ran.names == []
 
 
 class TestOneRecordPerRefusal:

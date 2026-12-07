@@ -239,13 +239,22 @@ def _required(tool: Tool) -> tuple[str, ...]:
     return (tool.capability,)
 
 
-def _bound(listed: Collection[str] | None) -> frozenset[str] | None:
+def _bound(listed: Collection[str] | None, caller: CallerContext) -> frozenset[str] | None:
     """The adapter's tool list as a set, or ``None`` when the adapter is not bounded by an install list.
+
+    A bearer caller (one with a ``scope_ceiling``) always comes through an install-bounded adapter, so for it
+    ``None`` is a wiring fault, never "every tool": the operator's list is not dropped by omission.
 
     Raises:
         TypeError: ``listed`` is a single string, which would otherwise be read as a set of characters.
+        RuntimeError: a bearer caller with no list; recorded as ``internal_error`` on the call path.
     """
     if listed is None:
+        if caller.scope_ceiling is not None:
+            raise RuntimeError(
+                "a bearer caller reached tap_ai.registry without the install's tool list; "
+                "pass listed= (tap#1766 SC4, req-tap-ai-mcp-5)"
+            )
         return None
     if isinstance(listed, str):
         raise TypeError("listed must be a collection of tool names, not a string")
@@ -289,7 +298,8 @@ def list_tools(caller: CallerContext, *, listed: Collection[str] | None) -> list
     For a bearer caller the set is also narrowed by the token's ceiling, and is empty without ``ai.delegate``
     (req-tap-ai-mcp-7, -9).
     """
-    bound = _bound(listed)
+    _check_ambient_ceiling(caller)
+    bound = _bound(listed, caller)
     return [tool for tool in all_tools() if _admits(caller, tool, bound)]
 
 
@@ -527,7 +537,7 @@ def call(
         if user is None:
             raise ToolError(ErrorCode.MISSING_ACTOR, "no named actor is bound; every tool call runs as a named user")
         _check_ambient_ceiling(caller)
-        bound = _bound(listed)
+        bound = _bound(listed, caller)
         with database_reachable("authorizing the call"):
             if caller.scope_ceiling is not None:
                 _authorize(
