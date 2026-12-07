@@ -213,6 +213,28 @@ def validate_auth_section(section: dict[str, Any]) -> None:
         raise AuthBootError(str(exc)) from exc
 
 
+def _validate_agent_oauth_signing_key(section: dict[str, Any], *, echo: Echo) -> None:
+    """When the agent authorization server is enabled, its signing key must load now, not at the first token.
+
+    A missing, unreadable, non-RSA or undersized key aborts boot, dev and deploy alike, naming the secret and
+    the problem, never key material (PR #1796 review; owner ruling Q11a: named loudly until it is minted).
+    """
+    block = section.get("agent_oauth")
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return
+    from tap_auth.idp_adapter import SigningKeyError, load_signing_key_pem
+
+    key = str(block.get("signing_key_secret") or "")
+    try:
+        load_signing_key_pem(key)
+    except SigningKeyError as exc:
+        raise AuthBootError(
+            f"agent authorization server: {exc}. Dev: mint it with manage.py mint_dev_oidc_signing_key; "
+            "a deployment provisions it (provision-secrets)."
+        ) from None
+    echo(f"  [auth] agent authorization server: signing key auth:{key} loads")
+
+
 def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo) -> None:
     """Validate and apply the auth boot section (req-tap-auth-boot).
 
@@ -226,6 +248,7 @@ def apply_auth_boot_section(section: dict[str, Any], *, deploy: bool, echo: Echo
     validate_auth_section(section)
     _validate_initial_grants(section)
     _validate_group_roles(section)
+    _validate_agent_oauth_signing_key(section, echo=echo)
 
     providers = section.get("providers") or []
     for raw in providers:

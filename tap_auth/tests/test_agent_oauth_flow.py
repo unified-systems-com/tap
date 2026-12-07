@@ -223,13 +223,13 @@ def test_a_switched_off_mount_cannot_be_requested(browser: Client, oauth_client:
     server[MOUNT] = False
     _verifier, challenge = _pkce()
     response = _authorize(browser, oauth_client, challenge, [ORIGIN + MOUNT])
-    assert response.status_code != 302 or "code=" not in response["Location"]
+    assert response.status_code == 400 and b"invalid_target" in response.content
 
 
 def test_an_unknown_resource_at_authorize_gets_no_code(browser: Client, oauth_client: Any) -> None:
     _verifier, challenge = _pkce()
     response = _authorize(browser, oauth_client, challenge, ["https://elsewhere.example/api/"])
-    assert response.status_code != 302 or "code=" not in response["Location"]
+    assert response.status_code == 400 and b"invalid_target" in response.content
 
 
 def test_discovery_advertises_only_what_is_served() -> None:
@@ -315,3 +315,38 @@ def test_losing_ai_delegate_stops_refresh_and_code_exchange(browser: Client, oau
         }
     )
     assert exchange.status_code == 400 and exchange.json()["error"] == "invalid_grant"
+
+
+def test_machine_endpoints_answer_anonymous_callers_through_the_login_wall(oauth_client: Any) -> None:
+    """PR #1796 review (Grok): through the real middleware stack, the login wall never redirects a machine call."""
+    anonymous = Client()
+    for path in (
+        "/.well-known/openid-configuration",
+        "/.well-known/jwks.json",
+        "/.well-known/oauth-protected-resource" + MOUNT,
+    ):
+        response = anonymous.get(path)
+        assert response.status_code == 200 and response["Content-Type"].startswith("application/json"), path
+    token = anonymous.post(
+        "/identity/o/api/token", {"grant_type": "authorization_code", "code": "nope", "client_id": oauth_client.id}
+    )
+    assert token.status_code == 400 and token["Content-Type"].startswith("application/json")
+    revoke = anonymous.post("/identity/o/api/revoke", {"token": "nope", "client_id": oauth_client.id})
+    assert revoke.status_code != 302
+
+
+def test_a_refused_delegation_is_indistinguishable_from_a_bad_grant(
+    browser: Client, oauth_client: Any, human: Any
+) -> None:
+    """PR #1796 review (Codex): the refusal says nothing about the grant's holder."""
+    from django.contrib.auth.models import Group
+
+    tokens = _tokens_for(browser, oauth_client, [ORIGIN + MOUNT])
+    bogus = _token_request(
+        {"grant_type": "refresh_token", "refresh_token": "not-a-token", "client_id": oauth_client.id}
+    )
+    human.groups.remove(Group.objects.get(name="tap_agent_reader"))
+    denied = _token_request(
+        {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": oauth_client.id}
+    )
+    assert (denied.status_code, denied.json()) == (bogus.status_code, bogus.json())

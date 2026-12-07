@@ -91,13 +91,9 @@ def wrap_token(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]
                 )
             request.POST = rewritten  # type: ignore[assignment]
             if not _grant_holder_may_delegate(request.POST):
-                return JsonResponse(
-                    {
-                        "error": "invalid_grant",
-                        "error_description": "The account behind this grant no longer holds ai.delegate.",
-                    },
-                    status=400,
-                )
+                # The same body allauth answers for any grant it rejects, so the response says nothing
+                # about the grant's holder (PR #1796 review, Codex).
+                return JsonResponse({"error": "invalid_grant"}, status=400)
         return view(request, *args, **kwargs)
 
     return token
@@ -120,8 +116,9 @@ def _grant_holder_may_delegate(params: QueryDict) -> bool:
         return True
     if not value:
         return True
-    grant = Token.objects.by_value(value).filter(type=kind).select_related("user").first()
-    if grant is None or grant.user is None:
+    grant = Token.objects.by_value(value).filter(type=kind).select_related("user", "client").first()
+    if grant is None or grant.user is None or grant.client is None or grant.client.id != params.get("client_id"):
+        # Unknown, or not this client's: allauth refuses it with the same body, after its own checks.
         return True
     return holds_delegation(grant.user)
 
