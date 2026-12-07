@@ -9,10 +9,10 @@ import pytest
 
 from tap.shard_coverage import check
 
-FULL = ["t.py::a", "t.py::b", "t.py::c", "t.py::d"]
+FULL = ("t.py::a", "t.py::b", "t.py::c", "t.py::d")
 
 
-def _write(root: Path, group: int, kept: list[str], collected: list[str] = FULL) -> None:
+def _write(root: Path, group: int, kept: list[str], collected: tuple[str, ...] = FULL) -> None:
     record = {"group": group, "collection": "x" * 64, "collected": sorted(collected), "kept": sorted(kept)}
     (root / f"shard-record-{group}-{len(list(root.iterdir()))}.json").write_text(json.dumps(record), encoding="utf-8")
 
