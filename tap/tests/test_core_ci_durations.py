@@ -38,8 +38,7 @@ def test_the_lane_stores_every_tests_duration() -> None:
 def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
     copy = _step("Copy out the per-test durations")
     keep = _step("Keep the per-test durations")
-    for step in (copy, keep):
-        assert step["if"] == "${{ !cancelled() }}", "a red lane's times are evidence too"
+    assert copy["if"] == "${{ !cancelled() }}", "a red lane's times are evidence too"
     assert "/tmp/test-durations.json" in copy["run"]
     # A copy that fails and a map with no timings are both said, never silent.
     assert copy["run"].count("::warning::") == 2
@@ -49,8 +48,23 @@ def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
     assert (
         names.index("Test lane — core_ci")
         < names.index("Copy out the per-test durations")
+        < names.index("Scan the instance's log and database for credentials")
         < names.index("Keep the per-test durations")
     )
+
+
+@pytest.mark.spec("req-dev-validation-product-line-lanes-14")
+def test_the_durations_are_scanned_before_they_are_kept_and_never_fail_the_lane() -> None:
+    """tap#1817: the file sits where the credential scan reads, is kept only after it passes, and is advisory."""
+    copy = _step("Copy out the per-test durations")
+    scan = _step("Scan the instance's log and database for credentials")
+    keep = _step("Keep the per-test durations")
+    assert '"$RUNNER_TEMP/runtime-output/test-durations.json"' in copy["run"]
+    assert 'out="$RUNNER_TEMP/runtime-output"' in scan["run"] and 'gitleaks dir "$out"' in scan["run"]
+    assert keep["with"]["path"] == "${{ runner.temp }}/runtime-output/test-durations.json"
+    assert scan["id"] == "scan"
+    assert keep["if"] == "${{ !cancelled() && steps.scan.outcome == 'success' }}"
+    assert keep["continue-on-error"] is True
 
 
 def _workflow(name: str) -> dict[Any, Any]:

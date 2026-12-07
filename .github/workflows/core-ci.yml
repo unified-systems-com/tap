@@ -243,7 +243,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/test-durations.json"
+          # Into the directory the credential scan below reads, so the file is scanned before
+          # it is kept (tap#1817).
+          mkdir -p "$RUNNER_TEMP/runtime-output"
+          out="$RUNNER_TEMP/runtime-output/test-durations.json"
           if ! docker compose --env-file .env exec -T web cat /tmp/test-durations.json > "$out"; then
             rm -f "$out"
             echo "::warning::the per-test durations could not be copied out of the container; this run keeps none"
@@ -252,14 +255,6 @@ jobs:
           if [ "$(tr -d ' \n' < "$out")" = "{}" ]; then
             echo "::warning::no test was timed on this run (the lane stopped before pytest ran one); the durations artifact is empty"
           fi
-      - name: Keep the per-test durations
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: test-durations-${{ matrix.shard }}
-          path: ${{ runner.temp }}/test-durations.json
-          if-no-files-found: ignore
-
       # What the booted instance wrote, scanned for credential shapes (req-tap-cares-secrets-masker-8):
       # the web container's log (boot, server, tasks) and its run records and task-queue tables.
       # The masker should have scrubbed every registered value; this catches a credential nobody
@@ -268,6 +263,7 @@ jobs:
       - uses: ./.github/actions/install-gitleaks
         if: ${{ !cancelled() }}
       - name: Scan the instance's log and database for credentials
+        id: scan
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
@@ -280,6 +276,18 @@ jobs:
             tap_cares steady_queue' > "$out/run-records.json"
           # --redact so a true positive is not re-disclosed in a public CI log.
           gitleaks dir "$out" --config .gitleaks.toml --no-banner --redact --exit-code 1
+
+      # Kept only once the scan above has passed over it (tap#1817). The durations are advisory
+      # input to the next split, not a verdict, so an artifact-service error warns instead of
+      # failing a lane whose tests passed.
+      - name: Keep the per-test durations
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-durations-${{ matrix.shard }}
+          path: ${{ runner.temp }}/runtime-output/test-durations.json
+          if-no-files-found: ignore
 
       - name: Dump web logs on failure
         if: failure()
