@@ -171,14 +171,15 @@ jobs:
             set -euo pipefail
             cd /app
             uv run python -m tap.plugin_testing --record boot/core_ci.boot.json --check --plan
-            # Every test is timed into /tmp/test-durations.json (pytest-split), given through
-            # PYTEST_ADDOPTS so every pytest that lane_run starts takes it. The file starts as the
-            # durations to split by, or empty; pytest-split reads it, then adds the times from this run.
+            # Every test is timed into /tmp/test-durations.json (pytest-split). The flags go on the
+            # lane_run arguments, never PYTEST_ADDOPTS: that would reach every pytest a test starts
+            # itself, which then writes the same file and prints different output. The file starts
+            # as the durations to split by, or empty; pytest-split reads it, then adds this run.
             echo "{}" > /tmp/test-durations.json
-            export PYTEST_ADDOPTS="--store-durations --durations-path /tmp/test-durations.json"
             TAP_TEST_DB_TEMPLATE=tap_test_template uv run python -m tap.lane_run \
               --root /app --record boot/core_ci.boot.json $SCOPE \
-              --summary /app/lane-summary.md -- -n auto --dist worksteal --durations=40 -p tap.spec_read_audit
+              --summary /app/lane-summary.md -- -n auto --dist worksteal --durations=40 -p tap.spec_read_audit \
+              --store-durations --durations-path /tmp/test-durations.json
             if [ -n "$TAP_SPEC_READ_AUDIT" ]; then uv run python -m tap.spec_read_audit --check "$TAP_SPEC_READ_AUDIT"; fi
           '
           docker compose --env-file .env exec -T web cat /app/lane-summary.md >> "$GITHUB_STEP_SUMMARY"

@@ -27,9 +27,11 @@ def _step(name: str) -> dict[str, Any]:
 @pytest.mark.spec("req-dev-validation-product-line-lanes-14")
 def test_the_lane_stores_every_tests_duration() -> None:
     run = _step("Test lane — core_ci")["run"]
-    assert 'export PYTEST_ADDOPTS="--store-durations --durations-path /tmp/test-durations.json' in run
+    assert "--store-durations --durations-path /tmp/test-durations.json" in run
+    # Never PYTEST_ADDOPTS: a pytest a test starts itself would inherit it (PR# 1809 - tap).
+    assert "export PYTEST_ADDOPTS" not in run
     # tap.lane_run refuses a path argument that does not exist, so the file is created first.
-    assert run.index("/tmp/test-durations.json") < run.index("PYTEST_ADDOPTS") < run.index("tap.lane_run")
+    assert run.index("/tmp/test-durations.json") < run.index("tap.lane_run") < run.index("--store-durations")
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-14")
