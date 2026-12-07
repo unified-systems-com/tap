@@ -345,8 +345,20 @@ def test_baseline_declarations_agree() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     declared = {e["slug"] for e in dev_workspace.baseline_entries(repo_root / "boot")}
 
+    assert set(dev_workspace.BASELINE_SLUGS) == set(BASELINE_PLUGIN_SLUGS)
     assert declared == set(BASELINE_PLUGIN_SLUGS), (
         f"boot/{dev_workspace.BASELINE_PROFILE_ID}.boot.json installs {sorted(declared)} but "
         f"tap.plugin_testing.BASELINE_PLUGIN_SLUGS names {sorted(BASELINE_PLUGIN_SLUGS)}. "
         "Both must name the baseline fixture vocabulary; update whichever is stale."
     )
+
+
+def test_core_dev_extras_are_not_spliced_into_a_workspace(tmp_path: Path) -> None:
+    """core_dev installs more fixtures than the baseline; only the baseline reaches a workspace (tap#1753)."""
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (boot / "core_dev.boot.json").write_text(
+        json.dumps(_profile(_git("grid_fixtures"), _git("gryphon_playground"), _editable("validation_sample")))
+    )
+    assert [e["slug"] for e in dev_workspace.baseline_entries(boot)] == ["grid_fixtures"]
+
