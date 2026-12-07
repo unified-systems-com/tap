@@ -192,6 +192,16 @@ def _unstable(search: Any, inputs: dict[str, Any], *, db_alias: str, layer: str)
     return {"nodes": [], "edges": [], "rows": rows if _FLIPS["calls"] % 2 else rows[::-1]}
 
 
+_WARNS = {"calls": 0}
+
+
+def _warning_flips(search: Any, inputs: dict[str, Any], *, db_alias: str, layer: str) -> dict[str, Any]:
+    """The same rows in the same order on every run, but a warning that changes between runs."""
+    _WARNS["calls"] += 1
+    rows = [{"n": i, "pad": "p" * 100} for i in range(10)]
+    return {"nodes": [], "edges": [], "rows": rows, "warnings": {"note": f"run {_WARNS['calls']}"}}
+
+
 @pytest.fixture
 def runners() -> Iterator[dict[str, Search]]:
     from tap_grid.registry import register_search_runner, search_runner_registry
@@ -203,6 +213,7 @@ def runners() -> Iterator[dict[str, Search]]:
     with isolated_registry(search_runner_registry):
         register_search_runner("tap_ai_paging_counter", _counter, scope="tap_ai.tests")
         register_search_runner("tap_ai_paging_unstable", _unstable, scope="tap_ai.tests")
+        register_search_runner("tap_ai_paging_warns", _warning_flips, scope="tap_ai.tests")
         yield {
             "counter": Search.objects.create(
                 name="ai-paging counter",
@@ -225,6 +236,12 @@ def runners() -> Iterator[dict[str, Search]]:
                 search_type="module",
                 root="node",
                 definition={"runner_key": "tap_ai_paging_unstable"},
+            ),
+            "warns": Search.objects.create(
+                name="ai-paging warns",
+                search_type="module",
+                root="node",
+                definition={"runner_key": "tap_ai_paging_warns"},
             ),
         }
 
@@ -297,6 +314,23 @@ class TestSearchPaging:
         first = _call("grid.search.run", {"name": "ai-paging unstable"}, admin)
         err = _refusal("grid.search.run", {"name": "ai-paging unstable", "cursor": first["next_cursor"]}, admin)
         assert err.code is ErrorCode.CURSOR_STALE
+
+    def test_changed_warnings_are_stale(
+        self, admin: CallerContext, runners: dict[str, Search], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#1851 review: what every page repeats (warnings, columns, the Search summary) is part of the digest."""
+        monkeypatch.setattr(paging, "PAGE_TARGET_CHARS", 500)
+        _WARNS["calls"] = 0
+        first = _call("grid.search.run", {"name": "ai-paging warns"}, admin)
+        err = _refusal("grid.search.run", {"name": "ai-paging warns", "cursor": first["next_cursor"]}, admin)
+        assert err.code is ErrorCode.CURSOR_STALE
+
+    def test_a_bad_cursor_is_invalid_before_the_search_lookup(
+        self, admin: CallerContext, runners: dict[str, Search]
+    ) -> None:
+        """#1851 review: a forged cursor with a Search name that does not exist is invalid_input, not not_found."""
+        err = _refusal("grid.search.run", {"name": "no such search", "cursor": "forged"}, admin)
+        assert err.code is ErrorCode.INVALID_INPUT
 
     @pytest.mark.spec("req-tap-ai-search-5")
     def test_each_page_is_one_record_of_its_own_rows(

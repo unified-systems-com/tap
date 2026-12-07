@@ -22,10 +22,10 @@ declares and the tool cannot see. Either way the cursor's digest catches any dif
 ordered result is not the one the cursor was cut from is refused ``cursor_stale``, never paged into gaps
 or repeats.
 
-TAP-IMPLEMENTS: req-tap-ai-query@f658b65cd2b3/1aa064cb34c6 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-query@f658b65cd2b3/f8c0f1e33bd0 (enforcement) —
     grid.query's paging: the page target, the signed cursor bound to the call and caller, the canonical
     order for a query with no ORDER BY, and cursor_stale for a changed result.
-TAP-IMPLEMENTS: req-tap-ai-search@c13247b6b97c/1aa064cb34c6 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/f8c0f1e33bd0 (enforcement) —
     grid.search.run's paging, the same mechanism, cut within the max_limit cap the tool checks first.
 """
 
@@ -180,6 +180,28 @@ def position_for(tool: str, binding: Any, cursor: str | None) -> Position:
     key = _binding_key(tool, binding)
     if cursor is None:
         return Position(tool=tool, key=key, digest=None, offset=0)
+    payload = verify_issued(tool, cursor)
+    if not hmac.compare_digest(payload["k"], key):
+        raise ToolError(
+            ErrorCode.INVALID_INPUT,
+            f"cursor was issued for a different {tool} call (another query or Search, other inputs or layer, "
+            "or another caller); send the inputs of the call it came from unchanged, or call again without a "
+            "cursor to start over",
+        )
+    return Position(tool=tool, key=key, digest=payload["d"], offset=payload["o"])
+
+
+def verify_issued(tool: str, cursor: str) -> dict[str, Any]:
+    """Verify a cursor's signature, version and tool, before any lookup the call makes (#1851 review).
+
+    A tool that resolves something from its inputs first (``grid.search.run`` finds the Search) calls this
+    before that lookup, so a bad cursor is refused ``invalid_input`` rather than surfacing as the lookup's own
+    ``not_found`` or ``ambiguous``. :func:`position_for` calls it too, then checks the binding.
+
+    Raises:
+        ToolError: ``invalid_input`` for a cursor this instance did not sign, that was altered, that another
+            version of the tool issued, or that another tool issued.
+    """
     try:
         payload = signing.loads(cursor, salt=CURSOR_SALT)
     except signing.BadSignature:
@@ -205,14 +227,7 @@ def position_for(tool: str, binding: Any, cursor: str | None) -> Position:
             ErrorCode.INVALID_INPUT,
             f"cursor was issued by another tool, not {tool}; a cursor continues only the call it came from",
         )
-    if not hmac.compare_digest(payload["k"], key):
-        raise ToolError(
-            ErrorCode.INVALID_INPUT,
-            f"cursor was issued for a different {tool} call (another query or Search, other inputs or layer, "
-            "or another caller); send the inputs of the call it came from unchanged, or call again without a "
-            "cursor to start over",
-        )
-    return Position(tool=tool, key=key, digest=payload["d"], offset=payload["o"])
+    return payload
 
 
 def page(
@@ -249,7 +264,10 @@ def page(
         items = _canonical(items)
     sections = [section for section, _ in items]
     encoded = [encode(value) for _, value in items]
-    digest = _result_digest(encoded, sections)
+    # Every page repeats the head (a Search's summary), the columns and the warnings, so they are part of the
+    # result a cursor is cut from: a change in any of them is cursor_stale too (#1851 review).
+    repeated = encode({"head": head, "columns": whole["columns"], "warnings": whole["warnings"]})
+    digest = _result_digest([*encoded, repeated], [*sections, "repeated"])
 
     start = position.offset
     if position.digest is not None:

@@ -6,7 +6,7 @@ What this does not claim: a ``module`` runner is handed the read-only alias, but
 code writing through the default connection (tap#1454). The ``read`` class describes what a Search
 is for; it is not an enforced boundary for module runners.
 
-TAP-IMPLEMENTS: req-tap-ai-search@c13247b6b97c/6b271b42ef3e (surface) —
+TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/3311bd659f54 (surface) —
     the three Search tools' declarations and bodies; run calls execute_search whole, every mode, and pages the result.
 """
 
@@ -191,6 +191,9 @@ def _run(inputs: dict[str, Any]) -> ToolResult:
     from tap_grid.exceptions import SearchExecutionError
     from tap_grid.search import execute_search
 
+    cursor = inputs.get("cursor")
+    if cursor is not None:
+        paging.verify_issued(SEARCH_RUN_NAME, cursor)  # a bad cursor is invalid_input before the lookup
     search = _find(inputs)
     # The cursor is bound to the resolved Search (so by name or by entity id continue alike), the inputs as
     # given, the layer and the caller; it is checked before the Search runs.
