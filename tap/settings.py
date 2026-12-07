@@ -947,6 +947,17 @@ from tap_web.boot import landing_for_settings  # noqa: E402
 
 TAP_WEB_LANDING = landing_for_settings(_TAP_BOOT_PROFILE)
 
+# The agent tool bounds from the boot profile's `ai.bounds` block (req-boot-ai-section,
+# req-tap-ai-bounds; owner ruling 2026-12-07): each on the boot-variable ladder, env
+# TAP_BOOT_AI__BOUNDS__<NAME> over the profile, and absent when neither sets it, never a
+# default. TAP_AI_BOUNDS holds only the bounds that are set (None when none is), and
+# tap_ai.bounds.configured() validates it; the provenance of each bound sits beside it.
+from tap_ai.boot import bounds_for_settings  # noqa: E402
+
+_TAP_AI_BOUNDS_RESOLVED = bounds_for_settings(_TAP_BOOT_PROFILE)
+TAP_AI_BOUNDS = _TAP_AI_BOUNDS_RESOLVED["bounds"] or None
+TAP_AI_BOUNDS_SOURCE = _TAP_AI_BOUNDS_RESOLVED["source"]
+
 # The account that owns this instance, for a provider declaring an "only the account
 # that stood this up" policy (`github_oauth`'s `owner_only` — req-tap-auth-github-oauth).
 # A mapping with optional `login` / `user_id` keys, DERIVED from the environment rather

@@ -367,11 +367,19 @@ class TestBounds:
     """req-tap-ai-bounds-1/-3."""
 
     @pytest.mark.spec("req-tap-ai-bounds-1")
-    def test_no_bound_set_in_code(self) -> None:
-        """req-tap-ai-bounds-1: every bound is unset until the owner sets it; neither retired bound is one."""
-        from django.conf import settings
+    def test_no_bound_set_in_code(self, settings: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """req-tap-ai-bounds-1: every bound is unset until the owner sets it; neither retired bound is one.
 
-        assert getattr(settings, "TAP_AI_BOUNDS", None) is None
+        The owner sets them in the boot profile's ``ai.bounds`` (req-boot-ai-section); with no profile
+        block and no environment variable, nothing in code supplies a value.
+        """
+        from tap_ai.boot import BOUND_KEYS, bounds_from_section
+
+        for name in BOUND_KEYS:
+            monkeypatch.delenv(f"TAP_BOOT_AI__BOUNDS__{name.upper()}", raising=False)
+        resolved = bounds_from_section(None)
+        assert resolved["bounds"] == {} and set(resolved["source"].values()) == {"default"}
+        settings.TAP_AI_BOUNDS = resolved["bounds"] or None
         assert bounds.missing() == list(bounds.BOUND_NAMES)
         assert bounds.BOUND_NAMES == ("requests_per_window", "window_seconds", "concurrent_calls", "statement_timeout_ms")
 

@@ -26,6 +26,15 @@
       "signing_key_secret": "agent-oauth-dev"
     }
   },
+  "ai": {
+    "description": "The agent tool bounds for a dev stack serving /api/mcp/ (owner ruling 2026-12-07, mcp Q20c/d: these values, in the dev profile only for now). Not in core_dev, core_ci or any deployment record: there they stay unset, and api_route on mcp refuses.",
+    "bounds": {
+      "requests_per_window": 60,
+      "window_seconds": 60,
+      "concurrent_calls": 4,
+      "statement_timeout_ms": 30000
+    }
+  },
   "install": {
     "plugins": [
       {

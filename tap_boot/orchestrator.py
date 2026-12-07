@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/2f64e59b0408 (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/831a7adc7d3c (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/2f64e59b0408 (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/831a7adc7d3c (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -240,6 +240,7 @@ def run_boot(
 
         with rec.phase("auth"):
             _phase_auth(profile, say)
+        _record_ai_bounds(profile, rec)
 
         with rec.phase("grid_infra"):
             _phase_grid_infra(say)
@@ -472,6 +473,19 @@ def _phase_core_vocabulary(say: Echo) -> None:
         say(head + f"imported {imported} batch(es), {skipped} already present.")
     else:
         say(head + "already present (seed batches seen), nothing written.")
+
+
+def _record_ai_bounds(profile: BootProfile | None, rec: NullBootRecord) -> None:
+    """Record each agent tool bound the profile and environment set, with its provenance (req-boot-ai-section).
+
+    Recorded, not verified: ``tap_ai.bounds.configured()`` is the one validator, at the call and at
+    ``api_route on mcp``. An unset bound is absent from the record, as it is from ``TAP_AI_BOUNDS``.
+    """
+    from tap_ai.boot import bounds_from_section
+
+    resolved = bounds_from_section(profile.ai if profile is not None else None)
+    for name, value in resolved["bounds"].items():
+        rec.record_variable("ai", f"bounds__{name}", value, resolved["source"][name])
 
 
 def _phase_web(profile: BootProfile | None, say: Echo, rec: NullBootRecord) -> None:
