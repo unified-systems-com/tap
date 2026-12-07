@@ -106,12 +106,12 @@ def test_a_shard_runs_its_duration_balanced_share() -> None:
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-15")
-def test_pull_requests_keep_one_shard_and_a_dispatch_can_choose() -> None:
+def test_pull_requests_run_three_shards_and_a_dispatch_can_choose() -> None:
     product = _workflow("product-lines.yml")
     dispatch = product[True]["workflow_dispatch"]["inputs"]["core_ci_shards"]
-    assert dispatch["default"] == "[1]"
+    assert dispatch["default"] == "[1,2,3]"
     line = product["jobs"]["line"]
-    assert line["with"]["shard_list"] == "${{ inputs.core_ci_shards || '[1]' }}"
+    assert line["with"]["shard_list"] == "${{ inputs.core_ci_shards || '[1,2,3]' }}"
     assert line["permissions"]["actions"] == "read"
 
 
