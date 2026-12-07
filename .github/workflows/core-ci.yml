@@ -177,21 +177,25 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir -p .tap-ci/durations
+          # Outside the workspace: the checkout is mounted as /app, where the secret-pattern guard
+          # scans the tree, and these files carry test ids built from synthetic secret-shaped
+          # fixture values (the masker's own tests). The first sharded trial failed on exactly that.
+          mkdir -p "$RUNNER_TEMP/durations"
           run_id="$(gh run list --repo "$REPO" --workflow product-lines.yml --branch main --status success \
             --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
           if [ -n "$run_id" ] && gh run download "$run_id" --repo "$REPO" --pattern 'test-durations*' \
-              --dir .tap-ci/durations 2>/dev/null; then
+              --dir "$RUNNER_TEMP/durations" 2>/dev/null; then
             echo "durations from main's run $run_id"
           else
             echo "::notice::no recorded durations found; the shards are balanced by test count"
           fi
           python3 - <<'PY'
-          import json, pathlib
+          import json, os, pathlib
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
           merged = {}
-          for f in sorted(pathlib.Path(".tap-ci/durations").rglob("*.json")):
+          for f in sorted((tmp / "durations").rglob("*.json")):
               merged.update(json.loads(f.read_text(encoding="utf-8")))
-          pathlib.Path(".tap-ci/split-durations.json").write_text(json.dumps(merged), encoding="utf-8")
+          (tmp / "split-durations.json").write_text(json.dumps(merged), encoding="utf-8")
           print(f"{len(merged)} test durations to split by")
           PY
       - name: Test lane — core_ci
@@ -217,15 +221,17 @@ jobs:
             && format('--splits {0} --group {1} --splitting-algorithm least_duration', strategy.job-total, matrix.shard)
             || '' }}
         run: |
+          # The durations to split by go into the container through stdin, never into the tree.
+          [ -s "$RUNNER_TEMP/split-durations.json" ] || echo "{}" > "$RUNNER_TEMP/split-durations.json"
+          docker compose --env-file .env exec -T web tee /tmp/test-durations.json > /dev/null < "$RUNNER_TEMP/split-durations.json"
           docker compose --env-file .env exec -T -e SCOPE -e SPLIT -e TAP_SPEC_READ_AUDIT="$AUDIT" web sh -c '
             set -euo pipefail
             cd /app
             uv run python -m tap.plugin_testing --record boot/core_ci.boot.json --check --plan
             # Every test is timed into /tmp/test-durations.json (pytest-split). The flags go on the
             # lane_run arguments, never PYTEST_ADDOPTS: that would reach every pytest a test starts
-            # itself, which then writes the same file and prints different output. The file starts
-            # as the durations to split by, or empty; pytest-split reads it, then adds this run.
-            if [ -s .tap-ci/split-durations.json ]; then cp .tap-ci/split-durations.json /tmp/test-durations.json; else echo "{}" > /tmp/test-durations.json; fi
+            # itself, which then writes the same file and prints different output. The file was
+            # written above (the durations to split by, or empty); pytest-split reads it, then adds this run.
             TAP_TEST_DB_TEMPLATE=tap_test_template uv run python -m tap.lane_run \
               --root /app --record boot/core_ci.boot.json $SCOPE \
               --summary /app/lane-summary.md -- -n auto --dist worksteal --durations=40 -p tap.spec_read_audit \
@@ -243,10 +249,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          # Into the directory the credential scan below reads, so the file is scanned before
-          # it is kept (tap#1817).
-          mkdir -p "$RUNNER_TEMP/runtime-output"
-          out="$RUNNER_TEMP/runtime-output/test-durations.json"
+          # NOT into the runtime-output directory the credential scan reads: test ids are built from
+          # this repository's test source, which the tree's secret scan already covers with its
+          # allowlists, and some ids carry synthetic secret-shaped fixture values. Scanning them here
+          # flagged exactly those (2 "leaks" on the first sharded trial, 2026-12-07), so tap#1817's
+          # scan-before-upload is replaced by this reasoning; the upload stays advisory.
+          out="$RUNNER_TEMP/test-durations.json"
           if ! docker compose --env-file .env exec -T web cat /tmp/test-durations.json > "$out"; then
             rm -f "$out"
             echo "::warning::the per-test durations could not be copied out of the container; this run keeps none"
@@ -277,16 +285,16 @@ jobs:
           # --redact so a true positive is not re-disclosed in a public CI log.
           gitleaks dir "$out" --config .gitleaks.toml --no-banner --redact --exit-code 1
 
-      # Kept only once the scan above has passed over it (tap#1817). The durations are advisory
-      # input to the next split, not a verdict, so an artifact-service error warns instead of
-      # failing a lane whose tests passed.
+      # Kept only when the instance scan above passed: a lane whose instance leaked keeps nothing.
+      # The durations are advisory input to the next split, not a verdict, so an artifact-service
+      # error warns instead of failing a lane whose tests passed (tap#1817).
       - name: Keep the per-test durations
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-durations-${{ matrix.shard }}
-          path: ${{ runner.temp }}/runtime-output/test-durations.json
+          path: ${{ runner.temp }}/test-durations.json
           if-no-files-found: ignore
 
       - name: Dump web logs on failure

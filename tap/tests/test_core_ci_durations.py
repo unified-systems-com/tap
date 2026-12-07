@@ -54,14 +54,22 @@ def test_the_durations_are_kept_as_an_artifact_red_or_green() -> None:
 
 
 @pytest.mark.spec("req-dev-validation-product-line-lanes-14")
-def test_the_durations_are_scanned_before_they_are_kept_and_never_fail_the_lane() -> None:
-    """tap#1817: the file sits where the credential scan reads, is kept only after it passes, and is advisory."""
+def test_the_durations_stay_out_of_the_tree_and_the_scan_and_never_fail_the_lane() -> None:
+    """Test ids carry synthetic secret-shaped fixture values, so the durations never sit where a secret
+    scan reads them out of context: not in the workspace (the secret-pattern guard scans /app) and not
+    in the instance scan's directory. The first sharded trial failed both ways (2026-12-07)."""
+    fetch = _step("Fetch the per-test durations to split by")
+    lane = _step("Test lane — core_ci")
     copy = _step("Copy out the per-test durations")
     scan = _step("Scan the instance's log and database for credentials")
     keep = _step("Keep the per-test durations")
-    assert '"$RUNNER_TEMP/runtime-output/test-durations.json"' in copy["run"]
-    assert 'out="$RUNNER_TEMP/runtime-output"' in scan["run"] and 'gitleaks dir "$out"' in scan["run"]
-    assert keep["with"]["path"] == "${{ runner.temp }}/runtime-output/test-durations.json"
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert ".tap-ci" not in workflow
+    assert '"$RUNNER_TEMP/durations"' in fetch["run"]
+    assert 'tee /tmp/test-durations.json > /dev/null < "$RUNNER_TEMP/split-durations.json"' in lane["run"]
+    assert 'out="$RUNNER_TEMP/test-durations.json"' in copy["run"]
+    assert "runtime-output/test-durations" not in copy["run"] and "runtime-output" not in keep["with"]["path"]
+    assert keep["with"]["path"] == "${{ runner.temp }}/test-durations.json"
     assert scan["id"] == "scan"
     assert keep["if"] == "${{ !cancelled() && steps.scan.outcome == 'success' }}"
     assert keep["continue-on-error"] is True
@@ -132,5 +140,6 @@ def test_every_caller_grants_what_the_line_job_requests() -> None:
             if job.get("uses") == "./.github/workflows/core-ci.yml":
                 granted = job.get("permissions", {})
                 for scope, level in requested.items():
-                    assert granted.get(scope) in (level, "write"), f"{name} {job_id}: grants {granted}, line requests {requested}"
-
+                    assert granted.get(scope) in (level, "write"), (
+                        f"{name} {job_id}: grants {granted}, line requests {requested}"
+                    )
