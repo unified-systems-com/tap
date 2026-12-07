@@ -4,5 +4,12 @@
 
 | Bucket | Count |
 | --- | ---: |
+| mapped | 1 |
 | unbuilt | 18 |
-| 0-ACID (payable) | 0 |
+| 0-ACID (payable) | 1 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-cares-cancel-stop` | Implemented | Implemented | `stop_run` | — |

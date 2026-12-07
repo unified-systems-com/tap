@@ -4,7 +4,7 @@
 
 A run that has started can only end three ways today: its code finishes, its code fails, or something outside closes its record because the worker died or the deadline passed. Nobody can ask a run to stop. A collection that is hammering a vendor, an emission started by mistake, an action looping on a model call: each runs until it ends by itself or until someone restarts the worker and takes every other run down with it.
 
-This spec gives every run, of a collector, an emitter or an action, one way to be stopped, in two tiers.
+This spec gives every run, of a collector, an emitter or an action, one way to be stopped, in two tiers, and a third, blunter tool for an operator who cannot wait for either.
 
 **Cancel** is a request. It is written on the run's record, and the run's own code honours it the next time it reaches a checkpoint. Nothing is torn: the code stops between steps, its report is sealed from what it recorded, and its clean-up can run. A cancel cannot reach code that is blocked in a network read or spinning in a loop that never touches its context, and this spec does not pretend it can. Until the run honours the request, its record says the cancel was requested and not yet confirmed.
 
@@ -18,7 +18,7 @@ The spec adds a fifth run status, `cancelled`, so that "someone stopped it" is n
 | :---: | ---       | ---                                                             |
 | 1. | One Mechanism | Cancelling works the same way for a collection, an emission and an action, through one service and one record |
 | 2. | Honest       | A request and its outcome are separate facts; a cancel that has not been honoured is shown as unconfirmed, never as done |
-| 3. | Nothing Torn | A cancel stops code only at a checkpoint; force is used only where it ends exactly one run |
+| 3. | Nothing Torn | A cancel stops code only at a checkpoint; terminate uses force only where it ends exactly one run; stop names every run it ends and needs an explicit force to end more than one |
 | 4. | Attributed   | Every request records who asked, when and why |
 | 5. | A Distinct Ending | A stopped run ends `cancelled`, apart from `failed` and `abandoned` |
 | 6. | No New Numbers | No grace period, timer or automatic escalation; a person decides to terminate |
@@ -41,6 +41,7 @@ The spec adds a fifth run status, `cancelled`, so that "someone stopped it" is n
 | req-tap-cares-cancel-shutdown | [Worker Shutdown Is A Cancel](#worker-shutdown-is-a-cancel) | Proposed | A stopping worker makes each of its runs see a cancel at its next checkpoint, with the reason recorded as a shutdown |
 | req-tap-cares-cancel-blocking | [Blocked Calls](#blocked-calls) | Proposed | The wall-clock ceiling helper gives up when a cancel is requested; this bounds the wait, not the remote effect |
 | req-tap-cares-cancel-terminate | [Terminate](#terminate) | Proposed | Forced end by killing the run's worker process, allowed only where that process holds exactly that run; compare-and-kill; no clean-up promised |
+| req-tap-cares-cancel-stop | [Stop: The Blunt Tier](#stop-the-blunt-tier) | Implemented | `manage.py stop_run` kills the shared queue worker holding a run, after closing every run it holds `abandoned` with the operator and reason; other runs need `--force` |
 | req-tap-cares-cancel-capabilities | [Capabilities](#capabilities) | Proposed | `cares.cancel_runs` for all three kinds; `cares.terminate_runs` for the forced tier |
 | req-tap-cares-cancel-surfaces | [Operator Surfaces](#operator-surfaces) | Proposed | `manage.py cancel_run`; the run list and run detail show the request, its requester and whether it is confirmed |
 | req-tap-cares-cancel-amendments | [Amendments To Other Specs](#amendments-to-other-specs) | Proposed | The run convention gains a fifth state and the request fields; the cooperative stop signal leaves its backlog |
@@ -56,8 +57,9 @@ Status: `Proposed`
 | --- | --- | --- |
 | **cancel** | Ask the run to stop. Its own code stops at the next checkpoint | `cancelled`, `closed_by = run` (or `cancel` when it had not started) |
 | **terminate** | End the run by ending its process | `cancelled`, `closed_by = terminate` |
+| **stop** | End the worker process that holds the run, and every run in it, now | `abandoned`, `closed_by = mop_up`, `failure_kind = stopped` |
 
-Cancel is always tried first. Terminate is for a run that did not honour a cancel. The words stop, halt, abort, revoke, interrupt and kill are not used for either act in TAP's interfaces, specs or records; "kill" names only the operating-system signal.
+Cancel is always tried first. Terminate is for a run that did not honour a cancel. The words halt, abort, revoke, interrupt and kill are not used for any of these acts in TAP's interfaces, specs or records; "kill" names only the operating-system signal. "Stop" names only the blunt tier (owner ruling 2026-12-06, Q64a, which named the command `stop_run`), never cancel or terminate.
 
 The failure kind `cancelled`, which core gives today to a run ended by an interpreter interrupt (`req-tap-cares-run-helper`), is renamed `interrupted`, so that the word `cancelled` means one thing.
 
@@ -379,7 +381,7 @@ Status: `Proposed`
 
 Terminate ends a run by ending the worker process that executes it.
 
-**Only where the process exists for exactly that run.** A run can be terminated when its worker process executes that one run and then exits, taking no other task in its lifetime. A process that merely runs one task at a time is not enough: between the check and the signal it could finish this run and start another, and the signal would end the wrong one. In a worker with a thread pool, killing the process fails every other run in it, so `terminate_run` refuses there and names the other runs. Restarting such a worker by hand remains the operator's last resort, with the collateral it has today (`req-tap-cares-run-graceful-close`).
+**Only where the process exists for exactly that run.** A run can be terminated when its worker process executes that one run and then exits, taking no other task in its lifetime. A process that merely runs one task at a time is not enough: between the check and the signal it could finish this run and start another, and the signal would end the wrong one. In a worker with a thread pool, killing the process fails every other run in it, so `terminate_run` refuses there and names the other runs. Ending such a worker, with that collateral, is the stop tier's job (`req-tap-cares-cancel-stop`), not terminate's.
 
 **One request.** `terminate_run` on a run that already carries a terminate request whose outcome is `pending` or `signalled` changes nothing and returns that request, as `cancel_run` does for a repeated cancel. Only a request that ended `signal_failed` or `not_signalled` may be followed by a new one.
 
@@ -417,6 +419,37 @@ Core claims a termination only where it knows the signal was delivered to the pr
 | req-tap-cares-cancel-terminate-7 | Identity Survives Number Reuse | Proposed | The signal is sent through a handle bound to the recorded process, not by process number: when the recorded worker has exited and another process has taken its number, that other process is not signalled and the outcome is `not_signalled`. | Comparing a number and start time and then signalling by number would leave a gap; the handle closes it. |
 | req-tap-cares-cancel-terminate-8 | Repeat Request Changes Nothing | Proposed | `terminate_run` on a run that already carries a terminate request with outcome `pending` or `signalled` writes nothing, signals nothing and returns the first request; a recorded `signalled` is never replaced. | |
 
+## Stop: The Blunt Tier
+----
+RID: `req-tap-cares-cancel-stop`
+
+Status: `Implemented`
+
+Stop ends a run now, by ending the steady-queue worker process that holds its task, whatever else that process holds. It is the tier an operator reaches for when a run must end and cooperative cancel is not built or not honoured, and terminate's one-run-per-process worker does not exist. It formalises what was already the last resort, restarting the worker by hand, and adds what that lacked: the lookup, the named collateral, and a record of who did it and why (owner rulings 2026-12-06, Q64a-c, Issue# 1833 - tap). Terminate's rules are unchanged by it.
+
+**What it does.** `stop_run(run_id, reason=..., force=...)`, gated on `cares.stop_runs` and reached through `manage.py stop_run`:
+
+1. Finds the run, a collection, emission or action job, and through its `task_result_id` the steady-queue claim on its task and the `Process` holding it.
+2. Refuses, writing and signalling nothing, when the run is not `running`; when its task has no claim (not started, or already ended); when the claiming process runs on another host; when that process is already gone (the mop-up closes its runs once steady-queue records the claim failed); or when no reason is given.
+3. Lists every other running job the same process holds. If there is one, it refuses unless `force` is given, and names them either way.
+4. Closes each run the kill will end through the mop-up's conditional close (`run_lifecycle.abandon`), `abandoned` with `failure_kind = stopped` and a failure text naming the operator and the reason. A run that closed itself in the meantime is left as it closed.
+5. Sends the process `SIGKILL`.
+
+**What follows.** steady-queue's supervisor sees its worker exit, fails the claimed executions it held (it does not release them, so no task runs twice; read in steady-queue 0.3.0, `Supervisor.handle_claimed_jobs_by`) and starts a replacement. The database rolls back each run's open transaction. The abort clean-up outbox follows the mop-up's rule for each closed run. The scheduler and the web server run in other processes and are untouched.
+
+**What stop does not do.** It promises nothing about work a run started elsewhere, it does not revert committed batches, and it signals by process id, so it runs only inside the container that runs the queue (`scripts/dc exec web …`). A run whose code has already closed is never reopened.
+
+### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-tap-cares-cancel-stop-1 | A Command With A Reason | Implemented | `manage.py stop_run <job> --reason <text> --as <username>` stops the run and prints the process it ended; a stop with no reason is refused and signals nothing. | |
+| req-tap-cares-cancel-stop-2 | Refused When There Is Nothing To Kill Here | Implemented | A run that is not `running`, a run whose task has no claim, and a run claimed by a process on another host are each refused, with nothing written and the process not signalled. | |
+| req-tap-cares-cancel-stop-3 | Collateral Named, Then Forced | Implemented | When the claiming process holds other running jobs, the stop is refused naming each, nothing is written and the process is not signalled; the command's refusal names them too. | |
+| req-tap-cares-cancel-stop-4 | Closed Before The Signal, Then Killed | Implemented | With `force` (or no other runs), every run the process holds is closed `abandoned` with `failure_kind = stopped`, and then the process is killed; a test observes the real process exit by `SIGKILL`. | |
+| req-tap-cares-cancel-stop-5 | Who And Why On The Run | Implemented | A stopped run's failure text names the operator and the reason, and a run stopped as collateral names the run that was the target. | |
+| req-tap-cares-cancel-stop-6 | Gated Apart | Implemented | An actor without `cares.stop_runs` is refused before anything is read or signalled. No program actor holds it. | |
+
 ## Capabilities
 ----
 RID: `req-tap-cares-cancel-capabilities`
@@ -427,6 +460,7 @@ Status: `Proposed`
 | --- | --- |
 | `cares.cancel_runs` (new) | Cancelling a run of any collector, emitter or action |
 | `cares.terminate_runs` (new) | Terminating a run |
+| `cares.stop_runs` (new, built) | Stopping a run by ending its worker process (`req-tap-cares-cancel-stop`) |
 
 Both are grid-wide. They are separate from the run capabilities on purpose: someone who may stop work need not be able to start it, as `cares.toggle_schedules` is separate from `cares.manage_schedules`. No program actor holds either; the shutdown path writes its request as core, with no capability check, because no caller asked.
 
@@ -444,6 +478,7 @@ RID: `req-tap-cares-cancel-surfaces`
 Status: `Proposed`
 
 - `manage.py cancel_run <job entity id> --as <username> [--note <text>]` cancels a run as the named operator and prints the outcome: closed at once, requested, already requested by whom, or already terminal.
+- `manage.py stop_run <job entity id> --reason <text> --as <username> [--force]` stops a run by ending its worker process (`req-tap-cares-cancel-stop`).
 - The run list and run detail show the `cancelled` status, and for a run with a request: the requester, the time, the reason, the note, and whether it is acknowledged.
 - A Cancel control on the run detail page follows in the same surface.
 
