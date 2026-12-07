@@ -15,7 +15,7 @@ from django.core.management import call_command
 from django.db import InterfaceError, OperationalError
 
 from tap.pytest_harness import make_admin_user
-from tap_ai import registry
+from tap_ai import bounds, registry
 from tap_grid.caller_context import CallerContext
 
 pytestmark = pytest.mark.django_db(databases=["default", "search_readonly"])
@@ -205,18 +205,20 @@ class TestCli:
 
     @pytest.mark.spec("req-tap-ai-bounds-3")
     @pytest.mark.spec("req-tap-ai-cli-3")
-    def test_stdout_is_exactly_what_the_byte_bound_measured(self, admin_id: str, settings: Any) -> None:
-        """The CLI writes the registry's canonical encoding, so a bound equal to a response's size admits it
-        and stdout is exactly that many bytes; one byte less refuses it."""
+    def test_stdout_is_exactly_what_the_byte_backstop_measured(
+        self, admin_id: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The CLI writes the registry's canonical encoding, so a backstop equal to a response's size admits it
+        and stdout is exactly that many bytes; one byte less refuses it. The backstop applies to the CLI too."""
         admin = CallerContext(user=get_user_model().objects.get(pk=admin_id))
         size = len(registry.encode(registry.call("grid.query", QUERY, caller=admin, adapter="test", listed=None)).encode("utf-8"))
-        settings.TAP_AI_BOUNDS = {"bytes_per_response": size}
+        monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", size)
         out = io.StringIO()
         call_command(
             "agent_tools", "--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY), stdout=out
         )
         assert len(out.getvalue().encode("utf-8")) == size
-        settings.TAP_AI_BOUNDS = {"bytes_per_response": size - 1}
+        monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", size - 1)
         code, err = _run("--user-id", admin_id, "call", "grid.query", "--input", json.dumps(QUERY))
         assert code == 1 and err["error"]["code"] == "result_too_large" and err["error"]["produced"] == size
 

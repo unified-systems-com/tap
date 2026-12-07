@@ -19,7 +19,7 @@ The call path, in order:
 4. the tool's capability is authorized through ``tap_auth.policy``, the backstop (``capability_denied``);
 5. the input is validated against the tool's input schema (``invalid_input``);
 6. the tool runs in-process with the caller bound as the active ``CallerContext``;
-7. the result is checked against the set row and byte bounds (``result_too_large``, never cut);
+7. the result is checked against the fixed byte backstop (``result_too_large``, never cut; no row bound, Q21);
 8. the result is validated against the tool's output schema (a violation is a server error);
 9. one log record is written, whatever happened (req-tap-ai-audit-1).
 
@@ -29,7 +29,7 @@ Any app, core or plugin, registers its own tools from its own ``AppConfig.ready(
 own ``ready()`` marks the registry ready is queued and applied then, through the same checks, so
 the order of apps in ``INSTALLED_APPS`` does not matter.
 
-TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/f88b100bfac1 (derivation) —
+TAP-IMPLEMENTS: req-tap-ai-registry@f48035272be6/d6ad2a56dc4c (derivation) —
     the one registry: declaration checks, capability-filtered listing, typed errors, schemas enforced both ways.
 """
 
@@ -68,7 +68,10 @@ class ToolClass(StrEnum):
 
 @dataclass(frozen=True)
 class ToolResult:
-    """What a tool function returns: its output, and how many rows it carries (``None``: not a row result)."""
+    """What a tool function returns: its output, and how many rows it carries (``None``: not a row result).
+
+    ``rows`` is recorded in the call log; it is not checked against any bound (owner ruling 2026-12-07, Q21b).
+    """
 
     output: dict[str, Any]
     rows: int | None = None
@@ -87,7 +90,7 @@ class Tool:
         tool_class: ``read`` in phase 1.
         fn: The tool body. Takes the validated input, returns a :class:`ToolResult`. It calls the
             owning app's service functions and holds no data logic of its own.
-        over_bound_remedy: What to do when a result is over a row or byte bound, for a tool whose
+        over_bound_remedy: What to do when a result is over the byte backstop, for a tool whose
             input is not a query (``None``: the query remedy, narrow it or add a LIMIT).
         app: The label of the app that registered the tool. A declaration leaves it ``None``;
             :func:`register` sets it from the registering app, so every registered tool has one.
@@ -436,39 +439,29 @@ def _check_ambient_ceiling(caller: CallerContext) -> None:
         )
 
 
-def _check_bounds(tool: Tool, result: ToolResult, output_bytes: int) -> None:
-    """Refuse a result over a set row or byte bound; never return part of it (req-tap-ai-bounds-3)."""
-    have = bounds.configured()
-    row_bound = have.get(bounds.ROWS_PER_RESULT)
-    if row_bound is not None and result.rows is not None and result.rows > row_bound:
+def _check_bounds(tool: Tool, output_bytes: int) -> None:
+    """Refuse a result over the fixed byte backstop; never return part of it (req-tap-ai-bounds-3).
+
+    There is no row bound (owner ruling 2026-12-07, Q21b): ``ToolResult.rows`` is recorded, not
+    checked. The byte backstop is a constant, not a setting, and applies to every adapter (Q21c).
+    """
+    limit = bounds.BYTES_PER_RESPONSE_BACKSTOP
+    if output_bytes > limit:
         raise ToolError(
             ErrorCode.RESULT_TOO_LARGE,
-            f"{tool.name} produced {result.rows} rows, over the bound of {row_bound}; nothing is returned. "
-            + (
-                tool.over_bound_remedy
-                or "Narrow the query (a tighter WHERE, fewer RETURN columns) or add a LIMIT under the bound."
-            ),
-            bound=bounds.ROWS_PER_RESULT,
-            limit=row_bound,
-            produced=result.rows,
-        )
-    byte_bound = have.get(bounds.BYTES_PER_RESPONSE)
-    if byte_bound is not None and output_bytes > byte_bound:
-        raise ToolError(
-            ErrorCode.RESULT_TOO_LARGE,
-            f"{tool.name} produced {output_bytes} bytes, over the bound of {byte_bound}; nothing is returned. "
+            f"{tool.name} produced {output_bytes} bytes, over the backstop of {limit}; nothing is returned. "
             + (tool.over_bound_remedy or "Narrow the query (fewer RETURN columns, a tighter WHERE) or add a LIMIT."),
             bound=bounds.BYTES_PER_RESPONSE,
-            limit=byte_bound,
+            limit=limit,
             produced=output_bytes,
         )
 
 
 def encode(payload: Any) -> str:
-    """The one canonical JSON encoding: what the byte bound and the log measure, and what adapters emit.
+    """The one canonical JSON encoding: what the byte backstop and the log measure, and what adapters emit.
 
     Compact, keys sorted, ASCII-only (``ensure_ascii``), so its length in characters is its length in
-    UTF-8 bytes. An adapter writes this string as the whole response, so the size the bound admitted
+    UTF-8 bytes. An adapter writes this string as the whole response, so the size the backstop admitted
     is the size the caller receives. Strict: ``allow_nan=False``, so it never emits ``NaN`` or
     ``Infinity``, which are not JSON.
 
@@ -521,7 +514,7 @@ def call(
 ) -> dict[str, Any]:
     """Run one tool for ``caller`` and return its output, or raise :class:`ToolError`.
 
-    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/d05233564e9e (enforcement) —
+    TAP-IMPLEMENTS: req-tap-ai-caller@256f44b20660/4d7866c3bba8 (enforcement) —
         every adapter's call path: no named actor is missing_actor before anything runs, and the caller
         is bound as the CallerContext the service layer authorizes against.
 
@@ -622,7 +615,7 @@ def call(
             ) from None
         record.rows = result.rows
         record.output_bytes = output_bytes
-        _check_bounds(tool, result, output_bytes)
+        _check_bounds(tool, output_bytes)
         try:
             jsonschema.Draft202012Validator(tool.output_schema).validate(result.output)
         except jsonschema.ValidationError as exc:

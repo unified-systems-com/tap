@@ -6,7 +6,7 @@ What this does not claim: a ``module`` runner is handed the read-only alias, but
 code writing through the default connection (tap#1454). The ``read`` class describes what a Search
 is for; it is not an enforced boundary for module runners.
 
-TAP-IMPLEMENTS: req-tap-ai-search@93dd373ab711/1ab8b8bc42e0 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-search@93dd373ab711/d28c75624933 (surface) —
     the three Search tools' declarations and bodies; run calls execute_search whole, every mode.
 """
 
@@ -34,11 +34,9 @@ _ONE_SELECTOR = [{"required": ["name"]}, {"required": ["entity_id"]}]
 
 _MODES = ["gryphon", "orm", "module"]
 
-# What to do when a whole Search result is over a bound: a stored Search's text cannot be edited
-# from here, so the remedy is narrower inputs or an ad-hoc query with a LIMIT.
-_RUN_REMEDY = (
-    "Narrow the Search's inputs (add filters), or ask grid.query the same question with a LIMIT under the bound."
-)
+# What to do when a whole Search result is over a bound (its max_limit or the byte backstop): a stored
+# Search's text cannot be edited from here, so the remedy is narrower inputs or an ad-hoc query with a LIMIT.
+_RUN_REMEDY = "Narrow the Search's inputs (add filters), or ask grid.query the same question with a LIMIT."
 
 
 def _primary_count(search: Search, envelope: dict[str, Any]) -> int:
@@ -230,8 +228,8 @@ SEARCH_RUN = Tool(
     description=(
         "Run a stored Search by name or entity id with inputs, validated against its input_schema with "
         "defaults filled as a page fills them, and return every row it produces: the same rows a page "
-        "gets. The result is always whole: one over the Search's own max_limit, or over a configured "
-        "size bound, is refused with result_too_large, never cut."
+        "gets. The result is always whole: one over the Search's own max_limit, or over the 16 MiB "
+        "size backstop, is refused with result_too_large, never cut."
     ),
     input_schema={
         "type": "object",

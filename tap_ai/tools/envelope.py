@@ -54,7 +54,7 @@ ENVELOPE_REQUIRED: list[str] = ["nodes", "edges", "rows", "columns", "counts", "
 
 
 def from_service(envelope: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """The tool output for a service envelope, and its row count for the row bound.
+    """The tool output for a service envelope, and its row count for the call record.
 
     The row count is the projected rows when the query projects, else the nodes and edges together:
     the number of things the caller receives.

@@ -21,7 +21,7 @@ from django.db import OperationalError
 
 from tap import secret_masker
 from tap.pytest_harness import make_admin_user
-from tap_ai import audit, registry
+from tap_ai import audit, bounds, registry
 from tap_ai.errors import ErrorCode, ToolError
 from tap_auth import roles
 from tap_auth.capabilities import HEALTH_READ_CAPABILITY, get_capability
@@ -267,12 +267,20 @@ def test_runner_failure_is_execution_failed(admin: CallerContext, monkeypatch: p
 
 
 @pytest.mark.spec("req-tap-health-agent-tool-8")
-def test_over_the_row_bound_refused_whole(admin: CallerContext, fixed_probes: None, settings: Any) -> None:
-    settings.TAP_AI_BOUNDS = {"rows_per_result": 2}
+def test_over_the_byte_backstop_refused_whole(
+    admin: CallerContext, fixed_probes: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the byte backstop the report is refused whole, with the remedy (owner ruling 2026-12-07, Q21)."""
+    produced = registry.encoded_size(_call(READINESS, admin))
+    monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", produced - 1)
     with pytest.raises(ToolError) as info:
         _call(READINESS, admin)
     err = info.value
-    assert (err.code, err.details["produced"], err.details["limit"]) == (ErrorCode.RESULT_TOO_LARGE, 3, 2)
+    assert (err.code, err.details["produced"], err.details["limit"]) == (
+        ErrorCode.RESULT_TOO_LARGE,
+        produced,
+        produced - 1,
+    )
     assert "manage.py health" in err.message
 
 

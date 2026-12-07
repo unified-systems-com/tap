@@ -26,7 +26,7 @@ probe's own result as ``db`` (its status, its stable code such as ``db.query_fai
 detail), and exits 1, instead of a traceback (req-tap-ai-cli-4, owner ruling 2026-12-04, Q43d).
 This is inside the container only; it adds no network surface.
 
-TAP-IMPLEMENTS: req-tap-ai-cli@6cb68a4bb056/7e3d4d965260 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-cli@3d235b792b4e/7e3d4d965260 (surface) —
     the CLI door: list, describe and call as an explicitly named actor, one JSON document on stdout.
 """
 
