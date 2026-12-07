@@ -26,7 +26,7 @@ probe's own result as ``db`` (its status, its stable code such as ``db.query_fai
 detail), and exits 1, instead of a traceback (req-tap-ai-cli-4, owner ruling 2026-12-04, Q43d).
 This is inside the container only; it adds no network surface.
 
-TAP-IMPLEMENTS: req-tap-ai-cli@6cb68a4bb056/7e3d4d965260 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-cli@3d235b792b4e/a3faa6d8a73a (surface) —
     the CLI door: list, describe and call as an explicitly named actor, one JSON document on stdout.
 """
 
@@ -185,12 +185,16 @@ class Command(BaseCommand):
     @staticmethod
     def _describe(caller: CallerContext, name: str) -> dict[str, Any]:
         """One tool's declaration, if the caller may call it; a tool it may not is refused, not shown."""
+        from tap_auth import policy
+
         tool = registry.get_tool(name, caller)
         if tool not in registry.list_tools(caller, listed=None):
+            # The first capability of the tool's whole declared set the caller lacks (req-tap-ai-tool-capabilities).
+            lacking = next((c for c in tool.capabilities if not policy.can(caller, c)), tool.capability)
             raise ToolError(
                 ErrorCode.CAPABILITY_DENIED,
-                f"the caller lacks capability {tool.capability!r}, which {name!r} requires",
-                capability=tool.capability,
+                f"the caller lacks capability {lacking!r}, which {name!r} requires",
+                capability=lacking,
             )
         return tool.describe()
 

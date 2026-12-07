@@ -1,5 +1,130 @@
 # Changelog
 
+## [0.7.0](https://github.com/unified-systems-com/tap/compare/v0.6.9...v0.7.0) (2026-12-07)
+
+
+### Features
+
+* **ai:** registry takes the install's tool list and reads the token ceiling ([2e2f838](https://github.com/unified-systems-com/tap/commit/2e2f8388f901e036bd88f1245b0ba64e40f017ef))
+* **ai:** registry takes the install's tool list and reads the token ceiling (+3 more) [via mcp-build] ([44a0115](https://github.com/unified-systems-com/tap/commit/44a011535ec31eef08e7534128efe27f00f01fba))
+* **auth:** a bearer token's scopes cap its human's capabilities (Q7a, Q7b) ([8c9dc5a](https://github.com/unified-systems-com/tap/commit/8c9dc5a72b27c504aac1de6291811aa59f8cdce6))
+* **auth:** ai.delegate gate, the agent reader role, and the scope spec (SC2, SC5, SC6) ([2cc90d4](https://github.com/unified-systems-com/tap/commit/2cc90d4961acd506fe0a0c00d269f6810d029b8f))
+* **auth:** dev stacks run the agent authorization server with one shared dev key (Q11a) ([ec9f7e5](https://github.com/unified-systems-com/tap/commit/ec9f7e5216f4bea335325373c4e92932937bb290))
+* **auth:** dev stacks run the agent authorization server with one shared dev key (Q11a) (+2 more) [via tap-auth] ([51219dc](https://github.com/unified-systems-com/tap/commit/51219dc82f66cbde8d38132333426b5625d52e90))
+* **auth:** manage.py register_oauth_client, the one way to approve an agent client ([043779c](https://github.com/unified-systems-com/tap/commit/043779c5bb6c7ec26b1597ff9faa7ff33ff70277))
+* **auth:** one audience per instance at issue, discovery trimmed, RFC 9728 documents (AUD6, gaps c/d) ([3662d62](https://github.com/unified-systems-com/tap/commit/3662d62c3c8b7e406c1db5fecde758abe8f306a1))
+* **auth:** pluggable credentials on /api mounts (P1: middleware, Accepts, audit, signed requests) ([a7cd39d](https://github.com/unified-systems-com/tap/commit/a7cd39d9e634d4ea30a6bd156defad0810b47852))
+* **auth:** pluggable credentials on /api mounts (P1: middleware, Accepts, audit, signed requests) [via tap-auth] ([b9db9ff](https://github.com/unified-systems-com/tap/commit/b9db9ff24c9986a9cce94b01e17273a4bcfbac75))
+* **auth:** the agent authorization server behind its boot switch (P2 base, inherited) ([10e0c1d](https://github.com/unified-systems-com/tap/commit/10e0c1d178b0efc7baefb55b8752e1ceae0da15c))
+* **auth:** the agent authorization server behind its boot switch (P2 base, inherited) (+9 more) [via tap-auth] ([3c8cabc](https://github.com/unified-systems-com/tap/commit/3c8cabc4b7db3f3fa7b8f05db4946d05e5441180))
+* **cares,grid:** a run's batches carry the provenance of the request that started it (Q13c) ([e7cb10a](https://github.com/unified-systems-com/tap/commit/e7cb10a06a3f2f7b59493b75de60bdf941a8189c))
+* **cares:** receivers become tap_api routes; keep a slim node, route settings and an opt-in run ([e330d81](https://github.com/unified-systems-com/tap/commit/e330d816b7ac1197a00bb58431b05fb90daf1007))
+* **cares:** receivers become tap_api routes; keep a slim node, route settings and an opt-in run (+2 more) [via hard-things-receivers] ([0437223](https://github.com/unified-systems-com/tap/commit/0437223f50114ad3f095b04ec8a167d77b9f7923))
+* **cares:** the sample receiver in the validation_sample fixture plugin [via hard-things-receivers] ([38145f3](https://github.com/unified-systems-com/tap/commit/38145f39e2b838859f9b3fada99cb0e4cc490e9e))
+* **grid,auth:** credential provenance on every batch a credentialed request creates (Q13a, Q13b) ([e0fa55f](https://github.com/unified-systems-com/tap/commit/e0fa55fff8b55fc1d05c2e6fa5e376ade2d36dc4))
+* **tap_ai:** retire the row bound; byte bound becomes a fixed 16 MiB backstop ([a7a65e3](https://github.com/unified-systems-com/tap/commit/a7a65e384d2d86b59fe6a918817dee6e71a445d6))
+* **tap_ai:** the four tool bounds are set in the boot profile's ai.bounds ([65bed5b](https://github.com/unified-systems-com/tap/commit/65bed5b44757017d3af4304982d6a61116fe7f13))
+* **tap_api:** insufficient_scope step-up challenge on a scope denial ([bef62ce](https://github.com/unified-systems-com/tap/commit/bef62cedd288147370a01493fe110ec143da96de))
+* **tap_api:** insufficient_scope step-up challenge on a scope denial [via tap-api] ([0d9436e](https://github.com/unified-systems-com/tap/commit/0d9436eb902929cb189ec5556325df7de5777dff))
+* **tap_api:** mount every app at /api/&lt;app_label&gt;/ with declared credentials and a route switch ([319b556](https://github.com/unified-systems-com/tap/commit/319b5560c30e54c44740032d3c2798895ef7a444))
+* **tap_api:** mount every app at /api/&lt;app_label&gt;/ with declared credentials and a route switch [via tap-api] ([3970361](https://github.com/unified-systems-com/tap/commit/3970361e016ab50439364947434b22d90f412a4b))
+
+
+### Bug Fixes
+
+* **ai:** review round 1 — listing checks the ceiling, a bearer caller needs the install list ([e5093d9](https://github.com/unified-systems-com/tap/commit/e5093d97c7f4560a3cf4e4b0f99c3c7378c2733a))
+* **ai:** review round 2 — no step-up for undeclared needs, get_tool is CLI-only, bounds after l1 ([815da1e](https://github.com/unified-systems-com/tap/commit/815da1e30a3a3dc5ee93982e82856788618e8655))
+* **ai:** review round 3 — get_tool checks the bound request; nested checks are ceiling-bound ([0584536](https://github.com/unified-systems-com/tap/commit/0584536c9a0f3e87e881cc8fd183bfaaa6ec9fd9))
+* **ai:** the bound request's ceiling applies only to its own human ([6c6d40d](https://github.com/unified-systems-com/tap/commit/6c6d40dd2accd644e3574026592f6b580e25e03b))
+* **ai:** the dropped-ceiling check after P2's inherit-by-default context ([3d48137](https://github.com/unified-systems-com/tap/commit/3d481374d3c36cb600443c7b51b421376b838311))
+* **auth,cares,grid:** core_dev stays secrets-free; provenance review fixes (PR [#1815](https://github.com/unified-systems-com/tap/issues/1815) round 1) ([a7233e4](https://github.com/unified-systems-com/tap/commit/a7233e43812dff911cfdf1702a79393d9e0a9a7e))
+* **auth:** a context rebuilt for the same person inherits the scope ceiling ([aa99ab5](https://github.com/unified-systems-com/tap/commit/aa99ab5116a1ae54ac41bf4ab94195ac20501eb3))
+* **auth:** ai.delegate gates every bearer call and consent; authorize refuses what token refuses (PR [#1796](https://github.com/unified-systems-com/tap/issues/1796) review 1) ([452fd4b](https://github.com/unified-systems-com/tap/commit/452fd4b0f982dc57811fa84269c89c136c1b6c4a))
+* **auth:** losing ai.delegate stops refresh and code exchange too (PR [#1796](https://github.com/unified-systems-com/tap/issues/1796) review 2) ([dc772c2](https://github.com/unified-systems-com/tap/commit/dc772c2156e97a094c43b530f78b61620f58e085))
+* **auth:** P2 accounts allauth.idp.oidc (mounted through IDP_SURFACE) and syncs tap_agent_reader ([3b01c3a](https://github.com/unified-systems-com/tap/commit/3b01c3a2190b28a11158e72f6fafca52c3db3fef))
+* **auth:** P2 typing, and the test harness carries the scope ceiling ([3fcef7f](https://github.com/unified-systems-com/tap/commit/3fcef7f2cd3ee76061768d576a9b5cb8a5fea3cd))
+* **auth:** PR [#1796](https://github.com/unified-systems-com/tap/issues/1796) review 3: key checked at boot, no holder disclosure, MCP spec reconciled, tighter tests ([931432b](https://github.com/unified-systems-com/tap/commit/931432b377421158504b86e90baec423d7210198))
+* **auth:** request-parse refusals are 400; the nested-call scope text matches the ruling ([2f27a26](https://github.com/unified-systems-com/tap/commit/2f27a261e28e08c3a689d9a610553bb92421d42d))
+* **auth:** review round 1 on PR [#1785](https://github.com/unified-systems-com/tap/issues/1785): spec, explicit-credential edges, Codacy and secret-flow ([84cf0fb](https://github.com/unified-systems-com/tap/commit/84cf0fbd24b98592d139ceac09fc74ed055686fe))
+* **auth:** review round 2 on PR [#1785](https://github.com/unified-systems-com/tap/issues/1785): no body parse before the signed cap, all methods, fault audit, idp fail-closed ([835bf33](https://github.com/unified-systems-com/tap/commit/835bf33d60ed3c8aa8d4054085e0744f264e2b15))
+* **auth:** review round 3 on PR [#1785](https://github.com/unified-systems-com/tap/issues/1785): no body parse from Accepts, one key per mount, 413 audited, spec ([9d1c37c](https://github.com/unified-systems-com/tap/commit/9d1c37c25c30e8717782ea87270f540ad43c1612))
+* **auth:** review round 4 on PR [#1785](https://github.com/unified-systems-com/tap/issues/1785) (owner-approved, Q9): spec reconciled, form token on session mounts ([6fd2088](https://github.com/unified-systems-com/tap/commit/6fd20880b0d80595b68bfaeded3163790c8cadea))
+* **auth:** serve RFC 8414 metadata; unknown /.well-known/ paths answer 404, not a sign-in redirect ([68ad8d8](https://github.com/unified-systems-com/tap/commit/68ad8d82d2c1097c61d2cda8c9a972ef0586f132))
+* **auth:** unknown /.well-known/ paths accept GET and HEAD only (PR [#1838](https://github.com/unified-systems-com/tap/issues/1838) Sonar) ([fd748e8](https://github.com/unified-systems-com/tap/commit/fd748e853a3a260a6fd8a859a2272d2844092681))
+* **boot:** core_dev declares the core-suite fixtures, so no sync loses them ([325b42e](https://github.com/unified-systems-com/tap/commit/325b42e443d565fd5d59a4ef1e48a1820929a2c8))
+* **boot:** core_dev declares the core-suite fixtures, so no sync loses them [via ci-speed-fixtures] ([dd478c8](https://github.com/unified-systems-com/tap/commit/dd478c82726700d8e7c84dca4adc4152ac29adeb))
+* **boot:** core_dev_agent installs what core_dev installs again ([5259bf6](https://github.com/unified-systems-com/tap/commit/5259bf651288435aaf080c5d42f7d20b1dafeb97))
+* **boot:** core_dev_agent installs what core_dev installs again [via ci-speed-fixtures] ([a2fbc22](https://github.com/unified-systems-com/tap/commit/a2fbc2288603de757e6d8850dce0fe30d0064501))
+* **boot:** core_dev's notes and spec bullet say what is seeded ([e9ba9c0](https://github.com/unified-systems-com/tap/commit/e9ba9c0e5e250ca15df91b634ab6c1c4b85e3cf0))
+* **cares,grid:** ceiling thread gets only the caller's identity; provenance reads detached (PR [#1815](https://github.com/unified-systems-com/tap/issues/1815) round 2) ([3be9acd](https://github.com/unified-systems-com/tap/commit/3be9acd54d74ae45a7919deb8f6fdf186ee48c87))
+* **cares:** [#1807](https://github.com/unified-systems-com/tap/issues/1807) review round 1 and the local lane's reds ([9dd5ea5](https://github.com/unified-systems-com/tap/commit/9dd5ea5dc07c2c2d4608d346bf8bf5a7086ac8d5))
+* **cares:** [#1807](https://github.com/unified-systems-com/tap/issues/1807) review round 2 ([dd3b540](https://github.com/unified-systems-com/tap/commit/dd3b5407db139900c8d1cbad9b9d95ae38e0feef))
+* **cares:** [#1807](https://github.com/unified-systems-com/tap/issues/1807) review round 3 ([59c0d43](https://github.com/unified-systems-com/tap/commit/59c0d432177428cf3f0ccee88938fa533c3c7261))
+* **cares:** a reception's fallback caller context carries the token's scope ceiling ([e041d4f](https://github.com/unified-systems-com/tap/commit/e041d4f050840d32f716e37710f8ed31f08c08fe))
+* **cares:** declare 0019's drops on the history tables and the receiver's re-keyed recipe ([a5fe0bd](https://github.com/unified-systems-com/tap/commit/a5fe0bd84203289d3ecfe1d6e5f99b63656043fd))
+* **cares:** mop-up runs with no provenance open; ceiling thread starts from an empty Context (PR [#1815](https://github.com/unified-systems-com/tap/issues/1815) round 3) ([a347075](https://github.com/unified-systems-com/tap/commit/a3470753cecd05bf73b7cc5cc3176113d5425dfc))
+* **cares:** route settings read as core; tap[#1762](https://github.com/unified-systems-com/tap/issues/1762) items 11, 12 and 13 ([637ef2c](https://github.com/unified-systems-com/tap/commit/637ef2c70be089e7082633a622fa2257108237e8))
+* **cares:** route settings read as core; tap[#1762](https://github.com/unified-systems-com/tap/issues/1762) items 11, 12 and 13 [via hard-things-receivers] ([87a4eca](https://github.com/unified-systems-com/tap/commit/87a4ecaa3bbc3ce529ca7704403dfc755c665f9e))
+* **core_ci:** keep the lane script quoted; say when durations are missing ([48bc925](https://github.com/unified-systems-com/tap/commit/48bc925dfa986a96eea1a4195b31fa936026c39e))
+* **core_ci:** pass the durations flags as lane_run arguments again ([107a086](https://github.com/unified-systems-com/tap/commit/107a08692279af4560767fec9a21e654342f5e35))
+* **grid:** batch provenance refuses explicitly instead of asserting (PR [#1815](https://github.com/unified-systems-com/tap/issues/1815) Codacy) ([7909ec5](https://github.com/unified-systems-com/tap/commit/7909ec569a22d185ca81696d2560e93ae02e8789))
+* **grid:** compare provenance with a JSON key transform, not RawSQL (PR [#1815](https://github.com/unified-systems-com/tap/issues/1815) Codacy) ([9399a52](https://github.com/unified-systems-com/tap/commit/9399a52e6247fe20d6a4c12637571c770af1bb2c))
+* **guards:** key memoised derivations on what the parse itself read ([ca360a9](https://github.com/unified-systems-com/tap/commit/ca360a92b8805a5e635790dce8383d20eb852405))
+* **guards:** key memoised derivations on what the parse itself read [via ci-speed] ([0e5e810](https://github.com/unified-systems-com/tap/commit/0e5e810e14d7639d74505ebad2cf35b1f18fe87e))
+* **guards:** key the held corpus on what the parse observed; read-only requirements ([5f1ecc2](https://github.com/unified-systems-com/tap/commit/5f1ecc2587b8ca732a09603eb39e218638371611))
+* **guards:** key the memo on the listings the derivation's own walks took ([6a550f0](https://github.com/unified-systems-com/tap/commit/6a550f0a3407fb517bbc9e733e748e54e5a24f6a))
+* **implements-tag:** probe only python3.14, never a bare python3 ([1b1c318](https://github.com/unified-systems-com/tap/commit/1b1c318022ec371f72a78d4b9620a6a92d09bb43))
+* **implements-tag:** run on CI's Python minor, never the host's ([2f21e46](https://github.com/unified-systems-com/tap/commit/2f21e467d094e863d65c8d77e19924b682da96bd))
+* **implements-tag:** run on CI's Python minor, never the host's [via ci-speed-pytag] ([f6c50e9](https://github.com/unified-systems-com/tap/commit/f6c50e9a2df5e3ce3b43b4f51a2cc2a1b595ac3f))
+* **pre-push:** report errored checks too; never sync the stack ([60890f0](https://github.com/unified-systems-com/tap/commit/60890f0a79eca898f8b30f44d3f498dc5b31bdfb))
+* **promote:** show the PR-flow push's output when the push fails ([85866ca](https://github.com/unified-systems-com/tap/commit/85866cab79ad66e8d2af70da56d89147de14192b))
+* **promote:** show the PR-flow push's output when the push fails [via atc] ([1ffbc5d](https://github.com/unified-systems-com/tap/commit/1ffbc5d0f2a3819426db11790ea0fb7df8eed58a))
+* review round 1 of PR 1784 (post-tag abandon window, prefix segments, empty schema, trust caveat, rids) ([2d88581](https://github.com/unified-systems-com/tap/commit/2d8858101d48be0fa3e3911888fb22bb32eb866c))
+* review round 2 of PR 1784 (release guarantee narrowed to what runs enforce, tag-only state named, prefix segments, label pagination, masker criterion) ([83bb0dc](https://github.com/unified-systems-com/tap/commit/83bb0dc236a7359788cd95af4c1a70df01fc3a70))
+* review round 3 of PR 1784 (pointer write race, attribution comments, Trace wording, pre-fix release runs) ([635f396](https://github.com/unified-systems-com/tap/commit/635f396338514c81502164672bfc8392d7b7990d))
+* **tap_ai:** review round 1 — calls validate bounds; env and schema parse agree with configured() ([3965321](https://github.com/unified-systems-com/tap/commit/39653213169cb101e8429754c949062445721546))
+* **tap_ai:** review round 2 — stale bounds are a typed refusal; a non-object ai.bounds stays visible ([72b7fb4](https://github.com/unified-systems-com/tap/commit/72b7fb4043c9171d1f53f47f93b9f7de7dd6e5a1))
+* **tap_ai:** review round 3 — bounds error echoes no value; ai.bounds: null stays visible ([b9ae1a2](https://github.com/unified-systems-com/tap/commit/b9ae1a2a7f44121a9595d5a5aa952a451a70cce5))
+* **tap_api:** baseline migration name; review round 1 on PR [#1797](https://github.com/unified-systems-com/tap/issues/1797) ([ea0a997](https://github.com/unified-systems-com/tap/commit/ea0a99716b86fd0fb4338d85096dc5754cb127b9))
+* **tap_api:** review round 2 on PR [#1797](https://github.com/unified-systems-com/tap/issues/1797): static findings, fuzz env hygiene ([03737dc](https://github.com/unified-systems-com/tap/commit/03737dca81970c4f7aae3a6907bc1a90dcf65498))
+* **tap_api:** review round 3 on PR [#1797](https://github.com/unified-systems-com/tap/issues/1797): list test_plugin_api as a spec reader ([5b26e3c](https://github.com/unified-systems-com/tap/commit/5b26e3cc2df192a047b3a78236eb7faafc9bda3d))
+
+
+### Performance Improvements
+
+* **guards:** parse the spec corpus and source tree once per process ([20b278b](https://github.com/unified-systems-com/tap/commit/20b278b64b30b5c36912b1b2960a3d85d1e62cad))
+* **pre-push:** run the three container checks in one pytest process ([9e4c5bc](https://github.com/unified-systems-com/tap/commit/9e4c5bc1cce6efbd252f8aaebcc7331078c12cff))
+* **pre-push:** run the three container checks in one pytest process [via ci-speed] ([e207f74](https://github.com/unified-systems-com/tap/commit/e207f74ddfc0191f86f8e6bb93b1b4189d35ed50))
+
+
+### Documentation
+
+* **ai-review:** correct the facts file, record the Q150 trust model, add close-out stop rules (+2 more) [via mifs] ([f9609b9](https://github.com/unified-systems-com/tap/commit/f9609b9d691c41f72cdc0ebc89548f0b7efb8dbf))
+* **ai:** /mcp is a tap_api route under l1, not a receiver ([4378c7c](https://github.com/unified-systems-com/tap/commit/4378c7cd83e44757c2aad6c6467fd4bdb00d1245))
+* **ai:** the declared-set change must widen tool_scopes() too ([7417237](https://github.com/unified-systems-com/tap/commit/741723710a03d1748bab23c464931ecb976c4173))
+* **auth:** req-tap-auth-oauth-server-7 states the well-known method policy (PR [#1838](https://github.com/unified-systems-com/tap/issues/1838) round 3) ([75259a8](https://github.com/unified-systems-com/tap/commit/75259a8f6e5298e0d666b4eb5135a81e2e65ec0b))
+* **cares:** the receiver spec shrinks to the extras on tap_api routes ([0ae9316](https://github.com/unified-systems-com/tap/commit/0ae93167c0f0eee7ffc15166f8e008d97b0a87b4))
+* **implements-tag:** say the uv fallback may download the minor ([8ed9ed1](https://github.com/unified-systems-com/tap/commit/8ed9ed1c8c3a4522ee0dfd3e2f2e0b5b10b25973))
+* **spec-tap-deploy-aws:** plan and apply both read input secrets; which plans write; plugin recovery promises only the snapshot (PR 1767 round 3) ([a6571db](https://github.com/unified-systems-com/tap/commit/a6571db2e2f45343706ad2539a50031209bf7fdd))
+* **spec-tap-deploy-aws:** plan jobs see placeholders only; one secret boundary; backup promises only the snapshot (PR 1767 round 4) ([b2f9e48](https://github.com/unified-systems-com/tap/commit/b2f9e48baada323857c8eab72def2950dc22be7f))
+* **spec-tap-deploy-aws:** plugin data volume reconciled; the apply writes secrets write-only [via aws-box] ([5f66cad](https://github.com/unified-systems-com/tap/commit/5f66cad30921ed0ed98350befe8c21fbea73e8b6))
+* **spec-tap-deploy-aws:** PR 1819 round 1, plus passkey-only boxes (Q135 a, Backlog) ([b3cff3f](https://github.com/unified-systems-com/tap/commit/b3cff3fc222da3e0b28ba28c2b93d688f69b8980))
+* **spec-tap-deploy-aws:** reconcile with the x1 box: ssm runs the play on the box, login page and Postgres settings declared, workers return after reboot ([b33732e](https://github.com/unified-systems-com/tap/commit/b33732ed54232351b9de6adeeed185b742307b08))
+* **spec-tap-deploy-aws:** reconcile with the x1 box: ssm runs the play on the box, login page and Postgres settings declared, workers return after reboot [via aws-box] ([bbb4261](https://github.com/unified-systems-com/tap/commit/bbb4261c762d062be459d3f8a6ec53c5e2d64b5f))
+* **tap_api:** cite only allowed_origins as an MCP route setting ([386021f](https://github.com/unified-systems-com/tap/commit/386021f96b22f493ee979e338ecd2a6045dc4d7c))
+* **tap_api:** name the site-wide request body bound for /api ([9ed3f12](https://github.com/unified-systems-com/tap/commit/9ed3f12bbe65912b271553d3d00850fd12df276e))
+* **tap_api:** one home for route operator settings ([3c0bf57](https://github.com/unified-systems-com/tap/commit/3c0bf57cdaf3f13e7d5f76193135b1f18ae25535))
+* **tap_api:** Q9 description access; review round 4 fixes ([49ccbb9](https://github.com/unified-systems-com/tap/commit/49ccbb917f1e003329cabb002e7117df36e3a81e))
+* **tap_api:** refuse empty or subclassed auth at mount ([7841e81](https://github.com/unified-systems-com/tap/commit/7841e81a8e8e8320ba4655b30c8fa03091b10c9c))
+* **tap_api:** review round 3: Accepts by isinstance, v1 response, body layers ([d2c9a8e](https://github.com/unified-systems-com/tap/commit/d2c9a8e37568ff76cf57bc5b4743cc4ef0b3367c))
+* **tap_api:** review round 5: switch scope wording, preflight required ([548343b](https://github.com/unified-systems-com/tap/commit/548343bc5337d7ea7c3fbaa92c087200f81e485f))
+* **tap_api:** spec the /api route shape, credentials and route switch [via tap-api] ([174dfdb](https://github.com/unified-systems-com/tap/commit/174dfdb7e2d621aea00a2a991210e6af2c691b7f))
+
+
+### Miscellaneous Chores
+
+* release 0.7.0 ([f6685af](https://github.com/unified-systems-com/tap/commit/f6685aff0adc6de9b223315b44f77f177715dabd))
+
 ## [0.6.9](https://github.com/unified-systems-com/tap/compare/v0.6.8...v0.6.9) (2026-12-06)
 
 

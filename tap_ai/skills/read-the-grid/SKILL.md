@@ -17,10 +17,11 @@ one-off `manage.py shell` scripts sessions used to write.
 **What "read" does and does not promise.** `grid.query` runs on the read-only database role, so the
 database refuses a write. `grid.search.run` runs every Search mode, and a `module` Search runs plugin
 code that can still write through the default connection (tap#1454): the tool's `read` class says
-what it is for, not what the database enforces. No row, byte, rate or time bound is set for the CLI
-(the owner has not set `TAP_AI_BOUNDS`), and `grid.search.run` runs a Search unpaginated, so a large
-answer comes back whole, unless the Search declares a `max_limit`: then a result over it is refused
-with `result_too_large` (never cut), and the remedy is narrower inputs or `grid.query` with a `LIMIT`. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
+what it is for, not what the database enforces. No row, rate or time bound applies to the CLI, and
+`grid.search.run` runs a Search unpaginated, so a large answer comes back whole, unless it is over the
+fixed 16 MiB byte backstop every adapter applies, or the Search declares a `max_limit`: then it is
+refused with `result_too_large` (never cut), and the remedy is narrower inputs or `grid.query` with a
+`LIMIT`. Prefer `grid.query` when you need the guarantee, and narrow what you ask for.
 
 This skill grants no shell command in `allowed-tools`, so every `scripts/dc exec` below goes
 through the host's normal approval. A wildcard over `manage.py agent_tools` would also match
@@ -84,9 +85,9 @@ a non-zero exit. The codes you will meet:
 - `query_rejected` — Gryphon refused the query. Its message names the fix (for example, a per-type
   field is `<var>.data.<field>`, and projection-mode `ORDER BY` names a RETURN alias). Fix the query;
   `grid.query.help` has the dialect.
-- `result_too_large` — the result is over a configured bound. Nothing is returned, never a partial
-  list. Narrow the query (a tighter `WHERE`, fewer `RETURN` columns) or add a `LIMIT`, and say in your
-  answer that you did. Do not retry the same query. For `cares.run.inspect`, ask for fewer runs or
+- `result_too_large` — the result is over the 16 MiB byte backstop (or a Search's `max_limit`).
+  Nothing is returned, never a partial list. Narrow the query (a tighter `WHERE`, fewer `RETURN`
+  columns) or add a `LIMIT`, and say in your answer that you did. Do not retry the same query. For `cares.run.inspect`, ask for fewer runs or
   the `lite` layer; the message names the remedy.
 - `ambiguous` — several Searches share the name; call again with one of the `entity_ids` given.
 - `not_found` — the Search, type, run, job or run configuration the input names does not exist.

@@ -81,6 +81,7 @@ For the plugin-refactor additions (pre-boot stage, install section, snapshot, va
 | req-boot-install-section | [Install Section](#install-section) | Implemented | **Plugin-refactor MVP.** Profile `install` section (desired plugin set), separate from `population`; static coherence guard in pre-boot. During the transition, build-baked plugins coexist (a `BUILD_BAKED_PLUGIN_SLUGS` transition set, kept honest against `INSTALLED_APPS` by test); the runtime availability half already exists via `resolve_tap_plugin` (`req-boot-population-4`). Full samsite package-mode migration is the follow-on |
 | req-boot-web-section | [Web Section](#web-section) | Implemented | **Ruled + built 2026-09-08 (tap#340).** Profile top-level `web` section owned by `tap_web` (as `auth` is by `tap_auth`); v0 carries one operator decision as a verified pair — `landing_entity_id` (identity) + `landing_slug` (asserted check) — read settings-free at import time and verified fail-closed after population. No grid node: the `LandingPage` type is dropped by the same ruling. Contract in `spec-web-page.md` `req-web-page-landing`; this row is the composition point |
 | req-boot-web-branding | [Web Branding](#web-branding) | Implemented | `web.branding` in the profile names the instance (`name`) and points at an SVG glyph shipped in a plugin's static directory (`glyph.plugin` + `glyph.path`); env wins over profile; a missing or unusable glyph falls back to the text name with a warning, never an abort |
+| req-boot-ai-section | [AI Section](#ai-section) | Implemented | **Owner ruling 2026-12-07.** Profile top-level `ai` section owned by `tap_ai`; v0 carries the four agent tool bounds of `req-tap-ai-bounds` under `ai.bounds`, each on the boot-variable ladder (env `TAP_BOOT_AI__BOUNDS__<NAME>` > profile > absent), read settings-free into `TAP_AI_BOUNDS` and recorded with provenance. Absent is unset, never a default; only the dev agent record declares values |
 | req-boot-minimal-baseline | [Minimal Core Baseline](#minimal-core-baseline) | Implemented | **Baseline flip + lean-boot gate landed 2026-07-03.** `core` (zero plugins) is the product baseline; `core_dev` (core + the three core-suite fixtures, install-only; tap#1753) is the default a plain spawn / the entrypoint boots; `base` was renamed → `test_all` (the test/gate union, since retired with tap#638; CI boots `core_ci`). Replaces `base = install-everything`, which does not scale and becomes unwritable once plugins live in their own repos. `core` is kept **honestly** bootable in isolation by the **lean-boot independence gate** (`scripts/gate-lean`, `req-dev-validation-lean-boot`): a fresh, lean-installed stack that catches core→plugin-dep import leakage (the `requests`/`jwt` class) the full-venv cold-boot gate cannot |
 | req-boot-snapshot | [Pre-Migrate Snapshot](#pre-migrate-snapshot) | Implemented | **Plugin-refactor MVP.** `pg_dump -Fc` full snapshot before `migrate`, switch defaults true, verify via `pg_restore --list`; restore is a human action; callable `tap/` primitive; dev disables via env (spawn writes it into `.env.local`). Volume-snapshot upgrade path still deferred |
 | req-boot-schema-from-models | [Schema From Models](#schema-from-models) | Implemented | **tap#1258.** An EMPTY database is built from the models and every migration recorded as applied (`manage.py migrate_from_models`); any other database migrates normally. Boot variable `install.schema_from_models`, default true for every install since the 0.6.0 compatibility break (D3). Tests build from the models too; one CI lane replays the real migrations and proves parity, on every change that could break them and on every release |
@@ -326,6 +327,43 @@ The name moves into the profile so that a product's identity is written down in 
 #### Future
 
 A named brand object bundling name, glyph, favicon and visual tokens (`req-web-chrome-branding-5`) would supersede this block.
+
+### AI Section
+
+RID: `req-boot-ai-section`
+
+Status: `Implemented`
+
+The profile's top-level `ai` section is `tap_ai`'s, the way `web` is `tap_web`'s: the bootloader's schema asserts its shape and documents each field; the owning app reads it. v0 carries the agent tool bounds of `req-tap-ai-bounds` (`tap_ai/specs/spec-tap-ai-v0.md`):
+
+```json
+"ai": {
+  "bounds": {"requests_per_window": 60, "window_seconds": 60, "concurrent_calls": 4, "statement_timeout_ms": 30000}
+}
+```
+
+Owner ruling 2026-12-07, verbatim: "the right way to do it is in the boot profile, let's do that and do it right. we've got a mechanism here where it can be read in boot profile, or environment variable, or flag or default, let's follow that pattern."
+
+#### Implementation
+
+- **Schema.** `tap_boot/schemas/boot.schema.json` declares `ai` (object, no unknown keys, an optional free-text `description`) and `ai.bounds` (object, no unknown keys) with the four names, each a positive integer and described. The retired `rows_per_result` and `bytes_per_response` (owner ruling 2026-12-07, Q21) are unknown keys. A profile that omits the section stays valid.
+- **Read settings-free.** `tap_ai/boot.py` reads the section from `boot/<profile>.boot.json` with no Django import, tolerant of a bad file (it returns nothing and warns; the boot's schema validation is the strict guard), the boundary `tap_web/boot.py` and `tap_auth/boot.py` keep. `tap/settings.py` folds the result in at import from the active profile (`TAP_BOOT_PROFILE`): `TAP_AI_BOUNDS` holds the bounds that are set (`None` when none is) and `TAP_AI_BOUNDS_SOURCE` the provenance of each of the four. Provenance sits beside the mapping rather than inside it, unlike `TAP_WEB_LANDING`, because `TAP_AI_BOUNDS` is the name-to-integer mapping `tap_ai.bounds.configured()` validates.
+- **The ladder, key by key.** Each bound is a boot variable (`req-boot-variable-resolution`): the environment over the profile, the flag layer reserved. The nested block is flattened the way `web.branding` is, so the env names are `TAP_BOOT_AI__BOUNDS__REQUESTS_PER_WINDOW`, `__WINDOW_SECONDS`, `__CONCURRENT_CALLS` and `__STATEMENT_TIMEOUT_MS`; an empty or blank value counts as absent.
+- **The last rung is absent.** A bound neither the environment nor the profile sets is unset, with provenance `default` and no value: `req-tap-ai-bounds-1` stands, and `tap_ai.bounds.missing()` names it, so `manage.py api_route on mcp` stays refused.
+- **A bad value stays visible.** An environment value is a string: it is coerced to an integer when it reads as one and otherwise kept as written, and a profile value is kept as written, so `tap_ai.bounds.configured()` refuses a bad one loudly. A key in the profile block that is not one of the four is carried through for the same refusal. The reader drops nothing.
+- **Recorded.** After the auth phase, the boot records each bound that is set as a variable of section `ai` (key `bounds__<name>`) with its provenance (`req-boot-variable-resolution-3`, `req-boot-obs-record-3`). It verifies nothing at boot: `configured()` is the one validator.
+- **Which records declare values.** Only `boot/core_dev_agent.boot.json`, with the owner's dev values (60, 60, 4, 30000; owner ruling 2026-12-07, mcp Q20c and Q20d: "dev profile only for now"). `core`, `core_dev`, `core_ci`, `soak`, `operator_sso`, `codespace_demo` and every deployment record declare none.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-boot-ai-section-1 | Schema Documents The Bounds | Implemented | `boot.schema.json` declares `ai` and `ai.bounds` with no unknown keys, the four names each a described positive integer; a retired bound name, a non-positive or non-integer value and an unknown key are refused at profile load; a profile without the section loads. | Owner ruling 2026-12-07. |
+| req-boot-ai-section-2 | Read Settings-Free | Implemented | `tap_ai/boot.py` reads the section from `boot/<profile>.boot.json` with no Django import and returns nothing, with a warning, on a missing or bad file. | Same boundary as `tap_web/boot.py`. |
+| req-boot-ai-section-3 | Env Overrides Profile | Implemented | `TAP_BOOT_AI__BOUNDS__<NAME>` set in the environment wins over the profile value with provenance `env`, coerced to an integer; a profile value alone has provenance `profile`; an empty or blank value counts as absent. | `req-boot-variable-resolution`. |
+| req-boot-ai-section-4 | Absent Is Unset, Bad Is Loud | Implemented | A bound set by neither is absent from `TAP_AI_BOUNDS` with provenance `default`, and `tap_ai.bounds.missing()` names it; a value that is not a positive integer, or a key that is not one of the four, reaches `TAP_AI_BOUNDS` and `configured()` refuses it. | `req-tap-ai-bounds-1`. |
+| req-boot-ai-section-5 | In The Boot Record | Implemented | Each bound that is set is in the boot record as section `ai`, key `bounds__<name>`, with its value and provenance; an unset bound is not. | `req-boot-variable-resolution-3`. |
+| req-boot-ai-section-6 | Dev Agent Record Only | Implemented | `boot/core_dev_agent.boot.json` declares `ai.bounds` with 60, 60, 4 and 30000; no other committed record declares an `ai` section. | Owner ruling 2026-12-07, mcp Q20c/d. |
 
 
 ### Minimal Core Baseline
