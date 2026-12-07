@@ -27,6 +27,14 @@ on:
   # Dispatch runs the same battery a PR does; there is one line (core_ci), so there is no
   # lane to choose.
   workflow_dispatch:
+    inputs:
+      core_ci_shards:
+        description: >-
+          The core_ci line's shards as a JSON list, e.g. "[1,2,3,4]" for four duration-balanced
+          shards (req-dev-validation-product-line-lanes-15). Default "[1,2,3]": three runners, as a PR runs.
+        required: false
+        type: string
+        default: "[1,2,3]"
   # merge_group: the gate must also run when a merge queue tests a PR against
   # projected main (req-cicd-branch-protection PR-flow endgame). Harmless until the
   # queue is enabled.
@@ -321,9 +329,15 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      # A sharded lane reads main's recorded per-test durations (core-ci.yml).
+      actions: read
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: line
+      # Empty on a pull_request or schedule run, so those keep one shard.
+      # Three runners (ci-speed CS2, 2026-12-07): the measured trial put the gate at 10.2-10.6 min against
+      # 23.0 on one runner. Four (7.1-8.5 min) waits on the order-dependence fix, tap#1843.
+      shard_list: ${{ inputs.core_ci_shards || '[1,2,3]' }}
       # The fixture plugins' suites run on cold-boot exactly when cold-boot runs: this is
       # cold-boot's own `if`, character for character (test_product_lines_gate holds them equal).
       plugin_suites_on_cold_boot: ${{ needs.setup.outputs.tier == 'full' || needs.setup.outputs.tier == 'boot' }}
@@ -351,6 +365,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: cold-boot
@@ -383,6 +398,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: from-zero
@@ -396,6 +412,7 @@ jobs:
     needs: [setup, secret-scan]
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       lane: upgrade

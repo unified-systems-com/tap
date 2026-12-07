@@ -163,6 +163,7 @@ jobs:
     needs: release-commit
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       ref: ${{ needs.release-commit.outputs.commit }}
@@ -173,6 +174,7 @@ jobs:
     needs: release-commit
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       ref: ${{ needs.release-commit.outputs.commit }}
@@ -185,6 +187,7 @@ jobs:
     needs: release-commit
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       ref: ${{ needs.release-commit.outputs.commit }}
@@ -200,6 +203,7 @@ jobs:
     needs: release-commit
     permissions:
       contents: read
+      actions: read  # core-ci.yml's line job requests it; GitHub checks every nested job against the caller
     uses: ./.github/workflows/core-ci.yml
     with:
       ref: ${{ needs.release-commit.outputs.commit }}
