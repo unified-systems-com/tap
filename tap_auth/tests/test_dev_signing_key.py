@@ -91,9 +91,13 @@ def test_core_dev_stays_secrets_free_and_the_server_off() -> None:
 
 
 def test_core_dev_agent_is_core_dev_plus_the_server() -> None:
-    """The two profiles differ only in the agent server, its key and their descriptions: installs and population agree."""
+    """The two profiles differ only in the agent server, its key, the agent tool bounds and their descriptions.
+
+    Installs and population agree. ``ai`` carries the dev-only agent tool bounds (req-boot-ai-section; owner
+    ruling 2026-12-07, mcp Q20c/d: in this dev profile only).
+    """
     base = json.loads((REPO / "boot" / "core_dev.boot.json").read_text())
     agent = json.loads((REPO / "boot" / "core_dev_agent.boot.json").read_text())
     same = ("version", "profile_kind", "identity", "install", "population")
     assert {k: agent.get(k) for k in same} == {k: base.get(k) for k in same}
-    assert set(agent) - set(base) <= {"secrets", "auth"}
+    assert set(agent) - set(base) <= {"secrets", "auth", "ai"}

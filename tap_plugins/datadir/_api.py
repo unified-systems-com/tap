@@ -95,7 +95,7 @@ class PluginDataGateError(Exception):
 def run_gate(say: Any = None) -> list[dict[str, Any]]:
     """The boot step: apply the mount gate, provision every declared directory, prove execution.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-mount-gate@eecebe74cbaa/accb35658547 (enforcement) — the
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-mount-gate@eecebe74cbaa/6b58be6517ac (enforcement) — the
         standup refuses here when what the plugins need and what the instance provides disagree.
 
     Raises :class:`PluginDataGateError` on the first refusal. A configured volume that is unusable
@@ -134,6 +134,13 @@ def run_gate(say: Any = None) -> list[dict[str, Any]]:
                     f"plugin {slug!r} declares executes = true, and programs cannot run from {path}: {failure}"
                 )
         where = "ephemeral" if placement.ephemeral else "volume"
+        # Stages a killed process left behind (req-tap-plugin-datadir-staging): removed only once their
+        # own lock is free, so a stage another live process is building is never touched.
+        from tap_plugins.datadir._scratch import sweep_staging
+
+        swept = sweep_staging([slug])
+        if swept:
+            echo(f"  {slug}: removed {len(swept)} orphaned staging director{'y' if len(swept) == 1 else 'ies'}.")
         echo(f"  {slug}: {declaration.durability} directory at {path} ({where}).")
         logger.info("[d1e9] plugin data: provisioned %s at %s (%s, %s)", slug, path, declaration.durability, where)
         records.append({"slug": slug, "path": str(path), "durability": declaration.durability, "location": where})

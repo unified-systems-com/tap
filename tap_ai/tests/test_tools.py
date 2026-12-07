@@ -17,7 +17,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 
 from tap.pytest_harness import isolated_registry, make_admin_user
-from tap_ai import registry
+from tap_ai import bounds, registry
 from tap_ai.errors import ErrorCode, ToolError
 from tap_cares.models import CollectionJob
 from tap_cares.tests.run_inspect_kit import (
@@ -116,13 +116,21 @@ class TestQuery:
 
     @pytest.mark.spec("req-tap-ai-query-4")
     @pytest.mark.spec("req-tap-ai-bounds-3")
-    def test_over_the_row_bound_refused_and_limit_succeeds(self, admin: CallerContext, settings: Any) -> None:
-        """req-tap-ai-query-4."""
-        total = _call("grid.query", {"query": BATCH_QUERY}, admin)["counts"]["rows"]
+    def test_over_the_byte_backstop_refused_and_limit_succeeds(
+        self, admin: CallerContext, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """req-tap-ai-query-4: over the byte backstop, refused whole; the same query with a LIMIT gets under it."""
+        whole = _call("grid.query", {"query": BATCH_QUERY}, admin)
+        total, size = whole["counts"]["rows"], registry.encoded_size(whole)
         assert total >= 2, "vacuous: need at least two batches"
-        settings.TAP_AI_BOUNDS = {"rows_per_result": total - 1}
+        monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", size - 1)
         err = _refusal("grid.query", {"query": BATCH_QUERY}, admin)
-        assert (err.code, err.details["produced"]) == (ErrorCode.RESULT_TOO_LARGE, total)
+        assert (err.code, err.details["bound"], err.details["produced"]) == (
+            ErrorCode.RESULT_TOO_LARGE,
+            "bytes_per_response",
+            size,
+        )
+        assert "LIMIT" in err.message
         limited = _call("grid.query", {"query": f"{BATCH_QUERY} LIMIT {total - 1}"}, admin)
         assert limited["counts"]["rows"] == total - 1
 
@@ -330,20 +338,21 @@ class TestSearches:
         assert result["counts"]["rows"] + result["counts"]["nodes"] > 0, f"vacuous {mode} result"
 
     @pytest.mark.spec("req-tap-ai-bounds-3")
-    def test_over_the_row_bound_refused_whole(
-        self, admin: CallerContext, searches: dict[str, Search], settings: Any
+    def test_over_the_byte_backstop_refused_whole(
+        self, admin: CallerContext, searches: dict[str, Search], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """grid.search.run is under the same bound rule as grid.query: all rows, or none and the remedy."""
         whole = _call("grid.search.run", {"name": "ai-test batches"}, admin)
-        produced = whole["counts"]["nodes"]
-        assert produced >= 2, "vacuous: need at least two batches"
-        settings.TAP_AI_BOUNDS = {"rows_per_result": produced - 1}
+        assert whole["counts"]["nodes"] >= 2, "vacuous: need at least two batches"
+        produced = registry.encoded_size(whole)
+        monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", produced - 1)
         err = _refusal("grid.search.run", {"name": "ai-test batches"}, admin)
         assert (err.code, err.details["produced"], err.details["limit"]) == (
             ErrorCode.RESULT_TOO_LARGE,
             produced,
             produced - 1,
         )
+        assert "Narrow the Search's inputs" in err.message
 
     @pytest.mark.parametrize("mode", ["gryphon", "orm", "module"])
     @pytest.mark.spec("req-tap-ai-search-2")
@@ -475,15 +484,23 @@ class TestRunInspect:
     @TRANSACTIONAL
     @pytest.mark.spec("req-tap-ai-run-inspect-2")
     @pytest.mark.spec("req-tap-ai-bounds-3")
-    def test_over_the_row_bound_refused_whole(self, admin: CallerContext, minted_types: Any, settings: Any) -> None:
-        """req-tap-ai-bounds-3: one run and two minted nodes is three rows; a bound of two refuses it all."""
+    def test_over_the_byte_backstop_refused_whole(
+        self, admin: CallerContext, minted_types: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """req-tap-ai-bounds-3: one byte over the backstop refuses the run and its minted nodes whole, with this
+        tool's remedy rather than the query remedy."""
         job = closed_job(1)
         mint(job.entity_id, "f1")
         mint(job.entity_id, "f2")
-        settings.TAP_AI_BOUNDS = {"rows_per_result": 2}
+        produced = registry.encoded_size(_call("cares.run.inspect", {"run_id": str(job.entity_id)}, admin))
+        monkeypatch.setattr(bounds, "BYTES_PER_RESPONSE_BACKSTOP", produced - 1)
         err = _refusal("cares.run.inspect", {"run_id": str(job.entity_id)}, admin)
-        assert (err.code, err.details["produced"], err.details["limit"]) == (ErrorCode.RESULT_TOO_LARGE, 3, 2)
-        assert "fewer runs" in err.message and "LIMIT under the bound" not in err.message
+        assert (err.code, err.details["produced"], err.details["limit"]) == (
+            ErrorCode.RESULT_TOO_LARGE,
+            produced,
+            produced - 1,
+        )
+        assert "fewer runs" in err.message and "tighter WHERE" not in err.message
 
     @TRANSACTIONAL
     def test_by_job_with_its_plugin_run(self, admin: CallerContext, minted_types: Any) -> None:

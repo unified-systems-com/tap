@@ -4,5 +4,12 @@
 
 | Bucket | Count |
 | --- | ---: |
-| unbuilt | 13 |
+| mapped | 1 |
+| unbuilt | 12 |
 | 0-ACID (payable) | 0 |
+
+## Evidence
+
+| Requirement | Declared | Derived | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| `req-tap-auth-oauth-server` | Proposed | Tested | — | `req-tap-auth-oauth-server-6`, `req-tap-auth-oauth-server-7` |

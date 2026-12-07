@@ -169,11 +169,14 @@ place it should not (health: a future boundary-crossing probe must bind its own 
 
 ### Step 6: Bounds
 
-Say what a row is for this tool (`ToolResult.rows`) and write its `over_bound_remedy` — the narrower call an agent
-should make instead, or where to go when there is none. **Invent no number**: no cap, timeout, retry or batch size in
-code or spec. Anything numeric goes to the owner with a measurement and what breaks if it is wrong either way
-(`req-tap-ai-bounds`). Name what the bound does not bound (work done before the size is known; for health, the probe
-run's time and side effects), as the spec does for Gryphon.
+Say what a row is for this tool (`ToolResult.rows`, recorded in the call log; there is no row bound, owner ruling
+2026-12-07, Q21b) and write its `over_bound_remedy` — the narrower call an agent should make when the result is over
+the fixed 16 MiB byte backstop (`tap_ai.bounds.BYTES_PER_RESPONSE_BACKSTOP`, Q21c), or where to go when there is none.
+A tool that can return a large set pages by cursor (`cursor` in, `next_cursor` out, a page size the tool chooses;
+Q21a) once the registry supports it. **Invent no number**: no cap, timeout, retry or batch size in code or spec.
+Anything numeric goes to the owner with a measurement and what breaks if it is wrong either way
+(`req-tap-ai-bounds`). Name what the backstop does not bound (work done before the size is known; for health, the
+probe run's time and side effects), as the spec does for Gryphon.
 
 ### Step 7: Audit, exposure, and the proposal
 
@@ -239,7 +242,8 @@ In `<owning_app>/tests/test_<area>_tool.py`, each with `@pytest.mark.spec("<acid
   and on `describe`; and which roles hold the capability.
 - **Every error path** in the failure table, asserting the code and that a planted stored marker appears in no message
   or detail.
-- **Bounds**: with `settings.TAP_AI_BOUNDS` set below the result, `result_too_large` with `produced`, `limit` and the remedy, and no partial output.
+- **Bounds**: with `tap_ai.bounds.BYTES_PER_RESPONSE_BACKSTOP` monkeypatched one byte below the result's encoded
+  size, `result_too_large` with `produced`, `limit` and the remedy, and no partial output.
 - **One audit record per call**, allowed and refused, with `caplog` on `tap_ai.audit` and the record's `tool`, `app`,
   `outcome` and `error_code`.
 - A **projection test** in the owning app if Step 5 added a projection.

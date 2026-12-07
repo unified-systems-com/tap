@@ -285,8 +285,70 @@ def abandon(model: type[Any], run_id: uuid.UUID | str, failure_kind: str, why: s
         if not result.success:
             raise RuntimeError(f"mop-up of {run_id} failed: {[(e.code, e.message) for e in result.errors]}")
     run_progress.clear(str(run_id))
+    _remove_scratch_on_commit(run_id)
     logger.error("[7d1c] mop-up: %s %s abandoned (%s): %s", _label(model), run_id, failure_kind, why)
     return True
+
+
+def _remove_scratch_on_commit(run_id: Any) -> None:
+    """Remove the run's scratch once its terminal status is committed (req-tap-plugin-datadir-scratch).
+
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/eebb57da6507 (enforcement) — a run's
+        scratch goes with the run, at its own close and at the mop-up's abandon alike.
+
+    After the commit, so a rolled-back close never leaves a running run without its scratch. Never
+    raises: scratch is not an effect, and the sweep removes whatever this misses.
+    """
+
+    def _remove() -> None:
+        try:
+            from tap_plugins.datadir import remove_run_scratch
+
+            remove_run_scratch(run_id)
+        except Exception as exc:  # noqa: BLE001 — the sweep is the backstop; a close must not fail here
+            logger.warning("[5c21] run scratch: removing %s at its close failed: %s", run_id, type(exc).__name__)
+
+    transaction.on_commit(_remove)
+
+
+def live_run_ids() -> set[str]:
+    """Every run id whose row is ``running`` now, across every run type, each read as its owner's actor.
+
+    Read exactly as the mop-up reads each type (`_as_owner`), not as one actor for all of them, so a run
+    type another actor cannot see is never silently read as "nothing running" and its live scratch swept
+    (PR #1857 review, Grok). Any failure raises, and the sweep then removes nothing.
+    """
+    from tap_auth.capabilities import READ_CAPABILITY
+
+    live: set[str] = set()
+    for model in run_types():
+        with _as_owner(model, READ_CAPABILITY):
+            running = (
+                cast("Any", model).objects.filter(status=RunStatus.RUNNING.value).values_list("entity_id", flat=True)
+            )
+            live.update(str(i) for i in running)
+    return live
+
+
+def sweep_run_storage() -> dict[str, list[str]]:
+    """The scratch and staging sweep: run at boot and by the scheduler's mop-up each tick. Never raises.
+
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-scratch@3e6622b95023/934994da8717 (enforcement) — the backstop
+        for a run whose process died: its scratch goes once its run is no longer running.
+    """
+    from tap_plugins.datadir import sweep_scratch, sweep_staging
+    from tap_plugins.datadir._placement import declared_directories
+
+    swept: dict[str, list[str]] = {"scratch": [], "staging": []}
+    try:
+        swept["scratch"] = sweep_scratch(live_run_ids)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[5c22] run scratch sweep failed: %s", type(exc).__name__)
+    try:
+        swept["staging"] = sweep_staging(declared_directories())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[5c23] staging sweep failed: %s", type(exc).__name__)
+    return swept
 
 
 def _cleanup_applies(run: Any) -> bool:
@@ -372,7 +434,12 @@ def mop_up(only: type[Any] | None = None) -> list[str]:
     from tap_grid.batch_provenance import reopened
 
     with reopened({}):
-        return _mop_up(only)
+        closed = _mop_up(only)
+    if only is None:
+        # The full sweep (the scheduler's tick) also removes the scratch and staging left by runs and
+        # refreshes that are over (req-tap-plugin-datadir-scratch, -staging): the existing cadence, no new one.
+        sweep_run_storage()
+    return closed
 
 
 def _mop_up(only: type[Any] | None = None) -> list[str]:
@@ -1038,7 +1105,7 @@ class RunHandle:
     `failed` / `cancelled` for any other `BaseException`, or what `fail` set. The exception
     propagates unchanged after the close. Nothing is retried; a retry is a new run.
 
-    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/134a5c7e921a (enforcement) —
+    TAP-IMPLEMENTS: req-tap-cares-run-helper@edf789d8f07d/753715c4afe0 (enforcement) —
         the run's stamp, its row lock inside each result batch's transaction, and the one
         conditional close a run's own code writes, with the ending classified on the way out.
     """
@@ -1320,6 +1387,7 @@ class RunHandle:
             values.update((fields(row) if callable(fields) else fields) or {})
             _write_run(self.run_id, values)
         run_progress.clear(str(self.run_id))
+        _remove_scratch_on_commit(self.run_id)
         return True
 
     def close_sealed(
