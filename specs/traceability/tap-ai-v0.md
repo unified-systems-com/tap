@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 17 |
-| unbuilt | 3 |
+| mapped | 18 |
+| unbuilt | 2 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -29,3 +29,4 @@
 | `req-tap-ai-schema` | Implemented | Verified | `<module>` | `req-tap-ai-schema-1`, `req-tap-ai-schema-2` |
 | `req-tap-ai-search` | Implemented | Verified | `<module>`, `find_search` | `req-tap-ai-search-1`, `req-tap-ai-search-2`, `req-tap-ai-search-3`, `req-tap-ai-search-4` |
 | `req-tap-ai-skill` | Implemented | Tested | — | `req-tap-ai-skill-1` |
+| `req-tap-ai-tool-capabilities` | Implemented | Verified | `_required` | `req-tap-ai-tool-capabilities-1`, `req-tap-ai-tool-capabilities-2` |
