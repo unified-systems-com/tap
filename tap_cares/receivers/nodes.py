@@ -68,7 +68,7 @@ def declaration_of(app_config: Any) -> Any:
     overlap declaration (a request is not a scheduled run), so the class is checked on a view that
     supplies both as ``False``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@2cd5f9eb22f3/9c9fac184ebf (enforcement) — every switched mount's app declares its settings, or declares it has none.
+    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@a0230a10d35d/9c9fac184ebf (enforcement) — every switched mount's app declares its settings, or declares it has none.
     """
     from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
 
@@ -218,10 +218,26 @@ def route_settings(api_label: str) -> dict[str, Any] | None:
 
     It never raises and applies no default: a route treats ``None`` as unconfigured.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@2cd5f9eb22f3/e3adda482d32 (derivation) — a route's settings, read live from its one configuration.
+    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@a0230a10d35d/b5004af57821 (derivation) — a route's settings, read live from its one configuration.
     """
+    from tap_auth.actors import RECEIVER, acting_as, get_builtin_actor
+    from tap_auth.capabilities import READ_CAPABILITY
+    from tap_auth.enforcement import authorized
+    from tap_grid.caller_context import CallerContext
+
     try:
-        return _route_settings(api_label)
+        # A route's settings are core's own configuration, not data the caller reads: they are read as the
+        # shared receiver actor, authorized once at the top for grid.read, never under the request's caller.
+        # So a bearer token whose human lacks grid.read, or whose ceiling does not cover it, still gets its
+        # route's settings (tap#1762 item 13; found by mcp-build on mcp-tap#4).
+        actor = get_builtin_actor(RECEIVER)
+        with (
+            acting_as(actor),
+            authorized(
+                CallerContext(user=actor, scope_ceiling=None), READ_CAPABILITY, operation="tap_cares.route_settings"
+            ),
+        ):
+            return _route_settings(api_label)
     except Exception as exc:  # a read fault is unconfigured, never a guess
         logger.error("[6d2e] route settings read failed for %s: %s", api_label, type(exc).__name__)
         return None
@@ -252,6 +268,18 @@ def _route_settings(api_label: str) -> dict[str, Any] | None:
         return None
     config = configs[0]
     settings = config.settings
+    # Saved under this declaration at all: the same configurability, and at the same schema version the same
+    # schema ($id). A schema replaced without a version bump, or a changed configurability, is not this
+    # declaration's, so its settings are not served even if they happen to validate (tap#1762 item 11). An
+    # older version is the declaration's own CONFIG_MIGRATIONS' to carry, whatever its $id was.
+    if config.configurability != declaration.configurability:
+        return None
+    if (
+        declaration.configurable
+        and config.schema_version == declaration.schema_version
+        and config.schema_id != declaration.schema_id
+    ):
+        return None
     if declaration.configurable and config.schema_version != declaration.schema_version:
         try:
             # Validates against the current schema too, so the check below re-confirms it.

@@ -63,6 +63,7 @@ from tap_cares.queue_boundary import QueueBoundary, at_queue_boundary
 from tap_cares.registry import get_collector
 from tap_cares.run_context import CollectionContext
 from tap_cares.run_lifecycle import RunHandle
+from tap_cares.run_provenance import carries_request_provenance
 from tap_cares.run_report import (
     RunReport,
     Sealed,
@@ -299,6 +300,7 @@ def _failure_summary(report: RunReport, failure_text: str) -> None:
 
 
 @task()
+@carries_request_provenance(CollectionJob, "collection_job_entity_id")
 def run_collector(
     collector_entity_id: str,
     collection_job_entity_id: str,

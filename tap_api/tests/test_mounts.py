@@ -106,7 +106,7 @@ def actor(django_user_model: Any) -> Any:
     )
 
 
-def _token(user: Any, *, resources: list[str] | None = None) -> Any:
+def _token(user: Any, *, resources: list[str] | None = None, scopes: list[str] | None = None) -> Any:
     from allauth.idp.oidc.models import Client as OAuthClient
     from allauth.idp.oidc.models import Token
 
@@ -116,7 +116,7 @@ def _token(user: Any, *, resources: list[str] | None = None) -> Any:
     )
     token.set_value(_LEAK_CANARY)
     token.set_user_auth_hash()
-    token.set_scopes(["grid.read"])
+    token.set_scopes(["grid.read"] if scopes is None else scopes)
     token.set_resources([AUDIENCE] if resources is None else resources)
     token.save()
     return token
@@ -505,6 +505,26 @@ def test_a_token_is_bounded_by_its_humans_capabilities(
     Token.objects.all().delete()
     _token(operator)  # tap_admin: grid.read
     assert Client().get("/api/agentfix/read", **BEARER).status_code == 200
+
+
+@pytest.mark.spec("req-tap-api-bearer-audience-3")
+def test_scopes_narrow_with_a_step_up_challenge(fixture_urls: None, delegator: Any) -> None:
+    """The human holds grid.read; the token's scopes do not grant it. 403 names the capability."""
+    _on("agentfix")
+    _token(delegator, scopes=["plugins.read"])
+    response = Client().get("/api/agentfix/read", **BEARER)
+    assert response.status_code == 403
+    assert response["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="grid.read"'
+    assert response.json()["reason"] == "insufficient_scope"
+    assert fixture_api.CALLS == []
+
+
+def test_a_plain_capability_denial_carries_no_challenge(fixture_urls: None, client: Client, human: Any) -> None:
+    """A session caller without grid.read gets the 403 with no WWW-Authenticate: nothing to step up to."""
+    client.force_login(human)
+    response = client.get("/api/agentfix/read")
+    assert response.status_code == 403
+    assert "WWW-Authenticate" not in response
 
 
 @pytest.mark.spec("req-tap-api-bearer-audience-2")

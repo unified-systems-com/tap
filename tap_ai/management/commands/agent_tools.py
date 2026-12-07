@@ -26,7 +26,7 @@ probe's own result as ``db`` (its status, its stable code such as ``db.query_fai
 detail), and exits 1, instead of a traceback (req-tap-ai-cli-4, owner ruling 2026-12-04, Q43d).
 This is inside the container only; it adds no network surface.
 
-TAP-IMPLEMENTS: req-tap-ai-cli@6cb68a4bb056/b4bddf54b528 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-cli@6cb68a4bb056/7e3d4d965260 (surface) —
     the CLI door: list, describe and call as an explicitly named actor, one JSON document on stdout.
 """
 
@@ -109,7 +109,7 @@ class Command(BaseCommand):
             action = options["action"]
             if action == "list":
                 with registry.database_reachable("listing the tools the caller may call"):
-                    tools = registry.list_tools(caller)
+                    tools = registry.list_tools(caller, listed=None)
                 self._emit({"tools": [t.describe() for t in tools]})
             elif action == "describe":
                 with registry.database_reachable("authorizing the description"):
@@ -117,7 +117,7 @@ class Command(BaseCommand):
                 self._emit(described)
             else:
                 inputs = self._read_input(options)
-                self._emit(registry.call(options["tool"], inputs, caller=caller, adapter=ADAPTER))
+                self._emit(registry.call(options["tool"], inputs, caller=caller, adapter=ADAPTER, listed=None))
         except ToolError as exc:
             payload = exc.as_dict()
             if exc.code is ErrorCode.DATABASE_UNAVAILABLE:
@@ -186,7 +186,7 @@ class Command(BaseCommand):
     def _describe(caller: CallerContext, name: str) -> dict[str, Any]:
         """One tool's declaration, if the caller may call it; a tool it may not is refused, not shown."""
         tool = registry.get_tool(name, caller)
-        if tool not in registry.list_tools(caller):
+        if tool not in registry.list_tools(caller, listed=None):
             raise ToolError(
                 ErrorCode.CAPABILITY_DENIED,
                 f"the caller lacks capability {tool.capability!r}, which {name!r} requires",

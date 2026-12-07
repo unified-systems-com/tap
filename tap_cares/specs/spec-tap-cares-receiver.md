@@ -148,15 +148,19 @@ declaration's schema at its current version, or any read fails (only the excepti
 `[6d2e]`; a read fault is unconfigured, as `tap_api.switch.is_serving`'s is off). Settings stamped with an
 older schema version are first carried forward by the declaration's own `CONFIG_MIGRATIONS` steps
 (`migrate_settings`, as a collector's run does at its start), so a version bump never strands a valid
-configuration; a newer stamp, a missing step or a step that fails reads as `None`. It never raises and
-applies no default.
+configuration; a newer stamp, a missing step or a step that fails reads as `None`. So does a configuration
+saved under another declaration: a different configurability, or, at the same schema version, a different
+schema `$id`. It never raises and applies no default. The read runs under core's own authority, as the
+shared receiver actor (authorized once at its top for `grid.read`), never under the request's caller: a
+route's settings are core's configuration, not data the caller reads, so a bearer token whose human or
+ceiling lacks `grid.read` still gets its configured route.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-receiver-settings-1 | Declared Or Refused | Implemented | A switched mount whose app has no `api_route_settings()`, or whose class fails `check_declaration`, refuses reconcile; `None` declares no settings; a valid class yields its declaration. | `tap_cares/tests/test_receiver_routes.py`. |
-| req-tap-cares-receiver-settings-2 | Read Live, Never Guessed | Implemented | `route_settings` returns the one live configuration's settings and, after an edit, the edited ones on the next call; settings stamped with an older schema version are carried forward by the declaration's own steps, as a collector's run does, then validated; it returns `None` for a route with no settings, with no node, with no configuration, with stored settings that fail the schema after any such carry, stamped with a newer schema version or one no step carries, and on a read fault, logging only the exception's class. | `tap_cares/tests/test_receiver_routes.py`; `req-tap-api-route-switch-5`. |
+| req-tap-cares-receiver-settings-2 | Read Live, Never Guessed | Implemented | `route_settings` returns the one live configuration's settings and, after an edit, the edited ones on the next call; settings stamped with an older schema version are carried forward by the declaration's own steps, as a collector's run does, then validated; it returns `None` for a route with no settings, with no node, with no configuration, with stored settings that fail the schema after any such carry, stamped with a newer schema version or one no step carries, saved under another configurability or another schema `$id` at the same version, and on a read fault, logging only the exception's class. The read is the receiver actor's: a caller with a `grid.discover`-only or empty ceiling, or without `grid.read`, gets the same settings and no flaw is logged. | `tap_cares/tests/test_receiver_routes.py`; `req-tap-api-route-switch-5`; tap#1762 items 11 and 13. |
 
 ## The Receiver Actor
 ----

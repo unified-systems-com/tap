@@ -243,7 +243,23 @@ class CredentialMiddleware:
             return _refusal(500, None)
         if refused is not None:
             return refused
-        return self.get_response(request)
+        credential = getattr(request, "tap_credential", None)
+        if credential is None:
+            return self.get_response(request)
+        from tap_auth.apps import CREDENTIAL_PROVENANCE_KEY
+        from tap_auth.audit import request_id
+        from tap_grid.batch_provenance import batch_provenance
+
+        # Every batch this request creates records which credential made it (owner rulings Q13a, Q13b).
+        provenance = {
+            "kind": credential.kind,
+            "mount": credential.mount,
+            "client_id": credential.client_id,
+            "credential_handle": credential.credential_handle,
+            "request_id": request_id(request),
+        }
+        with batch_provenance("tap_auth", CREDENTIAL_PROVENANCE_KEY, provenance):
+            return self.get_response(request)
 
     def _resolve(self, request: HttpRequest) -> HttpResponse | None:
         from tap_auth.audit import record_auth_failure

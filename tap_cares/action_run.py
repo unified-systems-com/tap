@@ -49,6 +49,7 @@ from tap_cares.exceptions import EffectInsideTransaction, GriftRejectedError
 from tap_cares.models import Action, ActionJob, ActionRunMode
 from tap_cares.run_context import _SKIPS_RECORDED, RunContext
 from tap_cares.run_lifecycle import RunHandle
+from tap_cares.run_provenance import carries_request_provenance
 from tap_cares.run_report import (
     REASON_MISCONFIGURED,
     REASON_NOT_READY,
@@ -737,6 +738,7 @@ def _is_job_of(action_entity_id: str, job_entity_id: str) -> bool:
 
 
 @task()
+@carries_request_provenance(ActionJob, "action_job_entity_id")
 def run_action_job(action_entity_id: str, action_job_entity_id: str, lifecycle_batch_entity_id: str) -> None:
     """Execute one action run as the `tap_cares.action` program actor (req-tap-cares-action-execution).
 

@@ -6,7 +6,7 @@
     "secret_key": "environment",
     "note": "Development and CI: TAP_GRID_ID and SECRET_KEY come from the environment, and no initializer runs (tap#1731)."
   },
-  "description": "Core dev/test tier \u2014 the minimal baseline (core.boot.json) plus grid_fixtures, and nothing else. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; installing just it is enough to run the core tier without dragging in any domain plugin. Sibling of the gryphon profile, which adds gryphon_playground on top of the same core+grid_fixtures floor for the Gryphon suites. Reaches out to nothing; Population seeds only the cold-boot canary's run configuration. NOT for running plugin tests \u2014 each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails.",
+  "description": "Core dev/test tier: the minimal baseline (core.boot.json) plus the three fixture plugins the core suites are built on (grid_fixtures, gryphon_playground, validation_sample), installed and nothing more. grid_fixtures is the neutral grid_fixtures__* node/edge vocabulary the CORE test suites (tap_grid, tap_web, tap_auth, tap_api, tap_cares, ...) build their fixtures from; gryphon_playground carries the Gryphon scenario corpus; validation_sample is the in-tree sample plugin the validate_plugin, seed-path and CARES sample tests target. Declaring all three means pre-boot reinstalls them on every start, so neither a volume reset nor the entrypoint's exact `uv sync` loses them (tap#1753). Same install set as core_ci, the core gate's profile, but install-only: Population seeds only the cold-boot canary's run configuration, and no fixture bundle or action configuration is seeded. Reaches out to nothing and needs no secrets. NOT for running a domain plugin's tests: each plugin's suite needs that plugin installed, via its own per-plugin profile. Named `core_dev` (not `dev_core`) so it sorts/reads right next to `core`: the base concept leads, the qualifier trails.",
   "install": {
     "plugins": [
       {
@@ -18,7 +18,27 @@
           "rev": "v0.4.2",
           "commit": "41b1fc7b488732e52c812aa04d258caa51e444b3"
         },
-        "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed beyond the canary's run configuration, no cross-plugin deps. The only thing above the core baseline in this tier."
+        "note": "Package-mode (tap_plugin.grid_fixtures). Install-only: the neutral grid_fixtures__* node/edge vocabulary the core test suites build fixtures from. No GRIFT seed beyond the canary's run configuration, no cross-plugin deps. The baseline vocabulary a plugin workspace is given (req-dev-workspace-spawn-9); the other two fixtures here are for the core suites."
+      },
+      {
+        "slug": "gryphon_playground",
+        "enabled": true,
+        "source": {
+          "type": "git",
+          "url": "https://github.com/unified-systems-com/gryphon-playground-tap",
+          "rev": "v0.7.3",
+          "commit": "ac40d737ad9a553494507e06d43aab2ac4f38e96"
+        },
+        "note": "Fixture, install-only: the Gridkin scenario corpus + harness the core Gryphon suites run against; owns no types, depends_on grid_fixtures. Declared here so pre-boot reinstalls it on every start (tap#1753)."
+      },
+      {
+        "slug": "validation_sample",
+        "enabled": true,
+        "source": {
+          "type": "editable",
+          "path": "tap_plugins/tests/fixtures/validation_sample"
+        },
+        "note": "Fixture, install-only: the in-tree validate_plugin test target (tap_plugin.validation_sample), also the sample collector, emitter, action and receiver the core suites test. Declared here so pre-boot reinstalls it on every start, instead of every `uv sync` pruning a hand install (tap#1753). Nothing is seeded from it in this tier, and its receiver route installs off."
       }
     ]
   },

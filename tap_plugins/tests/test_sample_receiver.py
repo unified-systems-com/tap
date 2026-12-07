@@ -405,6 +405,30 @@ def test_a_denial_the_route_catches_after_a_write_still_fails_its_job(
 
 
 @needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-18")
+def test_a_bad_argument_the_route_catches_after_a_write_still_fails_its_job(booted: Path) -> None:
+    """tap#1762 item 12: an invalid on_rejection is a refused submission like any other."""
+    import uuid
+
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_auth.actors import acting_as
+    from tap_cares.models import ReceptionJob
+    from tap_cares.receivers.reception import reception
+
+    actor = _receiver_actor()
+    with acting_as(actor), reception(_Request("POST", actor), api_label=API_LABEL) as current:
+        current.submit_grift(_document(str(uuid.uuid7()), "first"))
+        try:
+            current.submit_grift(_document(str(uuid.uuid7()), "second"), on_rejection="ignore")
+        except ValueError:
+            pass  # the route answers its own error and returns normally
+    job = ReceptionJob.objects.get()
+    assert (job.status, job.conclusion_reason, job.handler_outcome) == ("failed", "partial_effect", "error")
+    assert _written() == (1, 1)
+
+
+@needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-record-16")
 def test_a_failed_seal_leaves_the_job_open_for_the_mop_up(booted: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#1807 review round 3: the job's close and its lifecycle batch's seal commit together."""

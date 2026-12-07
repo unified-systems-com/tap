@@ -166,12 +166,20 @@ LINKS: dict[str, TypeLinks] = {
             # (req-tap-cares-collector-parallel rule 20). A vocabulary widened; no stored value
             # changes, so a version-5 record is already a version-6 record.
             6: Step(_unchanged),
+            # 7: `request_provenance`, the credential provenance of the request that started the run
+            # (owner ruling 2026-12-06, Q13c). A record stated below 7 names none, and nothing is
+            # derived for it: the field defaults to {}, a run no credentialed request started.
+            7: Step(_unchanged),
         },
         oldest=3,
     ),
     # 2: the run report's conclusion and report fields on RunMixin (req-tap-cares-run-report).
+    # 3: `request_provenance` (owner ruling 2026-12-06, Q13c), as collection_job 7.
     "emission_job": TypeLinks(
-        {2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"})},
+        {
+            2: Step(_emission_job_2, derived={"conclusion": "status", "conclusion_reason": "failure_kind"}),
+            3: Step(_unchanged),
+        },
         oldest=1,
     ),
     # 3: a schedule targets one run configuration (req-tap-cares-runconfig-selection-1).
@@ -234,7 +242,8 @@ LINKS: dict[str, TypeLinks] = {
     ),
     # 2: `effects`, the list of announced effects (req-tap-cares-action-context-8). A record stated at
     # version 1 names no effect, and nothing is derived for it: the field stays unsent.
-    "action_job": TypeLinks({2: Step(_unchanged)}, oldest=1),
+    # 3: `request_provenance` (owner ruling 2026-12-06, Q13c), as collection_job 7.
+    "action_job": TypeLinks({2: Step(_unchanged), 3: Step(_unchanged)}, oldest=1),
     # 2: the target may also be an action (req-tap-cares-runconfig-action). The endpoint rule widened
     # (no live edge is refused by it) and the edge carries no properties.
     # 3: the target may also be a receiver (req-tap-cares-receiver-amendments). The endpoint rule

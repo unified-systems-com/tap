@@ -35,6 +35,10 @@ class ErrorCode(StrEnum):
     """The result exceeds a row or byte bound; never truncated (req-tap-ai-bounds-3)."""
     OUTPUT_SCHEMA_VIOLATION = "output_schema_violation"
     """The tool produced output its own schema rejects: a server error, never a result (req-tap-ai-registry-2)."""
+    INSUFFICIENT_SCOPE = "insufficient_scope"
+    """A bearer caller's human holds every capability the tool requires, but the token's scopes do not cover
+    them all; ``scopes`` names the missing ones. The one refusal that names a tool outside the caller's set,
+    so a client can step up (req-tap-ai-mcp-9; tap#1766 SC4)."""
     DATABASE_UNAVAILABLE = "database_unavailable"
     """The database could not be reached to resolve the actor or authorize the call, so nothing ran; the CLI
     adds the ``db`` health probe's own result as ``db`` (req-tap-ai-cli-4, owner ruling 2026-12-04, Q43d)."""

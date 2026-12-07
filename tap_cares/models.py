@@ -384,7 +384,9 @@ class CollectionJob(BaseModel, RunMixin):
     # on RunMixin; `summary` and `results` move into the report and are dropped.
     # 6: `refusal_reason` may also say `import_workers_refused` (req-tap-cares-collector-parallel
     # rule 20). No stored value changes; the step is the identity (model_links).
-    MODEL_VERSION: ClassVar[int] = 6
+    # Version 7: `request_provenance`, the credential provenance of the request that started the run
+    # (owner ruling 2026-12-06, Q13c).
+    MODEL_VERSION: ClassVar[int] = 7
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"tap.cares": "collection_job"}
     SELF_OWNING: ClassVar[bool] = True
     INTERNAL_ONLY: ClassVar[bool] = True
@@ -396,6 +398,7 @@ class CollectionJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        "request_provenance": {"type": "object"},
         "name": {"type": "string"},
         "description": {"type": "string"},
         # Run-mode discriminator (req-tap-cares-collector-self-test-16). Set
@@ -455,6 +458,10 @@ class CollectionJob(BaseModel, RunMixin):
         },
     }
 
+    # The batch provenance the request that started this run had open (tap_grid.batch_provenance), for
+    # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
+    # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
+    request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     run_mode = models.CharField(
@@ -573,7 +580,9 @@ class EmissionJob(BaseModel, RunMixin):
     ENTITY_TYPE: ClassVar[str] = "emission_job"
     # Version 2: the run report (req-tap-cares-run-report): `conclusion`, `conclusion_reason` and
     # `report` on RunMixin, and a normal return closes `complete` with the delivery in the conclusion.
-    MODEL_VERSION: ClassVar[int] = 2
+    # Version 3: `request_provenance`, the credential provenance of the request that started the run
+    # (owner ruling 2026-12-06, Q13c).
+    MODEL_VERSION: ClassVar[int] = 3
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Emission Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -597,6 +606,7 @@ class EmissionJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        "request_provenance": {"type": "object"},
         "name": {"type": "string"},
         "description": {"type": "string"},
         "outcome": {"type": "string", "enum": [o.value for o in EmissionOutcome]},
@@ -636,6 +646,10 @@ class EmissionJob(BaseModel, RunMixin):
         "run_mode": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["run_mode"]},
     }
 
+    # The batch provenance the request that started this run had open (tap_grid.batch_provenance), for
+    # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
+    # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
+    request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     outcome = models.CharField(
@@ -720,7 +734,9 @@ class ActionJob(BaseModel, RunMixin):
     ENTITY_TYPE: ClassVar[str] = "action_job"
     # Version 2: `effects`, the list of announced effects beside their count
     # (req-tap-cares-action-context-8).
-    MODEL_VERSION: ClassVar[int] = 2
+    # Version 3: `request_provenance`, the credential provenance of the request that started the run
+    # (owner ruling 2026-12-06, Q13c).
+    MODEL_VERSION: ClassVar[int] = 3
     SELF_OWNING: ClassVar[bool] = True
     ENTITY_NAME: ClassVar[str] = "Action Job"
     ENTITY_DESCRIPTION: ClassVar[str] = (
@@ -744,6 +760,7 @@ class ActionJob(BaseModel, RunMixin):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, dict[str, Any]]] = {
         **RUN_FIELD_CRUD_SCHEMA,
+        "request_provenance": {"type": "object"},
         "name": {"type": "string"},
         "description": {"type": "string"},
         "action_version": {"type": ["integer", "null"], "minimum": 1},
@@ -776,6 +793,10 @@ class ActionJob(BaseModel, RunMixin):
         "run_mode": {"validation": "jsonschema", "schema": FIELD_CRUD_SCHEMA["run_mode"]},
     }
 
+    # The batch provenance the request that started this run had open (tap_grid.batch_provenance), for
+    # the worker to re-open so the run's later batches are stamped too; {} for a run no credentialed
+    # request started (owner ruling 2026-12-06, Q13c; tap_cares.run_provenance).
+    request_provenance = models.JSONField(default=dict, db_default={}, blank=True)
     name = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, default="")
     # The action code that ran (req-tap-cares-runconfig-traceability), bound at worker start; empty on

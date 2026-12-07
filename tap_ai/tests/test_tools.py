@@ -57,7 +57,7 @@ def nobody() -> CallerContext:
 
 
 def _call(name: str, inputs: dict[str, Any], caller: CallerContext) -> dict[str, Any]:
-    return registry.call(name, inputs, caller=caller, adapter="cli")
+    return registry.call(name, inputs, caller=caller, adapter="cli", listed=None)
 
 
 def _refusal(name: str, inputs: dict[str, Any], caller: CallerContext) -> ToolError:
@@ -237,7 +237,7 @@ class TestSchema:
     @pytest.mark.spec("req-tap-ai-schema-2")
     def test_discovery_only(self, viewer: CallerContext) -> None:
         """req-tap-ai-schema-2: grid.read alone does not reach it; it needs grid.discover."""
-        assert "grid.schema.describe" not in [t.name for t in registry.list_tools(viewer)]
+        assert "grid.schema.describe" not in [t.name for t in registry.list_tools(viewer, listed=None)]
         assert _refusal("grid.schema.describe", {}, viewer).details["capability"] == "grid.discover"
 
 

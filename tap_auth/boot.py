@@ -229,7 +229,7 @@ def _validate_agent_oauth_signing_key(section: dict[str, Any], *, echo: Echo) ->
         load_signing_key_pem(key)
     except SigningKeyError as exc:
         raise AuthBootError(
-            f"agent authorization server: {exc}. Dev: mint it with manage.py mint_dev_oidc_signing_key; "
+            f"agent authorization server: {exc}. Dev: mint it with manage.py mint_dev_oidc_signing_key and install it as the core_dev_agent profile's note says; "
             "a deployment provisions it (provision-secrets)."
         ) from None
     echo(f"  [auth] agent authorization server: signing key auth:{key} loads")
