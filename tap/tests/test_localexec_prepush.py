@@ -171,7 +171,8 @@ def _run_container_block(tmp_path: Path, pytest_output: str, rc: int) -> list[st
         f'ROOT="{tmp_path}"\nFAILED=""\nUNCHECKED=""\n'
         'note_fail() { echo "FAIL: $1"; }\nnote_unchecked() { echo "UNCHECKED: $1"; }\n' + _container_block()
     )
-    done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)
+    # The script is this repository's own hook block plus fixed test scaffolding; nothing comes from outside.
+    done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)  # nosec B603 B607  # nosemgrep
     return [line for line in done.stdout.splitlines() if line.startswith(("FAIL:", "UNCHECKED:"))]
 
 
