@@ -233,3 +233,15 @@ def test_the_container_checks_never_sync_the_stack() -> None:
     runs = re.findall(r"web uv run(?: --no-sync)?", hook)
     assert runs, "the hook runs no container command"
     assert all(r == "web uv run --no-sync" for r in runs), runs
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_the_container_run_asks_pytest_to_report_errors() -> None:
+    """`-rf` lists failures only; without `E` pytest never prints the ERROR line the hook maps.
+
+    Found in review of PR# 1801 - tap: the mixed-result test fed hand-written output, so it
+    could not see that real pytest, given `-rf`, omits the errored node.
+    """
+    hook = (Path(__file__).resolve().parents[2] / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    run = next(line for line in hook.splitlines() if "uv run --no-sync pytest" in line and "_OUT=" in line)
+    assert " -rfE " in run, run

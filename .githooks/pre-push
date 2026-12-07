@@ -157,7 +157,8 @@ else
     # ONE pytest process for all three, not three: each process paid Django start-up and a
     # fresh spec/source parse, and the three share both (the parse is memoised per process,
     # req-tap-tree-scanner-memo). Measured on one stack, 2026-12-06: 40 s as three processes,
-    # 31-32 s as one. `-rf` lists each failed node id, so each finding still names its own fix.
+    # 31-32 s as one. `-rfE` lists each failed AND errored node id (`-rf` alone omits errors),
+    # so each finding still names its own fix.
     _MYPY="tap/tests/test_guards.py::test_guard_holds[mypy-static-typing]"
     _FRAGMENTS="tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync"
     _SPEC_MAP="tap/tests/test_guards.py::test_spec_map_in_sync"
@@ -165,7 +166,7 @@ else
     # first, which prunes what was installed beside it — the validation_sample editable
     # install (tap#1753) and boot-installed plugins — and the mypy ratchet then fails on
     # imports the stack had a moment ago.
-    if ! _OUT="$("$ROOT/scripts/dc" exec -T web uv run --no-sync pytest "$_MYPY" "$_FRAGMENTS" "$_SPEC_MAP" -q -rf 2>&1)"; then
+    if ! _OUT="$("$ROOT/scripts/dc" exec -T web uv run --no-sync pytest "$_MYPY" "$_FRAGMENTS" "$_SPEC_MAP" -q -rfE 2>&1)"; then
         _NAMED=""
         case "$_OUT" in *"FAILED $_MYPY"*|*"ERROR $_MYPY"*)
             _NAMED=1; note_fail "mypy ratchet: scripts/dc exec -T web uv run --no-sync mypy . — fix the new error, do not add a baseline entry for a file this branch adds" ;;
