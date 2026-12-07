@@ -1,6 +1,6 @@
 ---
 name: create-ai-affordance
-description: Create an AI affordance — a capability an agent can use, today a read tool in tap_ai's registry reached through `manage.py agent_tools` and, once listed, `/mcp`. Starts from written user questions, decides whether a new tool is needed at all, wraps the owning service behind a capability with described schemas, typed errors, a projection, bounds and one audit record per call, declares the tool in the app that owns the service and registers it from that app's own `ready()`, then specs, tests, documents and ships it. Use when someone asks for "an AI tool for X", "let agents see Y", "an MCP tool", or "an affordance over <subsystem>". NOT for reading a grid with the existing tools (read-the-grid), NOT for write tools (phase 1 is read only), and NOT for the MCP plugin itself.
+description: Create an AI affordance — a capability an agent can use, today a read tool in tap_ai's registry reached through `manage.py agent_tools` and, once listed, the MCP plugin's route at `/api/mcp/`. Starts from written user questions, decides whether a new tool is needed at all, wraps the owning service behind a capability with described schemas, typed errors, a projection, bounds and one audit record per call, declares the tool in the app that owns the service and registers it from that app's own `ready()`, then specs, tests, documents and ships it. Use when someone asks for "an AI tool for X", "let agents see Y", "an MCP tool", or "an affordance over <subsystem>". NOT for reading a grid with the existing tools (read-the-grid), NOT for write tools (phase 1 is read only), and NOT for the MCP plugin itself.
 allowed-tools: Read Write Edit Grep Glob
 argument-hint: <subsystem or question the affordance answers>
 metadata:
@@ -19,8 +19,8 @@ pre-approve any command in the container, which is the trust boundary the CLI re
 
 An AI affordance is something an agent can do in TAP and know, without reading Python, what it means, what it is
 allowed to do with it, and when it must stop. Today every affordance is a **tool** in `tap_ai`'s transport-neutral
-registry: declared once, called in-process through `tap_ai.registry.call`, carried by the CLI now and by the `/mcp`
-receiver once an install lists it. A tool is a thin, typed door onto a service another app already owns, and it is
+registry: declared once, called in-process through `tap_ai.registry.call`, carried by the CLI now and by the MCP plugin's route
+(`/api/mcp/`, a `tap_api` route with a bearer token, not a receiver; ruling l1) once an install lists it. A tool is a thin, typed door onto a service another app already owns, and it is
 **declared and registered by that app** (owner ruling 2026-12-04, Q44): `tap_ai` keeps the registry, the adapters,
 the call audit and the bounds, not the domain tools. If you find yourself writing logic in the tool, you are building
 in the wrong place.
@@ -68,7 +68,8 @@ Two worked examples now exist, and both teach:
 - `tap_ai/registry.py` (the call path in its module docstring; `register(tool, app=...)` and `mark_ready()`),
   `tap_ai/errors.py` (the codes), `tap_ai/audit.py`, `tap_ai/bounds.py`.
 - The two worked examples above — copy the *structure*, not the content.
-- `tap_cares/specs/spec-tap-cares-receiver.md` § *The `/mcp` Receiver* — listed tools, the receiver role, served code.
+- The MCP plugin's spec (`unified-systems-com/mcp-tap`, `specs/spec-mcp-v0.md`): listed tools, the token caller, the
+  disclosure set. `/api/mcp/` runs as the token's human; there is no receiver role and no served code.
 - The owning app's spec and service module for whatever the affordance exposes.
 
 ## The laws, and where each is enforced
@@ -131,8 +132,8 @@ place it should not (health: a future boundary-crossing probe must bind its own 
   Read the description, not the name: `grid.discover` "reads the registry, not graph data"; `plugins.read` is the
   plugin report.
 - If none fits, **propose** a new one: its name, description, risk, which roles hold it
-  (`tap_auth/tap_auth.roles.json`; `tap_admin` holds every capability through `*`), and whether the `/mcp` receiver
-  role must. A new capability is an owner decision; never widen an existing one's meaning silently, and never borrow a
+  (`tap_auth/tap_auth.roles.json`; `tap_admin` holds every capability through `*`), and whether the agent reader
+  role (`tap_agent_reader`) should, so a person can let an agent use the tool over `/api/mcp/`. A new capability is an owner decision; never widen an existing one's meaning silently, and never borrow a
   broader one because it is convenient. Precedents: `grid.read_history` landed with the service that needed it
   (`f3dba453`); `health.read` (admin-only, risk `medium`) landed with `health.report`. A capability needs no migration:
   `sync_auth` (run by boot and by the test harness) hard-syncs the JSON into the tables; on a running session stack,
@@ -179,11 +180,13 @@ run's time and side effects), as the spec does for Gryphon.
 - **Audit.** The registry writes one record per call, naming the tool and the app that registered it; the tool adds
   nothing unless a field is needed to read the log, and then only a value from a closed vocabulary the registry
   resolved — the `req-tap-ai-audit-search` rule. Never an input, an output value or a hash of either.
-- **Exposure.** The CLI lists every registered tool the caller's capabilities allow. `/mcp` exposes a tool only when the
-  install's `tools` setting names it (`req-tap-ai-plugin-tools`, `req-tap-ai-mcp-7`), its role must hold the tool's
-  capability, and the tool's module becomes **served code** bound at activation (`spec-tap-cares-receiver.md`, the
-  `served_code` declaration). Say whether the tool is safe to list, and what changes when the caller is remote (for
-  health over `/mcp`: the loopback probes compete with the request for the same web workers).
+- **Exposure.** The CLI lists every registered tool the caller's capabilities allow. `/api/mcp/` exposes a tool only
+  when the install's `tools` setting (read live from the route's run configuration) names it, the token's human holds
+  the tool's capability and `ai.delegate`, and the token's scopes cover the capability (`req-tap-ai-plugin-tools`,
+  `req-tap-ai-mcp-7`). The capability is also what a client must be granted as a scope, so it must be one a person
+  can grant. The tool must finish inside the request: a bearer request's scope ceiling does not follow queued work
+  (tap#1804). Say whether the tool is safe to list, and what changes when the caller is remote (for health over
+  `/api/mcp/`: the loopback probes compete with the request for the same web workers).
 - **Write the proposal**: the questions, the shape and why, the service (file:line), the capability, the schemas, the
   error table, the projection, the bounds, the exposure, the spec home, and a numbered list of decisions only the owner
   can make, each with options and a recommendation. **Stop. Build nothing until the owner rules.**
@@ -275,7 +278,8 @@ fix rounds, report each new round and ask.
 - A cap, timeout or page size chosen in code "for now".
 - Borrowing `grid.read` for something that is not graph data.
 - Side effects left out of the description because the class is `read`.
-- Forgetting that listing on `/mcp` is per install, and that the receiver role must hold the capability.
+- Forgetting that listing on `/api/mcp/` is per install, that the token's scopes must cover the capability, and that
+  the tool must not queue work (tap#1804).
 
 ## Checklist
 
@@ -288,7 +292,7 @@ fix rounds, report each new round and ask.
 - [ ] Projection stated, owned by the owning app, proven by a test
 - [ ] Rows and remedy defined; no number invented
 - [ ] Audit adds nothing beyond a closed-vocabulary field
-- [ ] Exposure stated: CLI, `/mcp` listing, receiver role, served code
+- [ ] Exposure stated: CLI, `/api/mcp/` listing, the capability as a grantable scope, no queued work
 - [ ] Proposal with numbered owner decisions — **stop until ruled**
 - [ ] Spec requirement + ACIDs in the owning app's spec; enumerating prose updated; claims re-verified
 - [ ] Tool in `<owning_app>/agent_tools.py`, registered from that app's `ready()` with `app=self`
