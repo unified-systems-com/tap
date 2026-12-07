@@ -37,7 +37,7 @@ def _code() -> str:
 
 def test_the_hook_exists_and_is_executable() -> None:
     """
-    TAP-IMPLEMENTS: req-dev-localexec-prepush@23e8473a19ab/8fea7fc4deda (enforcement) — the
+    TAP-IMPLEMENTS: req-dev-localexec-prepush@48a75a137f14/8fea7fc4deda (enforcement) — the
         client-side push gate's existence and executability are asserted here; the hook itself is
         shell, so the requirement's enforcement claim lives with the test that holds it to shape.
     """
@@ -342,6 +342,7 @@ def test_only_touched_unlisted_core_test_files_are_audited(tmp_path: Path) -> No
     (repo / "tap" / "tests" / "test_changed.py").write_text("x = 2\n", encoding="utf-8")
     (repo / "tap_grid" / "tests" / "test_new.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "tap" / "tests" / "conftest.py").write_text("x = 1\n", encoding="utf-8")
+    run("mv", "tap/tests/test_listed.py", "tap/tests/test_renamed.py")  # a rename must not escape
     (repo / "tap" / "module.py").write_text("x = 1\n", encoding="utf-8")
     run("add", "-A")
     run("commit", "-q", "-m", "change")
@@ -351,4 +352,15 @@ def test_only_touched_unlisted_core_test_files_are_audited(tmp_path: Path) -> No
     )
     done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)  # nosec B603 B607  # nosemgrep
     touched = done.stdout.split("TOUCHED:", 1)[1].split()
-    assert sorted(touched) == ["tap/tests/test_changed.py", "tap_grid/tests/test_new.py"], done.stdout
+    assert sorted(touched) == [
+        "tap/tests/test_changed.py",
+        "tap/tests/test_renamed.py",
+        "tap_grid/tests/test_new.py",
+    ], done.stdout
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-9")
+def test_each_audit_records_into_its_own_directory() -> None:
+    """Review of PR# 1852 - tap: two pushes at once must not delete or reuse each other's evidence."""
+    block = _container_block()
+    assert 'd="$(mktemp -d)"' in block and "/tmp/tap-prepush-spec-readers" not in block

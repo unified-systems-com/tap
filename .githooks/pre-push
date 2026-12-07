@@ -151,7 +151,8 @@ done
 
 _SPEC_TOUCHED=""
 if _base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
-    for _f in $(git diff --name-only --diff-filter=AM "$_base" HEAD 2>/dev/null | grep -E '^tap[a-z_]*/tests/(.+/)?test_[^/]+[.]py$' || true); do
+    # --no-renames: a renamed test file reads as added under its new path, so a rename cannot slip past.
+    for _f in $(git diff --no-renames --name-only --diff-filter=AM "$_base" HEAD 2>/dev/null | grep -E '^tap[a-z_]*/tests/(.+/)?test_[^/]+[.]py$' || true); do
         grep -qxF "$_f" "$ROOT/tap/spec_reader_tests.txt" 2>/dev/null || _SPEC_TOUCHED="$_SPEC_TOUCHED $_f"
     done
 else
@@ -211,7 +212,7 @@ else
     # still a refusal, because --check says so.
     if [ -n "$_SPEC_TOUCHED" ]; then
         # shellcheck disable=SC2086 # the list is repository paths, split on purpose
-        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'd=/tmp/tap-prepush-spec-readers; rm -rf "$d"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; uv run --no-sync python -m tap.spec_read_audit --check "$d"' _ $_SPEC_TOUCHED 2>&1)"; then
+        if ! _AUDIT="$("$ROOT/scripts/dc" exec -T web sh -c 'd="$(mktemp -d)"; TAP_SPEC_READ_AUDIT="$d" uv run --no-sync pytest -q -p no:cacheprovider -p tap.spec_read_audit "$@" >/dev/null 2>&1; uv run --no-sync python -m tap.spec_read_audit --check "$d"; rc=$?; rm -rf "$d"; exit $rc' _ $_SPEC_TOUCHED 2>&1)"; then
             _MISSING="$(printf '%s\n' "$_AUDIT" | grep -E '^  tap' | tr -s ' \n' ' ')"
             if [ -n "$_MISSING" ]; then
                 note_fail "spec_read_audit: these test files read the specs but are not in tap/spec_reader_tests.txt; add each line there, keeping the list sorted:$_MISSING"
