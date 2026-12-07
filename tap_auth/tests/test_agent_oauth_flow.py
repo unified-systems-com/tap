@@ -400,6 +400,7 @@ def test_an_unknown_well_known_path_is_a_json_404_not_a_sign_in_redirect(path: s
     response = Client().get(path)
     assert response.status_code == 404, (response.status_code, response.get("Location"))
     assert response["Content-Type"] == "application/json"
+    assert Client().post(path).status_code == 405, "only GET and HEAD read a well-known document"
 
 
 @pytest.mark.spec("req-tap-auth-oauth-server-7")

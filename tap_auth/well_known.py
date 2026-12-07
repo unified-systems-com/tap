@@ -22,7 +22,7 @@ from importlib import import_module
 from django.contrib.auth.decorators import login_not_required
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.urls import re_path
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_safe
 
 
 @login_not_required
@@ -35,8 +35,12 @@ def authorization_server_metadata(request: HttpRequest) -> HttpResponse:
 
 
 @login_not_required
+@require_safe
 def unknown_well_known(request: HttpRequest, rest: str) -> JsonResponse:
-    """404 for a ``/.well-known/`` path nothing serves: JSON, so a client reading metadata sees a miss."""
+    """404 for a ``/.well-known/`` path nothing serves: JSON, so a client reading metadata sees a miss.
+
+    GET and HEAD only, as every ``/.well-known/`` document is read with them; any other method is 405.
+    """
     return JsonResponse({"error": "not_found"}, status=404)
 
 
