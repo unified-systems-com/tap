@@ -387,8 +387,9 @@ def _resolve(name: Any, caller: CallerContext, bound: frozenset[str] | None) -> 
 def _check_ambient_ceiling(caller: CallerContext) -> None:
     """Refuse a caller that dropped the request's scope ceiling.
 
-    A request's ceiling reaches the registry through the context ``CallerContextMiddleware`` bound. An
-    adapter that passes a context rebuilt by hand without it would widen what the token reaches, so a call
+    A request's ceiling reaches the registry through the context ``CallerContextMiddleware`` bound. A context
+    built for the same user inherits it (``tap_grid.caller_context``), so only one built with an explicit
+    ``scope_ceiling`` (``None`` or another set) can differ; that would change what the token reaches, so a call
     whose bound context carries a ceiling must carry the same one (tap#1766 SC1).
 
     Raises:

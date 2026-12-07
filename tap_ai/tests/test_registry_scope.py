@@ -220,8 +220,11 @@ class TestCeilingIsNotDropped:
         previous = get_caller_context()
         set_caller_context(bound)  # as CallerContextMiddleware binds a bearer request
         try:
+            # A context built for the same user inherits the bound ceiling (tap_grid.caller_context), so it runs.
+            assert CallerContext(user=reader.user).scope_ceiling == bound.scope_ceiling
+            # One that explicitly drops it is refused, never widened.
             with pytest.raises(RuntimeError, match="scope ceiling"):
-                _call(READ, CallerContext(user=reader.user))
+                _call(READ, CallerContext(user=reader.user, scope_ceiling=None))
             assert _call(READ, bound) == {"ok": True}
         finally:
             set_caller_context(previous)
