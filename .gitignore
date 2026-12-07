@@ -83,6 +83,8 @@ console-current.log
 .claude/scheduled_tasks.lock
 .claude/settings.local.json
 .tap-snapshots/
+# scripts/test --fast-relevant: one promote's changed paths and narrowed core walk (tap#1799).
+.tap-impacted/
 
 # coverage.py artifacts — the Gryphon executor branch-coverage ratchet
 # (scripts/gryphon-coverage-ratchet) writes these at runtime; the committed

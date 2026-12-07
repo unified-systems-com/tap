@@ -228,6 +228,29 @@ fi
 if [[ "$gryphon_mode" == "spec-readers" ]]; then
   lane_args+=(--no-plugins --core-files tap/spec_reader_tests.txt)
 elif [[ "$gryphon_mode" == "relevance" ]]; then
+  # The core walk is narrowed to the tests the diff can reach (tap#1799, req-dev-validation-suite-
+  # tiers-9): this lane is advisory, the server gate runs every core test. tap.impacted_tests says
+  # which, or exit 3 for "run them all" (a conftest, a migration, a path it cannot trace); any other
+  # outcome also runs them all, because a narrowed lane must never be the result of an error.
+  if [[ "$no_core" -eq 0 ]]; then
+    imp_base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+    if [[ -z "$imp_base" ]]; then
+      echo "impacted tests: no merge-base with origin/main, so the full core walk runs." >&2
+    else
+      mkdir -p .tap-impacted
+      { git diff --name-only "$imp_base"; git ls-files --others --exclude-standard; } | sort -u > .tap-impacted/changed.txt
+      imp_rc=0
+      # The listing comes back on stdout and the host writes it: the container's user cannot write
+      # into a directory the host created.
+      scripts/dc exec -T web uv run --no-sync python -m tap.impacted_tests --root /app \
+        --changed .tap-impacted/changed.txt --write - > .tap-impacted/core-files.txt || imp_rc=$?
+      if [[ "$imp_rc" -eq 0 ]]; then
+        lane_args+=(--core-files .tap-impacted/core-files.txt)
+      elif [[ "$imp_rc" -ne 3 ]]; then
+        echo "impacted tests: the selection failed (exit $imp_rc), so the full core walk runs." >&2
+      fi
+    fi
+  fi
   only_slugs=(${extra_plugins[@]+"${extra_plugins[@]}"})
   [[ "$run_gryphon" -eq 1 ]] && only_slugs+=("$GRYPHON_CORPUS_SLUG")
   if [[ ${#only_slugs[@]} -gt 0 ]]; then
