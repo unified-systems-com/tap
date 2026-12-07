@@ -360,7 +360,6 @@ def test_a_denial_the_route_catches_after_a_write_still_fails_its_job(
 ) -> None:
     """#1807 review round 2: a later submission denied at the authorization check, caught by the route,
     must not leave the job complete when an earlier submission landed."""
-    import contextlib
     import uuid
 
     from tap_plugin.validation_sample.api import _document
@@ -373,6 +372,15 @@ def test_a_denial_the_route_catches_after_a_write_still_fails_its_job(
     class _Denied(PermissionError):
         pass
 
+    class _Refuse:
+        """What `authorized` returns when it denies: entering it raises."""
+
+        def __enter__(self) -> None:
+            raise _Denied("grid.import_grift")
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
     real = enforcement.authorized
     calls = {"import": 0}
 
@@ -380,13 +388,7 @@ def test_a_denial_the_route_catches_after_a_write_still_fails_its_job(
         if kwargs.get("operation") == "tap_cares.reception.import":
             calls["import"] += 1
             if calls["import"] == 2:
-
-                @contextlib.contextmanager
-                def _refuse() -> Any:
-                    raise _Denied("grid.import_grift")
-                    yield  # pragma: no cover
-
-                return _refuse()
+                return _Refuse()
         return real(caller, capability, **kwargs)
 
     monkeypatch.setattr(enforcement, "authorized", _deny_the_second_import)
