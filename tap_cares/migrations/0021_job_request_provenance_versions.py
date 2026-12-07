@@ -1,6 +1,6 @@
-"""The versions `0017_job_request_provenance` raises, applied to this grid's rows.
+"""The versions `0020_job_request_provenance` raises, applied to this grid's rows.
 
-The data half of `0017_job_request_provenance` (req-grid-entity-model-version rule 18). No stored value
+The data half of `0020_job_request_provenance` (req-grid-entity-model-version rule 18). No stored value
 changes, so every step is the identity: a stored job was started before credential provenance existed,
 so its `request_provenance` is `{}`, the value for a run no credentialed request started (owner ruling
 2026-12-06, Q13c).
@@ -32,7 +32,7 @@ def forwards(apps: Any, schema_editor: Any) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("tap_cares", "0017_job_request_provenance"),
+        ("tap_cares", "0020_job_request_provenance"),
         ("tap_grid", "0004_batch_version_3"),
     ]
 

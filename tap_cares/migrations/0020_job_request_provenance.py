@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("tap_cares", "0016_receiver_activation_versions"),
+        ("tap_cares", "0019_receivers_become_routes_drops"),
     ]
 
     operations = [
