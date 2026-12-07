@@ -156,6 +156,12 @@ class TestQueryPaging:
         err = _refusal("grid.query", {"query": ORDERED, "cursor": cursor}, viewer)
         assert err.code is ErrorCode.INVALID_INPUT, "a cursor is bound to the caller it was issued to"
 
+        # #1851 review round 2: the readable digest is keyed by the call too, so two callers' cursors over one
+        # result cannot be compared by reading them.
+        theirs = _call("grid.query", {"query": ORDERED}, viewer)["next_cursor"]
+        mine = signing.loads(cursor, salt=paging.CURSOR_SALT)
+        assert mine["d"] != signing.loads(theirs, salt=paging.CURSOR_SALT)["d"]
+
         search = Search.objects.create(
             name="ai-paging ordered", search_type="gryphon", root="node", definition={"query": ORDERED}
         )

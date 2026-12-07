@@ -22,10 +22,10 @@ declares and the tool cannot see. Either way the cursor's digest catches any dif
 ordered result is not the one the cursor was cut from is refused ``cursor_stale``, never paged into gaps
 or repeats.
 
-TAP-IMPLEMENTS: req-tap-ai-query@f658b65cd2b3/f8c0f1e33bd0 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-query@13c8a635e4d0/4173ae004248 (enforcement) —
     grid.query's paging: the page target, the signed cursor bound to the call and caller, the canonical
     order for a query with no ORDER BY, and cursor_stale for a changed result.
-TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/f8c0f1e33bd0 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/4173ae004248 (enforcement) —
     grid.search.run's paging, the same mechanism, cut within the max_limit cap the tool checks first.
 """
 
@@ -143,9 +143,13 @@ def _binding_key(tool: str, binding: Any) -> str:
     return salted_hmac(f"{CURSOR_SALT}.binding", payload, algorithm="sha256").hexdigest()
 
 
-def _result_digest(encoded_items: list[str], sections: list[str]) -> str:
-    """A keyed digest of the whole ordered result, so a cursor reveals nothing of the rows it was cut from."""
-    mac = salted_hmac(f"{CURSOR_SALT}.result", "", algorithm="sha256")
+def _result_digest(key: str, encoded_items: list[str], sections: list[str]) -> str:
+    """A keyed digest of the whole ordered result, so a cursor reveals nothing of the rows it was cut from.
+
+    Keyed by the call's binding key too (caller, tool, inputs), so two callers' cursors over the same result
+    carry different digests and cannot be compared without replaying either (#1851 review round 2).
+    """
+    mac = salted_hmac(f"{CURSOR_SALT}.result", key, algorithm="sha256")
     for section, text in zip(sections, encoded_items, strict=True):
         mac.update(f"{section}\x00{text}\x1e".encode())
     return mac.hexdigest()
@@ -267,7 +271,7 @@ def page(
     # Every page repeats the head (a Search's summary), the columns and the warnings, so they are part of the
     # result a cursor is cut from: a change in any of them is cursor_stale too (#1851 review).
     repeated = encode({"head": head, "columns": whole["columns"], "warnings": whole["warnings"]})
-    digest = _result_digest([*encoded, repeated], [*sections, "repeated"])
+    digest = _result_digest(key, [*encoded, repeated], [*sections, "repeated"])
 
     start = position.offset
     if position.digest is not None:

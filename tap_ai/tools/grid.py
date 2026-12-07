@@ -1,6 +1,6 @@
 """Grid tools: ``grid.query`` (req-tap-ai-query) and ``grid.schema.describe`` (req-tap-ai-schema).
 
-TAP-IMPLEMENTS: req-tap-ai-query@f658b65cd2b3/7e27459f7ada (surface) —
+TAP-IMPLEMENTS: req-tap-ai-query@13c8a635e4d0/7e27459f7ada (surface) —
     grid.query's declaration and body: Gryphon on the read-only alias, paged by cursor, refusals passed through.
 TAP-IMPLEMENTS: req-tap-ai-schema@21bced127f62/7e27459f7ada (surface) —
     grid.schema.describe's declaration and body, under grid.discover, over the type-catalog service.
