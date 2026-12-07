@@ -182,6 +182,9 @@ class CollectionContext(RunContext):
         # True when the vendor's id for the instance changed since this configuration's last run (IR4): the
         # collector must not resolve anything by absence this run.
         self.instance_drift: bool = False
+        # Set when confirm_instance refused the run: every later GRIFT import is refused too, so a collector
+        # that catches the exception still writes nothing (owner ruling IR5).
+        self._instance_refusal: str | None = None
 
     def _scratch_run_id(self) -> Any:
         return self._run.run_id if self._run is not None else None
@@ -257,15 +260,18 @@ class CollectionContext(RunContext):
         vendor_id = str(vendor_id)
         if not vendor_id:
             raise ValueError("confirm_instance needs the id the vendor reported for its install")
+        if self.produced_batches:
+            raise ValueError("confirm_instance must be called before any GRIFT is submitted (owner ruling IR5)")
         kind, name = run_envelope_instance(self.config.secret_ref)
         check = check_instance_id(kind, name, vendor_id, self.config.run_configuration_entity_id)
         verdict = outcome(check)
         if verdict == MISCONFIGURED:
             others = ", ".join(f"configuration {cid} recorded {vid!r}" for cid, vid in check.reused_by)
-            raise InstanceIdMismatchError(
+            self._instance_refusal = (
                 f"misconfigured: {ID_MISMATCH_REASON}: {kind} instance {name!r} reports id {vendor_id!r}, but {others}; "
                 "one instance_name names one install (owner ruling IR5, req-tap-cares-secrets-instance)"
             )
+            raise InstanceIdMismatchError(self._instance_refusal)
         if verdict == DRIFT:
             self.instance_drift = True
             self.report.core(
@@ -343,6 +349,11 @@ class CollectionContext(RunContext):
         from tap_cares.run_record import batch_stamp, stamp_document
         from tap_grid.grift import collector_derivation_scope, grift_import
         from tap_grid.write_identity import collector_write_scope
+
+        if self._instance_refusal is not None:
+            from tap_cares.instance_identity import InstanceIdMismatchError
+
+            raise InstanceIdMismatchError(self._instance_refusal)
 
         stamp = batch_stamp(self.config, self._collector_class, self._registry_key)
         if self.account_identity is not None:

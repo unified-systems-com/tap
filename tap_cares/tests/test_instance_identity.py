@@ -89,6 +89,22 @@ def _fields(**overrides: Any) -> dict[str, Any]:
             },
             "top-level",
         ),
+        (
+            {
+                "a": {"x-tap-secret": False, "x-tap-instance": "name"},
+                "b": {
+                    "properties": {"c": {"properties": {"d": {"x-tap-secret": False, "x-tap-instance": "invariant"}}}}
+                },
+            },
+            "top-level",
+        ),
+        (
+            {
+                "a": {"x-tap-secret": False, "x-tap-instance": "name"},
+                "b": {"type": "array", "items": {"x-tap-secret": False, "x-tap-instance": "address"}},
+            },
+            "top-level",
+        ),
     ],
 )
 def test_marks_breaking_a_rule_are_refused(properties: dict[str, Any], problem: str) -> None:
@@ -279,3 +295,69 @@ def test_an_emitter_records_its_instance_and_another_configuration_reusing_the_n
         second = world.run(world.configure("scripted", [{"instance": "sub-2"}, send], name="second"))
         assert second.failure_kind == "misconfigured" and ii.ID_MISMATCH_REASON in second.failure
         assert not EmissionJob.objects.get(entity_id=second.entity_id).sends, "the refused run sent nothing"
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-2")
+@pytest.mark.parametrize("theirs", [{"network_name": 1}, {}], ids=["true-vs-1", "missing-vs-present"])
+def test_agreement_compares_exact_json(envelopes: Any, theirs: dict[str, Any]) -> None:
+    """true is not 1, and a missing field is not the same as one present (PR #1862 review)."""
+    first = envelopes("a", **_fields(network_name=True))
+    other = _fields()
+    other.pop("network_name")
+    envelopes("b", **(other | theirs))
+    assert [c.fields for c in ii.conflicts_with(first)] == [("network_name",)]
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-6")
+@pytest.mark.django_db
+def test_a_superseded_record_does_not_warn() -> None:
+    """Each configuration counts by its latest record: a name that has since moved on shares nothing."""
+    staging = uuid.uuid4()
+    _complete_run(staging, "staging", "sub-1", minutes_ago=10)
+    _complete_run(staging, "staging", "sub-2", minutes_ago=1)
+    assert ii.check_instance_id(KIND, "prod", "sub-1", uuid.uuid4()).shared_with == ()
+
+
+def _context(secret_key: str, config_id: uuid.UUID) -> Any:
+    from tap_cares.collectors.config import CollectorConfig
+    from tap_cares.run_context import CollectionContext
+
+    config = CollectorConfig(
+        collector_entity_id=uuid.uuid4(),
+        collection_job_entity_id=uuid.uuid4(),
+        run_configuration_entity_id=config_id,
+        run_configuration_history_id=1,
+        run_configuration_version=1,
+        settings={},
+        secret_ref=f"{SCOPE}:{secret_key}",
+    )
+    return CollectionContext(config, collector_class=object, registry_key=f"{SCOPE}:c", run=None)
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-4")
+@pytest.mark.django_db
+def test_a_collector_that_catches_the_refusal_still_writes_nothing(envelopes: Any) -> None:
+    envelopes("a", **_fields())
+    _complete_run(uuid.uuid4(), "prod", "sub-1", minutes_ago=1)
+    ctx = _context("a", uuid.uuid4())
+    with pytest.raises(ii.InstanceIdMismatchError):
+        ctx.confirm_instance("sub-2")
+    with pytest.raises(ii.InstanceIdMismatchError, match=ii.ID_MISMATCH_REASON):
+        ctx.import_grift({"metadata": {}, "_reserved": {}, "batches": []}, dangling_edge_mode="strict")
+    late = _context("a", uuid.uuid4())
+    late.produced_batches.append(("batch", "imported"))
+    with pytest.raises(ValueError, match="before any GRIFT"):
+        late.confirm_instance("sub-1")
+
+
+@pytest.mark.spec("req-tap-cares-secrets-instance-5")
+@pytest.mark.django_db
+def test_drift_holds_reconciliation(envelopes: Any) -> None:
+    from tap_cares.tasks import _reconcile
+
+    envelopes("a", **_fields())
+    ctx = _context("a", uuid.uuid4())
+    ctx.surfaces_declared = True
+    ctx.instance_drift = True
+    _reconcile("not-a-real-batch", ctx)  # returns before touching any batch
+    assert "RECONCILE_HELD_FOR_DRIFT" in str(ctx.report._diagnostics)

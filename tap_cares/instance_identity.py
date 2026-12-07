@@ -73,15 +73,31 @@ _lock = threading.Lock()
 _declared: dict[str, InstanceFields | None] = {}
 
 
+def _marks_below(node: Any, path: str) -> Iterator[str]:
+    """Paths of ``x-tap-instance`` marks anywhere inside ``node``, whatever keyword holds them."""
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            here = f"{path}.{key}"
+            if isinstance(value, Mapping) and ANNOTATION in value:
+                yield here
+            yield from _marks_below(value, here)
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            if isinstance(value, Mapping) and ANNOTATION in value:
+                yield f"{path}[{i}]"
+            yield from _marks_below(value, f"{path}[{i}]")
+
+
 def _nested_marks(schema: Mapping[str, Any]) -> Iterator[str]:
-    """Paths of ``x-tap-instance`` marks below the top level, which are not allowed."""
+    """Paths of ``x-tap-instance`` marks below the top-level properties (under properties, items, allOf, …)."""
     for name, sub in (schema.get("properties") or {}).items():
         if isinstance(sub, Mapping):
-            for inner_name, inner in (sub.get("properties") or {}).items():
-                if isinstance(inner, Mapping) and ANNOTATION in inner:
-                    yield f"{name}.{inner_name}"
-                if isinstance(inner, Mapping):
-                    yield from (f"{name}.{inner_name}.{p}" for p in _nested_marks(inner))
+            yield from _marks_below({k: v for k, v in sub.items() if k != ANNOTATION}, name)
+    for key, value in schema.items():
+        if key != "properties":
+            if isinstance(value, Mapping) and ANNOTATION in value:
+                yield key
+            yield from _marks_below(value, key)
 
 
 def instance_fields_of(schema: Mapping[str, Any] | None) -> InstanceFields | None:
@@ -177,6 +193,18 @@ def _loaded_envelopes() -> Iterator[Any]:
         yield from by_key.values()
 
 
+_MISSING: Final[str] = "\x00missing"
+
+
+def _as_json(data: Mapping[str, Any], field: str) -> str:
+    """``data[field]`` as canonical JSON text, so ``true`` and ``1`` differ and a missing field is not ``null``."""
+    import json
+
+    if field not in data:
+        return _MISSING
+    return json.dumps(data[field], sort_keys=True, separators=(",", ":"))
+
+
 def conflicts_with(secret: Any) -> list[Conflict]:
     """Loaded envelopes naming ``secret``'s instance that disagree with it on an address or invariant field."""
     instance = instance_of(secret)
@@ -192,7 +220,7 @@ def conflicts_with(secret: Any) -> list[Conflict]:
         if other.ref == secret.ref or instance_of(other) != instance:
             continue
         theirs = dict(other.data or {})
-        differing = tuple(f for f in fields.compared if mine.get(f) != theirs.get(f))
+        differing = tuple(f for f in fields.compared if _as_json(mine, f) != _as_json(theirs, f))
         if differing:
             found.append(Conflict(kind, name, secret.ref.qualified, other.ref.qualified, differing))
     return found
@@ -271,8 +299,12 @@ def run_envelope_instance(secret_ref: str) -> tuple[str, str]:
     return instance
 
 
-def _latest_per_configuration(kind: str, **match: Any) -> dict[str, tuple[str, str]]:
-    """Configuration id → (instance name, id) of its latest complete run matching ``match``, across run types."""
+def _latest_per_configuration(kind: str) -> dict[str, tuple[str, str]]:
+    """Configuration id → (instance name, id) of its latest complete run of ``kind``, across run types.
+
+    The latest run is chosen before anything is compared, so a configuration whose instance or id has
+    since changed counts only as it is now.
+    """
     from tap_cares.models import CollectionJob, EmissionJob
     from tap_cares.runs import RunStatus
 
@@ -285,7 +317,6 @@ def _latest_per_configuration(kind: str, **match: Any) -> dict[str, tuple[str, s
                 conclusion__in=("complete", "partial"),
                 instance_kind=kind,
                 instance_id__isnull=False,
-                **match,
             ).values_list("run_configuration_id", "instance_name", "instance_id", "finished_at")
         )
     latest: dict[str, tuple[str, str]] = {}
@@ -297,9 +328,10 @@ def _latest_per_configuration(kind: str, **match: Any) -> dict[str, tuple[str, s
 def check_instance_id(kind: str, name: str, vendor_id: str, configuration_id: Any) -> InstanceIdCheck:
     """Compare ``vendor_id`` with what every configuration naming ``(kind, name)`` last recorded."""
     mine = str(configuration_id)
-    recorded = _latest_per_configuration(kind, instance_name=name)
+    latest = _latest_per_configuration(kind)  # every configuration of the kind, its latest record each
+    recorded = {cid: rec for cid, rec in latest.items() if rec[0] == name}
     own = recorded.get(mine)
-    sharing = _latest_per_configuration(kind, instance_id=vendor_id)
+    sharing = {cid: rec for cid, rec in latest.items() if rec[1] == vendor_id}
     return InstanceIdCheck(
         own_previous=own[1] if own is not None and own[1] != vendor_id else None,
         reused_by=tuple(sorted((cid, vid) for cid, (_n, vid) in recorded.items() if cid != mine and vid != vendor_id)),
@@ -308,7 +340,7 @@ def check_instance_id(kind: str, name: str, vendor_id: str, configuration_id: An
 
 
 def outcome(check: InstanceIdCheck) -> str:
-    """The one place a recorded-id difference becomes a run outcome (owner ruling ID5 decides it).
+    """The one place a recorded-id difference becomes a run outcome (pending owner ruling ID6).
 
     Another configuration's last run recorded another id for this name: the name was reused for another
     install, so the run is ``misconfigured``. Only this configuration's own id changed: identity drift
