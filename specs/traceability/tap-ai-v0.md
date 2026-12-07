@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 16 |
-| unbuilt | 4 |
+| mapped | 17 |
+| unbuilt | 3 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -19,6 +19,7 @@
 | `req-tap-ai-cli` | Implemented | Verified | `<module>` | `req-tap-ai-cli-1`, `req-tap-ai-cli-2`, `req-tap-ai-cli-3`, `req-tap-ai-cli-4` |
 | `req-tap-ai-dialect` | Implemented | Verified | `<module>` | `req-tap-ai-dialect-1`, `req-tap-ai-dialect-2` |
 | `req-tap-ai-history` | Implemented | Verified | `<module>` | `req-tap-ai-history-1`, `req-tap-ai-history-2`, `req-tap-ai-history-3`, `req-tap-ai-history-4` |
+| `req-tap-ai-mcp` | Proposed | Tested | — | `req-tap-ai-mcp-5`, `req-tap-ai-mcp-7`, `req-tap-ai-mcp-9` |
 | `req-tap-ai-plugin-tools` | In Development | Verified | `register` | `req-tap-ai-plugin-tools-5`, `req-tap-ai-plugin-tools-6`, `req-tap-ai-plugin-tools-7` |
 | `req-tap-ai-plugins` | Implemented | Verified | `<module>` | `req-tap-ai-plugins-1` |
 | `req-tap-ai-query` | Implemented | Verified | `<module>` | `req-tap-ai-query-1`, `req-tap-ai-query-2`, `req-tap-ai-query-3`, `req-tap-ai-query-4` |

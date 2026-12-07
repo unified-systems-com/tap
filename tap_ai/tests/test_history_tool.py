@@ -57,7 +57,7 @@ def reader() -> CallerContext:
 
 
 def _call(inputs: dict[str, Any], caller: CallerContext) -> dict[str, Any]:
-    return registry.call(TOOL, inputs, caller=caller, adapter="cli")
+    return registry.call(TOOL, inputs, caller=caller, adapter="cli", listed=None)
 
 
 def _refusal(inputs: dict[str, Any], caller: CallerContext) -> ToolError:
@@ -134,8 +134,8 @@ def test_through_the_cli(viewer: CallerContext) -> None:
 @pytest.mark.spec("req-tap-ai-registry-3")
 def test_listed_only_under_the_history_capability(viewer: CallerContext, reader: CallerContext) -> None:
     assert registry.get_tool(TOOL).capability == caps.READ_HISTORY_CAPABILITY
-    assert TOOL in [t.name for t in registry.list_tools(viewer)]
-    listed = [t.name for t in registry.list_tools(reader)]
+    assert TOOL in [t.name for t in registry.list_tools(viewer, listed=None)]
+    listed = [t.name for t in registry.list_tools(reader, listed=None)]
     assert TOOL not in listed and "grid.query" in listed
     entity_id = _create("guarded")
     err = _refusal({"subject": str(entity_id)}, reader)
