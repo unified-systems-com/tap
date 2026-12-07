@@ -279,7 +279,7 @@ def sweep_scratch(live_run_ids: Callable[[], Iterable[object]]) -> list[str]:
 def data_dir_stage(slug: str) -> Iterator[Path]:
     """A fresh staging directory inside plugin *slug*'s data directory, held for the ``with`` block.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@2bc01b3da372/6c22a8a04b62 (surface) — where a plugin
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@6a8e59b0bf13/6c22a8a04b62 (surface) — where a plugin
         builds a new copy before publishing it with ``os.replace``.
 
     The plugin moves what it built out of the stage (``os.replace`` onto its live path) inside the
@@ -328,7 +328,7 @@ def data_dir_stage(slug: str) -> Iterator[Path]:
 def sweep_staging(slugs: Iterable[str]) -> list[str]:
     """Remove every orphaned stage in these plugins' data directories; the stages removed. Never raises.
 
-    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@2bc01b3da372/33ee02ecfc63 (enforcement) — a stage is
+    TAP-IMPLEMENTS: req-tap-plugin-datadir-staging@6a8e59b0bf13/33ee02ecfc63 (enforcement) — a stage is
         removed only when its own lock can be taken, that is, when its holder is gone.
     """
     from tap_plugins.datadir._api import data_dir
