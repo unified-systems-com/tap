@@ -89,7 +89,7 @@ a non-zero exit. The codes you will meet:
   `grid.query.help` has the dialect.
 - `cursor_stale` — the grid changed between pages, so the next page could repeat or skip rows. Start
   again without a cursor.
-- `result_too_large` — one page is over the 16 MiB byte backstop (only a single huge row can be), or a
+- `result_too_large` — one page is over the 16 MiB byte backstop (a single huge row, or huge warnings every page repeats), or a
   Search's result is over its `max_limit`.
   Nothing is returned, never a partial list. Narrow the query (a tighter `WHERE`, fewer `RETURN`
   columns) or add a `LIMIT`, and say in your answer that you did. Do not retry the same query. For `cares.run.inspect`, ask for fewer runs or

@@ -6,7 +6,7 @@ What this does not claim: a ``module`` runner is handed the read-only alias, but
 code writing through the default connection (tap#1454). The ``read`` class describes what a Search
 is for; it is not an enforced boundary for module runners.
 
-TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/3311bd659f54 (surface) —
+TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/43580d3b7a3d (surface) —
     the three Search tools' declarations and bodies; run calls execute_search whole, every mode, and pages the result.
 """
 
@@ -194,7 +194,18 @@ def _run(inputs: dict[str, Any]) -> ToolResult:
     cursor = inputs.get("cursor")
     if cursor is not None:
         paging.verify_issued(SEARCH_RUN_NAME, cursor)  # a bad cursor is invalid_input before the lookup
-    search = _find(inputs)
+        try:
+            search = _find(inputs)
+        except ToolError as exc:
+            # A genuine cursor sent with a selector that no longer resolves to one Search is a cursor sent with
+            # other inputs: invalid_input, with the restart remedy, not the lookup's own code (#1851 review r3).
+            raise ToolError(
+                ErrorCode.INVALID_INPUT,
+                f"cursor continues a grid.search.run call whose Search this selector does not name ({exc.message}); "
+                "send the selector of the call it came from, or call again without a cursor to start over",
+            ) from exc
+    else:
+        search = _find(inputs)
     # The cursor is bound to the resolved Search (so by name or by entity id continue alike), the inputs as
     # given, the layer and the caller; it is checked before the Search runs.
     position = paging.position_for(

@@ -332,11 +332,16 @@ class TestSearchPaging:
         assert err.code is ErrorCode.CURSOR_STALE
 
     def test_a_bad_cursor_is_invalid_before_the_search_lookup(
-        self, admin: CallerContext, runners: dict[str, Search]
+        self, admin: CallerContext, runners: dict[str, Search], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#1851 review: a forged cursor with a Search name that does not exist is invalid_input, not not_found."""
         err = _refusal("grid.search.run", {"name": "no such search", "cursor": "forged"}, admin)
         assert err.code is ErrorCode.INVALID_INPUT
+        # #1851 review round 3: a genuine cursor with a selector that no longer names one Search is invalid_input too.
+        monkeypatch.setattr(paging, "PAGE_TARGET_CHARS", 500)
+        genuine = _call("grid.search.run", {"name": "ai-paging counter", "inputs": {"n": 40}}, admin)["next_cursor"]
+        err = _refusal("grid.search.run", {"name": "no such search", "cursor": genuine}, admin)
+        assert err.code is ErrorCode.INVALID_INPUT and "start over" in err.message
 
     @pytest.mark.spec("req-tap-ai-search-5")
     def test_each_page_is_one_record_of_its_own_rows(

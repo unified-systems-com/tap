@@ -22,7 +22,7 @@ declares and the tool cannot see. Either way the cursor's digest catches any dif
 ordered result is not the one the cursor was cut from is refused ``cursor_stale``, never paged into gaps
 or repeats.
 
-TAP-IMPLEMENTS: req-tap-ai-query@13c8a635e4d0/4173ae004248 (enforcement) —
+TAP-IMPLEMENTS: req-tap-ai-query@517218666ddf/4173ae004248 (enforcement) —
     grid.query's paging: the page target, the signed cursor bound to the call and caller, the canonical
     order for a query with no ORDER BY, and cursor_stale for a changed result.
 TAP-IMPLEMENTS: req-tap-ai-search@d40cbe626f46/4173ae004248 (enforcement) —
