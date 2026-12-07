@@ -10,8 +10,9 @@ tap_api a router (`req-tap-api-router-hook`); an operation that accepts an expli
 (`tap_auth`'s `Accepts("oauth_bearer")` or `Accepts("signed_request")`, `req-tap-api-credentials`) makes
 its mount *switched*: it installs off, answers `404` while off, and is switched on by an operator with
 `manage.py api_route on <label>` (`req-tap-api-route-switch`). `tap_auth` resolves and audits every
-explicit credential before the view runs; the view's writes run as the resolved user, and every batch they
-commit carries the credential's provenance.
+explicit credential before the view runs; the view's writes run as the resolved user, so every batch they
+commit names that user. The credential's own provenance on the batch (`tap_auth.credential`) is
+`tap_auth`'s follow-up and not built yet (see [The Opt-In Reception Job](#the-opt-in-reception-job)).
 
 What `tap_cares` keeps is small, and this spec is only that: the **"receiver extras"** on a switched route.
 
@@ -32,7 +33,7 @@ What l1 dropped is listed under [Retired Requirements](#retired-requirements): t
 served-code digests and reload; the receiver gate, protocol handlers and authenticators (now `tap_auth`'s
 credential kinds); receiver limits (one site-wide body bound, `req-tap-api-body-bound`, and a signed
 scheme's own cap); health; the mandatory reception record (failed authentication is `tap_auth.auth_failed`;
-write provenance is on the batch). The owner confirmed the drops for `/mcp` on 2026-12-06: "the old shape
+write provenance belongs on the batch, by its actor now and by `tap_auth.credential` once that is built). The owner confirmed the drops for `/mcp` on 2026-12-06: "the old shape
 was too complicated to begin with."
 
 ## Goals
@@ -144,7 +145,10 @@ settings with `tap_cares.receivers.nodes.route_settings(api_label)` on every req
 (`req-tap-api-route-switch-5`), which returns a copy of that configuration's settings, or `None` when the
 route declares none, has no live node or not exactly one live configuration, the stored settings fail the
 declaration's schema at its current version, or any read fails (only the exception's class is logged,
-`[6d2e]`; a read fault is unconfigured, as `tap_api.switch.is_serving`'s is off). It never raises and
+`[6d2e]`; a read fault is unconfigured, as `tap_api.switch.is_serving`'s is off). Settings stamped with an
+older schema version are first carried forward by the declaration's own `CONFIG_MIGRATIONS` steps
+(`migrate_settings`, as a collector's run does at its start), so a version bump never strands a valid
+configuration; a newer stamp, a missing step or a step that fails reads as `None`. It never raises and
 applies no default.
 
 #### Acceptance Criteria
@@ -152,7 +156,7 @@ applies no default.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-cares-receiver-settings-1 | Declared Or Refused | Implemented | A switched mount whose app has no `api_route_settings()`, or whose class fails `check_declaration`, refuses reconcile; `None` declares no settings; a valid class yields its declaration. | `tap_cares/tests/test_receiver_routes.py`. |
-| req-tap-cares-receiver-settings-2 | Read Live, Never Guessed | Implemented | `route_settings` returns the one live configuration's settings and, after an edit, the edited ones on the next call; it returns `None` for a route with no settings, with no node, with no configuration, with stored settings that fail the schema or stamped with another schema version, and on a read fault, logging only the exception's class. | `tap_cares/tests/test_receiver_routes.py`; `req-tap-api-route-switch-5`. |
+| req-tap-cares-receiver-settings-2 | Read Live, Never Guessed | Implemented | `route_settings` returns the one live configuration's settings and, after an edit, the edited ones on the next call; settings stamped with an older schema version are carried forward by the declaration's own steps, as a collector's run does, then validated; it returns `None` for a route with no settings, with no node, with no configuration, with stored settings that fail the schema after any such carry, stamped with a newer schema version or one no step carries, and on a read fault, logging only the exception's class. | `tap_cares/tests/test_receiver_routes.py`; `req-tap-api-route-switch-5`. |
 
 ## The Receiver Actor
 ----

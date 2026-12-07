@@ -68,7 +68,7 @@ def declaration_of(app_config: Any) -> Any:
     overlap declaration (a request is not a scheduled run), so the class is checked on a view that
     supplies both as ``False``.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@959b475ba06e/9c9fac184ebf (enforcement) — every switched mount's app declares its settings, or declares it has none.
+    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@2cd5f9eb22f3/9c9fac184ebf (enforcement) — every switched mount's app declares its settings, or declares it has none.
     """
     from tap_cares.run_configuration import ConfigurationDeclarationError, check_declaration
 
@@ -218,7 +218,7 @@ def route_settings(api_label: str) -> dict[str, Any] | None:
 
     It never raises and applies no default: a route treats ``None`` as unconfigured.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@959b475ba06e/e3adda482d32 (derivation) — a route's settings, read live from its one configuration.
+    TAP-IMPLEMENTS: req-tap-cares-receiver-settings@2cd5f9eb22f3/e3adda482d32 (derivation) — a route's settings, read live from its one configuration.
     """
     try:
         return _route_settings(api_label)

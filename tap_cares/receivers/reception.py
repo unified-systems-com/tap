@@ -73,7 +73,7 @@ class _ReceptionHandle(RunHandle):
 class Reception:
     """One request's reception: the route's only grid-write path while it is open.
 
-    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/3097cfbd23a0 (enforcement) — a reception that writes gets one
+    TAP-IMPLEMENTS: req-tap-cares-receiver-record@ec89d56b0ad7/e78d9f222015 (enforcement) — a reception that writes gets one
         ReceptionJob, opened by its first submission and locked through each batch's commit.
     """
 
@@ -305,6 +305,9 @@ class Reception:
             pointers={"batches_committed": committed, "batches_rejected": rejected},
         )
         actor = handle.actor
+        # The job's close and its lifecycle batch's seal commit together: if the seal fails, the job stays
+        # open too, so the mop-up later abandons it and seals the batch (seal_abandoned_reception_batches),
+        # instead of a closed job beside a batch left open for good (#1807 review, Codex round 3).
         with (
             acting_as(actor, batch_id=handle.lifecycle_batch_id),
             authorized(
@@ -314,6 +317,7 @@ class Reception:
                 resource_type="tap_cares.reception",
                 resource=self.correlation_id,
             ),
+            transaction.atomic(),
         ):
             handle.close(
                 status,

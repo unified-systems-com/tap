@@ -405,6 +405,36 @@ def test_a_denial_the_route_catches_after_a_write_still_fails_its_job(
 
 
 @needs_the_plugin
+@pytest.mark.spec("req-tap-cares-receiver-record-16")
+def test_a_failed_seal_leaves_the_job_open_for_the_mop_up(booted: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1807 review round 3: the job's close and its lifecycle batch's seal commit together."""
+    import uuid
+
+    from tap_plugin.validation_sample.api import _document
+
+    from tap_auth.actors import acting_as
+    from tap_cares.models import ReceptionJob
+    from tap_cares.receivers.reception import LIFECYCLE_BATCH_SOURCE, reception
+    from tap_grid import batch as batch_module
+    from tap_grid.models import Batch, BatchStatus
+
+    def _seal_fails(batch: Any, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the seal failed")
+
+    monkeypatch.setattr(batch_module, "close_batch", _seal_fails)
+    actor = _receiver_actor()
+    with acting_as(actor), reception(_Request("POST", actor), api_label=API_LABEL) as current:
+        current.submit_grift(_document(str(uuid.uuid7()), "sealed later"))
+    job = ReceptionJob.objects.get()
+    # Not closed beside an open batch: both stay open, and the mop-up abandons the job and fails the batch.
+    assert job.status == "running"
+    statuses = Batch.objects.filter(source=LIFECYCLE_BATCH_SOURCE).values_list(  # type: ignore[misc]  # django-stubs: BaseModel manager
+        "status", flat=True
+    )
+    assert list(statuses) == [BatchStatus.OPEN]
+
+
+@needs_the_plugin
 @pytest.mark.spec("req-tap-cares-receiver-record-17")
 def test_a_reception_kept_past_its_block_opens_no_job(booted: Path) -> None:
     """#1807 review: a reception retained after its block exits refuses to write, so no job opens unclosed."""

@@ -171,7 +171,12 @@ def seed_problems(
     slugs = {c.manifest.slug for c in plugins if getattr(c, "manifest", None) is not None}
     # Judged for seeds (-2): only the components these plugins register. A profile that seeds one
     # plugin is not blamed for another's.
-    owned = {k for k in keys if k.split(":", 1)[0] in slugs}
+    # A collector, emitter or action key is `scope:key`, its scope the plugin's slug. A route is named by
+    # its app label, which need not equal the slug: it is owned when its mount's app is one of these
+    # plugins (#1807 review, Codex round 3).
+    owned = {k for k in keys if k not in routes and k.split(":", 1)[0] in slugs} | {
+        label for label, config in routes.items() if label in keys and any(config is p for p in plugins)
+    }
     picture = read_bundles(plugins, bundles)
     problems: list[str] = []
     for config_id, arming, where in picture.armed:
