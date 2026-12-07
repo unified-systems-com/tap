@@ -34,7 +34,7 @@ def _code() -> str:
 
 def test_the_hook_exists_and_is_executable() -> None:
     """
-    TAP-IMPLEMENTS: req-dev-localexec-prepush@01ca83fc7e61/8fea7fc4deda (enforcement) — the
+    TAP-IMPLEMENTS: req-dev-localexec-prepush@93542632ba00/8fea7fc4deda (enforcement) — the
         client-side push gate's existence and executability are asserted here; the hook itself is
         shell, so the requirement's enforcement claim lives with the test that holds it to shape.
     """
@@ -115,7 +115,7 @@ def test_it_does_not_run_a_test_lane() -> None:
     assert "scripts/test" not in body
     # Targeted node ids are fine; a bare suite path is not.
     assert "pytest tap/tests/test_guards.py -q" not in body
-    assert 'pytest "$_t"' in body or 'pytest "$_t"' in body
+    assert 'pytest "$_MYPY" "$_FRAGMENTS" "$_SPEC_MAP"' in body, "the three node ids, in one process"
 
 
 def test_a_missing_stack_degrades_visibly() -> None:
@@ -145,3 +145,66 @@ def test_the_bypass_is_gits_own() -> None:
 def test_a_delete_only_push_is_not_gated() -> None:
     """Deleting a ref adds no commits, so there is nothing to check and refusing would be noise."""
     assert "0000000000000000000000000000000000000000" in _text()
+
+
+def _container_block() -> str:
+    """The hook's container-check block, exactly as it ships, from the `scripts/dc` probe to its `fi`."""
+    code = _text()
+    start = code.index('if [ ! -x "$ROOT/scripts/dc" ]; then')
+    end = code.index('if [ -n "$UNCHECKED" ]; then', start)
+    return code[start:end]
+
+
+def _run_container_block(tmp_path: Path, pytest_output: str, rc: int) -> list[str]:
+    """Run the real block against a stub `scripts/dc` that reports a running stack and replays a pytest result."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    out = tmp_path / "pytest-output.txt"
+    out.write_text(pytest_output, encoding="utf-8")
+    dc = scripts / "dc"
+    dc.write_text(
+        f'#!/bin/sh\nif [ "$1" = ps ]; then echo "tap_x-web-1 running"; exit 0; fi\ncat "{out}"; exit {rc}\n',
+        encoding="utf-8",
+    )
+    dc.chmod(0o755)
+    script = (
+        f'ROOT="{tmp_path}"\nFAILED=""\nUNCHECKED=""\n'
+        'note_fail() { echo "FAIL: $1"; }\nnote_unchecked() { echo "UNCHECKED: $1"; }\n' + _container_block()
+    )
+    done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)
+    return [line for line in done.stdout.splitlines() if line.startswith(("FAIL:", "UNCHECKED:"))]
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_one_process_still_names_each_failed_check(tmp_path: Path) -> None:
+    """Running the three checks as one pytest process must not blur which one failed."""
+    output = (
+        "FAILED tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync - assert ...\n"
+        "1 failed, 2 passed\n"
+    )
+    findings = _run_container_block(tmp_path, output, rc=1)
+    assert len(findings) == 1 and "traceability fragments out of sync" in findings[0], findings
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_every_failed_check_is_named(tmp_path: Path) -> None:
+    output = (
+        "FAILED tap/tests/test_guards.py::test_guard_holds[mypy-static-typing] - tap.ratchet.RatchetError\n"
+        "FAILED tap/tests/test_guards.py::test_spec_map_in_sync - AssertionError\n"
+        "2 failed, 1 passed\n"
+    )
+    findings = _run_container_block(tmp_path, output, rc=1)
+    assert len(findings) == 2, findings
+    assert "mypy ratchet" in findings[0] and "Validation Map out of sync" in findings[1]
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_a_red_that_names_no_check_is_still_a_refusal(tmp_path: Path) -> None:
+    """A collection error or a refused exec reports no FAILED line; it must refuse, never pass."""
+    findings = _run_container_block(tmp_path, "ERROR collecting tap/tests/test_guards.py\n1 error\n", rc=2)
+    assert len(findings) == 1 and "errored before reporting a result" in findings[0], findings
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-8")
+def test_a_green_run_reports_nothing(tmp_path: Path) -> None:
+    assert _run_container_block(tmp_path, "3 passed\n", rc=0) == []

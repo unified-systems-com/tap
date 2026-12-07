@@ -154,19 +154,30 @@ if [ ! -x "$ROOT/scripts/dc" ]; then
 elif ! "$ROOT/scripts/dc" ps --status running 2>/dev/null | grep -q web; then
     note_unchecked "no running stack — mypy ratchet, fragment sync and Map sync did not run (scripts/dc up -d)"
 else
-    for _t in \
-        "tap/tests/test_guards.py::test_guard_holds[mypy-static-typing]" \
-        "tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync" \
-        "tap/tests/test_guards.py::test_spec_map_in_sync"
-    do
-        if ! "$ROOT/scripts/dc" exec -T web uv run pytest "$_t" -q >/dev/null 2>&1; then
-            case "$_t" in
-                *mypy*) note_fail "mypy ratchet: scripts/dc exec -T web uv run mypy . — fix the new error, do not add a baseline entry for a file this branch adds" ;;
-                *fragments*) note_fail "traceability fragments out of sync: scripts/dc exec -T web uv run python manage.py guards --sync-accounting --sync-evidence" ;;
-                *spec_map*) note_fail "Validation Map out of sync: scripts/dc exec -T web uv run python manage.py guards --sync-map" ;;
-            esac
+    # ONE pytest process for all three, not three: each process paid Django start-up and a
+    # fresh spec/source parse, and the three share both (the parse is memoised per process,
+    # req-tap-tree-scanner-memo). Measured on one stack, 2026-12-06: 40 s as three processes,
+    # 31-32 s as one. `-rf` lists each failed node id, so each finding still names its own fix.
+    _MYPY="tap/tests/test_guards.py::test_guard_holds[mypy-static-typing]"
+    _FRAGMENTS="tap/tests/test_requirement_dispositions.py::test_committed_fragments_are_in_sync"
+    _SPEC_MAP="tap/tests/test_guards.py::test_spec_map_in_sync"
+    if ! _OUT="$("$ROOT/scripts/dc" exec -T web uv run pytest "$_MYPY" "$_FRAGMENTS" "$_SPEC_MAP" -q -rf 2>&1)"; then
+        _NAMED=""
+        case "$_OUT" in *"FAILED $_MYPY"*)
+            _NAMED=1; note_fail "mypy ratchet: scripts/dc exec -T web uv run mypy . — fix the new error, do not add a baseline entry for a file this branch adds" ;;
+        esac
+        case "$_OUT" in *"FAILED $_FRAGMENTS"*)
+            _NAMED=1; note_fail "traceability fragments out of sync: scripts/dc exec -T web uv run python manage.py guards --sync-accounting --sync-evidence" ;;
+        esac
+        case "$_OUT" in *"FAILED $_SPEC_MAP"*)
+            _NAMED=1; note_fail "Validation Map out of sync: scripts/dc exec -T web uv run python manage.py guards --sync-map" ;;
+        esac
+        # A red that names none of the three (a collection error, a crash, the container
+        # refusing the exec) is still a refusal: say so, and name every fix, never pass it.
+        if [ -z "$_NAMED" ]; then
+            note_fail "the container checks errored before reporting a result; run them to see why: scripts/dc exec -T web uv run pytest '$_MYPY' '$_FRAGMENTS' '$_SPEC_MAP' -q — fixes: mypy . / manage.py guards --sync-accounting --sync-evidence / manage.py guards --sync-map"
         fi
-    done
+    fi
 fi
 
 if [ -n "$UNCHECKED" ]; then
