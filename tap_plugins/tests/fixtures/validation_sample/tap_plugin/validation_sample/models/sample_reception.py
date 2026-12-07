@@ -1,8 +1,8 @@
 """SampleReception — what one accepted request to the sample receiver mints (req-tap-cares-receiver-sample).
 
-A run-minted type: `run_id` is its whole natural key, so one reception has one node, and
-`ctx.submit_grift` stamps it with the `ReceptionJob`'s entity id. It is found by `run_id`; there is
-no edge from the job to it.
+A run-minted type: `run_id` is its whole natural key, so one reception has one node, and the
+route's opt-in reception (`tap_cares.receivers.reception`) stamps it with its `ReceptionJob`'s id.
+It is found by `run_id`; there is no edge from the job to it.
 
 Spec: tap_cares/specs/spec-tap-cares-receiver.md
 """

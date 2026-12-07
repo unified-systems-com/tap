@@ -278,8 +278,8 @@ completely.
 **What it runs.** Host-side, needing no container, no Django and no `.venv`: the host syntax floor,
 `scripts/implements-tag --check`, `scripts/check-dco`, `scripts/check-issue-link`. Then, when a
 stack is running, the three guards that have actually reddened a pull request here — the mypy
-ratchet, the committed-fragment sync, and the Validation Map sync — invoked as their own pytest node
-ids rather than as the whole corpus.
+ratchet, the committed-fragment sync, and the Validation Map sync — invoked by their pytest node
+ids, in one process, rather than as the whole corpus. Each failed node id still maps to its own fix.
 
 **What it does NOT run: the test lanes.** They stay the promote's job and CI's. A hook long enough
 to make people reach for `--no-verify` protects nothing, which is a real cost and not a
@@ -328,6 +328,7 @@ environment variable nobody can see afterwards.
 | req-dev-localexec-prepush-5 | Off On Mismatch | Implemented | A consent mismatch disables the gate — it runs no repository script and lets the push through, naming `scripts/hooks-install`. | Opposite call from `pre-commit`: that hook SCANS, this one EXECUTES repo code, so running it under stale consent enlarges the frozen surface. |
 | req-dev-localexec-prepush-6 | Only The Pushed Revision | Implemented | Checks run only when every non-deletion ref equals `HEAD` and the tree is clean; otherwise the hook says it cannot attest and exits 0. | A verdict about a different revision is worse than none. |
 | req-dev-localexec-prepush-7 | Absence Is Reported | Implemented | A missing checker, interpreter or `scripts/dc` is printed as not-run rather than skipped silently. | Otherwise clearing an executable bit buys a green push. |
+| req-dev-localexec-prepush-8 | One Process, Each Finding Named | Implemented | The three container checks run as one pytest process, and each failed check is still reported with its own fix; a red that names none of them is still a refusal. | One Django start-up and one memoised parse instead of three: measured 40 s as three processes, 31–32 s as one (2026-12-06). |
 
 ### Host Code Parses On A Host Interpreter
 

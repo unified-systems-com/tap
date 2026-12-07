@@ -1,9 +1,9 @@
 """The bootloader orchestrator — fixed-phase standup (req-boot-phases).
 
-TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/eb5825fe725c (derivation) — run_boot is the single
+TAP-IMPLEMENTS: req-boot-app@45a8b458c10d/2f64e59b0408 (derivation) — run_boot is the single
     canonical standup path the command and the spawn bridge both invoke.
 
-TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/eb5825fe725c (derivation) — the fixed,
+TAP-IMPLEMENTS: req-boot-phases@72f25e4a2f38/2f64e59b0408 (derivation) — the fixed,
     code-defined phase order lives here; profiles cannot reorder it.
 
 `run_boot` is the single canonical standup path for both dev (`spawn-session.sh`,
@@ -528,9 +528,9 @@ def _reconcile_collectors(say: Echo) -> None:
     # Action nodes too (req-tap-cares-action-node): the third component kind, same moment.
     say("Reconciling action grid nodes ...")
     reconcile_action_nodes()
-    # Receiver nodes too (req-tap-cares-receiver-node): written as the shared receiver actor, which
-    # binds itself; a receiver installs inactive and reconcile never activates one.
-    from tap_cares.receivers.registry import reconcile_receiver_nodes
+    # Receiver nodes too (req-tap-cares-receiver-node): one per switched API route, written as the
+    # shared receiver actor, which binds itself. A route installs off (req-tap-api-route-switch).
+    from tap_cares.receivers.nodes import reconcile_receiver_nodes
 
     say("Reconciling receiver grid nodes ...")
     reconcile_receiver_nodes()
@@ -1098,8 +1098,9 @@ def _retained_key_problems(profile: BootProfile) -> list[str]:
                 ("collector", Collector.objects.filter(collector_registry=entry.component).exists()),
                 ("emitter", Emitter.objects.filter(emitter_registry=entry.component).exists()),
                 ("action", Action.objects.filter(action_registry=entry.component).exists()),
-                # A receiver is a fourth kind the configuration service reads (req-tap-cares-receiver-amendments).
-                ("receiver", Receiver.objects.filter(receiver_registry=entry.component).exists()),
+                # A receiver is a fourth kind the configuration service reads, named by its route's app
+                # label (req-tap-cares-receiver-amendments, req-tap-api-route-switch-5).
+                ("receiver", Receiver.objects.filter(api_label=entry.component).exists()),
             )
             if exists
         ]
@@ -1119,17 +1120,19 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
     The component must be a registered, configurable collector, emitter, action or receiver of the
     type the entry names (req-tap-cares-runconfig-action, req-tap-cares-receiver-amendments); the
     settings must pass its CONFIG_SCHEMA; and a named secret must be loaded, of a kind both the
-    profile declares and the component accepts. Each problem names the entry and field. An entry
-    never activates a receiver: the schema admits no activation field (req-tap-cares-receiver-activation-1).
+    profile declares and the component accepts. Each problem names the entry and field. A receiver is a
+    switched API route named by its app label, and its app's ``api_route_settings()`` is its declaration
+    (req-tap-api-route-switch-5).
     """
     from tap_cares.exceptions import SecretError
-    from tap_cares.receivers.registry import receiver_declaration, receiver_registry
+    from tap_cares.receivers.nodes import declaration_of, switched_mounts
     from tap_cares.registry import action_registry, collector_registry, emitter_registry
     from tap_cares.run_configuration import check_declaration, validation_errors
     from tap_cares.secrets import SecretRef, resolve_secret
 
     declared_kinds = {entry.ref: entry.kind for entry in profile.required_secrets}
     problems: list[str] = []
+    routes = {m.label: m.app_config for m in switched_mounts()} if profile.enabled_configurations else {}
     for entry in profile.enabled_configurations:
         registry: Any
         if entry.component_type == "collector":
@@ -1139,7 +1142,7 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
         elif entry.component_type == "action":
             registry = action_registry
         elif entry.component_type == "receiver":
-            registry = receiver_registry
+            registry = routes
         else:
             raise BootError(
                 f"{entry.label}: component type {entry.component_type!r} is not collector, emitter, action or "
@@ -1151,7 +1154,7 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
                 ("collector", collector_registry),
                 ("emitter", emitter_registry),
                 ("action", action_registry),
-                ("receiver", receiver_registry),
+                ("receiver", routes),
             )
             if entry.component in candidate.keys()
         ]
@@ -1171,16 +1174,20 @@ def _configuration_problems(profile: BootProfile) -> list[str]:
             continue
         try:
             registered = registry.get(entry.component)
-            # A receiver's registry holds its registration; its class carries the declaration.
+            # A receiver is a switched route: its app's api_route_settings() is the declaration.
             declaration = (
-                receiver_declaration(registered.cls)
-                if entry.component_type == "receiver"
-                else check_declaration(registered)
+                declaration_of(registered) if entry.component_type == "receiver" else check_declaration(registered)
             )
         except Exception as exc:  # noqa: BLE001 - a refused declaration is reported, not raised
             from tap.secret_masker import safe_exception_text
 
             problems.append(f"{entry.label}: its component's declaration is refused: {safe_exception_text(exc)}")
+            continue
+        if declaration is None:
+            problems.append(
+                f"{entry.label}: the route /api/{entry.component}/ declares no settings (its app's "
+                "api_route_settings() returns None), so no configuration configures it (req-tap-api-route-switch-5)"
+            )
             continue
         if not declaration.configurable:
             problems.append(

@@ -141,7 +141,8 @@ class ProfileConfiguration:
 
     A run configuration of a configurable collector, emitter, action or receiver, applied by `entity_id`
     at every boot. `component_type` is "collector", "emitter", "action" or "receiver", `component` its
-    registry key. An entry never activates a receiver: activation is an operator act.
+    registry key, or a receiver's route app label. An entry never switches a route on: that is an
+    operator act (`api_route on`).
     """
 
     entity_id: str

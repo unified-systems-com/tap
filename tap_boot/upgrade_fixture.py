@@ -178,7 +178,7 @@ def write(version: int = FIXTURE_VERSION) -> None:
     # As boot does before any seed (tap_boot.orchestrator._reconcile_collectors): the plugin's run
     # configuration seeds name their collector's and receiver's nodes, which only the reconciles
     # write. The receiver reconcile runs as the shared receiver actor, which it binds itself.
-    from tap_cares.receivers.registry import reconcile_receiver_nodes
+    from tap_cares.receivers.nodes import reconcile_receiver_nodes
 
     with acting_as(bootloader):
         reconcile_collector_nodes()
