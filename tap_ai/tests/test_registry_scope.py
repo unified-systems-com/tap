@@ -250,6 +250,46 @@ class TestBearerNeedsTheInstallList:
         assert ran.names == []
 
 
+class TestNestedScopeDenialIsAServerError:
+    """req-tap-ai-mcp-9: step-up comes only from the declared set; an undeclared nested need is a server bug."""
+
+    def test_an_undeclared_nested_capability_is_not_a_step_up(self, reader: CallerContext) -> None:
+        from tap_auth import policy
+        from tap_grid.caller_context import require_caller_context
+
+        saved = registry._reset_for_tests()
+        try:
+
+            def needs_plugins_read(inputs: dict[str, Any]) -> ToolResult:
+                policy.authorize(require_caller_context(), "plugins.read", operation="nested")
+                return ToolResult(output={"ok": True})
+
+            registry.register(
+                Tool(
+                    name="test.underdeclared",
+                    description="Declares grid.read but its service also needs plugins.read.",
+                    input_schema=_IN,
+                    output_schema=_OUT,
+                    capability="grid.read",
+                    tool_class=ToolClass.READ,
+                    fn=needs_plugins_read,
+                ),
+                app=apps.get_app_config("tap_ai"),
+            )
+            refused = _refusal("test.underdeclared", _bearer(reader, "grid.read"), listed=["test.underdeclared"])
+        finally:
+            registry._restore_for_tests(saved)
+        assert refused.code is ErrorCode.EXECUTION_FAILED
+        assert refused.details == {"undeclared_capability": "plugins.read"}
+
+
+class TestGetToolIsTheInContainerLookup:
+    def test_a_bearer_caller_is_refused(self, tools: None, reader: CallerContext) -> None:
+        with pytest.raises(RuntimeError, match="in-container lookup"):
+            registry.get_tool(READ, _bearer(reader, "grid.read"))
+        assert registry.get_tool(READ, reader).name == READ
+
+
 class TestOneRecordPerRefusal:
     """req-tap-ai-audit-1 through the MCP adapter: every refusal on identity, capability or scope is recorded."""
 

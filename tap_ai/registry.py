@@ -308,11 +308,19 @@ def get_tool(name: str, caller: CallerContext | None = None) -> Tool:
 
     The ``unknown_tool`` error lists, as ``known``, the tools ``caller`` may list, so a guessed bad
     name reveals nothing the capability-filtered listing hides (req-tap-ai-registry-3). With no
-    caller there is no listing to give, so ``known`` is omitted.
+    caller there is no listing to give, so ``known`` is omitted. It is the in-container (CLI) lookup: it applies
+    no install list, so a bearer caller is refused here and resolves tools only through :func:`call` and
+    :func:`list_tools`.
 
     Raises:
         ToolError: ``unknown_tool``.
+        RuntimeError: ``caller`` is a bearer caller (it carries a ``scope_ceiling``).
     """
+    if caller is not None and caller.scope_ceiling is not None:
+        raise RuntimeError(
+            "get_tool is the in-container lookup; a bearer caller resolves tools through call() and "
+            "list_tools() with the install's list (req-tap-ai-mcp-7)"
+        )
     tool = _REGISTRY.get(name) if isinstance(name, str) else None
     if tool is not None:
         return tool
@@ -572,9 +580,16 @@ def call(
         except ToolError:
             raise
         except ScopeDenied as exc:
-            # A nested service call needed a capability the token does not grant: a declaration defect
-            # (req-tap-ai-tool-capabilities), refused as a step-up so the client sees what is missing.
-            raise ToolError(ErrorCode.INSUFFICIENT_SCOPE, str(exc), scopes=[exc.capability]) from exc
+            # A nested service call needed a capability the tool does not declare, and the token does not
+            # grant it. That is a declaration defect (req-tap-ai-tool-capabilities), not something the client
+            # should fix by asking for more access, so it is a server error and never a step-up: step-up is
+            # computed only from the declared set (req-tap-ai-mcp-9).
+            raise ToolError(
+                ErrorCode.EXECUTION_FAILED,
+                f"{tool.name} needed a capability it does not declare ({exc.capability!r}); this is a server "
+                "bug in the tool's declaration, and nothing is returned",
+                undeclared_capability=exc.capability,
+            ) from exc
         except AuthzError as exc:
             # A service function's own gate refused (a capability beyond the tool's own).
             raise ToolError(ErrorCode.CAPABILITY_DENIED, str(exc), capability=getattr(exc, "capability", None)) from exc
