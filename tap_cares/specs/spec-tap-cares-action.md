@@ -200,6 +200,7 @@ Beside the mixin's fields it carries:
 | `idempotency_key` | Unique per configuration (`req-tap-cares-runconfig-concurrency-8`) |
 | `manual_run`, `manual_run_source` | As on `CollectionJob` (`req-tap-cares-scheduler-trigger-provenance`) |
 | `requested_by` | The id of the authenticated user whose authority admitted the run: the operator for a manual run, the scheduler's program actor for a scheduled one. It is the user's own id, a plain integer, because a user is not a grid entity and has no entity id. Written at kickoff from the authorized caller context, never changed. The run still executes as `tap_cares.action` |
+| `request_provenance` | The batch provenance the request that started the run had open (`tap_auth.credential` for a token or signed request), `{}` for a run no such request started. Written in the job's creating write, never changed; the run's task re-opens it so the run's batches carry it (`req-grid-service-batch-request-provenance-4`). `CollectionJob` and `EmissionJob` carry the same field |
 | `run_mode`, `self_test` | The run mode, `full` or `self_test_only`, as on the other two jobs, and the self-test's result when one ran |
 | `deadline_at` | `task_started_at + DEADLINE`, written by the task when it claims its start; time spent waiting in the queue does not count against the deadline |
 | `task_result_id`, `enqueued_at`, `task_started_at` | The task that executes the run, when it was enqueued and when it claimed its start. The names are the other two jobs', because the mop-up reads them on all three |

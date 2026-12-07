@@ -721,10 +721,14 @@ def run_collection(
             refusal = (
                 None if run_mode == CollectionJobRunMode.SELF_TEST_ONLY else check_admission(collector, configuration)
             )
+            from tap_cares.run_provenance import current_request_provenance
+
             payload: dict[str, Any] = {
                 "name": f"{collector_label} {now.isoformat()}",
                 "description": description,
                 "run_mode": run_mode,
+                # The opened run and a refused one both record it (Q13c).
+                "request_provenance": current_request_provenance(),
                 "enqueued_at": now.isoformat(),
                 "manual_run": manual_run,
                 "manual_run_source": manual_run_source,

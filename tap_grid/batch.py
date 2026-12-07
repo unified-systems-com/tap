@@ -168,8 +168,11 @@ def create_batch(
         else:
             entity = _create_batch_spine(resolved_name)
 
+        from tap_grid.batch_provenance import stamp
         from tap_grid.write_identity import resolve_write_identity
 
+        # The request's provenance rides on every batch it creates (tap_grid.batch_provenance; Q13a).
+        metadata = stamp(metadata)
         return Batch.objects.create(
             entity=entity,
             source=source,

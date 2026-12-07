@@ -692,3 +692,47 @@ def test_a_request_django_refuses_to_parse_is_400_not_500(settings: Any, caplog:
     assert response.status_code == 400
     [audit] = _audits(caplog)
     assert audit["reason"] == "malformed" and audit["status"] == 400
+
+
+@pytest.fixture
+def writer(django_user_model: Any) -> Any:
+    """A human who may write the grid and delegate (tap_admin holds every capability)."""
+    from django.contrib.auth.models import Group
+
+    user = django_user_model.objects.create_user(username="batch-writer", password="w")
+    user.groups.add(Group.objects.get(name="tap_admin"))
+    return user
+
+
+def _write_token(user: Any) -> Any:
+    token = _token(user)
+    token.set_scopes(["grid.read", "grid.write"])  # creating a batch needs grid.write under the ceiling
+    token.save()
+    return token
+
+
+@pytest.mark.spec("req-grid-service-batch-request-provenance-2")
+def test_a_credentialed_requests_batches_carry_its_provenance(writer: Any) -> None:
+    """Owner ruling Q13a: every batch a bearer request creates records which credential made it."""
+    token = _write_token(writer)
+    response = Client().post(AGENT + "batch", **_bearer())
+    assert response.status_code == 200, response.content
+    stamp = response.json()["metadata"]["tap_auth.credential"]
+    assert stamp["kind"] == "oauth_bearer" and stamp["mount"] == AGENT
+    assert stamp["client_id"] == str(token.client.id) and stamp["credential_handle"] == str(token.pk)
+    assert stamp["request_id"] and _LEAK_CANARY not in str(stamp)
+    session = Client()
+    session.force_login(writer)
+    assert "tap_auth.credential" not in session.post(AGENT + "batch").json()["metadata"]
+
+
+@pytest.mark.spec("req-grid-service-batch-request-provenance-3")
+def test_a_credentialed_request_may_not_join_a_batch_it_did_not_create(writer: Any) -> None:
+    """Owner ruling Q13b: refused, never left unstamped."""
+    from tap_grid.batch import create_batch
+    from tap_grid.batch_provenance import ForeignBatchJoinError
+
+    _write_token(writer)
+    elsewhere = create_batch(source="test", name="elsewhere", description="d")
+    with pytest.raises(ForeignBatchJoinError):
+        Client(raise_request_exception=True).post(f"{AGENT}batch?join={elsewhere.entity_id}", **_bearer())

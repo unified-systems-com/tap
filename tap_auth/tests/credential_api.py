@@ -77,6 +77,17 @@ def agent_needs(request: HttpRequest, capability: str) -> dict[str, Any]:
     return _who(request)
 
 
+@agent.post("/batch", auth=Accepts("session", "oauth_bearer"))
+def agent_batch(request: HttpRequest, join: str = "") -> dict[str, Any]:
+    from tap_grid.batch import create_batch
+    from tap_grid.batch_provenance import refuse_foreign_join
+
+    if join:
+        refuse_foreign_join(join)
+    batch = create_batch(source="test", name="credential test", description="credential provenance test")
+    return {"metadata": batch.metadata}
+
+
 signed = Router()  # /api/signedapp/: signed requests only
 
 
