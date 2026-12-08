@@ -249,6 +249,24 @@ scripts/dc exec -T web uv run --no-sync pytest -q -n0 -p no:cacheprovider <plugi
 - **That `ctx.submit_grift_batches` works.** Until it is built the call refuses for an action (`req-tap-cares-action-context`).
 - **That a run's effects are private.** `effects` and the report are stored on the job; put no secret in a `kind`, a `reference` or a summary beyond what core masks.
 
+## AI affordances (before the PR)
+
+Ask two questions about what you just built (owner ruling 2026-12-07; roster
+[tap#1870](https://github.com/unified-systems-com/tap/issues/1870)):
+
+- **Use and operate (priority a):** what would an agent need to read to help someone use this, or to run the
+  product built on it?
+- **Manage and diagnose (priority b):** what would an agent need to read to manage this on a running instance, or
+  to tell why it failed?
+
+Development on TAP from within TAP is a distant priority c: note it only when it is obvious. List each candidate
+in the PR body: the question, the data it needs, the owning app or plugin, the capability, the priority. "None" is
+a fine answer, and it goes in the PR body only. Then draft the same rows for the owner's roster and post them only
+on the user's yes: tap#1870 for work on TAP and unified-systems-com plugins, or wherever another owner tracks such
+things (ask; never post another organisation's design to ours). Do not build one unasked:
+[`create-ai-affordance`](../../../tap_ai/skills/create-ai-affordance/SKILL.md) is the build path, and it starts
+from written user questions.
+
 ## Checklist
 
 - [ ] Step 0 answered: the work is an action's, or the plugin spec says why it makes an outbound call.
@@ -263,6 +281,7 @@ scripts/dc exec -T web uv run --no-sync pytest -q -n0 -p no:cacheprovider <plugi
 - [ ] If it overrides `on_abort`: idempotent, tolerates an empty `run.effects`, safe beside a live thread.
 - [ ] A not-configurable action's bundle seeds exactly one `not_configurable` configuration by natural key; a configurable action's bundle seeds none.
 - [ ] Tests marked with their criteria; the plugin's spec states the action, its types and any outbound call.
+- [ ] AI affordance candidates listed in the PR body ("none" if there are none); candidate rows posted to the owner's roster only on the user's yes.
 
 ## What this skill does not do
 

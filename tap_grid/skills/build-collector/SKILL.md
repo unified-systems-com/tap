@@ -571,6 +571,24 @@ body's bound actor, and it correctly refuses to produce findings when there is n
 collection to attribute them to. Neither was visible from `manage.py shell`, because a shell has no
 caller context and the read guard returns early rather than deciding.
 
+## AI affordances (before the PR)
+
+Ask two questions about what you just built (owner ruling 2026-12-07; roster
+[tap#1870](https://github.com/unified-systems-com/tap/issues/1870)):
+
+- **Use and operate (priority a):** what would an agent need to read to help someone use this, or to run the
+  product built on it?
+- **Manage and diagnose (priority b):** what would an agent need to read to manage this on a running instance, or
+  to tell why it failed?
+
+Development on TAP from within TAP is a distant priority c: note it only when it is obvious. List each candidate
+in the PR body: the question, the data it needs, the owning app or plugin, the capability, the priority. "None" is
+a fine answer, and it goes in the PR body only. Then draft the same rows for the owner's roster and post them only
+on the user's yes: tap#1870 for work on TAP and unified-systems-com plugins, or wherever another owner tracks such
+things (ask; never post another organisation's design to ours). Do not build one unasked:
+[`create-ai-affordance`](../../../tap_ai/skills/create-ai-affordance/SKILL.md) is the build path, and it starts
+from written user questions.
+
 ## Step 10: Spec, Tests, Commit, Promote
 
 - **Spec.** A `spec-<plugin>-<collector>-v0.md` in `plugins/<plugin>/specs/` per the agreed shape from Step 1. Requirements as `Proposed`; tighten to `Implemented` after live verification.
