@@ -15,7 +15,7 @@ from ninja import Router
 def build_router() -> Router:
     """One router for tap_grid: ``entity-types/``, ``searches/`` and ``gryphon/`` under it.
 
-    TAP-IMPLEMENTS: req-tap-api-core-routes@90343d5c642f/5553cfb3c0b0 (surface) — core reads under /api/tap_grid/
+    TAP-IMPLEMENTS: req-tap-api-core-routes@79069acbe065/5553cfb3c0b0 (surface) — core reads under /api/tap_grid/
     """
     from tap_grid.api.entity_types import router as entity_types
     from tap_grid.api.gryphon import router as gryphon

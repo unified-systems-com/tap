@@ -41,7 +41,7 @@ def new_api(urls_namespace: str) -> NinjaAPI:
     the NUL-refusing parser, the refusal and denial handlers, and the public ``GET /`` root.
 
     Production has one (:data:`api`); tests build another to mount fixture apps the same way.
-    TAP-IMPLEMENTS: req-tap-api-route-shape@d21bd5200457/0ddd64ddbb11 (surface) — the one API under /api/: root, docs, openapi.json and the per-label mounts
+    TAP-IMPLEMENTS: req-tap-api-route-shape@67f76817dd97/0ddd64ddbb11 (surface) — the one API under /api/: root, docs, openapi.json and the per-label mounts
     """
     target = NinjaAPI(
         title="TAP API",
@@ -128,29 +128,19 @@ api = new_api("tap-api")
 
 
 _built = False
-_mounted: frozenset[str] = frozenset()
 _build_lock = threading.Lock()
 
 
 def build_api() -> NinjaAPI:
     """Mount every installed app's router on :data:`api` (:func:`mount_routers`). Runs once per process."""
-    global _built, _mounted
+    global _built
     with _build_lock:
         if _built:
             return api
         from tap_api.mounts import installed_mounts
-        from tap_api.transition import install
 
         mounts = installed_mounts()
-        install(api)
         mount_routers(api, mounts)
         register_mounts(mounts)
-        _mounted = frozenset(m.label for m in mounts)
         _built = True
     return api
-
-
-def mounted_labels() -> frozenset[str]:
-    """The labels :func:`build_api` mounted (the v1 transition dispatches only to these)."""
-    build_api()
-    return _mounted

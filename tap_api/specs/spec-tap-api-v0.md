@@ -53,7 +53,7 @@ it does not own any domain route. A route belongs to the app that owns the data 
 | req-tap-api-reserved-labels | [Reserved Labels](#reserved-labels) | Approved for Development | `docs`, `openapi.json`, `v1`; boot refuses an app that takes one |
 | req-tap-api-router-hook | [Router Hook](#router-hook) | Approved for Development | Respecified: any installed app may hand over one router; replaces `/plugins/<label>/` |
 | req-tap-api-core-routes | [Core Routes](#core-routes) | Approved for Development | Core's reads move to `/api/tap_grid/{searches,gryphon,entity-types}` |
-| req-tap-api-v1-transition | [The v1 Transition Mount](#the-v1-transition-mount) | Approved for Development | `/api/v1/...` serves the new paths' views for one release, then goes |
+| req-tap-api-v1-transition | [The v1 Transition Mount](#the-v1-transition-mount) | Retired | `/api/v1/...` served the new paths' views in v0.7.0 and v0.7.1; removed 2026-12-08 once every plugin caller had released its move |
 | req-tap-api-compat | [Additive-Only Compatibility](#additive-only-compatibility) | Approved for Development | GitHub's list defines breaking; RFC 9745/8594 deprecation; per-owner `/vN` only |
 | req-tap-api-credentials | [Declared Credentials](#declared-credentials) | Approved for Development | Routes declare kinds with `tap_auth` `Accepts`; registered into `tap_auth` at mount (contract #2, tap#1766, agreed 2026-12-06) |
 | req-tap-api-route-switch | [Route Switch](#route-switch) | Approved for Development | Operator on/off for mounts accepting a non-session kind; installs off; off answers 404 (l1) |
@@ -76,8 +76,8 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
   `/api/<app_label>/`. An app that wants structure inside its mount nests routers inside that one.
 - **Core and plugins alike.** A core app's routes follow the same rule as a plugin's
   (`req-tap-api-core-routes`); there is no unprefixed core surface.
-- **No global version segment.** There is no `/api/v1/` after the transition release
-  (`req-tap-api-v1-transition`). A version segment exists only inside one owner's mount, and only
+- **No global version segment.** There is no `/api/v1/`: the one-release transition
+  (`req-tap-api-v1-transition`, Retired) is removed, and `/api/v1/<anything>` answers 404. A version segment exists only inside one owner's mount, and only
   under `req-tap-api-compat`.
 - **What stays outside `/api/`:** the OAuth authorization-server endpoints and `/.well-known/...`
   (owned by `tap_auth`), and every page.
@@ -103,10 +103,10 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-tap-api-route-shape-1 | Mounted At Label | Proposed | An app whose label is `x` and which hands over a router has every operation of that router served under `/api/x/`, and, after the transition release, under no other prefix. During that release, `req-tap-api-v1-transition` also serves it session-only under `/api/v1/plugins/x/`. | AI review round 2 |
+| req-tap-api-route-shape-1 | Mounted At Label | Proposed | An app whose label is `x` and which hands over a router has every operation of that router served under `/api/x/`, and under no other prefix. | AI review round 2 |
 | req-tap-api-route-shape-2 | Label Verbatim | Proposed | A label containing `_` is mounted with the `_`; no hyphenated alias answers. | |
 | req-tap-api-route-shape-4 | Description Not Public | Proposed | An anonymous `GET /api/openapi.json` or `/api/docs` answers 401. With a session, or a valid instance token, both answer 200. | Owner ruling Q9 |
-| req-tap-api-route-shape-3 | No Global Version | Proposed | After the transition release, a request to `/api/v1/<anything>` answers 404. | Until then, `req-tap-api-v1-transition` governs. |
+| req-tap-api-route-shape-3 | No Global Version | Proposed | A request to `/api/v1` or `/api/v1/<anything>`, by any method, answers 404 with no `Deprecation` header. | The transition served v0.7.0 and v0.7.1. It was removed after the last plugin callers released their moves: github-core-tap v0.15.5, rampart-20x-playground-tap v0.9.3 and git-serious-double-tap v0.3.1 (tap#1760). |
 
 ### Reserved Labels
 ----
@@ -115,7 +115,8 @@ RID: `req-tap-api-reserved-labels`
 Status: `Approved for Development`
 
 `docs`, `openapi.json` and `v1` are reserved, because `tap_api` serves the first two at the API's
-root and the third is the transition mount. Boot refuses an installed app whose label is one of
+root and the third was the transition mount, so that a removed `/api/v1/` can never come back as an
+app's routes. Boot refuses an installed app whose label is one of
 them, whether or not it hands over a router, so a later router cannot change whether the instance
 boots. The refusal is an `AppFlaw` with `invariant_id="api_reserved_label"` and refuse-boot
 handling (`spec-tap-flaw-v0.md`). (`openapi.json` cannot be a Python app label today; it stays on
@@ -183,6 +184,7 @@ Request and response bodies do not change; only the path does. Core's own caller
 change: `tap_viz`'s runtime JavaScript (`search.js`, `arrangement.js`, `info-window.js`,
 `status-badges.js`) and `tap_health`'s serving probe. Plugin JavaScript moves in the fleet
 housekeeping bump (unified-systems-com/tap#1760), served meanwhile by `req-tap-api-v1-transition`.
+Done 2026-12-08: the last plugin callers released their moves, and the transition is removed.
 
 The routers move into `tap_grid`, and `tap_grid`'s `AppConfig.get_api_router()` hands them over
 (`req-tap-api-router-hook`; owner ruling 2026-12-06, tap-api Q4). The path names the owner, so the
@@ -193,13 +195,19 @@ code sits with the owner. `tap_grid` imports Ninja only lazily, inside the hook.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-tap-api-core-routes-1 | New Paths Answer | Proposed | Each "After" path answers with the body its "Before" path answered on the same fixture grid. | |
-| req-tap-api-core-routes-2 | Core Callers Moved | Proposed | No runtime call site in core (`.py`, `.js` or `.html` outside `tap_api`'s transition code and the tests) names `/api/v1/`. Specs and docs may name it. | A guard test greps the runtime files. |
+| req-tap-api-core-routes-2 | Core Callers Moved | Proposed | No runtime call site in core (`.py`, `.js` or `.html` outside the tests) names `/api/v1/`. Specs and docs may name it. | A guard test greps the runtime files. |
 
 ### The v1 Transition Mount
 ----
 RID: `req-tap-api-v1-transition`
 
-Status: `Approved for Development`
+Status: `Retired`
+
+> **Retired 2026-12-08.** The transition shipped in v0.7.0 and v0.7.1 (tap#1797). It was removed once
+> every plugin caller of `/api/v1/` had released its move to `/api/tap_grid/...`: github-core-tap
+> v0.15.5, rampart-20x-playground-tap v0.9.3 and git-serious-double-tap v0.3.1, in the tap#1760 fleet
+> pass. `req-tap-api-route-shape-3` now holds. The text below is kept as the record; nothing in it is
+> to be built.
 
 `/api/v1/` stays reachable for exactly one release after the route moves ship, so a plugin whose
 JavaScript has not moved yet keeps working until the housekeeping bump moves it.
@@ -358,7 +366,7 @@ comment, with both parties agreeing, and to this spec in the same round.
     `tap_api`'s handler with the status, `WWW-Authenticate: challenge`, an empty body, no cookie.
   - `tap_auth.ninja_auth.has_explicit_credential(request)` and
     `refuse_explicit_credential(request, *, mount) -> CredentialRefused` (audits
-    `kind_not_accepted`): used by the `/api/v1/` dispatch and the description.
+    `kind_not_accepted`): used by the description, and by the `/api/v1/` dispatch while it existed.
   - `tap_auth.route_credentials.register_mount_credentials(mount, *, kinds, is_serving,
     signed_request)`: `mount` is `/api/<label>/`; `kinds` must include a non-session kind;
     `is_serving` is a zero-argument callable; `signed_request` is a `SignedRequestScheme` exactly
