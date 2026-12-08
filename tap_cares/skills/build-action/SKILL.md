@@ -259,9 +259,11 @@ Ask two questions about what you just built (owner ruling 2026-12-07; roster
 - **Manage and diagnose (priority b):** what would an agent need to read to manage this on a running instance, or
   to tell why it failed?
 
-Development on TAP from within TAP is a distant priority c: note it only when it is obvious. Record each candidate
-as a row on tap#1870 (the question, the data it needs, the owning app or plugin, the capability, the priority) and
-list it in the PR body. "None" is a fine answer; say so in the PR body. Do not build one unasked:
+Development on TAP from within TAP is a distant priority c: note it only when it is obvious. List each candidate
+in the PR body: the question, the data it needs, the owning app or plugin, the capability, the priority. "None" is
+a fine answer, and it goes in the PR body only. Then draft the same rows for the owner's roster and post them only
+on the user's yes: tap#1870 for work on TAP and unified-systems-com plugins, or wherever another owner tracks such
+things (ask; never post another organisation's design to ours). Do not build one unasked:
 [`create-ai-affordance`](../../../tap_ai/skills/create-ai-affordance/SKILL.md) is the build path, and it starts
 from written user questions.
 
@@ -279,7 +281,7 @@ from written user questions.
 - [ ] If it overrides `on_abort`: idempotent, tolerates an empty `run.effects`, safe beside a live thread.
 - [ ] A not-configurable action's bundle seeds exactly one `not_configurable` configuration by natural key; a configurable action's bundle seeds none.
 - [ ] Tests marked with their criteria; the plugin's spec states the action, its types and any outbound call.
-- [ ] AI affordance candidates (or "none") recorded on tap#1870 and in the PR body.
+- [ ] AI affordance candidates listed in the PR body ("none" if there are none); candidate rows posted to the owner's roster only on the user's yes.
 
 ## What this skill does not do
 
