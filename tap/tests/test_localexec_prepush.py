@@ -400,7 +400,7 @@ def _select(repo: Path, prelude: str = "") -> str:
         'note_unchecked() { echo "UNCHECKED: $1"; }\nnote_fail() { echo "FAIL: $1"; }\n'
         + prelude
         + _host_spec_block()
-        + 'echo "TOUCHED:$_SPEC_TOUCHED"\n'
+        + 'echo "TOUCHED:$_SPEC_TOUCHED"\n[ -n "$_SPEC_REFUSE" ] && echo "FAIL: $_SPEC_REFUSE" || true\n'
     )
     return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout  # nosec B603 B607  # nosemgrep
 
@@ -415,8 +415,22 @@ def test_a_non_ascii_test_name_is_audited_and_a_spaced_one_refused(tmp_path: Pat
     assert "FAIL: spec_read_audit: a touched test file's name contains whitespace" in out, out
     out = _select(_touched_repo(tmp_path / "c", ["tap/tests/test_spec\treader.py"]))
     assert "FAIL: spec_read_audit: a touched file under tests/ has a name git must quote" in out, out
-    out = _select(_touched_repo(tmp_path / "d", ["tap/tests/sub/deeper/thing_test.py"]))
-    assert out.split("TOUCHED:", 1)[1].split() == ["tap/tests/sub/deeper/thing_test.py"], out
+    out = _select(_touched_repo(tmp_path / "d", ["tap/tests/sub/deeper/thing_test.py", "tap/tests/test_.py"]))
+    assert sorted(out.split("TOUCHED:", 1)[1].split()) == [
+        "tap/tests/sub/deeper/thing_test.py",
+        "tap/tests/test_.py",
+    ], out
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-3")
+def test_a_name_the_audit_cannot_pass_refuses_only_where_the_audit_runs() -> None:
+    """Review of PR# 1852 - tap: with no stack the push proceeds (-3), so the name refusal is raised
+    inside the running-stack branch, never by the host-side selection."""
+    code = _code()
+    host, _, rest = code.partition('if [ ! -x "$ROOT/scripts/dc" ]; then')
+    assert 'note_fail "$_SPEC_REFUSE"' not in host and "_SPEC_REFUSE=" in host
+    running = rest.split("\nelse\n", 1)[1]
+    assert '[ -n "$_SPEC_REFUSE" ] && note_fail "$_SPEC_REFUSE"' in running
 
 
 @pytest.mark.spec("req-dev-localexec-prepush-9")
