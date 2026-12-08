@@ -165,3 +165,24 @@ def test_a_conftest_the_change_reaches_selects_every_test_under_it(tree: Path) -
     assert "tap_alpha/tests/test_other.py" in sel.files  # imports only os; reached through the fixture
     assert "tap_beta/tests/test_views.py" not in sel.files
     assert select(tree, ["docs/conftest.py"]).full is not None
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_what_every_test_loads_without_an_import_runs_the_full_walk(tree: Path) -> None:
+    """Review of PR# 1842 - tap: the root conftest and the `-p` plugins load for every test, so a
+    module either of them imports reaches every test."""
+    _write(tree, "conftest.py", "from tap_alpha.helpers import VALUE\n")
+    assert select(tree, ["tap_alpha/core.py"]).full is not None
+    (tree / "conftest.py").unlink()
+    _write(tree, "tap/harness.py", "from tap_beta.models import M\n")
+    _write(tree, "pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-v -p tap.harness -p no:cacheprovider"\n')
+    assert select(tree, ["tap_beta/models.py"]).full is not None
+    assert select(tree, ["tap_alpha/core.py"]).full is None
+
+
+@pytest.mark.spec("req-dev-validation-suite-tiers-9")
+def test_only_the_spec_directories_hold_specs(tree: Path) -> None:
+    """Review of PR# 1842 - tap: a .md under an app's tests is that app's data, not a spec."""
+    assert select(tree, ["tap_beta/tests/fixtures/specs/example.md"]).files == {"tap_beta/tests/test_views.py", *ALWAYS}
+    _write(tree, "tap_beta/specs/spec-b.md", "# spec\n")
+    assert "a spec changed" in " ".join(select(tree, ["tap_beta/specs/spec-b.md"]).reasons)

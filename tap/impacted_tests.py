@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import shlex
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -97,6 +99,17 @@ def _imports(tree: ast.Module, module: str, is_package: bool) -> set[str]:
     return found
 
 
+def _pytest_plugins(root: Path) -> list[str]:
+    """The modules the pytest configuration loads with `-p` in addopts (pyproject.toml)."""
+    path = root / "pyproject.toml"
+    if not path.is_file():
+        return []
+    addopts = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("pytest", {})
+    addopts = addopts.get("ini_options", {}).get("addopts", "")
+    words = shlex.split(addopts if isinstance(addopts, str) else " ".join(addopts))
+    return [words[i + 1] for i, word in enumerate(words[:-1]) if word == "-p" and not words[i + 1].startswith("no:")]
+
+
 def _app_of(rel: PurePosixPath, apps: set[str]) -> str | None:
     return rel.parts[0] if rel.parts and rel.parts[0] in apps else None
 
@@ -117,6 +130,16 @@ def select(root: Path, changed: list[str]) -> Selection:
         parents = {".".join(name.split(".")[:i]) for i in range(1, len(name.split(".")))}
         imports[name] = _imports(parsed.tree, name, rel.name == "__init__.py") | parents
 
+    # Loaded for every test without an import: the repository-root conftest.py, and the plugins the
+    # pytest configuration names with `-p` (tap.pytest_harness). Whatever they import reaches every
+    # test, so reaching one of them runs the full walk.
+    everywhere = set(_pytest_plugins(root))
+    root_conftest = root / "conftest.py"
+    if root_conftest.is_file():
+        modules["conftest"] = "conftest.py"
+        imports["conftest"] = _imports(ast.parse(root_conftest.read_text(encoding="utf-8")), "conftest", False)
+        everywhere.add("conftest")
+
     changed_modules: set[str] = set()
     for raw in sorted(set(changed)):
         rel = PurePosixPath(raw)
@@ -125,7 +148,8 @@ def select(root: Path, changed: list[str]) -> Selection:
             return sel
         if not raw or raw.startswith(_DOC_PREFIXES) or (len(rel.parts) == 1 and rel.suffix in _ROOT_DOC_SUFFIXES):
             continue
-        if "specs" in rel.parts and rel.suffix == ".md":
+        # A spec lives in specs/ or an app's own specs/; "specs" deeper in an app's tree is its data.
+        if rel.suffix == ".md" and (rel.parts[0] == "specs" or rel.parts[1:2] == ("specs",)):
             sel.reasons.append(f"{raw}: a spec changed, so the spec readers run")
             listing = root / SPEC_READERS
             sel.files.update(
@@ -175,6 +199,10 @@ def select(root: Path, changed: list[str]) -> Selection:
                 if importer not in reached:
                     reached.add(importer)
                     frontier.append(importer)
+        hit = sorted(everywhere & reached)
+        if hit:
+            sel.full = f"{', '.join(hit)}: loaded for every test without an import, and it imports a changed module"
+            return sel
         tests = {modules[m] for m in reached if _is_test_file(PurePosixPath(modules[m]))}
         # Pytest loads a conftest's fixtures into every test in its directory tree without an import,
         # so a conftest the change reaches selects all of them.
