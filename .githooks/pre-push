@@ -150,6 +150,9 @@ done
 # ---------------------------------------------------------------------------
 
 _SPEC_TOUCHED=""
+# A name the audit cannot pass is a refusal only where the audit runs: with no stack, the audit is
+# reported as not run and the push proceeds (req-dev-localexec-prepush-3).
+_SPEC_REFUSE=""
 if _base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
     # --no-renames: a renamed test file reads as added under its new path, so a rename cannot slip past.
     # core.quotePath=false: a non-ASCII name arrives as itself, not "quoted" past the pattern below.
@@ -161,12 +164,12 @@ if _base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
         # pytest's python_files is test_*.py and *_test.py. Git still quotes a name holding a tab, a
         # double quote or a backslash ("..."), even with quotePath off; such a name under a tests/
         # directory is refused rather than dropped by the unquoted pattern.
-        _cands="$(printf '%s\n' "$_changed" | grep -E '^tap[a-z_]*/tests/(.+/)?(test_[^/]+|[^/]+_test)[.]py$' || true)"
+        _cands="$(printf '%s\n' "$_changed" | grep -E '^tap[a-z_]*/tests/(.+/)?(test_[^/]*|[^/]*_test)[.]py$' || true)"
         _quoted="$(printf '%s\n' "$_changed" | grep -E '^"tap[a-z_]*/tests/' || true)"
         if [ -n "$_quoted" ]; then
-            note_fail "spec_read_audit: a touched file under tests/ has a name git must quote (tab, quote or backslash), which the audit cannot pass safely; rename it:$(printf '%s\n' "$_quoted" | sed 's/^/ /' | tr '\n' ';')"
+            _SPEC_REFUSE="spec_read_audit: a touched file under tests/ has a name git must quote (tab, quote or backslash), which the audit cannot pass safely; rename it:$(printf '%s\n' "$_quoted" | sed 's/^/ /' | tr '\n' ';')"
         elif printf '%s\n' "$_cands" | grep -q '[[:space:]]'; then
-            note_fail "spec_read_audit: a touched test file's name contains whitespace, which the audit cannot pass safely; rename it:$(printf '%s\n' "$_cands" | grep '[[:space:]]' | sed 's/^/ /' | tr '\n' ';')"
+            _SPEC_REFUSE="spec_read_audit: a touched test file's name contains whitespace, which the audit cannot pass safely; rename it:$(printf '%s\n' "$_cands" | grep '[[:space:]]' | sed 's/^/ /' | tr '\n' ';')"
         else
             set -f
             for _f in $_cands; do
@@ -231,6 +234,7 @@ else
     # the audit's own --check decides. Pytest's pass or test failure (exit 0 or 1) is not the verdict,
     # but any other exit (a collection or usage error) is a refusal: the touched files did not run,
     # so their spec reads were never observed, and --check alone would report "all listed".
+    [ -n "$_SPEC_REFUSE" ] && note_fail "$_SPEC_REFUSE"
     if [ -n "$_SPEC_TOUCHED" ]; then
         # shellcheck disable=SC2086 # the list is repository paths without whitespace, split on purpose
         set -f
