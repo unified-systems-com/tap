@@ -106,7 +106,7 @@ Every operation served under `/api/` sits at `/api/<app_label>/<path within the 
 | req-tap-api-route-shape-1 | Mounted At Label | Proposed | An app whose label is `x` and which hands over a router has every operation of that router served under `/api/x/`, and under no other prefix. | AI review round 2 |
 | req-tap-api-route-shape-2 | Label Verbatim | Proposed | A label containing `_` is mounted with the `_`; no hyphenated alias answers. | |
 | req-tap-api-route-shape-4 | Description Not Public | Proposed | An anonymous `GET /api/openapi.json` or `/api/docs` answers 401. With a session, or a valid instance token, both answer 200. | Owner ruling Q9 |
-| req-tap-api-route-shape-3 | No Global Version | Proposed | A request to `/api/v1` or `/api/v1/<anything>`, by any method, answers 404 with no `Deprecation` header. | The transition served v0.7.0 and v0.7.1. It was removed after the last plugin callers released their moves: github-core-tap v0.15.5, rampart-20x-playground-tap v0.9.3 and git-serious-double-tap v0.3.1 (tap#1760). |
+| req-tap-api-route-shape-3 | No Global Version | Proposed | A request to `/api/v1` or `/api/v1/<anything>` by any standard method (`GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE`, `TRACE`) answers 404 with no `Deprecation` header. It answers 404 also with CSRF enforced and no token, and with a bearer token, never 403 or 405. `tap_api` answers it from hidden API operations, so Django's CSRF middleware does not run first. | The transition served v0.7.0 and v0.7.1. It was removed after the last plugin callers released their moves: github-core-tap v0.15.5, rampart-20x-playground-tap v0.9.3 and git-serious-double-tap v0.3.1 (tap#1760). |
 
 ### Reserved Labels
 ----

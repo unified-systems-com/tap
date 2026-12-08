@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.conf import settings as django_settings
@@ -22,23 +23,43 @@ class TestRoot:
         assert client.get("/api/tap_grid/entity-types/").status_code == 401
 
 
+RETIRED = [
+    "/api/v1",
+    "/api/v1/",
+    "/api/v1/entity-types/",
+    "/api/v1/searches/x/execute",
+    "/api/v1/plugins/tap_grid/entity-types/",
+]
+
+
 @pytest.mark.spec("req-tap-api-route-shape-3")
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/v1",
-        "/api/v1/",
-        "/api/v1/entity-types/",
-        "/api/v1/searches/x/execute",
-        "/api/v1/plugins/tap_grid/entity-types/",
-    ],
-)
-def test_no_global_version(logged_in_client: Client, path: str) -> None:
-    """After the transition release, /api/v1/<anything> answers 404, and the new path still answers."""
-    assert logged_in_client.get(path).status_code == 404
-    assert logged_in_client.post(path, {}, content_type="application/json").status_code == 404
-    assert "Deprecation" not in logged_in_client.get(path)
-    assert logged_in_client.get("/api/tap_grid/entity-types/").status_code == 200
+@pytest.mark.parametrize("path", RETIRED)
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "TRACE"])
+def test_no_global_version(logged_in_client: Client, path: str, method: str) -> None:
+    """/api/v1 and everything under it answers 404 to every standard method, with no notice."""
+    response = logged_in_client.generic(method, path, b"{}", content_type="application/json")
+    assert response.status_code == 404
+    assert "Deprecation" not in response
+
+
+@pytest.mark.spec("req-tap-api-route-shape-3")
+def test_no_global_version_never_a_csrf_403(django_user_model: Any) -> None:
+    """With CSRF enforced, a session POST with no token, and a token-bearing one, still get 404."""
+    from django.contrib.auth.models import Group
+
+    user = django_user_model.objects.create_user(username="v1csrf", password="x")
+    user.groups.add(Group.objects.get(name="tap_admin"))
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    for path in RETIRED:
+        assert client.post(path, {}, content_type="application/json").status_code == 404, path
+        assert (
+            Client(enforce_csrf_checks=True)
+            .post(path, {}, content_type="application/json", HTTP_AUTHORIZATION="Bearer x")
+            .status_code
+            == 404
+        ), path
+    assert client.get("/api/tap_grid/entity-types/").status_code == 200
 
 
 @pytest.mark.spec("req-tap-api-core-routes-2")

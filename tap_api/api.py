@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from typing import Any, Final
 
 from django.http import HttpRequest, HttpResponse
 from ninja import NinjaAPI
@@ -41,7 +41,7 @@ def new_api(urls_namespace: str) -> NinjaAPI:
     the NUL-refusing parser, the refusal and denial handlers, and the public ``GET /`` root.
 
     Production has one (:data:`api`); tests build another to mount fixture apps the same way.
-    TAP-IMPLEMENTS: req-tap-api-route-shape@67f76817dd97/0ddd64ddbb11 (surface) — the one API under /api/: root, docs, openapi.json and the per-label mounts
+    TAP-IMPLEMENTS: req-tap-api-route-shape@afebbebbb3bb/0ddd64ddbb11 (surface) — the one API under /api/: root, docs, openapi.json and the per-label mounts
     """
     target = NinjaAPI(
         title="TAP API",
@@ -124,6 +124,43 @@ def register_mounts(mounts: list[Any]) -> None:
         )
 
 
+#: Every standard HTTP method. The retired ``/api/v1/`` answers 404 to each (req-tap-api-route-shape-3).
+RETIRED_METHODS: Final = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "TRACE"]
+
+
+def _gone() -> HttpResponse:
+    return HttpResponse(b"", status=404, content_type="text/plain")
+
+
+def retire_global_version(target: NinjaAPI) -> None:
+    """Answer 404 on ``/v1``, ``/v1/`` and ``/v1/<anything>`` under ``target``, for every standard method.
+
+    The one-release transition is gone (req-tap-api-v1-transition, Retired). These are hidden operations
+    of the API itself, not plain Django views: Django's CSRF middleware does not run on them, so a POST
+    with no CSRF token, or a token-bearing agent, gets the same 404 as anyone else and never a 403. They
+    take no credential and serve nothing, and they add no OpenAPI entry. ``v1`` stays a reserved label,
+    so no app can mount there.
+
+    Evidence for req-tap-api-route-shape-3 is its ACID-citing tests; the requirement's enforcement claim
+    is ``docs_access``'s (one claim per requirement and role).
+    """
+    from tap_api.mounts import V1_SEGMENT
+
+    def v1_bare(request: HttpRequest) -> HttpResponse:
+        return _gone()
+
+    def v1_root(request: HttpRequest) -> HttpResponse:
+        return _gone()
+
+    def v1_rest(request: HttpRequest, rest: str) -> HttpResponse:
+        return _gone()
+
+    hidden: dict[str, Any] = {"auth": None, "include_in_schema": False}
+    target.api_operation(RETIRED_METHODS, f"/{V1_SEGMENT}", **hidden)(v1_bare)
+    target.api_operation(RETIRED_METHODS, f"/{V1_SEGMENT}/", **hidden)(v1_root)
+    target.api_operation(RETIRED_METHODS, f"/{V1_SEGMENT}/{{path:rest}}", **hidden)(v1_rest)
+
+
 api = new_api("tap-api")
 
 
@@ -140,6 +177,7 @@ def build_api() -> NinjaAPI:
         from tap_api.mounts import installed_mounts
 
         mounts = installed_mounts()
+        retire_global_version(api)
         mount_routers(api, mounts)
         register_mounts(mounts)
         _built = True

@@ -193,8 +193,8 @@ def test_one_reserved_list_feeds_the_urlconf() -> None:
 
     assert RESERVED_LABELS == {"docs", "openapi.json", "v1"}
     assert api.docs_url == "/docs" and api.openapi_url == "/openapi.json"
-    source = (REPO / "tap_api/urls.py").read_text()
-    assert "V1_SEGMENT" in source and '"v1' not in source
+    source = (REPO / "tap_api/api.py").read_text()
+    assert "V1_SEGMENT" in source and '"/v1' not in source
 
 
 # --- the description (Q9) ---------------------------------------------------------------------------
