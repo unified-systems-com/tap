@@ -249,6 +249,22 @@ scripts/dc exec -T web uv run --no-sync pytest -q -n0 -p no:cacheprovider <plugi
 - **That `ctx.submit_grift_batches` works.** Until it is built the call refuses for an action (`req-tap-cares-action-context`).
 - **That a run's effects are private.** `effects` and the report are stored on the job; put no secret in a `kind`, a `reference` or a summary beyond what core masks.
 
+## AI affordances (before the PR)
+
+Ask two questions about what you just built (owner ruling 2026-12-07; roster
+[tap#1870](https://github.com/unified-systems-com/tap/issues/1870)):
+
+- **Use and operate (priority a):** what would an agent need to read to help someone use this, or to run the
+  product built on it?
+- **Manage and diagnose (priority b):** what would an agent need to read to manage this on a running instance, or
+  to tell why it failed?
+
+Development on TAP from within TAP is a distant priority c: note it only when it is obvious. Record each candidate
+as a row on tap#1870 (the question, the data it needs, the owning app or plugin, the capability, the priority) and
+list it in the PR body. "None" is a fine answer; say so in the PR body. Do not build one unasked:
+[`create-ai-affordance`](../../../tap_ai/skills/create-ai-affordance/SKILL.md) is the build path, and it starts
+from written user questions.
+
 ## Checklist
 
 - [ ] Step 0 answered: the work is an action's, or the plugin spec says why it makes an outbound call.
@@ -263,6 +279,7 @@ scripts/dc exec -T web uv run --no-sync pytest -q -n0 -p no:cacheprovider <plugi
 - [ ] If it overrides `on_abort`: idempotent, tolerates an empty `run.effects`, safe beside a live thread.
 - [ ] A not-configurable action's bundle seeds exactly one `not_configurable` configuration by natural key; a configurable action's bundle seeds none.
 - [ ] Tests marked with their criteria; the plugin's spec states the action, its types and any outbound call.
+- [ ] AI affordance candidates (or "none") recorded on tap#1870 and in the PR body.
 
 ## What this skill does not do
 

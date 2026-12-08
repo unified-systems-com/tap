@@ -263,6 +263,22 @@ Then point forward, the same way `get-started` does:
   in the vocabulary plugin that owns the concept, never in the anchor.
 - Landing any of it → [`close-out-pr`](../../../tap/skills/close-out-pr/SKILL.md).
 
+## AI affordances (before the PR)
+
+Ask two questions about what you just built (owner ruling 2026-12-07; roster
+[tap#1870](https://github.com/unified-systems-com/tap/issues/1870)):
+
+- **Use and operate (priority a):** what would an agent need to read to help someone use this, or to run the
+  product built on it?
+- **Manage and diagnose (priority b):** what would an agent need to read to manage this on a running instance, or
+  to tell why it failed?
+
+Development on TAP from within TAP is a distant priority c: note it only when it is obvious. Record each candidate
+as a row on tap#1870 (the question, the data it needs, the owning app or plugin, the capability, the priority) and
+list it in the PR body. "None" is a fine answer; say so in the PR body. Do not build one unasked:
+[`create-ai-affordance`](../../../tap_ai/skills/create-ai-affordance/SKILL.md) is the build path, and it starts
+from written user questions.
+
 ## If it fails
 
 Same escalation as `get-started`: drive [`diagnose-failed-session-spawn`](../diagnose-failed-session-spawn/SKILL.md)
