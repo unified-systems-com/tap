@@ -4,8 +4,9 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 10 |
+| mapped | 9 |
 | unbuilt | 1 |
+| retired | 1 |
 | 0-ACID (payable) | 0 |
 
 ## Evidence
@@ -18,7 +19,6 @@
 | `req-tap-api-core-routes` | Approved for Development | Verified | `build_router` | `req-tap-api-core-routes-1`, `req-tap-api-core-routes-2` |
 | `req-tap-api-credentials` | Approved for Development | Verified | `operation_kinds` | `req-tap-api-credentials-1`, `req-tap-api-credentials-2`, `req-tap-api-credentials-3`, `req-tap-api-credentials-4`, `req-tap-api-credentials-5` |
 | `req-tap-api-reserved-labels` | Approved for Development | Verified | `resolve_mounts` | `req-tap-api-reserved-labels-1`, `req-tap-api-reserved-labels-2` |
-| `req-tap-api-route-shape` | Approved for Development | Verified | `new_api`, `docs_access` | `req-tap-api-route-shape-1`, `req-tap-api-route-shape-2`, `req-tap-api-route-shape-4` |
+| `req-tap-api-route-shape` | Approved for Development | Verified | `new_api`, `docs_access` | `req-tap-api-route-shape-1`, `req-tap-api-route-shape-2`, `req-tap-api-route-shape-3`, `req-tap-api-route-shape-4` |
 | `req-tap-api-route-switch` | Approved for Development | Verified | `is_serving`, `set_serving` | `req-tap-api-route-switch-1`, `req-tap-api-route-switch-2`, `req-tap-api-route-switch-3`, `req-tap-api-route-switch-4`, `req-tap-api-route-switch-5`, `req-tap-api-route-switch-6`, `req-tap-api-route-switch-7` |
 | `req-tap-api-router-hook` | Approved for Development | Verified | `resolve_mounts` | `req-tap-api-router-hook-1`, `req-tap-api-router-hook-2`, `req-tap-api-router-hook-3` |
-| `req-tap-api-v1-transition` | Approved for Development | Verified | `v1_dispatch` | `req-tap-api-v1-transition-1`, `req-tap-api-v1-transition-2`, `req-tap-api-v1-transition-3`, `req-tap-api-v1-transition-4`, `req-tap-api-v1-transition-5`, `req-tap-api-v1-transition-6` |

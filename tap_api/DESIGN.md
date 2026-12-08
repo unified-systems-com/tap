@@ -18,7 +18,7 @@ tap_api owns the one Django Ninja API under `/api/`: it mounts each app's router
 
 **The description is not public.** `/api/docs` and `/api/openapi.json` take a session or a valid instance bearer token (`docs_access.py`; owner ruling Q9).
 
-**`/api/v1/` for one release.** `transition.v1_dispatch` maps old paths to new ones and calls the new view in-process: session-only, with deprecation headers. Removed in the next release.
+**No `/api/v1/`.** The one-release transition (v0.7.0 and v0.7.1) is gone, and `/api/v1/...` answers 404. `v1` stays a reserved label, so no app can claim that path.
 
 **Deprecation is one decorator.** `deprecation.deprecated(...)` sets the headers and, at mount, the OpenAPI `deprecated` flag.
 
@@ -28,7 +28,7 @@ tap_api owns the one Django Ninja API under `/api/`: it mounts each app's router
 
 ## What Lives Here vs Other Apps
 
-- **tap_api**: the NinjaAPI, mounting and its checks, the route switch, the description's access, the v1 transition
+- **tap_api**: the NinjaAPI, mounting and its checks, the route switch, the description's access
 - **tap_auth**: every credential kind, `Accepts`, the credential middleware, the mount registry
 - **tap_grid**: models, the service layer, and the core read routers (`tap_grid/api/`)
 - **Any app**: `get_api_router()` to expose its own endpoints

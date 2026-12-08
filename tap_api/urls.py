@@ -1,10 +1,9 @@
 """TAP API URL configuration, included at ``/api/`` (tap/urls.py).
 
-The one NinjaAPI serves everything: ``/api/v1/...`` (the transition, hidden operations of the API,
-req-tap-api-v1-transition), ``/api/`` (its root), ``/api/docs``, ``/api/openapi.json`` and
+The one NinjaAPI serves ``/api/`` (its root), ``/api/docs``, ``/api/openapi.json`` and
 ``/api/<app_label>/...`` (req-tap-api-route-shape). The API is built here, when the URLconf is built
-(req-tap-api-router-hook). There is no unversioned redirect any more: it would capture every
-``/api/<app_label>/`` path.
+(req-tap-api-router-hook). ``/api/v1/...`` answers 404 for every method, from hidden operations of
+the API (``tap_api.api.retire_global_version``; req-tap-api-route-shape-3).
 """
 
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound

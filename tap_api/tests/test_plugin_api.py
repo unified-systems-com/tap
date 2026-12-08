@@ -1,10 +1,8 @@
-"""The API root, the v1 transition mount, and core's moved callers (spec-tap-api-v0)."""
+"""The API root, the retired v1 surface, and core's moved callers (spec-tap-api-v0)."""
 
 from __future__ import annotations
 
-import logging
 import re
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -12,16 +10,8 @@ import pytest
 from django.conf import settings as django_settings
 from django.test import Client
 
-from tap_api.transition import MOVED_AT
-from tap_auth.audit import MESSAGE_CODE
-
 pytestmark = pytest.mark.django_db
 REPO = Path(__file__).resolve().parents[2]
-DEPRECATION = f"@{int(MOVED_AT.timestamp())}"
-
-
-def _audits(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
-    return [r.__dict__["message_data"] for r in caplog.records if getattr(r, "message_code", None) == MESSAGE_CODE]
 
 
 class TestRoot:
@@ -33,101 +23,48 @@ class TestRoot:
         assert client.get("/api/tap_grid/entity-types/").status_code == 401
 
 
-@pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
-@pytest.mark.spec("req-tap-api-v1-transition-1")
-def test_a_stored_search_post_runs_once_through_v1(logged_in_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    from tap_grid.api import searches
-    from tap_grid.models import Search
-    from tap_grid.search import execute_search as real
-
-    search = Search.objects.create(
-        name="All Sources",
-        search_type="orm",
-        root="node",
-        definition={"filters": {"entity_type": "grid_fixtures__constrained_source"}},
-    )
-    calls: list[object] = []
-
-    def counted(*args: Any, **kwargs: Any) -> Any:
-        calls.append(args)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(searches, "execute_search", counted)
-    response = logged_in_client.post(
-        f"/api/v1/searches/{search.entity_id}/execute", data={}, content_type="application/json", follow=False
-    )
-    assert response.status_code == 200
-    assert "nodes" in response.json()
-    assert response["Deprecation"] == DEPRECATION
-    assert len(calls) == 1
+RETIRED = [
+    "/api/v1",
+    "/api/v1/",
+    "/api/v1/entity-types/",
+    "/api/v1/searches/x/execute",
+    "/api/v1/plugins/tap_grid/entity-types/",
+]
 
 
-class TestTransition:
-    @pytest.mark.spec("req-tap-api-v1-transition-1")
-    @pytest.mark.spec("req-tap-api-v1-transition-3")
-    def test_served_not_redirected(self, logged_in_client: Client) -> None:
-        old = logged_in_client.get("/api/v1/entity-types/?kind=node")
-        new = logged_in_client.get("/api/tap_grid/entity-types/?kind=node")
-        assert old.status_code == 200
-        assert old.json() == new.json()
-        assert old["Deprecation"] == DEPRECATION
-        assert old["Link"] == '</api/docs>; rel="deprecation"'
-        assert "Sunset" not in old
-        assert logged_in_client.get("/api/v1/").json() == {"version": "1", "latest": True}
-        paths = logged_in_client.get("/api/openapi.json").json()["paths"]
-        assert not [p for p in paths if p.startswith("/api/v1")]
+@pytest.mark.spec("req-tap-api-route-shape-3")
+@pytest.mark.parametrize("path", RETIRED)
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "TRACE"])
+def test_no_global_version(logged_in_client: Client, path: str, method: str) -> None:
+    """/api/v1 and everything under it answers 404 to every standard method, with no notice."""
+    response = logged_in_client.generic(method, path, b"{}", content_type="application/json")
+    assert response.status_code == 404
+    assert "Deprecation" not in response
 
-    @pytest.mark.spec("req-tap-api-v1-transition-1")
-    def test_a_post_keeps_its_body(self, logged_in_client: Client) -> None:
-        body = {"query": "MATCH (n) RETURN n LIMIT 1"}
-        old = logged_in_client.post("/api/v1/gryphon/execute", body, content_type="application/json")
-        new = logged_in_client.post("/api/tap_grid/gryphon/execute", body, content_type="application/json")
-        assert old.status_code == new.status_code
-        assert old.json() == new.json()
 
-    @pytest.mark.spec("req-tap-api-v1-transition-2")
-    def test_plugin_paths_follow_with_the_query(self, logged_in_client: Client) -> None:
-        old = logged_in_client.get("/api/v1/plugins/tap_grid/entity-types/?kind=edge")
-        assert old.status_code == 200
-        assert old.json() == logged_in_client.get("/api/tap_grid/entity-types/?kind=edge").json()
+@pytest.mark.spec("req-tap-api-route-shape-3")
+def test_no_global_version_never_a_csrf_403(django_user_model: Any) -> None:
+    """With CSRF enforced, a session POST with no token, and a token-bearing one, still get 404."""
+    from django.contrib.auth.models import Group
 
-    @pytest.mark.spec("req-tap-api-v1-transition-6")
-    def test_csrf_parity(self, django_user_model: Any) -> None:
-        from django.contrib.auth.models import Group
-
-        user = django_user_model.objects.create_user(username="csrf", password="x")
-        user.groups.add(Group.objects.get(name="tap_admin"))
-        client = Client(enforce_csrf_checks=True)
-        client.force_login(user)
-        url = f"searches/{uuid.uuid4()}/execute"
-        for path in (f"/api/v1/{url}", f"/api/tap_grid/{url}"):
-            assert client.post(path, {}, content_type="application/json").status_code == 403, path
-
-    @pytest.mark.spec("req-tap-api-v1-transition-4")
-    def test_session_only_enforced(self, client: Client, caplog: pytest.LogCaptureFixture) -> None:
-        caplog.set_level(logging.INFO, logger="tap_auth")
-        response = client.post(
-            "/api/v1/plugins/tap_grid/gryphon/execute",
-            {},
-            content_type="application/json",
-            HTTP_AUTHORIZATION="Bearer x",
-        )
-        assert response.status_code == 401
-        assert response["WWW-Authenticate"] == 'Bearer error="invalid_token"'
-        assert response["Deprecation"] == DEPRECATION
-        assert response.content == b""
-        audits = _audits(caplog)
-        assert len(audits) == 1 and audits[0]["mount"] == "/api/v1/"
-
-    @pytest.mark.spec("req-tap-api-v1-transition-5")
-    @pytest.mark.parametrize("path", ["/api/v1/plugins/nosuch/x", "/api/v1/plugins/tap_grid", "/api/v1/other/"])
-    def test_unknown_paths_answer_404(self, logged_in_client: Client, path: str) -> None:
-        assert logged_in_client.get(path).status_code == 404
+    user = django_user_model.objects.create_user(username="v1csrf", password="x")
+    user.groups.add(Group.objects.get(name="tap_admin"))
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    for path in RETIRED:
+        assert client.post(path, {}, content_type="application/json").status_code == 404, path
+        assert (
+            Client(enforce_csrf_checks=True)
+            .post(path, {}, content_type="application/json", HTTP_AUTHORIZATION="Bearer x")
+            .status_code
+            == 404
+        ), path
+    assert client.get("/api/tap_grid/entity-types/").status_code == 200
 
 
 @pytest.mark.spec("req-tap-api-core-routes-2")
 def test_no_core_runtime_caller_names_the_old_surface() -> None:
-    allowed = {REPO / "tap_api" / "transition.py", REPO / "tap_api" / "urls.py"}
+    allowed: set[Path] = set()
     offenders = []
     for app in (
         "tap",
