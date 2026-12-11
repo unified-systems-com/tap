@@ -37,6 +37,13 @@ def restore_logging():
         lg.propagate = propagate
         lg.handlers[:] = handlers
         lg.disabled = disabled
+    # A logger dictConfig created during the test goes back to a fresh logger's state.
+    for created in list(manager.loggerDict.values()):
+        if isinstance(created, logging.Logger) and created not in saved:
+            created.setLevel(logging.NOTSET)
+            created.propagate = True
+            created.handlers[:] = []
+            created.disabled = False
 
 
 @pytest.mark.spec("req-tap-logging-plugin-loggers-1")
@@ -103,3 +110,17 @@ def test_restore_logging_puts_back_every_logger_dictconfig_touched() -> None:
     with pytest.raises(StopIteration):
         next(fixture)
     assert (grid.level, grid.propagate, list(grid.handlers), grid.disabled) == before
+
+
+def test_restore_logging_resets_a_logger_dictconfig_created() -> None:
+    """Review of PR# 1884 - tap: a logger the config creates mid-test is reset, not left configured."""
+    name = "tap_plugin.created_mid_test"
+    logging.Logger.manager.loggerDict.pop(name, None)
+    fixture = restore_logging.__wrapped__()  # type: ignore[attr-defined]
+    next(fixture)
+    logging.config.dictConfig(build_logging_config([*APPS, "tap_plugin.created_mid_test"], env={}))
+    assert logging.getLogger(name).propagate is False
+    with pytest.raises(StopIteration):
+        next(fixture)
+    created = logging.getLogger(name)
+    assert (created.level, created.propagate, created.handlers, created.disabled) == (logging.NOTSET, True, [], False)

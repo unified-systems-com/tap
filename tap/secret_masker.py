@@ -271,9 +271,13 @@ def variants(value: str) -> set[str]:
         repr(value)[1:-1],
         base64.b64encode(value.encode()).decode(),
         base64.urlsafe_b64encode(value.encode()).decode(),
-        # Hex, as a library's debug dump prints bytes (pyasn1, for one).
+        # Hex, as a library's debug dump prints bytes: contiguous, and as space-separated byte pairs
+        # (pyasn1's hexdump, which also breaks a line every 16 bytes; a value split there is not
+        # matched).
         value.encode().hex(),
         value.encode().hex().upper(),
+        " ".join(f"{byte:02X}" for byte in value.encode()),
+        " ".join(f"{byte:02x}" for byte in value.encode()),
     }
     forms |= {form.rstrip("=") for form in forms if form.endswith("=")}
     forms |= _shifted_base64(value)
@@ -452,10 +456,14 @@ _in_factory = threading.local()
 def _mask_record(record: logging.LogRecord) -> None:
     """Mask `record` in place: its message with its arguments, its traceback and its stack.
 
-    A record without a registered value is left exactly as it was, its arguments included. One
-    that holds a value carries its masked message from then on, its arguments folded in. The
-    traceback is formatted now and kept masked in `exc_text`, which every `logging.Formatter`
-    prints instead of formatting `exc_info` again.
+    A record with nothing to mask is left exactly as it was, its arguments and exception included.
+    One whose message holds a secret carries its masked message from then on, its arguments folded
+    in. One whose traceback holds a secret carries the masked traceback in `exc_text`, which
+    `logging.Formatter` prints, and no `exc_info`, so no handler can format the raw exception.
+
+    Outside its reach: attributes `extra=` adds (Logger.makeRecord sets them after the factory
+    returns) and a record built directly with `logging.LogRecord` or `logging.makeLogRecord`.
+    TAP's own handlers mask the finished line too (`ScrubbingFormatter`), which covers both there.
     """
     try:
         message = record.getMessage()
@@ -470,7 +478,13 @@ def _mask_record(record: logging.LogRecord) -> None:
             record.msg = masked_message
             record.args = ()
     if record.exc_info and not record.exc_text:
-        record.exc_text = mask(logging.Formatter().formatException(record.exc_info))
+        raw = logging.Formatter().formatException(record.exc_info)
+        masked_traceback = mask(raw)
+        if masked_traceback != raw:
+            # The masked traceback replaces the exception itself: a handler that formats exc_info
+            # on its own, instead of printing exc_text as logging.Formatter does, gets nothing raw.
+            record.exc_text = masked_traceback
+            record.exc_info = None
     if record.stack_info:
         record.stack_info = mask(record.stack_info)
 

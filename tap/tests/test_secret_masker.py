@@ -176,9 +176,7 @@ class TestLogging:
     def test_message_and_args_are_scrubbed(self):
         _envelope({"token": TOKEN})
         logger, stream = self._logger()
-        logger.info(
-            "[0000] token %s in %r", TOKEN, {"t": TOKEN}
-        )  # nosemgrep — the test logs a fake token to see it masked
+        logger.info("[0000] token %s in %r", TOKEN, {"t": TOKEN})  # nosemgrep — the test logs a fake token to see it masked
         assert TOKEN not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
 
     def test_a_traceback_and_its_whole_chain_are_scrubbed(self):
@@ -292,9 +290,7 @@ class TestQ15Fixes:
         from tap.secret_masker import variants
 
         assert all(len(form) >= 7 for form in variants("1234567"))
-        assert (
-            mask(base64.b64encode(b"\x00\x001234567").decode()[4:]) == base64.b64encode(b"\x00\x001234567").decode()[4:]
-        )
+        assert mask(base64.b64encode(b"\x00\x001234567").decode()[4:]) == base64.b64encode(b"\x00\x001234567").decode()[4:]
 
     def test_each_line_of_a_multiline_key_is_masked_alone(self):
         body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
@@ -472,6 +468,50 @@ class TestEveryRecordMasked:
         logger.warning("[0000] two args %s %s", TOKEN)  # pylint: disable=logging-too-few-args — one short, on purpose
         written = stream.getvalue() + capsys.readouterr().err
         assert TOKEN not in written and "unformattable log record" in written
+
+    def test_a_secret_in_a_traceback_takes_the_raw_exception_off_the_record(self, plain):
+        """A handler that formats exc_info itself, not exc_text, must get nothing raw (review of PR# 1884 - tap)."""
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+
+        class OwnTraceback(logging.Formatter):
+            def format(self, record: logging.LogRecord) -> str:
+                tb = self.formatException(record.exc_info) if record.exc_info else (record.exc_text or "")
+                return f"{record.getMessage()} | {tb}"
+
+        logger.handlers[0].setFormatter(OwnTraceback())
+        try:
+            raise RuntimeError(f"wrapped {TOKEN}")
+        except RuntimeError:
+            logger.exception("[0000] failed")
+        assert TOKEN not in stream.getvalue() and "RuntimeError" in stream.getvalue()
+
+    def test_a_clean_exception_stays_on_the_record(self):
+        records: list[logging.LogRecord] = []
+
+        class Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        logger = logging.getLogger("tap.tests.secret_masker.clean_exception")
+        logger.handlers = [Keep()]
+        logger.propagate = False
+        try:
+            try:
+                raise ValueError("nothing secret")
+            except ValueError:
+                logger.exception("[0000] failed")
+        finally:
+            logger.handlers = []
+        assert records[0].exc_info is not None and records[0].exc_text is None
+
+    def test_pyasn1_hexdump_of_a_value_is_masked(self, plain):
+        from pyasn1.debug import hexdump  # type: ignore[import-untyped]
+
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+        logger.warning("[0000] dump %s", hexdump(TOKEN.encode()))
+        assert "73 33 63 72" not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
 
     def test_the_hex_form_is_masked(self, plain):
         _envelope({"token": TOKEN})
