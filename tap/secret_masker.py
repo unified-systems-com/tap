@@ -443,14 +443,30 @@ class ScrubbingFormatter(logging.Formatter):
         try:
             return mask(super().format(record))
         except Exception as exc:  # noqa: BLE001 - any formatting failure, reported scrubbed
-            return mask(
-                f"[unformattable log record] {record.name} {record.levelname} "
-                f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
-                f"error={type(exc).__name__}"
-            )
+            try:
+                return mask(
+                    f"[unformattable log record] {record.name} {record.levelname} "
+                    f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
+                    f"error={type(exc).__name__}"
+                )
+            except Exception:  # noqa: BLE001 - the masker failed: write nothing of the record
+                return _masker_failed(record)
 
 
-_in_factory = threading.local()
+def _masker_failed(record: logging.LogRecord) -> str:
+    return f"[log record not written: the masker failed] {record.name} {record.pathname}:{record.lineno}"
+
+
+_in_masker = threading.local()
+
+
+def _masked(text: str) -> str:
+    """`mask(text)`, marked as running, so a line the masker itself logs is not masked again."""
+    _in_masker.active = True
+    try:
+        return mask(text)
+    finally:
+        _in_masker.active = False
 
 
 def _mask_record(record: logging.LogRecord) -> None:
@@ -468,43 +484,46 @@ def _mask_record(record: logging.LogRecord) -> None:
     try:
         message = record.getMessage()
     except Exception as exc:  # noqa: BLE001 - its arguments do not fit its format; write its parts
-        record.msg = mask(
+        record.msg = _masked(
             f"[unformattable log record] msg={record.msg!r} args={record.args!r} error={type(exc).__name__}"
         )
         record.args = ()
     else:
-        masked_message = mask(message)
-        if masked_message != message:
+        masked_message = _masked(message)
+        # An argument the message never prints (a mapping argument with no placeholder for it) can
+        # still be serialized whole by a structured formatter, so the arguments are checked too.
+        args_text = repr(record.args) if record.args else ""
+        if masked_message != message or _masked(args_text) != args_text:
             record.msg = masked_message
             record.args = ()
     if record.exc_info and not record.exc_text:
         raw = logging.Formatter().formatException(record.exc_info)
-        masked_traceback = mask(raw)
+        masked_traceback = _masked(raw)
         if masked_traceback != raw:
             # The masked traceback replaces the exception itself: a handler that formats exc_info
             # on its own, instead of printing exc_text as logging.Formatter does, gets nothing raw.
             record.exc_text = masked_traceback
             record.exc_info = None
     if record.stack_info:
-        record.stack_info = mask(record.stack_info)
+        record.stack_info = _masked(record.stack_info)
 
 
 def _masking_factory(base: Callable[..., logging.LogRecord]) -> Callable[..., logging.LogRecord]:
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = base(*args, **kwargs)
-        if getattr(_in_factory, "active", False):
-            return record  # a line the masker logs while masking: it holds no value
-        _in_factory.active = True
+        if getattr(_in_masker, "active", False):
+            # A line the masker logs while masking (a short value's warning): it names a kind and
+            # field, never a value. Only that is let through; a record logged from an argument's
+            # __str__ or __repr__ while the message is formatted is masked like any other.
+            return record
         try:
             _mask_record(record)
         except Exception:  # noqa: BLE001 - logging must never fail; nothing of the record is written
-            record.msg = f"[log record not written: the masker failed] {record.name} {record.pathname}:{record.lineno}"
+            record.msg = _masker_failed(record)
             record.args = ()
             record.exc_info = None
             record.exc_text = None
             record.stack_info = None
-        finally:
-            _in_factory.active = False
         return record
 
     factory.tap_masking = True  # type: ignore[attr-defined]

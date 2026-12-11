@@ -513,6 +513,50 @@ class TestEveryRecordMasked:
         logger.warning("[0000] dump %s", hexdump(TOKEN.encode()))
         assert "73 33 63 72" not in stream.getvalue() and masked("test_kind.token") in stream.getvalue()
 
+    def test_an_argument_the_message_never_prints_is_folded_away(self):
+        """Review of PR# 1884 - tap: a structured formatter could serialize the raw arguments."""
+        _envelope({"token": TOKEN})
+        records: list[logging.LogRecord] = []
+
+        class Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        logger = logging.getLogger("tap.tests.secret_masker.unprinted_arg")
+        logger.handlers = [Keep()]
+        logger.propagate = False
+        try:
+            logger.warning("[0000] payload sent", {"t": TOKEN})
+        finally:
+            logger.handlers = []
+        assert records[0].args == () and TOKEN not in repr(records[0].__dict__)
+
+    def test_a_line_logged_from_an_arguments_str_is_masked_too(self, plain):
+        """Review of PR# 1884 - tap: only the masker's own warning may pass the re-entry guard."""
+        _envelope({"token": TOKEN})
+        logger, stream = plain
+
+        class Chatty:
+            def __str__(self) -> str:
+                logger.warning("[0000] inner %s", TOKEN)
+                return "chatty"
+
+        logger.warning("[0000] outer %s", Chatty())
+        inner = [line for line in stream.getvalue().splitlines() if "inner" in line]
+        assert inner and all(line.endswith(masked("test_kind.token")) for line in inner), stream.getvalue()
+        assert TOKEN not in stream.getvalue()
+
+    def test_tap_formatter_writes_nothing_of_the_record_when_the_masker_fails(self, monkeypatch):
+        """Review of PR# 1884 - tap: the console formatter's fallback must not raise into handleError."""
+        record = logging.LogRecord("tap.tests.x", logging.WARNING, __file__, 1, "[0000] sent %s", (TOKEN,), None)
+
+        def broken(text: str) -> str:
+            raise RuntimeError("masker down")
+
+        monkeypatch.setattr(masker, "mask", broken)
+        line = ScrubbingFormatter("%(message)s").format(record)
+        assert TOKEN not in line and "the masker failed" in line
+
     def test_the_hex_form_is_masked(self, plain):
         _envelope({"token": TOKEN})
         logger, stream = plain
