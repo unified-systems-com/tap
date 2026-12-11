@@ -508,7 +508,9 @@ and to the encoded forms a library prints.
   still masked, and warned about once, naming its envelope and field, never the value (owner
   ruling 2026-11-28).
 - **Forms.** Each value is masked as itself, URL-encoded (`quote`, `quote_plus`), JSON- and
-  `repr`-escaped, and base64 (standard and URL-safe, padded or not); a `user:secret` pair in one
+  `repr`-escaped, base64 (standard and URL-safe, padded or not), and hex (lower and upper case,
+  contiguous or as space-separated byte pairs, as a library's debug dump prints bytes; a value that
+  a 16-byte dump line splits is not matched); a `user:secret` pair in one
   mapping, the user half named like a user (`username`, `client_id`, `access_key_id`, ...), is
   masked in the same forms, which covers an HTTP Basic header. A value of 8 characters or more is
   also masked as the block-aligned middle of its base64 encoding starting 1 or 2 bytes into a block,
@@ -525,15 +527,23 @@ and to the encoded forms a library prints.
 - **Not secret, explicitly.** A value is masked unless its kind's data schema marks the property
   `"x-tap-secret": false` (a host, a scheme, a CA bundle the liveness check needs). No key-name
   list decides it. A value that is secret in any envelope stays masked.
-- **Sinks.** The `tap` log formatter (`tap.secret_masker.ScrubbingFormatter`, every TAP logger's
-  one handler) masks the finished line, and writes a record it cannot format as its scrubbed parts
-  rather than letting `logging.Handler.handleError` print the raw message and arguments. The
-  settings-free entry points (`tap.preboot`, `tap.initialize`, `tap.product_image`) configure their
-  logging through `tap.logging.configure_script_logging`, which uses the same formatter. An uncaught
+- **Sinks.** Every log record is masked as it is made: a log-record factory
+  (`tap.secret_masker.install_record_masking`, installed by settings and by
+  `tap.logging.configure_script_logging`) masks its message with its arguments, its traceback with
+  the whole exception chain and its stack, so a handler writes those masked whenever it was
+  attached and whatever its formatter. A traceback that holds a secret replaces the exception on
+  the record (`exc_text` masked, `exc_info` removed), so a handler that formats the exception itself
+  gets nothing raw. A record with nothing to mask is left exactly as it was. Outside the factory's
+  reach: attributes `extra=` adds after it runs, and a record built without it (`logging.LogRecord`,
+  `logging.makeLogRecord`); TAP's own handlers mask those in the finished line. A record that cannot be formatted is written as its masked parts, rather than letting
+  `logging.Handler.handleError` print the raw message and arguments, and a masker failure writes
+  only the logger's name and source location and never fails the call that logged it (owner ruling 2026-12-07, MK1:
+  per-handler scrubbing replaced, since a factory covers every handler at once). The `tap` log
+  formatter (`tap.secret_masker.ScrubbingFormatter`, every TAP logger's one handler and the
+  settings-free entry points' stderr handler) masks the finished line again, a second layer. An uncaught
   exception, in the main thread or another, prints its traceback scrubbed
-  (`tap.secret_masker.install_excepthooks`, installed by settings and by those entry points). A
-  live handler without the formatter (one a library adds) gets it at boot, around its own, and is
-  named; one added after boot is named by a system check, as a warning. A run record stores exception text only through
+  (`tap.secret_masker.install_excepthooks`, installed by settings and by the settings-free entry
+  points `tap.preboot`, `tap.initialize` and `tap.product_image`). A run record stores exception text only through
   `safe_exception_text`. The queue stores the text in its own table and the worker keeps the
   exception, so a task never hands the queue the exception that escaped it (owner ruling
   2026-12-05, Q62a/Q62b). Every CARES run task (collector, emitter, abort clean-up) runs inside one
@@ -571,7 +581,7 @@ and to the encoded forms a library prints.
 | req-tap-cares-secrets-masker-4 | Secret-Flow Ratchet | In Development | A static guard flags, in functions holding secret material or calling plugin code, a raw re-raise, a logged traceback and exception text used without a sanitizer, and a secret-named dataclass field that prints; the flagged set equals its baseline, which ratchets toward zero. | `tap/guards/secret_flow.py` |
 | req-tap-cares-secrets-masker-6 | Short Values Warned, Still Masked | In Development | A registered value shorter than 8 characters that its kind has not marked `"x-tap-secret": false` is still masked, and is warned about once per kind and field, naming its envelope (`scope:key`), kind and field and never the value. | Owner ruling 2026-11-28 (cares-config Q14): a short value is most likely an unmarked setting whose masking rewrites every log line. |
 | req-tap-cares-secrets-masker-5 | Scrubbed Run Failures | In Development | A collector, emitter or clean-up task that fails stores only scrubbed exception text on its record and raises to the queue only a fresh scrubbed copy of what escaped, never the original and never chained to it (`req-tap-cares-secrets-masker-10`). | |
-| req-tap-cares-secrets-masker-7 | Live Handlers Scrubbed | In Development | At boot, every live log handler, on the root or a named logger, whose formatter is not the scrubbing formatter gets one around its own (its format kept) and is named in the boot log; a handler without it after boot is named in a `tap_cares.W002` system check, a warning that does not stop the boot. | Owner rulings 2026-11-28: cares-config Q15d (warn) and Q17a (scrub at boot, keep the warning for a later handler). |
+| req-tap-cares-secrets-masker-7 | Every Record Masked | In Development | Settings and every settings-free entry point install a log-record factory that masks each record as it is made: its message with its arguments, its traceback with the whole exception chain, and its stack. A handler attached at any time, with any formatter, therefore writes those masked; a traceback holding a secret leaves no raw exception on the record. A record with nothing to mask is left exactly as it was; one that cannot be formatted is written as its masked parts; a masker failure writes only the logger's name and source location, never the message, its arguments or the exception, and never raises. `extra=` attributes and records built without the factory are outside it; TAP's own handlers mask the finished line. | Owner ruling 2026-12-07 (MK1), replacing cares-config Q15d/Q17a: per-handler scrubbing at boot and the `tap_cares.W002` check are removed, since one factory covers every handler, attached before or after boot. |
 | req-tap-cares-secrets-masker-8 | Runtime Output Scanned In CI | In Development | The `core_ci` line runs gitleaks, in the gate profile, over what the booted instance wrote (the web container's log, and a dump of its run records and task-queue tables, `tap_cares` and `steady_queue`), after the test lane, and fails on a finding. | Q15c. The tree scan (`secret-scan`) and this scan share one pinned install (`.github/actions/install-gitleaks`). |
 | req-tap-cares-secrets-masker-9 | Labelled Masks | In Development | A mask names the kind and field of the value it hid, `runtime` for a value passed to `mask_value`, or the credential shape's name, and never any part of the value; overlapping matches become one mask. | Q15e. |
 | req-tap-cares-secrets-masker-10 | Queue Failure Text Masked Whatever The Class | Implemented | Failure text the task queue records for a run (the failure row and the exception its worker keeps) is masked with the run's redact values and the masker, whatever the exception's class. What escapes a run task is never handed on: the worker always receives a fresh copy of its class, or of its nearest base class where its own cannot be built from the scrubbed arguments, built only from those arguments (a `SystemExit` keeps its integer code, an interrupt stays an interrupt), with scrubbed notes, a group's children copied the same way, and nothing else: no traceback, no cause or context (an exception its caller is handling, or one its constructor attached, included; every copy and every group child at every depth is cleared, and one still holding any is withheld; that final check runs no code the copy's classes supplied, reading through BaseException's own descriptors after every step that can, so a getter cannot reattach a link it has already passed, and a class overriding how a traceback, cause, context or a group's children are read is withheld), and no attribute in the instance dict, in `__slots__` or in a built-in field such as `AttributeError.obj` or `OSError.filename`. The abort clean-up's envelope values reach the boundary before the capability class is built. Neither the task body's frames nor the boundary, a run handle or the original are reachable from it. When the copy cannot be made clean, the text is withheld under the nearest built-in class, and an interrupt raised during the scrub reaches the worker as a text-free copy of its own class. | `tap_cares/tests/test_queue_boundary.py`; `test_scheduler_fault_matrix.py` I11 on emitter, collector and clean-up tasks, and with the masker emptied so only the run's redact values know the value. |

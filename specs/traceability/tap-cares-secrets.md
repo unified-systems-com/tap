@@ -31,7 +31,7 @@ Reasons verbatim from each `Trace:` line; ⚠ marks zero-ACID exempt.
 | `req-tap-cares-secrets-files` | Verified | Verified | `<module>` | `req-tap-cares-secrets-files-1`, `req-tap-cares-secrets-files-2` |
 | `req-tap-cares-secrets-instance` | Implemented | Tested | — | `req-tap-cares-secrets-instance-1`, `req-tap-cares-secrets-instance-2`, `req-tap-cares-secrets-instance-3`, `req-tap-cares-secrets-instance-4`, `req-tap-cares-secrets-instance-5`, `req-tap-cares-secrets-instance-6`, `req-tap-cares-secrets-instance-7`, `req-tap-cares-secrets-instance-8` |
 | `req-tap-cares-secrets-leak-guard` | Implemented | Implemented | `<module>` | — |
-| `req-tap-cares-secrets-masker` | In Development | Verified | `at_queue_boundary` | `req-tap-cares-secrets-masker-10` |
+| `req-tap-cares-secrets-masker` | In Development | Verified | `at_queue_boundary` | `req-tap-cares-secrets-masker-10`, `req-tap-cares-secrets-masker-7` |
 | `req-tap-cares-secrets-redaction` | Verified | Verified | `<module>` | `req-tap-cares-secrets-redaction-1`, `req-tap-cares-secrets-redaction-2` |
 | `req-tap-cares-secrets-registry` | Verified | Verified | `<module>` | `req-tap-cares-secrets-registry-1` |
 | `req-tap-cares-secrets-resilient-load` | Verified | Verified | `<module>` | `req-tap-cares-secrets-resilient-load-1`, `req-tap-cares-secrets-resilient-load-2`, `req-tap-cares-secrets-resilient-load-3` |

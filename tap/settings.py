@@ -506,9 +506,6 @@ INSTALLED_APPS = [
     # and the once-per-minute scheduler tick (via @recurring). See
     # tap_cares/specs/spec-tap-cares-task-backend.md.
     "steady_queue",
-    # Last, so its ready() runs after every other app's: it gives each log handler a library
-    # attached the scrubbing formatter (req-tap-cares-secrets-masker-7).
-    "tap_cares.logscrub.apps.LogScrubConfig",
 ]
 
 # =============================================================================
@@ -523,9 +520,11 @@ from tap.logging import build_logging_config  # noqa: E402
 
 LOGGING = build_logging_config(INSTALLED_APPS)
 
-# An uncaught exception's traceback is scrubbed like a log line (req-tap-cares-secrets-masker-2).
-from tap.secret_masker import install_excepthooks  # noqa: E402
+# Every log record is masked as it is made, whatever handler writes it (req-tap-cares-secrets-
+# masker-7), and an uncaught exception's traceback is scrubbed like a log line (-2).
+from tap.secret_masker import install_excepthooks, install_record_masking  # noqa: E402
 
+install_record_masking()
 install_excepthooks()
 
 MIDDLEWARE = [

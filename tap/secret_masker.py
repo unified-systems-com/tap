@@ -6,12 +6,14 @@ and filters log records against one compiled pattern, and the GitHub Actions run
 whose encoders and per-line registration this one follows. It differs from Airflow's in these
 ways, each for a leak that design lets through:
 
-- It scrubs the FINISHED line (`ScrubbingFormatter`), so a traceback and its whole
-  `__cause__` / `__context__` chain are scrubbed too, not only the record's message and args. A
-  record that cannot be formatted is scrubbed too, instead of reaching `Handler.handleError`, which
-  prints the raw message and arguments.
+- Every record is masked as it is made (`install_record_masking`, a log-record factory): its
+  message with its arguments, its traceback with the whole `__cause__` / `__context__` chain, and
+  its stack, so every handler writes it masked, whenever the handler was attached and whatever its
+  formatter. A record that cannot be formatted is written as its masked parts instead of reaching
+  `Handler.handleError`, which prints the raw message and arguments. The console handler's
+  `ScrubbingFormatter` masks the FINISHED line again, a second layer.
 - It registers each value in the forms a library is likely to print it in: URL-encoded,
-  JSON-escaped, `repr`-escaped, base64, base64 of a `user:password` pair, and, for a value of
+  JSON-escaped, `repr`-escaped, base64, hex, base64 of a `user:password` pair, and, for a value of
   `SHORT_VALUE_WARNING` characters or more, its base64 encoding starting one or two bytes into a
   block (how a password inside ``base64(user:password)`` is encoded for a user this masker does not
   know). Each line of a multi-line value is registered on its own.
@@ -46,7 +48,7 @@ import re
 import sys
 import threading
 import traceback
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 from urllib.parse import quote, quote_plus
@@ -259,7 +261,7 @@ def _shifted_base64(value: str) -> set[str]:
 
 
 def variants(value: str) -> set[str]:
-    """The forms `value` is likely printed in: itself, URL-, JSON- and repr-escaped, base64."""
+    """The forms `value` is likely printed in: itself, URL-, JSON- and repr-escaped, base64, hex."""
     forms = {
         value,
         quote(value, safe=""),
@@ -269,6 +271,13 @@ def variants(value: str) -> set[str]:
         repr(value)[1:-1],
         base64.b64encode(value.encode()).decode(),
         base64.urlsafe_b64encode(value.encode()).decode(),
+        # Hex, as a library's debug dump prints bytes: contiguous, and as space-separated byte pairs
+        # (pyasn1's hexdump, which also breaks a line every 16 bytes; a value split there is not
+        # matched).
+        value.encode().hex(),
+        value.encode().hex().upper(),
+        " ".join(f"{byte:02X}" for byte in value.encode()),
+        " ".join(f"{byte:02x}" for byte in value.encode()),
     }
     forms |= {form.rstrip("=") for form in forms if form.endswith("=")}
     forms |= _shifted_base64(value)
@@ -434,82 +443,103 @@ class ScrubbingFormatter(logging.Formatter):
         try:
             return mask(super().format(record))
         except Exception as exc:  # noqa: BLE001 - any formatting failure, reported scrubbed
-            return mask(
-                f"[unformattable log record] {record.name} {record.levelname} "
-                f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
-                f"error={type(exc).__name__}"
-            )
+            try:
+                return mask(
+                    f"[unformattable log record] {record.name} {record.levelname} "
+                    f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
+                    f"error={type(exc).__name__}"
+                )
+            except Exception:  # noqa: BLE001 - the masker failed: write only the logger and location
+                return _masker_failed(record)
 
 
-class _ScrubbedFormatter(ScrubbingFormatter):
-    """A handler's own formatter, its output scrubbed: what `scrub_handlers` gives a library's handler."""
+def _masker_failed(record: logging.LogRecord) -> str:
+    return f"[log record not written: the masker failed] {record.name} {record.pathname}:{record.lineno}"
 
-    def __init__(self, inner: logging.Formatter) -> None:
-        super().__init__(inner._fmt, inner.datefmt)  # noqa: SLF001 - keep the handler's own format visible
-        self.inner = inner
 
-    def format(self, record: logging.LogRecord) -> str:
+_in_masker = threading.local()
+
+
+def _masked(text: str) -> str:
+    """`mask(text)`, marked as running, so a line the masker itself logs is not masked again."""
+    _in_masker.active = True
+    try:
+        return mask(text)
+    finally:
+        _in_masker.active = False
+
+
+def _mask_record(record: logging.LogRecord) -> None:
+    """Mask `record` in place: its message with its arguments, its traceback and its stack.
+
+    A record with nothing to mask is left exactly as it was, its arguments and exception included.
+    One whose message holds a secret carries its masked message from then on, its arguments folded
+    in. One whose traceback holds a secret carries the masked traceback in `exc_text`, which
+    `logging.Formatter` prints, and no `exc_info`, so no handler can format the raw exception.
+
+    Outside its reach: attributes `extra=` adds (Logger.makeRecord sets them after the factory
+    returns) and a record built directly with `logging.LogRecord` or `logging.makeLogRecord`.
+    TAP's own handlers mask the finished line too (`ScrubbingFormatter`), which covers both there.
+    """
+    try:
+        message = record.getMessage()
+    except Exception as exc:  # noqa: BLE001 - its arguments do not fit its format; write its parts
+        record.msg = _masked(
+            f"[unformattable log record] msg={record.msg!r} args={record.args!r} error={type(exc).__name__}"
+        )
+        record.args = ()
+    else:
+        masked_message = _masked(message)
+        # An argument the message never prints (a mapping argument with no placeholder for it) can
+        # still be serialized whole by a structured formatter, so the arguments are checked too.
+        args_text = repr(record.args) if record.args else ""
+        if masked_message != message or _masked(args_text) != args_text:
+            record.msg = masked_message
+            record.args = ()
+    if record.exc_info and not record.exc_text:
+        raw = logging.Formatter().formatException(record.exc_info)
+        masked_traceback = _masked(raw)
+        if masked_traceback != raw:
+            # The masked traceback replaces the exception itself: a handler that formats exc_info
+            # on its own, instead of printing exc_text as logging.Formatter does, gets nothing raw.
+            record.exc_text = masked_traceback
+            record.exc_info = None
+    if record.stack_info:
+        record.stack_info = _masked(record.stack_info)
+
+
+def _masking_factory(base: Callable[..., logging.LogRecord]) -> Callable[..., logging.LogRecord]:
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = base(*args, **kwargs)
+        if getattr(_in_masker, "active", False):
+            # A line the masker logs while masking (a short value's warning): it names a kind and
+            # field, never a value. Only that is let through; a record logged from an argument's
+            # __str__ or __repr__ while the message is formatted is masked like any other.
+            return record
         try:
-            return mask(self.inner.format(record))
-        except Exception as exc:  # noqa: BLE001 - any formatting failure, reported scrubbed
-            return mask(
-                f"[unformattable log record] {record.name} {record.levelname} "
-                f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
-                f"error={type(exc).__name__}"
-            )
+            _mask_record(record)
+        except Exception:  # noqa: BLE001 - logging must never fail; only the logger and location are written
+            record.msg = _masker_failed(record)
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        return record
+
+    factory.tap_masking = True  # type: ignore[attr-defined]
+    return factory
 
 
-def _live_loggers() -> list[tuple[str, logging.Logger]]:
-    loggers: list[tuple[str, logging.Logger]] = [("root", logging.getLogger())]
-    loggers += [
-        (name, logger) for name, logger in logging.Logger.manager.loggerDict.items() if isinstance(logger, logging.Logger)
-    ]
-    return loggers
+def install_record_masking() -> None:
+    """Mask every log record as it is made, so every handler writes it masked (req-tap-cares-secrets-masker-7).
 
-
-def _scrub(handler: logging.Handler) -> bool:
-    """Give `handler` a scrubbing formatter, keeping its own; False when it already scrubs."""
-    current = handler.formatter
-    if isinstance(current, ScrubbingFormatter):
-        return False
-    handler.setFormatter(_ScrubbedFormatter(current) if current is not None else ScrubbingFormatter())
-    return True
-
-
-def scrub_handlers(logger: logging.Logger | None = None) -> None:
-    """Give every handler on `logger` (the root by default) a scrubbing formatter, keeping its own format.
-
-    For a script that configures logging with `logging.basicConfig` before Django does, or without it.
+    One record factory covers every handler, whenever it was attached and whatever its formatter,
+    so no handler has to be found and given a scrubbing formatter. Idempotent. Called by Django
+    settings and by each settings-free entry point (`tap.logging.configure_script_logging`).
     """
-    for handler in (logger or logging.getLogger()).handlers:
-        _scrub(handler)
-
-
-def scrub_live_handlers() -> list[str]:
-    """Give every live handler, on the root or any named logger, a scrubbing formatter; name each changed.
-
-    Run at boot (`TapCaresConfig.ready`, req-tap-cares-secrets-masker-7): a library that attaches its
-    own handler at import (lark, pyasn1) writes its lines scrubbed, in its own format. A handler
-    attached later is named by the `tap_cares.W002` check instead.
-    """
-    changed: list[str] = []
-    for name, logger in _live_loggers():
-        for handler in logger.handlers:
-            if not isinstance(handler, logging.NullHandler) and _scrub(handler):
-                changed.append(f"{name}: {type(handler).__name__}")
-    return sorted(changed)
-
-
-def unscrubbed_handlers() -> list[str]:
-    """Every live handler, on the root or a named logger, whose formatter does not scrub; named, not changed."""
-    found: list[str] = []
-    for name, logger in _live_loggers():
-        for handler in logger.handlers:
-            if isinstance(handler, logging.NullHandler):
-                continue
-            if not isinstance(handler.formatter, ScrubbingFormatter):
-                found.append(f"{name}: {type(handler).__name__}")
-    return sorted(found)
+    current = logging.getLogRecordFactory()
+    if not getattr(current, "tap_masking", False):
+        logging.setLogRecordFactory(_masking_factory(current))
 
 
 def _write_scrubbed_traceback(exc_type: type[BaseException], exc: BaseException, tb: Any, header: str = "") -> None:
