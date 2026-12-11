@@ -159,7 +159,14 @@ def _container_block() -> str:
 
 
 def _run_container_block(
-    tmp_path: Path, pytest_output: str, rc: int, touched: str = "", audit_output: str = "", audit_rc: int = 0
+    tmp_path: Path,
+    pytest_output: str,
+    rc: int,
+    touched: str = "",
+    audit_output: str = "",
+    audit_rc: int = 0,
+    refuse: str = "",
+    stack: bool = True,
 ) -> list[str]:
     """Run the real block against a stub `scripts/dc` that reports a running stack and replays a pytest result.
 
@@ -174,7 +181,8 @@ def _run_container_block(
     calls = tmp_path / "dc-calls.txt"
     dc = scripts / "dc"
     dc.write_text(
-        f'#!/bin/sh\nif [ "$1" = ps ]; then echo "tap_x-web-1 running"; exit 0; fi\necho "$*" >> {shlex.quote(str(calls))}\n'
+        f'#!/bin/sh\nif [ "$1" = ps ]; then {"echo tap_x-web-1 running" if stack else ":"}; exit 0; fi\n'
+        f'echo "$*" >> {shlex.quote(str(calls))}\n'
         f'case "$*" in *spec_read_audit*) cat {shlex.quote(str(audit))}; exit {audit_rc} ;; esac\n'
         f"cat {shlex.quote(str(out))}; exit {rc}\n",
         encoding="utf-8",
@@ -182,6 +190,7 @@ def _run_container_block(
     dc.chmod(0o755)
     script = (
         f'ROOT={shlex.quote(str(tmp_path))}\nFAILED=""\nUNCHECKED=""\n_SPEC_TOUCHED={shlex.quote(touched)}\n'
+        f"_SPEC_REFUSE={shlex.quote(refuse)}\n"
         'note_fail() { echo "FAIL: $1"; }\nnote_unchecked() { echo "UNCHECKED: $1"; }\n' + _container_block()
     )
     # The script is this repository's own hook block plus fixed test scaffolding; nothing comes from outside.
@@ -400,7 +409,7 @@ def _select(repo: Path, prelude: str = "") -> str:
         'note_unchecked() { echo "UNCHECKED: $1"; }\nnote_fail() { echo "FAIL: $1"; }\n'
         + prelude
         + _host_spec_block()
-        + 'echo "TOUCHED:$_SPEC_TOUCHED"\n'
+        + 'echo "REFUSE:$_SPEC_REFUSE"\necho "TOUCHED:$_SPEC_TOUCHED"\n'
     )
     return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout  # nosec B603 B607  # nosemgrep
 
@@ -412,11 +421,28 @@ def test_a_non_ascii_test_name_is_audited_and_a_spaced_one_refused(tmp_path: Pat
     out = _select(_touched_repo(tmp_path / "a", ["tap/tests/test_caf\u00e9.py"]))
     assert out.split("TOUCHED:", 1)[1].split() == ["tap/tests/test_caf\u00e9.py"], out
     out = _select(_touched_repo(tmp_path / "b", ["tap/tests/test_spec reader.py"]))
-    assert "FAIL: spec_read_audit: a touched test file's name contains whitespace" in out, out
+    assert "REFUSE:spec_read_audit: a touched test file's name contains whitespace" in out, out
     out = _select(_touched_repo(tmp_path / "c", ["tap/tests/test_spec\treader.py"]))
-    assert "FAIL: spec_read_audit: a touched file under tests/ has a name git must quote" in out, out
-    out = _select(_touched_repo(tmp_path / "d", ["tap/tests/sub/deeper/thing_test.py"]))
-    assert out.split("TOUCHED:", 1)[1].split() == ["tap/tests/sub/deeper/thing_test.py"], out
+    assert "REFUSE:spec_read_audit: a touched file under tests/ has a name git must quote" in out, out
+    out = _select(_touched_repo(tmp_path / "d", ["tap/tests/sub/deeper/thing_test.py", "tap/tests/test_.py"]))
+    assert sorted(out.split("TOUCHED:", 1)[1].split()) == [
+        "tap/tests/sub/deeper/thing_test.py",
+        "tap/tests/test_.py",
+    ], out
+
+
+@pytest.mark.spec("req-dev-localexec-prepush-3")
+def test_a_name_the_audit_cannot_pass_refuses_only_where_the_audit_runs(tmp_path: Path) -> None:
+    """Review of PR# 1852/1883 - tap, run as it ships: with a stack the refusal is raised; with none
+    the audit is reported as not run and nothing refuses, so the push proceeds (-3)."""
+    refuse = "spec_read_audit: a touched test file's name contains whitespace"
+    (tmp_path / "up").mkdir()
+    (tmp_path / "down").mkdir()
+    running = _run_container_block(tmp_path / "up", "3 passed\n", rc=0, refuse=refuse)
+    stopped = _run_container_block(tmp_path / "down", "3 passed\n", rc=0, refuse=refuse, stack=False)
+    assert f"FAIL: {refuse}" in running, running
+    assert not [line for line in stopped if line.startswith("FAIL:")], stopped
+    assert any(line.startswith("UNCHECKED: no running stack") for line in stopped), stopped
 
 
 @pytest.mark.spec("req-dev-localexec-prepush-9")
