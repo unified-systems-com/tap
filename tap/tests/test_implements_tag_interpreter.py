@@ -84,7 +84,7 @@ def test_a_host_python3_of_another_minor_is_passed_over(tmp_path: Path) -> None:
     minor = _ci_minor()
     result, ran = _run(tmp_path, {"python3": "3.13", f"python{minor}": minor})
     assert result.returncode == 0, result.stderr
-    assert ran == f"python{minor} - --check"
+    assert ran == f"python{minor} -m tap.implements_tag --check"
 
 
 @pytest.mark.spec("req-tap-traceability-minting-4")
@@ -92,7 +92,7 @@ def test_without_that_minor_on_path_it_asks_uv_for_it(tmp_path: Path) -> None:
     minor = _ci_minor()
     result, ran = _run(tmp_path, {"python3": "3.13", "uv": "0"})
     assert result.returncode == 0, result.stderr
-    assert ran == f"uv run --no-project --quiet --python {minor} -- python - --check"
+    assert ran == f"uv run --no-project --quiet --python {minor} -- python -m tap.implements_tag --check"
 
 
 @pytest.mark.spec("req-tap-traceability-minting-4")
