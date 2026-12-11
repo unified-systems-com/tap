@@ -388,7 +388,7 @@ def _deliver(fresh: BaseException) -> NoReturn:
 def at_queue_boundary[T](body: Callable[[QueueBoundary], T]) -> T:
     """Run `body` with a fresh boundary; what escapes it reaches the queue as a fresh scrubbed copy.
 
-    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@c217baec25e8/0d758d32a980 (enforcement) — the one
+    TAP-IMPLEMENTS: req-tap-cares-secrets-masker@33a98b549b17/0d758d32a980 (enforcement) — the one
         boundary every CARES run task raises through, masking the text the queue records whatever
         the exception's class.
     """

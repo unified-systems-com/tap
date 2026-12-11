@@ -25,19 +25,18 @@ APPS = [
 
 @pytest.fixture
 def restore_logging():
-    """dictConfig is process-global: put the loggers it touches back."""
-    names = ("tap_plugin", "tap_plugin.aws_core", "tap_plugin.samsite", "plugins", "plugins.legacy_one")
-    saved = {n: (logging.getLogger(n).level, logging.getLogger(n).propagate, list(logging.getLogger(n).handlers)) for n in names}
-    root = logging.getLogger()
-    root_saved = (root.level, list(root.handlers))
+    """dictConfig is process-global and rewires every logger it names (level, handlers, propagate,
+    disabled), tap_grid's and every other first-party logger's included: put every logger back.
+    Restoring only the plugin loggers left tap_grid not propagating for later tests (tap#1843)."""
+    manager = logging.Logger.manager
+    loggers = [logging.getLogger(), *(lg for lg in manager.loggerDict.values() if isinstance(lg, logging.Logger))]
+    saved = {lg: (lg.level, lg.propagate, list(lg.handlers), lg.disabled) for lg in loggers}
     yield
-    for n, (level, propagate, handlers) in saved.items():
-        lg = logging.getLogger(n)
+    for lg, (level, propagate, handlers, disabled) in saved.items():
         lg.setLevel(level)
         lg.propagate = propagate
         lg.handlers[:] = handlers
-    root.setLevel(root_saved[0])
-    root.handlers[:] = root_saved[1]
+        lg.disabled = disabled
 
 
 @pytest.mark.spec("req-tap-logging-plugin-loggers-1")
@@ -91,3 +90,16 @@ def test_env_override_reaches_a_plugin_by_its_tap_plugin_name(restore_logging) -
     logging.config.dictConfig(build_logging_config(APPS, env={"TAP_LOG_LEVELS": "tap_plugin.aws_core=DEBUG"}))
     assert logging.getLogger("tap_plugin.aws_core.x").isEnabledFor(logging.DEBUG)
     assert not logging.getLogger("tap_plugin.samsite.x").isEnabledFor(logging.DEBUG)
+
+
+def test_restore_logging_puts_back_every_logger_dictconfig_touched() -> None:
+    """The fixture itself (tap#1843): a first-party logger that dictConfig rewires is restored too."""
+    grid = logging.getLogger("tap_grid")
+    before = (grid.level, grid.propagate, list(grid.handlers), grid.disabled)
+    fixture = restore_logging.__wrapped__()  # type: ignore[attr-defined]
+    next(fixture)
+    logging.config.dictConfig(build_logging_config(APPS, env={}))
+    assert grid.propagate is False  # what the config sets, and what used to outlive the test
+    with pytest.raises(StopIteration):
+        next(fixture)
+    assert (grid.level, grid.propagate, list(grid.handlers), grid.disabled) == before
