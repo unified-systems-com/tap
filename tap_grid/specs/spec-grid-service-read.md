@@ -20,7 +20,7 @@ The TAP service layer should expose a small, explicit read surface for direct ob
 | req-grid-service-read-direct | [Direct Object Reads](#direct-object-reads) | Implemented | get_object, get_node, get_edge, resolve_entity, entity_liveness |
 | req-grid-service-read-discovery | [Discovery Reads](#discovery-reads) | Implemented | list_node_types, describe_node_type, list_edge_types, describe_edge_type, describe_service_capabilities |
 | req-grid-service-read-search | [Search Boundary](#search-boundary) | Implemented | Rich reads go through search; no neighborhood helpers on service layer |
-| req-grid-service-read-many | [Many-Subject Reads](#many-subject-reads) | Approved for Development | The convention for a core read that answers many subjects in one call: one authorization, every subject answered in the order given, a subject's problem is data, a call's problem raises, statements do not grow with subjects, no split or cap without a ruling |
+| req-grid-service-read-many | [Many-Subject Reads](#many-subject-reads) | Implemented | The convention for a core read that answers many subjects in one call: one authorization, every subject answered in the order given, a subject's problem is data, a call's problem raises, statements do not grow with subjects, no split or cap without a ruling |
 | req-grid-service-read-schemas | [Schema Delivery For Reads](#schema-delivery-for-reads) | In Development | Schema refs defined in NodeTypeDescription; inline schema delivery not yet built |
 
 
@@ -121,13 +121,13 @@ Revisit if time-travel or comparison reads require a separate read family rather
 ----
 RID: `req-grid-service-read-many`
 
-Status: `Approved for Development`
+Status: `Implemented`
 
 The convention for a core read that answers many subjects in one call. A read that takes one subject (an entity id, a node, an edge) costs its caller one call per subject, and each call repeats the authorization check and its own statements. When a caller needs the same read for many subjects, core gives that read a many-subject form, and every such form follows the rules below, so a caller learns them once.
 
 #### Status Details
 
-Approved by the maintainer on 2026-12-05 with the first read built to it, the history read `tap_grid.history.timelines()` (`req-grid-history-timelines`, `spec-grid-history.md`, Issue# 1712 - tap). `entity_liveness` (`req-grid-service-read-direct-4`) came before the convention and already answers every id it is given in one query; it returns a plain mapping and is not changed by this requirement. The convention binds many-subject reads added from here on. Nothing is built to it yet.
+Approved by the maintainer on 2026-12-05 with the first read built to it, the history read `tap_grid.history.timelines()` (`req-grid-history-timelines`, `spec-grid-history.md`, Issue# 1712 - tap). `entity_liveness` (`req-grid-service-read-direct-4`) came before the convention and already answers every id it is given in one query; it returns a plain mapping and is not changed by this requirement. The convention binds many-subject reads added from here on. `timelines()` is built to it.
 
 It covers direct reads by subject: reads in `tap_grid` that are asked about named subjects and follow no edge. Search stays the path for everything richer (`req-grid-service-read-search`), and a Search result is paged by its own rules.
 
@@ -148,8 +148,8 @@ It covers direct reads by subject: reads in `tap_grid` that are asked about name
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-service-read-many-1 | First Read Follows It | Approved for Development | `tap_grid.history.timelines()` is specified to rules 1 to 9, and its acceptance criteria (`req-grid-history-timelines-1` to `-9`) each assert one or more of them: the shared reader and builder in `-9`, and the single unsplit array per table in `-6`. | |
-| req-grid-service-read-many-2 | The Spec Of Each Form Cites It | Approved for Development | Every requirement that specifies a many-subject read names this requirement and says how it reports each per-subject problem. | Today: `req-grid-history-timelines`. |
+| req-grid-service-read-many-1 | First Read Follows It | Implemented | `tap_grid.history.timelines()` is specified to rules 1 to 9, and its acceptance criteria (`req-grid-history-timelines-1` to `-9`) each assert one or more of them: the shared reader and builder in `-9`, and the single unsplit array per table in `-6`. | |
+| req-grid-service-read-many-2 | The Spec Of Each Form Cites It | Implemented | Every requirement that specifies a many-subject read names this requirement and says how it reports each per-subject problem. | Today: `req-grid-history-timelines`. |
 
 #### Future
 

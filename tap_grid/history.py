@@ -9,7 +9,8 @@ Architecture notes:
   type opts out with ``TRACK_HISTORY = False`` (req-grid-history-optout).
 - Actor information is threaded through the history user context here;
   call set_history_user(user) at the start of request handling.
-- One subject's timeline (``timeline()``, req-grid-history-timeline) is built;
+- One subject's timeline (``timeline()``, req-grid-history-timeline) and many
+  subjects' timelines (``timelines()``, req-grid-history-timelines) are built;
   the window queries (between, latest_before, as_of) remain deferred to the
   time-travel implementation pass.
 
@@ -653,43 +654,26 @@ def _subject(subject: Any) -> tuple[type, str]:
     return get_model_class(entity_type), str(entity_id)
 
 
-def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
-    """One node's or edge's versions, in the order TAP wrote them (req-grid-history-timeline).
+def _wanted_fields(model_cls: type, own: list[Any], fields: Iterable[str] | None) -> set[str] | None:
+    """Rule 2: the names to filter on, or ``ValueError`` naming a field the type does not have."""
+    if fields is None:
+        return None
+    wanted = set(fields)
+    unknown = sorted(wanted - {f.name for f in own})
+    if unknown:
+        raise ValueError(
+            f"not a field of {getattr(model_cls, 'ENTITY_TYPE', model_cls.__name__)}: {', '.join(unknown)}"
+        )
+    return wanted
 
-    TAP-IMPLEMENTS: req-grid-history-timeline@ad6516cb1b21/9daa35b00328 (derivation) — the single history-read path a
-        module Search calls and a later Gryphon construct would wrap.
 
-    Args:
-        subject: A typed node instance, an ``Edge``, or an entity id (a UUID or its string).
-        fields: Field names of the subject's type; when given, only the first version, the
-            versions that changed one of them and the retirement are kept (rule 2).
+def _build_timeline(
+    entity_id: str, records: list[dict[str, Any]], names: list[str], wanted: set[str] | None
+) -> Timeline:
+    """One subject's ``Timeline`` from its rows as :func:`_read_history` returned them.
 
-    Raises:
-        PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
-            checked before any read (rule 7).
-        HistoryNotTracked: the type declares ``TRACK_HISTORY = False`` (rule 3).
-        LookupError: no entity row has this id, including a purged subject (rule 4).
-        ValueError: a name in ``fields`` is not a field of the type (rule 2).
+    The one builder :func:`timeline` and :func:`timelines` share (req-grid-history-timelines rule 11).
     """
-    _authorize_history_read()
-    model_cls, entity_id = _subject(subject)
-    if not is_history_enabled(model_cls):
-        raise HistoryNotTracked(model_cls)
-
-    own = _own_fields(model_cls)
-    names = [f.name for f in own]
-    wanted: set[str] | None = None
-    if fields is not None:
-        wanted = set(fields)
-        unknown = sorted(wanted - set(names))
-        if unknown:
-            raise ValueError(
-                f"not a field of {getattr(model_cls, 'ENTITY_TYPE', model_cls.__name__)}: {', '.join(unknown)}"
-            )
-
-    records = _read_history(model_cls, entity_id, own)
-    if not records:
-        raise LookupError(f"no entity with id {entity_id}")
     expected, entity_type = records[0]["expected"], records[0]["entity_type"]
     recorded = [r for r in records if r["history_id"] is not None]
 
@@ -736,12 +720,185 @@ def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
     )
 
 
-def _read_history(model_cls: type, entity_id: str, own: list[Any]) -> list[dict[str, Any]]:
-    """Rule 11: the subject's history rows and its entity row, in ONE statement on ``search_readonly``.
+def timeline(subject: Any, *, fields: Iterable[str] | None = None) -> Timeline:
+    """One node's or edge's versions, in the order TAP wrote them (req-grid-history-timeline).
 
-    The entity row is LEFT JOINed to the history rows of the subject's own history model, so
-    a subject with no history row still returns its version count, and a missing entity row
-    returns nothing. Every table and column name comes from the models' ``_meta``.
+    TAP-IMPLEMENTS: req-grid-history-timeline@ad6516cb1b21/aa13dd96a387 (derivation) — the single history-read path a
+        module Search calls and a later Gryphon construct would wrap.
+
+    Args:
+        subject: A typed node instance, an ``Edge``, or an entity id (a UUID or its string).
+        fields: Field names of the subject's type; when given, only the first version, the
+            versions that changed one of them and the retirement are kept (rule 2).
+
+    Raises:
+        PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
+            checked before any read (rule 7).
+        HistoryNotTracked: the type declares ``TRACK_HISTORY = False`` (rule 3).
+        LookupError: no entity row has this id, including a purged subject (rule 4).
+        ValueError: a name in ``fields`` is not a field of the type (rule 2).
+    """
+    _authorize_history_read()
+    model_cls, entity_id = _subject(subject)
+    if not is_history_enabled(model_cls):
+        raise HistoryNotTracked(model_cls)
+
+    own = _own_fields(model_cls)
+    wanted = _wanted_fields(model_cls, own, fields)
+    records = _read_history(model_cls, [entity_id], own).get(entity_id)
+    if not records:
+        raise LookupError(f"no entity with id {entity_id}")
+    return _build_timeline(entity_id, records, [f.name for f in own], wanted)
+
+
+@dataclass(frozen=True)
+class Timelines:
+    """Many subjects' timelines, every subject in exactly one of the three (req-grid-history-timelines).
+
+    Each of the three keeps the order its subjects were given in; the order across them is
+    not kept. :meth:`timeline` gives one subject's answer the way :func:`timeline` would.
+    """
+
+    timelines: dict[str, Timeline] = field(default_factory=dict)
+    missing: list[str] = field(default_factory=list)
+    untracked: list[str] = field(default_factory=list)
+    # Each untracked subject's entity type slug, so :meth:`timeline` can name the type it raises for.
+    _untracked_types: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def incomplete(self) -> list[str]:
+        """The subjects in ``timelines`` whose history is not complete, in the order given."""
+        return [entity_id for entity_id, found in self.timelines.items() if not found.complete]
+
+    def timeline(self, subject: Any) -> Timeline:
+        """One subject's answer: its ``Timeline``, or the error :func:`timeline` raises for it.
+
+        Raises:
+            LookupError: the subject has no entity row.
+            HistoryNotTracked: the subject's type declares ``TRACK_HISTORY = False``.
+            KeyError: the subject was not asked for.
+        """
+        model_cls, entity_id = _subject_ref(subject)
+        found = self.timelines.get(entity_id)
+        if found is not None:
+            return found
+        if entity_id in self.missing:
+            raise LookupError(f"no entity with id {entity_id}")
+        if entity_id in self.untracked:
+            if model_cls is None:
+                from tap_grid.registry import get_model_class
+
+                model_cls = get_model_class(self._untracked_types[entity_id])
+            raise HistoryNotTracked(model_cls)
+        raise KeyError(entity_id)
+
+
+def _subject_ref(subject: Any) -> tuple[type | None, str]:
+    """A subject as (its model class when it is an instance, its entity id). No read.
+
+    Raises ``ValueError`` for a member that is neither an instance nor an entity id.
+    """
+    from tap_grid.models import BaseModel
+
+    if isinstance(subject, BaseModel):
+        if subject.entity_id is None:
+            raise ValueError(f"not a subject: {subject!r} has no entity id (it was never saved)")
+        return type(subject), str(subject.entity_id)
+    try:
+        return None, str(subject if isinstance(subject, uuid.UUID) else uuid.UUID(str(subject)))
+    except ValueError as exc:
+        raise ValueError(f"not a subject: {subject!r} is neither a node, an edge nor an entity id") from exc
+
+
+def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -> Timelines:
+    """Many nodes' and edges' timelines, in one statement per history table (req-grid-history-timelines).
+
+    The many-subject form of :func:`timeline` (req-grid-service-read-many): each ``Timeline``
+    in the answer is the one :func:`timeline` returns for that subject, read by the same
+    reader and built by the same builder. The subjects are not split and nothing is capped.
+
+    TAP-IMPLEMENTS: req-grid-history-timelines@6f6e7b63f0d0/9c0e16904a1d (derivation) — the one many-subject
+        history read; every subject is answered from here.
+    TAP-IMPLEMENTS: req-grid-service-read-many@6176de57aa25/9c0e16904a1d (derivation) — the first read built
+        to the many-subject convention.
+
+    Args:
+        subjects: A collection of typed node instances, ``Edge`` instances and entity ids (UUIDs
+            or their strings), of any mix of types. A subject named twice is answered once.
+        fields: As for :func:`timeline`; each name must be a field of every tracked subject's type.
+
+    Raises:
+        PermissionDenied: the bound caller lacks ``grid.read_history`` or ``grid.read``,
+            checked once, before any read (rule 3).
+        ValueError: ``subjects`` is a single subject, a member is not a subject, or a name in
+            ``fields`` is not a field of one subject's type (rule 4).
+    """
+    from tap.db_aliases import SEARCH_READONLY
+    from tap_grid.models import BaseModel, Entity
+    from tap_grid.registry import get_model_class
+
+    _authorize_history_read()
+    if isinstance(subjects, (str, bytes, uuid.UUID, BaseModel)):
+        raise ValueError("subjects must be a collection of subjects, not a single subject")
+    wanted_names = None if fields is None else list(fields)
+
+    # Rule 1 and the call: each subject once, in the order given; an instance carries its type.
+    classes: dict[str, type | None] = {}
+    for subject in subjects:
+        model_cls, entity_id = _subject_ref(subject)
+        if classes.get(entity_id) is None:
+            classes[entity_id] = model_cls
+    if not classes:
+        return Timelines()
+
+    # Rule 7: one spine statement types every subject passed as an id; none when all are instances.
+    untyped = [uuid.UUID(entity_id) for entity_id, model_cls in classes.items() if model_cls is None]
+    if untyped:
+        typed = Entity.objects.using(SEARCH_READONLY).filter(pk__in=untyped).values_list("pk", "entity_type")
+        for pk, entity_type in typed:
+            classes[str(pk)] = get_model_class(entity_type)
+
+    # Rule 9: the type decides untracked first; an id with no entity row has no type and is missing.
+    by_class: dict[type, list[str]] = {}
+    for entity_id, model_cls in classes.items():
+        if model_cls is not None and is_history_enabled(model_cls):
+            by_class.setdefault(model_cls, []).append(entity_id)
+
+    # Rule 4: an unknown field raises before any history row is read.
+    plans = []
+    for model_cls, entity_ids in by_class.items():
+        own = _own_fields(model_cls)
+        plans.append((model_cls, entity_ids, own, _wanted_fields(model_cls, own, wanted_names)))
+
+    built: dict[str, Timeline] = {}
+    for model_cls, entity_ids, own, wanted in plans:
+        names = [f.name for f in own]
+        for entity_id, records in _read_history(model_cls, entity_ids, own).items():
+            built[entity_id] = _build_timeline(entity_id, records, names, wanted)
+
+    answer = Timelines()
+    for entity_id, model_cls in classes.items():
+        if model_cls is not None and not is_history_enabled(model_cls):
+            answer.untracked.append(entity_id)
+            answer._untracked_types[entity_id] = str(getattr(model_cls, "ENTITY_TYPE", model_cls.__name__))
+        elif entity_id in built:
+            answer.timelines[entity_id] = built[entity_id]
+        else:
+            answer.missing.append(entity_id)
+    return answer
+
+
+def _read_history(model_cls: type, entity_ids: list[str], own: list[Any]) -> dict[str, list[dict[str, Any]]]:
+    """Rule 11: the subjects' history rows and their entity rows, in ONE statement on ``search_readonly``.
+
+    Every subject of one history table is read together: the entity rows are LEFT JOINed to
+    the history rows of the subjects' own history model, so a subject with no history row
+    still returns its version count, and a subject with no entity row is absent from the
+    answer. The ids are one array parameter, never split. Rows come back grouped by subject,
+    each subject's in ``history_id`` order. Every table and column name comes from the
+    models' ``_meta``.
+
+    The one reader :func:`timeline` and :func:`timelines` share (req-grid-history-timelines rule 11).
     """
     from django.db import connections
     from psycopg import sql
@@ -772,8 +929,8 @@ def _read_history(model_cls: type, entity_id: str, own: list[Any]) -> list[dict[
         h_cols.append(sql.SQL("h.{}").format(sql.Identifier(column(user_field))))
     h_cols += [sql.SQL("h.{}").format(sql.Identifier(f.column)) for f in own_hist]
     statement = sql.SQL(
-        "SELECT e.{version}, e.{etype}, {h_cols} FROM {entity} e LEFT JOIN {hist} h ON h.{fk} = e.{pk} "
-        "WHERE e.{pk} = %s ORDER BY h.{hid}"
+        "SELECT e.{pk}, e.{version}, e.{etype}, {h_cols} FROM {entity} e LEFT JOIN {hist} h ON h.{fk} = e.{pk} "
+        "WHERE e.{pk} = ANY(%s) ORDER BY e.{pk}, h.{hid}"
     ).format(
         version=sql.Identifier(str(Entity._meta.get_field("version").column)),
         etype=sql.Identifier(str(Entity._meta.get_field("entity_type").column)),
@@ -787,12 +944,13 @@ def _read_history(model_cls: type, entity_id: str, own: list[Any]) -> list[dict[
     connection = connections[SEARCH_READONLY]
     with connection.cursor() as cursor:
         text = statement.as_string(cursor.connection)
-        cursor.execute(text, [entity_id])  # nosemgrep  # nosec B608 - psycopg.sql composition, value bound
+        params = [[uuid.UUID(entity_id) for entity_id in entity_ids]]
+        cursor.execute(text, params)  # nosemgrep  # nosec B608 - psycopg.sql composition, value bound
         raw = cursor.fetchall()
 
-    out: list[dict[str, Any]] = []
+    out: dict[str, list[dict[str, Any]]] = {}
     for row in raw:
-        version, entity_type, *rest = row
+        pk, version, entity_type, *rest = row
         fixed_vals = dict(zip(fixed, rest[: len(fixed)], strict=True))
         rest = rest[len(fixed) :]
         actor = None
@@ -804,7 +962,9 @@ def _read_history(model_cls: type, entity_id: str, own: list[Any]) -> list[dict[
             if from_db is not None and value is not None:
                 value = from_db(value, None, connection)
             values[f.name] = _json_ready(value)
-        out.append({"expected": version, "entity_type": entity_type, "actor": actor, "values": values, **fixed_vals})
+        out.setdefault(str(pk), []).append(
+            {"expected": version, "entity_type": entity_type, "actor": actor, "values": values, **fixed_vals}
+        )
     return out
 
 
