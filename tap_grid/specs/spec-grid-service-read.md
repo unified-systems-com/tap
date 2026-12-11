@@ -20,6 +20,7 @@ The TAP service layer should expose a small, explicit read surface for direct ob
 | req-grid-service-read-direct | [Direct Object Reads](#direct-object-reads) | Implemented | get_object, get_node, get_edge, resolve_entity, entity_liveness |
 | req-grid-service-read-discovery | [Discovery Reads](#discovery-reads) | Implemented | list_node_types, describe_node_type, list_edge_types, describe_edge_type, describe_service_capabilities |
 | req-grid-service-read-search | [Search Boundary](#search-boundary) | Implemented | Rich reads go through search; no neighborhood helpers on service layer |
+| req-grid-service-read-many | [Many-Subject Reads](#many-subject-reads) | Approved for Development | The convention for a core read that answers many subjects in one call: one authorization, every subject answered in the order given, a subject's problem is data, a call's problem raises, statements do not grow with subjects, no split or cap without a ruling |
 | req-grid-service-read-schemas | [Schema Delivery For Reads](#schema-delivery-for-reads) | In Development | Schema refs defined in NodeTypeDescription; inline schema delivery not yet built |
 
 
@@ -114,6 +115,45 @@ Direct reads do not grow convenience helpers for graph traversal or complex retr
 
 #### Future
 Revisit if time-travel or comparison reads require a separate read family rather than pure search.
+
+
+### Many-Subject Reads
+----
+RID: `req-grid-service-read-many`
+
+Status: `Approved for Development`
+
+The convention for a core read that answers many subjects in one call. A read that takes one subject (an entity id, a node, an edge) costs its caller one call per subject, and each call repeats the authorization check and its own statements. When a caller needs the same read for many subjects, core gives that read a many-subject form, and every such form follows the rules below, so a caller learns them once.
+
+#### Status Details
+
+Approved by the maintainer on 2026-12-05 with the first read built to it, the history read `tap_grid.history.timelines()` (`req-grid-history-timelines`, `spec-grid-history.md`, Issue# 1712 - tap). `entity_liveness` (`req-grid-service-read-direct-4`) came before the convention and already answers every id it is given in one query; it returns a plain mapping and is not changed by this requirement. The convention binds many-subject reads added from here on. Nothing is built to it yet.
+
+It covers direct reads by subject: reads in `tap_grid` that are asked about named subjects and follow no edge. Search stays the path for everything richer (`req-grid-service-read-search`), and a Search result is paged by its own rules.
+
+#### Implementation
+
+1. A many-subject form exists only for a read that already has a one-subject form, and is named as its plural (`timeline`, `timelines`). It takes the same subjects the one-subject form takes, as a collection, and the same options.
+2. For each subject it gives the answer the one-subject form gives for that subject from the same database state. The two forms share the code that reads and the code that builds the answer, so they cannot drift.
+3. Authorization is checked once for the call, before any read, with the same capabilities the one-subject form checks.
+4. Every subject asked for is answered. The answer names each subject by its entity id, and a subject named twice is answered once. No subject is left out. Where the answer groups subjects by outcome (rule 5), each group keeps the order in which its subjects were given, and the form's spec says how a caller gets one subject's answer.
+5. A problem with one subject is data. Where the one-subject form raises because of that subject's state (it does not exist, its type does not support the read), the many-subject form reports that subject in the answer, by a name that says which problem it is, and still answers the others. It never reports a problem as an empty answer.
+6. A problem with the call raises, and nothing is returned: a missing capability, a single subject passed where a collection is expected, a member that is not a subject, an option that does not fit the subjects' types. It raises before the read the problem concerns.
+7. An empty collection is authorized, reads nothing and returns an empty answer.
+8. The number of statements depends on how many tables the subjects span, never on how many subjects there are.
+9. The subjects are not split and the answer has no cap. The caller bounds the read by the subjects it passes. A batch size, a chunk size or a limit is a maintainer decision made from a measurement, never a default.
+10. A many-subject form is built when a measurement shows the one-subject form called in a loop costs a caller real time. The measurement is recorded on the issue that asks for it.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-service-read-many-1 | First Read Follows It | Approved for Development | `tap_grid.history.timelines()` is specified to rules 1 to 9, and its acceptance criteria (`req-grid-history-timelines-1` to `-9`) each assert one or more of them: the shared reader and builder in `-9`, and the single unsplit array per table in `-6`. | |
+| req-grid-service-read-many-2 | The Spec Of Each Form Cites It | Approved for Development | Every requirement that specifies a many-subject read names this requirement and says how it reports each per-subject problem. | Today: `req-grid-history-timelines`. |
+
+#### Future
+
+Many-subject forms of the single-object lookups (`get_node`, `get_edge`, `get_object`) are added when a caller's measurement asks for them (rule 10).
 
 
 ### Schema Delivery For Reads

@@ -20,6 +20,7 @@ Grid history records how TAP's stored graph state changed over time. It exists t
 | req-grid-history-backend | [History Backend and Independence](#history-backend-and-independence) | Proposed | Initial backend may use `django-simple-history`, but the capability is specified independently of the backend |
 | req-grid-history-query | [Composable History Queries](#composable-history-queries) | Proposed | Query model must support bounded windows and latest-before semantics |
 | req-grid-history-timeline | [One Subject's Timeline](#one-subjects-timeline) | Implemented | `timeline()`: one node's or edge's versions in write order, each with its time, actor, batch, event time, values and changed fields; explicit failure states; the call module Searches make and a later Gryphon construct would wrap |
+| req-grid-history-timelines | [Many Subjects' Timelines](#many-subjects-timelines) | Approved for Development | `timelines()`: the timelines of many nodes and edges in one statement per history table, each the same as `timeline()` returns; authorization checked once; a missing or untracked subject is reported, not raised; no split and no cap |
 | req-grid-history-time | [History Time Semantics](#history-time-semantics) | Proposed | `recorded_at` is system-owned; `observed_at` is source/world time where available |
 | req-grid-history-event-time | [History Rows Carry The Event Time](#history-rows-carry-the-event-time) | In Development | Every history row records the event time its version had (`event_start`, `event_end`, `event_precision`), set when the row is written; history-only, indexed for window search |
 | req-grid-history-version | [Revision Metadata](#revision-metadata) | Implemented | Canonical entities carry a simple revision counter for lifecycle/debug metadata |
@@ -188,6 +189,79 @@ A core `module` Search wrapping the call was considered and not specified. A mod
 #### Future
 
 A Gryphon construct that reads a subject's history (for example a procedure call yielding `Timeline.rows()`) is a language capability for the maintainer to rule on (Issue# 1384 - tap), specified in `spec-grid-traversal-language.md`, and calls this function. This requirement settles two of the points that issue lists: an untracked type raises (rule 3) and a retired subject's history stays visible (rule 6). `between`, `latest_before` and `as_of` build on the same entries.
+
+### Many Subjects' Timelines
+----
+RID: `req-grid-history-timelines`
+
+Status: `Approved for Development`
+
+The many-subject form of `timeline()` (`req-grid-history-timeline`). A caller that needs the history of thousands of subjects gets every timeline from one call, read in one statement per history table. Each timeline is the one `timeline()` would return for that subject. It follows the many-subject read convention (`req-grid-service-read-many`, `spec-grid-service-read.md`).
+
+#### Status Details
+
+Motivated by `fedramp_20x_vdr`'s report action, which reads `timeline(evaluation, fields=["pain"])` once per evaluation. Measured there (Issue# 1712 - tap, 2026-12-10): history reads are about 80% of the report's build time at 1,000, 5,000 and 20,000 exposures, 211 of 263 seconds at 20,000. Measured in core on the same issue (2026-12-05): `timeline()` costs four statements per subject, two of them permission checks, and 1,000 subjects took 4.5 seconds in a loop against 27 milliseconds for the same rows read as a set.
+
+Approved by the maintainer on 2026-12-11 (Issue# 1712 - tap; the shape and the convention on 2026-12-05). Not built: `tap_grid/history.py` has `timeline()` only.
+
+#### Implementation
+
+**The call.** `tap_grid.history.timelines(subjects, *, fields=None) -> Timelines`. `subjects` is a collection whose members are each what `timeline()` accepts: a typed node instance, an `Edge`, or an entity id (a UUID or its string). The members may be of different types and may mix instances and ids. A subject named twice is answered once, whether it was named as an instance, as an id or as both. When one of its namings is an instance, that instance's type is the subject's type, whichever naming came first.
+
+**What it returns.**
+
+| `Timelines` field | Meaning |
+| --- | --- |
+| `timelines` | Each subject that was read, as its entity id mapped to its `Timeline`. A subject in `missing` or `untracked` has no entry here, and never an empty `Timeline`. |
+| `missing` | The entity ids with no entity row: what rule 4 of `req-grid-history-timeline` raises `LookupError` for. A purged subject of a tracked type is here, and so is a purged subject named only by its id (rule 9). |
+| `untracked` | The entity ids whose type declares `TRACK_HISTORY = False`: what rule 3 of `req-grid-history-timeline` raises `HistoryNotTracked` for. |
+| `incomplete` | Derived, not a fourth outcome: the entity ids in `timelines` whose `Timeline.complete` is false, so a caller that must refuse a partial history can name every one. |
+
+`Timelines.timeline(subject)` gives one subject's answer the way `timeline()` would: its `Timeline`, or `LookupError` for a missing one, or `HistoryNotTracked` for an untracked one. A subject that was not asked for raises `KeyError`.
+
+**Rules.**
+
+1. Every subject asked for is in exactly one of `timelines`, `missing` and `untracked`. None is left out and none is in two. Each of the three keeps the order in which its subjects were given. The order across the three is not kept: a caller that needs it walks its own subject list and asks `Timelines.timeline(subject)` for each.
+2. A `Timeline` in the answer equals the one `timeline(subject, fields=fields)` returns for that subject from the same database state: the same entries, versions, counts and `complete`. Rules 1, 2, 5, 6, 8 and 10 of `req-grid-history-timeline` hold for each subject.
+3. Authorization is checked once for the call, before any read: `grid.read_history`, then `grid.read`, on the bound caller, with `PermissionDenied` naming the one that is missing (rule 7 of `req-grid-history-timeline`). The reads run on the `search_readonly` connection, as `timeline()`'s do.
+4. A problem with the call raises and nothing is returned. A `subjects` that is a single subject and not a collection, and a member that is not an instance or an entity id, raise `ValueError` before any read. A name in `fields` that is not a field of the type of one of the tracked subjects raises `ValueError` naming the type and the field, before any history row is read. An untracked subject takes no part in that check, because no history is read for it: it is reported as `untracked` (rule 9) whatever `fields` names.
+5. A problem with one subject is data. A missing subject and an untracked one are reported in `missing` and `untracked` (rule 1) and never fail the call, so one subject purged while the caller was listing them does not lose the other timelines.
+6. An empty `subjects` is authorized like any other call, reads nothing and returns an empty `Timelines`.
+7. The statements. One statement on the entity spine gives the type of every subject passed as an id; a call given only instances does not issue it. Then one statement per history table reads every subject of that table: each node type has its own history table, and every edge is in the shared `Edge` history table. The number of statements depends on how many history tables the subjects span, never on how many subjects there are.
+8. One snapshot per subject. A subject's history rows, `recorded_versions` and `expected_versions` come from one SQL statement (rule 11 of `req-grid-history-timeline`), the one for its history table. Subjects in different history tables are read by different statements, and the spine statement is one more, so the call does not give one instant across history tables. A transaction on the caller's own connection does not change that, because the reads run on `search_readonly` (rule 3). One instant across tables is not offered by this call; it belongs with the as-of read (Future).
+9. Which of the three a subject is in. Its type decides `untracked` first: a subject whose type is untracked is `untracked` whether or not its entity row still exists, because `timeline()` raises `HistoryNotTracked` for it from the type alone, and no statement is issued for an untracked type. An instance carries its type, and an id's type comes from the spine statement, so an id with no entity row has no type and is `missing`. A subject of a tracked type is `missing` when its history table's statement finds no entity row for it. That covers an instance the caller kept after its subject was purged, and a subject on the spine when its type was read and gone when its history table is read.
+10. The subjects are not split. Each statement takes the whole list of its table's subjects as one array parameter, and the answer is built in memory. The array is one bound parameter however many subjects it holds, so the driver's limit on the number of parameters does not apply and nothing needs chunking. There is no batch size, chunk size or cap on subjects or entries. The caller bounds the read by the subjects it passes. A limit or a split is a maintainer decision made from a measurement, never a default.
+11. `timeline()` and `timelines()` read history through one reader and build entries through one builder, so the two cannot drift. The reader stays the single history-read path (`req-grid-history-timeline`, The call).
+12. It returns TAP's own dataclasses (rule 8 of `req-grid-history-timeline`, `req-grid-history-backend-2`).
+
+#### Development
+
+One statement per history table with the subjects as an array (`= ANY`) is the plain set-based read, and is what the core measurement on Issue# 1712 - tap ran: 8 milliseconds in the database for 1,000 subjects, serially, with no parallel plan. A single statement across every type was not chosen, because each node type's history table has its own columns.
+
+Raising on the first missing subject, as `timeline()` does, was considered and rejected for the many-subject form. The caller cannot prevent a subject being purged between listing its subjects and reading their history, and one such subject would cost it every other timeline. Reporting it keeps the failure explicit: a missing subject is named in `missing`, it is never an empty timeline and never an omission.
+
+A connection argument (`using`) was asked for by the first consumer and left out. `timeline()` reads on `search_readonly` because that connection's read backstop is the second check on `grid.read_history` (`req-grid-history-read-capability.sec`), and a caller-chosen connection would let a history read skip it. It is the same database under another role. A caller does not see its own uncommitted writes through it. Changing that is a security decision for the maintainer, not an option of this call.
+
+Splitting a long subject list into several statements was left out on purpose. Nothing measured calls for it, and a split would need a size, which is the maintainer's to rule on.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-grid-history-timelines-1 | Same As One By One | Approved for Development | For nodes of two types and an edge, some changed, one retired, with and without `fields`, each `Timeline` in `timelines()`'s answer equals the one `timeline()` returns for that subject. | |
+| req-grid-history-timelines-2 | Every Subject Answered | Approved for Development | Given tracked subjects, an id with no entity row, a purged subject and a subject of an untracked type, the tracked ones are in `timelines`, the unknown and purged ids are in `missing` and the untracked one is in `untracked`; each is in exactly one, each of the three is in the order its subjects were given, and a subject named twice is answered once. A kept instance of a tracked type whose subject was purged is in `missing`; a kept instance of an untracked type whose subject was purged is in `untracked`, and no statement is issued for it. That subject named as both its kept instance and its id is answered once, as `untracked`, in either order. | |
+| req-grid-history-timelines-3 | One Subject's Answer | Approved for Development | `Timelines.timeline(subject)` returns the `Timeline`, raises `LookupError` for a missing subject, `HistoryNotTracked` for an untracked one and `KeyError` for one not asked for. | |
+| req-grid-history-timelines-4 | Authorized Once, First | Approved for Development | A caller holding `grid.read` but not `grid.read_history` is refused with `PermissionDenied` naming the capability before any statement; a caller holding both is authorized once however many subjects it names. | |
+| req-grid-history-timelines-5 | Call Problems Raise | Approved for Development | A single id passed as `subjects`, a member that is not an instance or an entity id, and a `fields` name one subject's type does not have each raise `ValueError`, the last naming the type and the field; no history row is read. A `fields` name that a tracked subject's type has and an untracked subject's type lacks does not raise: the tracked subject is read and the other is in `untracked`. | |
+| req-grid-history-timelines-6 | Statements Follow Tables, Not Subjects | Approved for Development | Reading 50 nodes of one type by id issues one spine statement and one history statement; adding 50 nodes of a second type and 10 edges adds two history statements; the same subjects passed as instances issue no spine statement (asserted with Django's query capture on `search_readonly`). Each history statement is issued once with all of its table's subjects in one array parameter (asserted on the reader's arguments). | |
+| req-grid-history-timelines-7 | Empty Reads Nothing | Approved for Development | An empty `subjects` returns an empty `Timelines` and issues no statement on `search_readonly`; a caller without `grid.read_history` is still refused. | |
+| req-grid-history-timelines-8 | Incomplete Is Stated Per Subject | Approved for Development | Among several subjects, one whose history row count differs from `Entity.version` has `complete` false and both counts, the others are complete, and `incomplete` names exactly that subject. | |
+| req-grid-history-timelines-9 | One Reader, One Builder | Approved for Development | `timeline()` and `timelines()` issue their history statement through the same reader function and build each `Timeline` through the same builder function (asserted by replacing each and seeing both calls reach the replacement). | |
+| req-grid-history-timelines-10 | No Backend Objects | Approved for Development | Every value in a `Timelines` is a TAP dataclass, a dict, a list or a JSON scalar or datetime. | |
+
+#### Future
+
+`between`, `latest_before` and `as_of` (`req-grid-history-query`) get a many-subject form when they are built, under the same convention. A bound that leaves out entries recorded after a given time, which a report wants so that it matches its own generation time, belongs with them and is not part of this call. A Gryphon construct over history (Issue# 1384 - tap) calls this reader.
 
 ### History Time Semantics
 ----
