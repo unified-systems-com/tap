@@ -4,8 +4,8 @@
 
 | Bucket | Count |
 | --- | ---: |
-| mapped | 1 |
-| unbuilt | 2 |
+| mapped | 2 |
+| unbuilt | 1 |
 | unaccounted | 2 |
 | 0-ACID (payable) | 0 |
 
@@ -14,3 +14,4 @@
 | Requirement | Declared | Derived | Implementation | Verified by |
 | --- | --- | --- | --- | --- |
 | `req-grid-service-read-direct` | Implemented | Tested | — | `req-grid-service-read-direct-4` |
+| `req-grid-service-read-many` | Implemented | Verified | `timelines` | `req-grid-service-read-many-1` |
