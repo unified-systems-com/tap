@@ -148,7 +148,7 @@ It covers direct reads by subject: reads in `tap_grid` that are asked about name
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-grid-service-read-many-1 | First Read Follows It | Approved for Development | `tap_grid.history.timelines()` meets rules 1 to 9: its acceptance criteria (`req-grid-history-timelines-1` to `-9`) each assert one or more of them. | |
+| req-grid-service-read-many-1 | First Read Follows It | Approved for Development | `tap_grid.history.timelines()` is specified to rules 1 to 9, and its acceptance criteria (`req-grid-history-timelines-1` to `-9`) each assert one or more of them: the shared reader and builder in `-9`, and the single unsplit array per table in `-6`. | |
 | req-grid-service-read-many-2 | The Spec Of Each Form Cites It | Approved for Development | Every requirement that specifies a many-subject read names this requirement and says how it reports each per-subject problem. | Today: `req-grid-history-timelines`. |
 
 #### Future
