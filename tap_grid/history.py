@@ -817,9 +817,9 @@ def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -
     in the answer is the one :func:`timeline` returns for that subject, read by the same
     reader and built by the same builder. The subjects are not split and nothing is capped.
 
-    TAP-IMPLEMENTS: req-grid-history-timelines@6f6e7b63f0d0/9c0e16904a1d (derivation) — the one many-subject
+    TAP-IMPLEMENTS: req-grid-history-timelines@441a42472135/be6e63a88307 (derivation) — the one many-subject
         history read; every subject is answered from here.
-    TAP-IMPLEMENTS: req-grid-service-read-many@6176de57aa25/9c0e16904a1d (derivation) — the first read built
+    TAP-IMPLEMENTS: req-grid-service-read-many@6176de57aa25/be6e63a88307 (derivation) — the first read built
         to the many-subject convention.
 
     Args:
@@ -833,8 +833,7 @@ def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -
         ValueError: ``subjects`` is a single subject, a member is not a subject, or a name in
             ``fields`` is not a field of one subject's type (rule 4).
     """
-    from tap.db_aliases import SEARCH_READONLY
-    from tap_grid.models import BaseModel, Entity
+    from tap_grid.models import BaseModel
     from tap_grid.registry import get_model_class
 
     _authorize_history_read()
@@ -854,8 +853,7 @@ def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -
     # Rule 7: one spine statement types every subject passed as an id; none when all are instances.
     untyped = [uuid.UUID(entity_id) for entity_id, model_cls in classes.items() if model_cls is None]
     if untyped:
-        typed = Entity.objects.using(SEARCH_READONLY).filter(pk__in=untyped).values_list("pk", "entity_type")
-        for pk, entity_type in typed:
+        for pk, entity_type in _read_entity_types(untyped):
             classes[str(pk)] = get_model_class(entity_type)
 
     # Rule 9: the type decides untracked first; an id with no entity row has no type and is missing.
@@ -886,6 +884,28 @@ def timelines(subjects: Iterable[Any], *, fields: Iterable[str] | None = None) -
         else:
             answer.missing.append(entity_id)
     return answer
+
+
+def _read_entity_types(entity_ids: list[uuid.UUID]) -> list[tuple[uuid.UUID, str]]:
+    """Rule 7: the entity type of every id that has an entity row, in ONE statement on ``search_readonly``.
+
+    The ids are one array parameter, never split and never one parameter each (rule 10).
+    """
+    from django.db import connections
+    from psycopg import sql
+
+    from tap.db_aliases import SEARCH_READONLY
+    from tap_grid.models import Entity
+
+    statement = sql.SQL("SELECT e.{pk}, e.{etype} FROM {entity} e WHERE e.{pk} = ANY(%s)").format(
+        pk=sql.Identifier(str(Entity._meta.get_field("id").column)),
+        etype=sql.Identifier(str(Entity._meta.get_field("entity_type").column)),
+        entity=sql.Identifier(Entity._meta.db_table),
+    )
+    with connections[SEARCH_READONLY].cursor() as cursor:
+        text = statement.as_string(cursor.connection)
+        cursor.execute(text, [entity_ids])  # nosemgrep  # nosec B608 - psycopg.sql composition, value bound
+        return [(pk, entity_type) for pk, entity_type in cursor.fetchall()]
 
 
 def _read_history(model_cls: type, entity_ids: list[str], own: list[Any]) -> dict[str, list[dict[str, Any]]]:

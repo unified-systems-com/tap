@@ -226,6 +226,9 @@ def test_statements_follow_history_tables_not_subjects(monkeypatch: pytest.Monke
     with CaptureQueriesContext(connections[SEARCH_READONLY]) as captured:
         assert len(timelines(everything).timelines) == 110
     assert (len(_spine_reads(captured)), len(_history_reads(captured))) == (1, 3)
+    # The spine statement binds its ids as one array, never one parameter each.
+    [spine] = _spine_reads(captured)
+    assert "= ANY(" in spine and " IN (" not in spine
     # Each table's subjects go to the reader once, whole: one array, never split.
     assert asked == {PgNode: [50], PgLeaf: [50], Edge: [10]}
 
