@@ -151,9 +151,10 @@ that merge there), push, and read the plugin's CI (if it has any).
 8. **The claim check, one way per place.** On the host: `scripts/implements-tag --check` (it picks CI's
    Python minor, which claim hashes depend on). In the stack: `scripts/dc exec -T web uv run --no-sync
    python -m tap.implements_tag --check`. Never copy code out of the wrapper to run it: a copied heredoc
-   once ran empty and "passed" (`req-tap-traceability-minting-5`). A real run ends `N claim(s), all
-   well-formed, resolving and current.` with N in the hundreds; `NO CLAIMS` or no such line means it did
-   not check anything.
+   once ran empty and "passed" (`req-tap-traceability-minting-5`). A clean run ends `N claim(s), all
+   well-formed, resolving and current.` with N in the hundreds. A run with findings lists each one
+   (`OUTDATED`, `DRIFTED`, `UNSTAMPED`, `INVALID`, `MALFORMED`) and exits 1: fix those. `NO CLAIMS`, or
+   neither a summary nor a finding, means it checked nothing.
 9. **Plugin CI is slow and review rounds multiply it.** A plugin's server-side boot-and-test took 4–5
    minutes per push, and AI-review rounds meant 4–5 pushes per PR. One local plugin lane before each
    push (rule 3, the short-lane form) is what saves the CPU there. `close-out-pr` caps the fix-and-push rounds against the AI review at three before halting and asking the maintainer; count the pushes, not just the minutes.

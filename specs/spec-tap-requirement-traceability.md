@@ -355,8 +355,9 @@ Status: `Implemented`
 
 #### Implementation
 
-- The shape is `scripts/log-site-id`'s exactly: bash plus inline stdlib `python3`, anchored at the
-  git toplevel, bare copy-pasteable output, a header naming its RID and spec.
+- The shape: a bash wrapper anchored at the git toplevel that only chooses CI's Python minor
+  (`-4`), and one importable body, `tap.implements_tag`, which the wrapper and the stack both run
+  with `python -m` (`-5`). Bare copy-pasteable output, and a header naming its RID and spec.
 - Modes: emit a claim for a RID and role (spec hash current, code hash as the mint placeholder —
   see `req-tap-traceability-code-staleness-3`); `--check` to list malformed, dangling, stale,
   drifted and unstamped claims; `--resync` to re-stamp both hashes after a reviewed spec or code
