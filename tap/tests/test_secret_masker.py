@@ -526,7 +526,7 @@ class TestEveryRecordMasked:
         logger.handlers = [Keep()]
         logger.propagate = False
         try:
-            logger.warning("[0000] payload sent", {"t": TOKEN})
+            logger.warning("[0000] payload sent", {"t": TOKEN})  # pylint: disable=logging-too-many-args — an argument the message never prints, on purpose
         finally:
             logger.handlers = []
         assert records[0].args == () and TOKEN not in repr(records[0].__dict__)

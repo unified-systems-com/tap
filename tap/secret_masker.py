@@ -449,7 +449,7 @@ class ScrubbingFormatter(logging.Formatter):
                     f"{record.pathname}:{record.lineno} msg={record.msg!r} args={record.args!r} "
                     f"error={type(exc).__name__}"
                 )
-            except Exception:  # noqa: BLE001 - the masker failed: write nothing of the record
+            except Exception:  # noqa: BLE001 - the masker failed: write only the logger and location
                 return _masker_failed(record)
 
 
@@ -518,7 +518,7 @@ def _masking_factory(base: Callable[..., logging.LogRecord]) -> Callable[..., lo
             return record
         try:
             _mask_record(record)
-        except Exception:  # noqa: BLE001 - logging must never fail; nothing of the record is written
+        except Exception:  # noqa: BLE001 - logging must never fail; only the logger and location are written
             record.msg = _masker_failed(record)
             record.args = ()
             record.exc_info = None
