@@ -37,6 +37,8 @@ Version 1 is lean by design. The aim is a workflow that works end to end. Anythi
 
 RID: `req-tap-cares-workflow-kind`
 
+Status: `Proposed`
+
 A workflow is a `WorkflowBase` subclass registered with `register_workflow` at app `ready()`. Its job row is a `WorkflowJob` carrying `RunMixin`, so it has the status, conclusion, `closed_by`, report and deadline fields of the other kinds.
 
 The declaration checks in `tap_cares/actions/base.py` are moved into a shared function that both kinds call. A workflow is not an action with a flag. Sites that branch on kind (`kinds_holding` in `tap_cares/registry.py`, the run-kind branch in `run_record.py`) each gain a branch, and each branch has a test. No shared kind registry is added.
@@ -45,11 +47,15 @@ The declaration checks in `tap_cares/actions/base.py` are moved into a shared fu
 
 RID: `req-tap-cares-workflow-declaration`
 
+Status: `Proposed`
+
 A workflow declares in its class body everything an action declares: `ACTION_VERSION`, `DEADLINE`, configuration, secrets, self-test and overlap. It also declares its manifest (below). Registration refuses a class missing any of them. Nothing is inferred from absence.
 
 ## Manifest Of Reach
 
 RID: `req-tap-cares-workflow-manifest`
+
+Status: `Proposed`
 
 The manifest is a declared set of `(kind, key)` pairs, for example `{("collector", "vendor_x"), ("action", "reconcile")}`. A start of any pair not in it is refused before a row is created. The self-test checks that each manifest pair is registered and that its configuration is valid, so a broken manifest fails before a run starts.
 
@@ -58,6 +64,8 @@ The manifest is the grant. It is reviewed with the workflow in code.
 ## Starting A Child Run
 
 RID: `req-tap-cares-workflow-start`
+
+Status: `Proposed`
 
 The workflow's context offers one call:
 
@@ -76,11 +84,15 @@ Version 1 has no parallel children. A workflow that wants two children at once s
 
 RID: `req-tap-cares-workflow-parent`
 
+Status: `Proposed`
+
 Each run model gains `parent_run_id`: a nullable plain UUID, indexed, with no foreign key, the same convention as `run_id` on run-minted nodes. A top-level run has it null. The run tree is a search over that field.
 
 ## Run Capability Checked
 
 RID: `req-tap-cares-workflow-authority`
+
+Status: `Proposed`
 
 The start checks that the workflow's actor holds the run capability for the child's kind (`cares.run_collectors`, `cares.run_emitters`, `cares.run_actions`, and the workflow capability for a nested workflow). The child then runs as its own component under its own declared secret kinds. The workflow never reads another component's envelope.
 
@@ -90,11 +102,15 @@ The check on the requester who started the parent is not in v1. See Q69a.
 
 RID: `req-tap-cares-workflow-status`
 
+Status: `Proposed`
+
 The workflow's own code decides its conclusion, and each child's conclusion is recorded on the parent's report as a declared scope. A parent closes `complete` only when its own code says so and every child completed. Otherwise it closes `failed` with reason `child_not_complete`. A parent never reads `complete` over an unfinished or failed child.
 
 ## Shipped View
 
 RID: `req-tap-cares-workflow-view`
+
+Status: `Proposed`
 
 A workflow plugin ships in its GRIFT bundle a Projection, an Elevation and a Layout bound to the `WorkflowJob` run kind. The projection is a search over the run tree: job rows with their status, `started_at`, `finished_at`, `closed_by`, `failure_kind` and the sealed report. The layout is the plugin's module under `static/<plugin>/js/projections/`, placing runs by depth in the parent-link tree and by `started_at`, reading typed fields only.
 
