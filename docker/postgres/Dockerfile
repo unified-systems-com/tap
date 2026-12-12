@@ -94,14 +94,14 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # (.so.3) that remain belong to `apk-tools` and never share a process with postgres.
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    postgresql-18=18.7-r2 \
-    postgresql-18-client=18.7-r2 \
-    postgresql-18-oci-entrypoint=18.7-r2 \
-    libpq-18=18.7-r2 \
+    postgresql-18=18.7-r3 \
+    postgresql-18-client=18.7-r3 \
+    postgresql-18-oci-entrypoint=18.7-r3 \
+    libpq-18=18.7-r3 \
     krb5-libs=1.22.3-r0 \
-    libldap-2.7=2.7.2-r1 \
+    libldap-2.7=2.7.2-r2 \
     gosu \
-    openssl-4.0=4.0.4-r0 \
+    openssl-4.0=4.0.4-r4 \
     bash \
     tzdata \
       ; then break; fi; \

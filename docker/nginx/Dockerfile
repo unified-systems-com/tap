@@ -106,11 +106,11 @@ LABEL org.opencontainers.image.base.name="${WOLFI_BASE%%@*}" \
 # cache instead of being served a stale layer. Renovate tracks every name here (renovate.json5).
 RUN for i in 1 2 3; do \
       if apk add --no-cache \
-    nginx-mainline=1.31.10-r1 \
-    nginx-mainline-config=1.31.10-r1 \
-    openssl-4.0=4.0.4-r0 \
-    openssl-4.0-libcrypto=4.0.4-r0 \
-    openssl-4.0-libssl=4.0.4-r0 \
+    nginx-mainline=1.31.11-r0 \
+    nginx-mainline-config=1.31.11-r0 \
+    openssl-4.0=4.0.4-r4 \
+    openssl-4.0-libcrypto=4.0.4-r4 \
+    openssl-4.0-libssl=4.0.4-r4 \
       ; then break; fi; \
       echo "apk add failed (attempt $i/3)" >&2; \
       if [ "$i" -eq 3 ]; then exit 1; fi; \
