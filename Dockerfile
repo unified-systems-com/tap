@@ -178,6 +178,8 @@ RUN for i in 1 2 3; do \
     curl \
     tzdata \
     openssl-4.0=4.0.4-r4 \
+    openssl-4.0-libcrypto=4.0.4-r4 \
+    openssl-4.0-libssl=4.0.4-r4 \
     build-base \
     rust \
     openssl-4.0-dev=4.0.4-r4 \

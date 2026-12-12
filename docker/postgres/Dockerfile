@@ -102,6 +102,8 @@ RUN for i in 1 2 3; do \
     libldap-2.7=2.7.2-r2 \
     gosu \
     openssl-4.0=4.0.4-r4 \
+    openssl-4.0-libcrypto=4.0.4-r4 \
+    openssl-4.0-libssl=4.0.4-r4 \
     bash \
     tzdata \
       ; then break; fi; \
