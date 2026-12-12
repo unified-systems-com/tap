@@ -118,7 +118,7 @@ Stated so that the next design starts from them. Each is accepted for v1.
 - **Cycles are not refused.** A workflow may start itself or a chain that returns to itself. Avoiding cycles is the author's job in v1. The analysis that was drafted (refusing re-entry on `(kind, key)`, which makes ancestry chains finite without a limit, and the cost that a workflow may not fan out to itself) is recorded in **Future**.
 - **Force-stopping a parent leaves its started children running.** A parent is stopped with the existing stop processes (`cares.stop_runs`, `tap_cares/services/stop.py`, `req-tap-cares-cancel-stop`), which kill the worker process running it. Children it already started are separate runs in their own processes, so they keep running until they close or their own deadline ends them. The operator must stop them separately. Cooperative cancel fan-out is not in v1.
 - **No cooperative cancel for a workflow.** Cooperative cancel (`spec-tap-cares-run-cancel.md`) is not built, so a workflow is stopped the way any run is stopped today.
-- **Waiting holds a thread.** See N2.
+- **Waiting holds a thread.** See Q69b.
 - **No parallel children.** Children run one after another.
 
 ## Future
@@ -131,7 +131,7 @@ Not needed for v1. Added after the first few workflows show what is needed.
 - **Grid hotlinks.** A parent-child relation as a hotlink on the grid, not only a field. Follows George's yes on e: manifest first.
 - **Richer progress events.** Scope names and in-flight counts for the live view (`req-tap-cares-collector-job-logs`, and a tap_viz read source for progress, N3).
 - **Parallel children.** Start several children and wait for all or any.
-- **Requester check.** N1, if George rules yes later.
+- **Requester check.** Q69a, if George rules yes later.
 
 ## Traceability
 
