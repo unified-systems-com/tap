@@ -120,7 +120,7 @@ Recorded 2026-12-11, owner's words, in his order.
 - **Read or write:** write: it creates a job and runs a component that may write to the grid or send data
   out. **Needs the write phase.**
 - **Authorization:** `cares.run_collectors`, `cares.run_emitters` or `cares.run_actions` for the component's
-  kind (`req-tap-cares-runconfig-capabilities`), checked by the run services for the configuration named. A
+  kind (`req-tap-cares-runconfig-capabilities`: the gate on running with a chosen configuration). A
   configuration names its credential, so running one acts with that credential. That spec places the
   credential authority on `cares.configure`, not on the run capability: in v0, an actor holding
   `cares.configure` can bind a component to any loaded credential and, with the matching run capability,
